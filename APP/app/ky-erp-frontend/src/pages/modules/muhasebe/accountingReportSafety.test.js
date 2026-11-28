@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {istanbulReportMonth,monthRange,vatReportPeriod,reportRowsForFirm,reportCsvCell,completeDocumentReport} from "./accountingReportSafety.js";
+import {istanbulReportDay,istanbulReportMonth,monthRange,vatReportPeriod,reportRowsForFirm,reportCsvCell,completeDocumentReport} from "./accountingReportSafety.js";
 test("Istanbul business month at UTC boundary and leap year",()=>{
+  assert.equal(istanbulReportDay(new Date("2026-11-30T21:00:00Z")),"2026-12-01");
+  assert.equal(istanbulReportDay(new Date("2026-11-30T20:59:59Z")),"2026-11-30");
   assert.deepEqual(istanbulReportMonth(new Date("2026-11-30T21:00:00Z")),{dateFrom:"2026-12-01",dateTo:"2026-12-31"});
   assert.deepEqual(istanbulReportMonth(new Date("2026-12-31T21:00:00Z")),{dateFrom:"2027-01-01",dateTo:"2027-01-31"});
   assert.deepEqual(monthRange("2024-02-29"),{dateFrom:"2024-02-01",dateTo:"2024-02-29"});

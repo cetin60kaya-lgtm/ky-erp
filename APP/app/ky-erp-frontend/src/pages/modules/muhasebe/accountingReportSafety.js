@@ -7,8 +7,11 @@ export function monthRange(day) {
   if (year < 1900 || year > 9998) throw Error("Geçersiz yıl.");
   return {dateFrom:day.slice(0,7)+"-01",dateTo:new Date(Date.UTC(year,month,0)).toISOString().slice(0,10)};
 }
+export function istanbulReportDay(now = new Date()) {
+  return new Intl.DateTimeFormat("sv-SE",{timeZone:"Europe/Istanbul",year:"numeric",month:"2-digit",day:"2-digit"}).format(now);
+}
 export function istanbulReportMonth(now = new Date()) {
-  return monthRange(new Intl.DateTimeFormat("sv-SE",{timeZone:"Europe/Istanbul",year:"numeric",month:"2-digit",day:"2-digit"}).format(now));
+  return monthRange(istanbulReportDay(now));
 }
 export function vatReportPeriod(from,to) {
   const range=monthRange(from);
