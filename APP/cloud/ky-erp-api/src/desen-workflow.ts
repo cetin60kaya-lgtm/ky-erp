@@ -867,7 +867,7 @@ function analysisFromModel(model: Row) {
   };
 }
 
-async function analyzeAndSave(c: Context<AppEnv>, model: Row, slug: string, force=false) {
+export async function analyzeAndSave(c: Context<AppEnv>, model: Row, slug: string, force=false) {
   const view=modelView(model);
   const deferred=(reason:string)=>({...view,metadata:{...view.metadata,analysis:{visionStatus:"FAILED",analysisMode:"REVIEW_REQUIRED",note:reason}}});
   // Strict tenant read; never analyze a legacy unscoped JSON record.
