@@ -46,3 +46,27 @@ test("Tek işlem gruplu modüller yeni sekme oluşturmaz", () => {
   assert.equal(sections.length, 1);
   assert.equal(sections[0].tabs.length, 5);
 });
+
+
+test("Tüm modüllerin ilk ve tek işlem grupları doğrudan, kalanları açılır", () => {
+  for (const module of MODULES) {
+    const sections = buildShellMenuSections(module, getModuleGroups(module));
+    assert.ok(sections.length > 0, module.key);
+    assert.equal(sections[0].direct, true, module.key);
+    for (const [index, section] of sections.entries()) {
+      assert.equal(section.direct, index === 0 || section.tabs.length === 1, module.key);
+    }
+  }
+});
+
+test("e-Belge 30 rotanın tamamını korur, günlük işler önde ve servis kabulü ayrı", () => {
+  const module = MODULES.find(m => m.key === "e-belge");
+  const sections = buildShellMenuSections(module, getModuleGroups(module));
+  assert.deepEqual(sections[0].tabs.map(t => t[0]), ["genel-bakis","olustur","belgeleri-al","belge-havuzu","is-akislari"]);
+  const keys = sections.flatMap(s => s.tabs.map(t => t[0]));
+  assert.equal(keys.length, 30);
+  assert.equal(new Set(keys).size, 30);
+  const technical = sections.find(s => s.label === "Servis Kabulü & Ayarlar");
+  assert.equal(technical.direct, false);
+  assert.deepEqual(technical.tabs.map(t => t[0]), ["entegrasyonlar","gorsel-sablonlar","other-docs","responses","send-queue","earchive-cancel"]);
+});
