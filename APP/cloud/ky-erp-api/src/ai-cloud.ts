@@ -67,6 +67,36 @@ export function registerAiCloudRoutes(app:Hono<AppEnv>){
   app.get("/api/ai/conversations/:id",async c=>{const user=await getAuthenticatedUser(c) as Row|null;if(!user)return c.json({ok:false,error:{code:"UNAUTHORIZED",message:"Oturum gerekli."}},401);const scope=await secureSlugOf(c,user);if(!scope.ok)return scopeError(c,scope);const conversation=await conversationGet(c,c.req.param("id"),scope.slug);if(!conversation)return c.json({ok:false,error:{code:"NOT_FOUND",message:"Konuşma bulunamadı."}},404);return c.json({ok:true,success:true,conversation});});
   app.delete("/api/ai/conversations/:id",async c=>{const user=await getAuthenticatedUser(c) as Row|null;if(!user)return c.json({ok:false,error:{code:"UNAUTHORIZED",message:"Oturum gerekli."}},401);const scope=await secureSlugOf(c,user);if(!scope.ok)return scopeError(c,scope);await c.env.DB.prepare(`DELETE FROM json_store WHERE scope=? AND file_name=? AND main_company_slug=?`).bind(CONVERSATION_SCOPE,c.req.param("id"),scope.slug).run();return c.json({ok:true,success:true});});
 
+  // Advisory-only check of staged rows; no customer or operator names and no business writes.
+  app.post("/api/ai/production-review",async c=>{
+    const user=await getAuthenticatedUser(c) as Row|null;
+    if(!user||!userCanView(user,"IMALAT"))return c.json({ok:false,error:{code:"IMALAT_FORBIDDEN",message:"İmalat kontrolü için yetki gerekli."}},403);
+    const body=await bodyOf(c),scope=await secureSlugOf(c,user,body);
+    if(!scope.ok)return scopeError(c,scope);
+    if(!c.env.AI)return c.json({ok:false,error:{code:"AI_UNAVAILABLE",message:"Yapay zekâ bağlantısı hazır değil."}},503);
+    const rows=Array.isArray(body.rows)?body.rows:[];
+    const integer=(v:unknown)=>typeof v==="number"&&Number.isSafeInteger(v)&&v>=0&&v<=100000000;
+    if(!rows.length||rows.length>100||rows.some((v:Row)=>!v||!integer(v.modelGroup)||!integer(v.machineGroup)||!integer(v.regionGroup)||!integer(v.quantity)||!integer(v.printDefectQty)||!integer(v.fabricDefectQty)||v.quantity<=0||v.printDefectQty+v.fabricDefectQty>v.quantity||!/^\d{4}-\d{2}-\d{2}$/.test(text(v.date))||!["Gündüz","Gece"].includes(v.shift)))
+      return c.json({ok:false,error:{code:"REVIEW_INPUT_INVALID",message:"Kontrol listesinde geçersiz satır var."}},400);
+    const safeRows=rows.map((v:Row,i:number)=>({row:i+1,modelGroup:v.modelGroup,machineGroup:v.machineGroup,regionGroup:v.regionGroup,date:v.date,shift:v.shift,quantity:v.quantity,printDefectQty:v.printDefectQty,fabricDefectQty:v.fabricDefectQty}));
+    const slug=scope.slug,allowance=await checkCompanyAiAllowance(c.env.DB,slug);
+    if(!allowance.allowed)return c.json({ok:false,error:{code:"AI_USAGE_BLOCKED",message:allowance.message||"Firma AI kullanımına kapalı."}},403);
+    let result:unknown;
+    try{
+      const options=gatewayOptions(c,slug,user,"IMALAT");
+      options.gateway.collectLog=false;
+      result=await c.env.AI.run(MODEL,{messages:[
+        {role:"system",content:"İmalat taslak satırlarını yalnız verilen sayılarla incele. Aynı model/makine/bölge/tarih/vardiya/adette olası tekrar, olağandışı fire ve miktar tutarsızlıklarını işaretle. Gerçek geçmiş üretim, kapasite veya fatura bilgisine erişimin yok; uydurma. Farklı satırlar meşru olabilir. Yalnız JSON döndür: {\"status\":\"CLEAR\" veya \"REVIEW\",\"message\":\"Türkçe en fazla 300 karakter, gerekiyorsa satır numaraları\"}. CLEAR yalnız verilen taslakta şüphe görmediğini belirtir; kesin onay değildir."},
+        {role:"user",content:JSON.stringify(safeRows)}
+      ],temperature:0.1,max_tokens:240},options);
+    }catch{return c.json({ok:false,error:{code:"AI_PROVIDER_ERROR",message:"Yapay zekâ kontrolü tamamlanamadı."}},502);}
+    try{await recordCompanyAiUsage(c.env.DB,{mainCompanySlug:slug,usage:(result as Row)?.usage,sourceRef:text(c.get?.("requestId"))||crypto.randomUUID(),actorUserId:text(user.id),model:MODEL,note:"İmalat taslak kontrolü"});}catch{/* Billing failure does not turn a suggestion into approval. */}
+    const answer=objectOf(aiText(result).replace(/^\x60\x60\x60(?:json)?\s*/i,"").replace(/\s*\x60\x60\x60$/,""));
+    if(!["CLEAR","REVIEW"].includes(answer.status)||!text(answer.message))return c.json({ok:false,error:{code:"AI_REVIEW_INVALID",message:"Yapay zekâ sonucu doğrulanamadı."}},502);
+    c.header("Cache-Control","private, no-store");
+    return c.json({ok:true,data:{status:answer.status,message:text(answer.message).slice(0,300),reviewedRows:safeRows.length,advisory:true}});
+  });
+
   app.post("/api/ai/chat",async c=>{
     const user=await getAuthenticatedUser(c) as Row|null;if(!user)return c.json({ok:false,error:{code:"UNAUTHORIZED",message:"Oturum gerekli."}},401);
     const body=await bodyOf(c),message=text(body.message);if(!message)return c.json({ok:false,error:{code:"MESSAGE_REQUIRED",message:"Mesaj boş olamaz."}},400);if(!c.env.AI)return c.json({ok:false,error:{code:"AI_BINDING_MISSING",message:"Cloudflare Workers AI bağlantısı yapılandırılmamış."}},503);
