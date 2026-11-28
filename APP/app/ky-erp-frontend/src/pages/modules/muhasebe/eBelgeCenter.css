@@ -219,3 +219,13 @@
 @media(max-width:900px),(pointer:coarse){.eb-rev3-metric,.eb-rev3-filter select{min-height:44px}.eb-rev3-filter select{font-size:16px}.eb-rev3-panel>summary{min-height:44px;box-sizing:border-box;align-content:center}}
 @media(max-width:720px){.eb-rev3-dashboard{grid-template-columns:1fr}.eb-rev3-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.eb-rev3-metric{padding:6px 8px}}
 @media(max-width:360px){.eb-rev3-metrics{grid-template-columns:1fr}}
+
+
+/* Liste görünümü filtreleri: her ekran boyutunda gerçek canonical rotalar. */
+.eb-four-document-nav{grid-template-columns:repeat(auto-fit,minmax(min(100%,120px),1fr))}
+.eb-four-document-nav button{min-width:0;overflow-wrap:anywhere;line-height:1.4}
+.eb-four-document-nav button:focus-visible{outline:2px solid #2859a4;outline-offset:2px}
+.shell-v3[data-layout-mode="phone"] .eb-four-document-nav{grid-template-columns:repeat(2,minmax(0,1fr))}
+.shell-v3:is([data-layout-mode="phone"],[data-layout-mode="tablet"]) .eb-four-document-nav button{min-height:44px}
+@media(max-width:360px){.eb-four-document-nav{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(pointer:coarse){.eb-four-document-nav button{min-height:44px}}
