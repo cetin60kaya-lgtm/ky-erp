@@ -1165,7 +1165,7 @@ async function runMicrosoftDeltaBatch(
   }
 }
 
-async function runGoogleSyncBatch(c: Context<AppEnv>, slug: string, connectionId: string, pageLimit = 1, scheduled = false, resumeOnly = false) {
+async function runGoogleSyncBatch(c: Context<AppEnv>, slug: string, connectionId: string, pageLimit = 1, scheduled = false, resumeOnly = false, allowFullRescan = true) {
   const { link, accessToken } = await connectionAccount(c, slug, connectionId);
   const providerType=upper(link.provider_type);
   if (!["GOOGLE_DRIVE","ONEDRIVE","SHAREPOINT"].includes(providerType)) throw Object.assign(new Error("Google Drive veya Microsoft depolama servisi bekleniyor."), { code: "INVALID_PROVIDER" });
@@ -1189,6 +1189,8 @@ async function runGoogleSyncBatch(c: Context<AppEnv>, slug: string, connectionId
   };
   const resumed = meta.cloudSyncCursor && meta.cloudSyncCursor.rootId === rootId && Array.isArray(meta.cloudSyncCursor.queue);
   const previousComplete = Date.parse(text(meta.cloudSyncProgress?.completedAt)) || 0;
+  if ((Date.parse(text(meta.cloudSyncLeaseUntil)) || 0) > Date.now()) return { ...json(meta.cloudSyncProgress), inProgress: true, busy: true };
+  resumeOnly=resumeOnly||Boolean(!scheduled&&!allowFullRescan&&previousComplete&&!meta.cloudNeedsFullRescan);
   if(resumeOnly&&!resumed)return {completed:!!previousComplete&&!meta.cloudNeedsFullRescan,inProgress:false,stopped:true,totalFiles:Number(meta.cloudSyncProgress?.files||0),totalFolders:Number(meta.cloudSyncProgress?.folders||0)};
   // The initial tree walk is shared in D1. All subsequent routine Google
   // checks use provider change tokens, not another 22,000-file tree walk.
@@ -1199,7 +1201,7 @@ async function runGoogleSyncBatch(c: Context<AppEnv>, slug: string, connectionId
       return await runMicrosoftDeltaBatch(c,slug,connectionId,link,accessToken,raw,meta);
   }
   if (scheduled && !resumed && !meta.cloudNeedsFullRescan && previousComplete && Date.now() - previousComplete < 24 * 3600000) return { skipped: true };
-  if ((Date.parse(text(meta.cloudSyncLeaseUntil)) || 0) > Date.now()) return { inProgress: true, busy: true, ...json(meta.cloudSyncProgress) };
+
   const leaseId = crypto.randomUUID();
   const leaseUntil = new Date(Date.now() + 180000).toISOString();
   const acquired = await c.env.DB.prepare("UPDATE file_hub_connections SET metadata=? WHERE id=? AND main_company_slug=? AND COALESCE(metadata,'')=? AND is_active=1")
@@ -1384,7 +1386,11 @@ export async function runFileHubCloudScheduledSync(env: Cloudflare.Env) {
         AND b.sync_enabled=1
       WHERE c.is_active=1
         AND c.sync_mode='CLOUD_API'
-        AND (b.id IS NOT NULL OR json_extract(c.metadata,'$.cloudSyncCursor') IS NOT NULL)
+        AND (b.id IS NOT NULL OR json_extract(c.metadata,'$.cloudSyncCursor') IS NOT NULL
+          OR (c.provider_type IN ('GOOGLE_DRIVE','ONEDRIVE','SHAREPOINT')
+            AND json_extract(c.metadata,'$.cloudIndexAutoStart')=1
+            AND EXISTS(SELECT 1 FROM file_hub_cloud_connection_accounts a
+              WHERE a.connection_id=c.id AND a.main_company_slug=c.main_company_slug)))
       ORDER BY CASE WHEN json_extract(c.metadata,'$.cloudSyncCursor') IS NOT NULL THEN 0 ELSE 1 END, c.updated_at ASC
       LIMIT 4`,
   ).all<Row>();
@@ -1535,6 +1541,8 @@ export function registerFileHubCloudOauthRoutes(app: Hono<AppEnv>) {
       lastSyncAt:row.last_sync_at,lastError:row.last_error,
       sync:{...progress, state:progress.state==="ERROR"?"ERROR":inProgress?(leaseActive?"RUNNING":"WAITING"):progress.state||"NOT_STARTED",
         inProgress, leaseActive, pendingFolders:Number(progress.pendingFolders||metadata.cloudSyncCursor?.queue?.length||0)},
+      changeTracking:{checkedAt:text(metadata.cloudDeltaCheckedAt)||null,changes:Number(metadata.cloudDeltaChanges||0),unavailable:Number(metadata.cloudDeltaUnavailable||0),needsFullRescan:Boolean(metadata.cloudNeedsFullRescan),enabled:Boolean(metadata.cloudDeltaToken||metadata.cloudGraphDeltaLink)},
+      autoIndexEnabled:metadata.cloudIndexAutoStart===true||metadata.cloudIndexAutoStart===1,
       modelImageSync:json(metadata.modelImageFastProgress)
     }});
   });
@@ -1655,7 +1663,7 @@ export function registerFileHubCloudOauthRoutes(app: Hono<AppEnv>) {
     const id = crypto.randomUUID(), ts = now(), name = text(body.name) || `${text(account.display_name || account.account_email) || provider} · ${rootFolderName}`;
     if (isPrimary) await c.env.DB.prepare(`UPDATE file_hub_connections SET is_primary=0,updated_at=? WHERE main_company_slug=?`).bind(ts, gate.slug).run();
     await c.env.DB.prepare(`INSERT INTO file_hub_connections(id,main_company_slug,provider_type,name,is_active,is_primary,local_root_path,remote_root_id,remote_root_name,sync_mode,connection_status,last_sync_at,last_error,metadata,created_at,updated_at) VALUES(?,?,?,?,1,?,NULL,?,?,'CLOUD_API','CONNECTED',NULL,NULL,?,?,?)`)
-      .bind(id, gate.slug, provider, name, isPrimary ? 1 : 0, rootFolderId, rootFolderName, JSON.stringify({ cloudDirect: true, oauthAccountId: accountId, accountEmail: text(account.account_email), accountName: text(account.display_name), driveId: driveId || null }), ts, ts).run();
+      .bind(id, gate.slug, provider, name, isPrimary ? 1 : 0, rootFolderId, rootFolderName, JSON.stringify({ cloudDirect: true, cloudIndexAutoStart:["GOOGLE_DRIVE","ONEDRIVE","SHAREPOINT"].includes(provider), oauthAccountId: accountId, accountEmail: text(account.account_email), accountName: text(account.display_name), driveId: driveId || null }), ts, ts).run();
     await c.env.DB.prepare(`INSERT INTO file_hub_cloud_connection_accounts(connection_id,main_company_slug,oauth_account_id,provider_drive_id,created_at,updated_at) VALUES(?,?,?,?,?,?)`).bind(id, gate.slug, accountId, driveId || null, ts, ts).run();
     return c.json({ ok: true, data: { id } }, 201);
   });
@@ -1680,7 +1688,7 @@ export function registerFileHubCloudOauthRoutes(app: Hono<AppEnv>) {
         // The independent image fast scan remains in the 5-minute cron.
         const progress = body.resumeOnly===true
           ? await runGoogleSyncBatch(c, gate.slug, connectionId, 1, false, true)
-          : await runGoogleSyncBatch(c, gate.slug, connectionId, 1, false);
+          : await runGoogleSyncBatch(c, gate.slug, connectionId, 1, false, false, body.allowFullRescan!==false);
         return c.json({ ok: true, data: progress });
       }
       const queue: Row[] = [{ id: rootId, path: "" }]; let files = 0, folders = 0, truncated = false, modelSyncs = 0;

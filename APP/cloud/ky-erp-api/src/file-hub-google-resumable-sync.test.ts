@@ -30,7 +30,7 @@ test("Senkronizasyon kilidi tenant kapsamında ve tek bağlantıya özeldir", ()
   assert.match(cloud, /json_extract\(metadata,'\$\.cloudSyncLeaseId'\)/);
   assert.match(cloud, /last_sync_at=CASE WHEN \?=1/);
   assert.match(cloud, /runGoogleSyncBatch\(c, slug, connectionId, 1, true\)/);
-  assert.match(cloud, /runGoogleSyncBatch\(c, gate\.slug, connectionId, 1, false\)/);
+  assert.match(cloud, /runGoogleSyncBatch\(c, gate\.slug, connectionId, 1, false, false, body\.allowFullRescan!==false\)/);
 });
 
 test("DESEN model görseli sadece açıkça atanan klasörden ve uygun türden eşleşir", () => {
