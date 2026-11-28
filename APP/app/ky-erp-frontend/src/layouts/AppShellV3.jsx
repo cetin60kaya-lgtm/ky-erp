@@ -471,9 +471,9 @@ export default function AppShellV3({
           <div id={submenuId} className="ky-pro-sidebar-submenu">
             {sections.length > 1 ? sections.map((section) => {
               const sectionActive = section.tabs.some(([key]) => key === activeTab);
-              const direct = section === sections[0] || section.tabs.length === 1;
+              const direct = section.direct;
               const open = isShellMenuSectionOpen(expandedGroupKey, section.id, sectionActive);
-              if (direct) return <div key={section.id} className="ky-pro-sidebar-direct-section" aria-label={section.label}>
+              if (direct) return <div key={section.id} className="ky-pro-sidebar-direct-section" role="group" aria-label={section.label}>
                 {section.tabs.map(([key, label, icon]) => <button type="button" key={key} className={`ky-pro-sidebar-tab ${active && activeTab === key ? "active" : ""}`} aria-current={active && activeTab === key ? "page" : undefined} onClick={() => { setQuickOpen(false); onOpenTab(module.key, key); }}><ErpIcon name={tabVisualIcon(key, icon)} size={14} /><span>{label}</span></button>)}
               </div>;
               return (
