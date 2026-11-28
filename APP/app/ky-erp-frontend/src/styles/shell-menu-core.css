@@ -40,3 +40,47 @@
     transition: none !important;
   }
 }
+
+
+/* 29.11.2026 — ortak menü; rotalar ve cihazlar için ayrı iş mantığı yok. */
+.shell-v3 .ky-pro-primary-section { min-width: 0; margin-top: 8px; }
+.shell-v3 .ky-pro-primary-caption {
+  padding: 7px 12px 3px;
+  color: #a9bdd7; font-size: 10px; font-weight: 700;
+  letter-spacing: .035em; line-height: 1.4;
+}
+.shell-v3 .ky-pro-sidebar-direct-section { display: grid; min-width: 0; gap: 1px; }
+.shell-v3 .ky-pro-direct-link > span:nth-child(2),
+.shell-v3 .ky-pro-settings-trigger > span:nth-child(2) {
+  white-space: normal; overflow-wrap: anywhere;
+}
+.shell-v3[data-layout-mode="pc"] .ky-pro-direct-link { min-height: 40px; padding-block: 6px; }
+.shell-v3[data-layout-mode="pc"] .ky-pro-sidebar-submenu button { min-height: 34px; }
+.shell-v3:not([data-layout-mode="pc"]) .shell-v3-sidebar {
+  height: 100vh;
+  height: 100dvh;
+  max-height: 100dvh;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: max(12px, env(safe-area-inset-bottom, 0px));
+  max-width: 100%;
+}
+.shell-v3:not([data-layout-mode="pc"]) .shell-v3-sidebar-nav {
+  flex: 1 1 auto; height: auto; min-height: 0; overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
+.shell-v3:not([data-layout-mode="pc"]) .shell-v3-sidebar-nav :is(
+  .ky-pro-direct-link, .ky-pro-settings-trigger,
+  .ky-pro-sidebar-section-trigger, .ky-pro-sidebar-submenu button
+) {
+  min-height: 44px; line-height: 1.4;
+}
+.shell-v3:not([data-layout-mode="pc"]) .ky-pro-primary-caption { padding-block: 9px 4px; }
+@media (pointer: coarse) {
+  .shell-v3 .shell-v3-sidebar-nav :is(.ky-pro-direct-link, .ky-pro-settings-trigger, .ky-pro-sidebar-section-trigger, .ky-pro-sidebar-submenu button) {
+    min-height: 44px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .shell-v3 .ky-pro-sidebar-section-trigger > svg:last-child,
+  .shell-v3 .ky-pro-direct-link > svg:last-child { transition: none !important; }
+}
