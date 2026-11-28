@@ -52,7 +52,8 @@ export default function EBelgeIsnetPortalSync({ activeMainCompany, openModule, e
 
   const connected = health.phase === "ready";
   const legacyReachable = health.phase === "legacy";
-  const canShowFrame = connected || legacyReachable;
+  // Opaque no-cors responses cannot establish the identity or frame eligibility of a local service.
+  const canShowFrame = connected;
   const portalReady = connected && health.detail?.connected === true;
   const syncRunning = connected && health.detail?.running === true;
   const statusText = !enabled ? "Firma entegrasyonu pasif"
@@ -84,8 +85,8 @@ export default function EBelgeIsnetPortalSync({ activeMainCompany, openModule, e
     </div>
 
     {!canShowFrame && enabled && <div className="eis-connection-guide" role="alert">
-      <strong>8791 yerel servisi yanıt vermiyor veya Chrome erişimine izin vermiyor.</strong>
-      <p>KY ERP Masaüstü Setup ile bir kez verilen arşiv ve Windows başlangıç izinlerini koruyun. Bu bilgisayarda yerel 8791 servisi çalışmalı; Chrome site ayarlarında yalnız <b>kyerp.net</b> için cihaz/yerel ağ erişimine izin verilmeli. Güvenlik korumalarını kapatmayın.</p>
+      <strong>{legacyReachable ? "Eski servis kimliği doğrulanmadı; panel açılmadı." : "8791 yerel servisi doğrulanamadı veya tarayıcı erişimine izin vermiyor."}</strong>
+      <p>{legacyReachable ? "Eski HTTP yanıtı, İşNet oturumunun veya arşiv servisinin doğrulandığını göstermez. Mevcut yetkili ofis bağlantısını veya XML / PDF yüklemeyi kullanın; teknik kurtarma için yerel sağlık protokolünü doğrulayın." : <>Bu bilgisayarda yetkili 8791 servisi çalışmalı. Tarayıcı yerel ağ erişim ayarlarını kontrol edin; güvenlik korumalarını kapatmayın.</>}</p>
       <small>İşNet şifresi hatası değildir. Fatura ve dosyalar silinmez; bağlantı dönünce kaldığınız yerden devam edebilirsiniz.</small>
     </div>}
 
