@@ -1,4 +1,5 @@
 import type { Context, Hono } from "hono";
+import { buildCenter as buildCanonicalProductionCenter } from "./production-center";
 
 type AppEnv = {
   Bindings: Cloudflare.Env;
@@ -264,92 +265,6 @@ function incomingDirection(row: Row) {
   return !/GIDEN|OUTGOING|SATIS/.test(value);
 }
 
-async function loadDocumentActivity(c: Context<AppEnv>, slug: string, models: Row[]) {
-  if (!models.length) return { dispatches: new Map<string, Row[]>(), invoices: new Map<string, Row[]>() };
-  const [docsResult, itemsResult, linksResult] = await Promise.all([
-    c.env.DB.prepare(
-      `SELECT * FROM documents
-        WHERE main_company_slug = ?
-          AND deleted_at IS NULL
-        ORDER BY date DESC, created_at DESC`,
-    )
-      .bind(slug)
-      .all<Row>(),
-    c.env.DB.prepare(
-      `SELECT * FROM invoice_items
-        WHERE main_company_slug = ?
-          AND deleted_at IS NULL`,
-    )
-      .bind(slug)
-      .all<Row>(),
-    c.env.DB.prepare(
-      `SELECT * FROM model_document_links
-        WHERE main_company_slug = ?
-          AND deleted_at IS NULL`,
-    )
-      .bind(slug)
-      .all<Row>(),
-  ]);
-  const itemsByDoc = new Map<string, Row[]>();
-  for (const item of itemsResult.results || []) {
-    const current = itemsByDoc.get(text(item.document_id)) || [];
-    current.push(item);
-    itemsByDoc.set(text(item.document_id), current);
-  }
-  const linkMap = new Map((linksResult.results || []).map((row) => [text(row.document_id), text(row.model_id)]));
-  const modelById = new Map(models.map((model) => [model.id, model]));
-  const dispatches = new Map<string, Row[]>();
-  const invoices = new Map<string, Row[]>();
-
-  for (const doc of docsResult.results || []) {
-    const kind = docKind(doc);
-    if (kind === "OTHER") continue;
-    if (kind === "DISPATCH" && !incomingDirection(doc)) continue;
-    const raw = rowRaw(doc);
-    let items = itemsByDoc.get(text(doc.id)) || [];
-    if (!items.length && (raw.modelName || raw.modelAdi)) {
-      items = [{
-        id: `${doc.id}-summary`,
-        model_id: raw.modelId,
-        model_name: raw.modelName || raw.modelAdi,
-        quantity: raw.quantity || raw.adet,
-        order_no: raw.orderNo || raw.siparisNo,
-      }];
-    }
-    for (const item of items) {
-      const itemRaw = rowRaw(item);
-      const explicitId = text(item.model_id || itemRaw.modelId || linkMap.get(text(doc.id)));
-      let model = explicitId ? modelById.get(explicitId) : undefined;
-      const wantedName = normalize(
-        item.model_name || item.product_name || item.description || itemRaw.modelName || itemRaw.modelAdi,
-      );
-      if (!model && wantedName) {
-        const candidates = models.filter((candidate) => normalize(candidate.modelName) === wantedName);
-        if (candidates.length === 1) model = candidates[0];
-      }
-      if (!model) continue;
-      const activity = {
-        documentId: text(doc.id),
-        lineId: text(item.id),
-        documentNo: text(doc.document_no || raw.documentNo || raw.belgeNo),
-        date: isoDate(doc.date || raw.issueDate || doc.created_at),
-        companyId: text(doc.company_id),
-        companyName: text(raw.companyName || raw.customerName || model.companyName),
-        orderNo: text(item.order_no || itemRaw.orderNo || model.orderNo),
-        quantity: num(item.quantity || itemRaw.quantity || itemRaw.adet),
-        unit: text(item.unit || itemRaw.unit || "adet"),
-        status: text(doc.status),
-        sourceType: text(doc.source_type),
-        rawName: text(item.model_name || item.product_name || item.description || model.modelName),
-      };
-      const target = kind === "DISPATCH" ? dispatches : invoices;
-      const current = target.get(model.id) || [];
-      current.push(activity);
-      target.set(model.id, current);
-    }
-  }
-  return { dispatches, invoices };
-}
 
 function entryMetrics(entries: Row[], regions: string[], incomingQty: number) {
   const actualRegions = regions.length
@@ -438,97 +353,9 @@ function timelineFor(card: Row) {
   return rows.filter((row) => row.date).sort((a, b) => text(b.date).localeCompare(text(a.date)));
 }
 
-async function buildCenter(c: Context<AppEnv>, slug = slugOf(c)) {
-  const [models, entries, machines, companies] = await Promise.all([
-    loadModels(c, slug),
-    loadEntries(c, slug),
-    loadMachines(c, slug),
-    loadCompanies(c, slug),
-  ]);
-  const documentActivity = await loadDocumentActivity(c, slug, models);
-  const entriesByModel = new Map<string, Row[]>();
-  for (const entry of entries) {
-    if (!entry.modelId) continue;
-    const current = entriesByModel.get(entry.modelId) || [];
-    current.push(entry);
-    entriesByModel.set(entry.modelId, current);
-  }
-  const cards = models.map((model) => {
-    const productionEntries = entriesByModel.get(model.id) || [];
-    const dispatches = documentActivity.dispatches.get(model.id) || [];
-    const invoices = documentActivity.invoices.get(model.id) || [];
-    const dispatchQty = dispatches.reduce((sum, row) => sum + num(row.quantity), 0);
-    const incomingQty = dispatchQty > 0 ? dispatchQty : num(model.expectedQty);
-    const regions = model.printRegions.map((row: Row) => text(row.regionName)).filter(Boolean);
-    const metrics = entryMetrics(productionEntries, regions, incomingQty);
-    const invoicedQty = invoices.reduce((sum, row) => sum + num(row.quantity), 0);
-    const invoiceableQty = metrics.completedNetQty;
-    const productionRemainingQty = incomingQty > 0 ? Math.max(0, incomingQty - metrics.completedGrossQty) : 0;
-    const invoiceRemainingQty = Math.max(0, invoiceableQty - invoicedQty);
-    const overProducedQty = incomingQty > 0 ? Math.max(0, metrics.completedGrossQty - incomingQty) : 0;
-    const overInvoicedQty = Math.max(0, invoicedQty - invoiceableQty);
-    let status = "NEW_MODEL";
-    if (overProducedQty > 0) status = "OVER_PRODUCTION";
-    else if (overInvoicedQty > 0) status = "OVER_INVOICED";
-    else if (incomingQty <= 0 && metrics.grossOperationQty > 0) status = "DISPATCH_WAITING";
-    else if (incomingQty > 0 && productionRemainingQty > 0) status = "PRODUCTION_OPEN";
-    else if (invoiceRemainingQty > 0) status = "INVOICE_OPEN";
-    else if (incomingQty > 0 && invoiceRemainingQty === 0 && productionRemainingQty === 0) status = "COMPLETED";
-    const card: Row = {
-      ...model,
-      incomingQty,
-      dispatchCount: new Set(dispatches.map((row) => row.documentId)).size,
-      ...metrics,
-      invoiceableQty,
-      invoicedQty,
-      productionRemainingQty,
-      invoiceRemainingQty,
-      overProducedQty,
-      overInvoicedQty,
-      dispatches,
-      productionEntries: [...productionEntries].sort((a, b) => text(b.date).localeCompare(text(a.date))),
-      invoices,
-      status,
-      lastActivityAt: [
-        model.updatedAt,
-        ...productionEntries.map((row) => row.date || row.createdAt),
-        ...dispatches.map((row) => row.date),
-        ...invoices.map((row) => row.date),
-      ]
-        .filter(Boolean)
-        .sort()
-        .at(-1) || model.createdAt,
-    };
-    card.timeline = timelineFor(card);
-    return card;
-  });
-  cards.sort((a, b) => text(b.lastActivityAt).localeCompare(text(a.lastActivityAt)));
-  const summary = {
-    modelCount: cards.length,
-    openModelCount: cards.filter((row) => row.status !== "COMPLETED").length,
-    modelWaitingCount: 0,
-    dispatchWaitingCount: cards.filter((row) => row.status === "DISPATCH_WAITING").length,
-    productionOpenCount: cards.filter((row) => row.status === "PRODUCTION_OPEN").length,
-    invoiceOpenCount: cards.filter((row) => row.status === "INVOICE_OPEN").length,
-    controlCount: cards.filter((row) => ["OVER_PRODUCTION", "OVER_INVOICED"].includes(row.status)).length,
-    totalIncomingQty: cards.reduce((sum, row) => sum + num(row.incomingQty), 0),
-    totalCompletedNetQty: cards.reduce((sum, row) => sum + num(row.completedNetQty), 0),
-    totalInvoicedQty: cards.reduce((sum, row) => sum + num(row.invoicedQty), 0),
-    totalInvoiceRemainingQty: cards.reduce((sum, row) => sum + num(row.invoiceRemainingQty), 0),
-    ambiguousMatchCount: 0,
-    unmatchedSourceCount: 0,
-  };
-  return {
-    cards,
-    machines,
-    companies: companies.map((row) => ({
-      id: text(row.id),
-      name: text(row.name),
-      type: text(row.company_type || row.type),
-      isActive: row.is_active !== 0 && row.is_active !== false,
-    })),
-    summary,
-  };
+// Compatibility report routes use the same canonical model/document reader.
+async function buildCenter(c: Context<AppEnv>, slug?: string) {
+  return buildCanonicalProductionCenter(c,slug);
 }
 
 function filterCards(cards: Row[], query: Row) {
