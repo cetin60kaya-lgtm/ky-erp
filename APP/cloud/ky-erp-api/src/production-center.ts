@@ -1758,9 +1758,18 @@ export function registerProductionCenterRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/production-center/entries/bulk", async (c) => {
     const body = await requestBody(c);
-    if(body.perRowRequestIds===true && (!Array.isArray(body.entries)||body.entries.length<1||body.entries.length>100)) return c.json(jsonError("PRODUCTION_BATCH_SIZE_INVALID","Bir toplu işlemde 1–100 satır gönderilebilir."),400);
-    const result = await saveProductionBatch(c, body);
+    const result = await saveProductionBatch(c, {...body,perRowRequestIds:false});
     return c.json({ ok: result.failedCount===0, success: result.failedCount===0, data: result }, result.failedCount?207:201);
+  });
+
+  // A separate transport path, NOT another write engine: an older Worker must
+  // reject the new contract instead of interpreting stable row IDs as batch IDs.
+  app.post("/api/production-center/entries/serial", async (c) => {
+    const body = await requestBody(c);
+    if(!Array.isArray(body.entries)||body.entries.length<1||body.entries.length>20)
+      return c.json(jsonError("PRODUCTION_BATCH_SIZE_INVALID","Bir seri istekte 1–20 satır gönderilebilir."),400);
+    const result=await saveProductionBatch(c,{...body,perRowRequestIds:true,historicalImport:false});
+    return c.json({ok:result.failedCount===0,success:result.failedCount===0,data:result},result.failedCount?207:201);
   });
 
   app.post("/api/production-center/entries", async (c) => {
