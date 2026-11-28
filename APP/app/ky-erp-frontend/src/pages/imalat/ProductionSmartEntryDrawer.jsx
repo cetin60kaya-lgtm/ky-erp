@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
   CircleAlert,
@@ -8,7 +8,8 @@ import {
   X,
 } from "lucide-react";
 import {
-  createProductionCenterEntries,
+  createProductionSerialEntries,
+  reviewProductionDraft,
   getProductionCenterDictionaries,
 } from "../../services/productionCenterApi";
 import {
@@ -17,7 +18,7 @@ import {
   validateProductionRows,
 } from "./smart/productionEntryParser";
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => new Date().toLocaleDateString("en-CA", {timeZone:"Europe/Istanbul"});
 
 function machineId(machine) {
   return String(machine?.id || machine?.machineNo || machine?.no || "");
@@ -69,6 +70,12 @@ export default function ProductionSmartEntryDrawer({
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
   const [issuesOnly, setIssuesOnly] = useState(false);
+  const [aiReview,setAiReview]=useState(null);
+  const saveLock=useRef(false);
+  const pending=rows.some(row=>row.pendingConfirmation);
+  const tenantRef=useRef(storageKey); tenantRef.current=storageKey;
+  const reviewKey=JSON.stringify(rows.filter(row=>row.status==="ready").map(row=>[row.requestId,row.modelId,row.date,row.shift,row.machineId,row.printRegion,row.quantity]));
+  const confirmed=aiReview?.key===reviewKey;
 
   const load = useCallback(async () => {
     if (!open) return;
@@ -157,7 +164,10 @@ export default function ProductionSmartEntryDrawer({
   }
 
   function parse() {
-    const parsed = parseProductionEntries(text, dictionaries, defaults);
+    if(saveLock.current||pending)return;
+    if(rows.length&&!window.confirm("Hazırlanan satırlar yenilensin mi?"))return;
+    const parsed = parseProductionEntries(text, dictionaries, defaults).map(row=>({...row,requestId:crypto.randomUUID()}));
+    setAiReview(null);
     const checked = validateProductionRows(parsed);
     setRows(checked);
     setIssuesOnly(false);
@@ -173,9 +183,11 @@ export default function ProductionSmartEntryDrawer({
   }
 
   function patchRow(id, patch) {
+    if(saveLock.current||pending)return;
+    setAiReview(null);
     setRows((current) =>
       validateProductionRows(
-        current.map((row) => (row.id === id ? { ...row, ...patch } : row)),
+        current.map((row) => (row.id === id ? { ...row, ...patch,requestId:crypto.randomUUID() } : row)),
       ),
     );
   }
@@ -196,74 +208,73 @@ export default function ProductionSmartEntryDrawer({
   }
 
   async function save() {
-    const checked = validateProductionRows(rows);
+    if(saveLock.current)return;
+    const checked=validateProductionRows(rows);
     setRows(checked);
-    const entries = checked.filter((row) => row.status === "ready");
-    if (!entries.length) {
-      setMessage("Kaydedilecek hazır satır bulunmuyor.");
-      return;
-    }
-    if (!window.confirm(`${entries.length} üretim satırı kaydedilsin mi?`)) {
-      return;
-    }
-    setSaving(true);
-    setMessage("");
-    try {
-      const result = await createProductionCenterEntries(activeMainCompany, {
-        requestId: crypto.randomUUID(),
-        entries: entries.map((entry) => {
-          const model = dictionaries.models.find(
-            (item) =>
-              String(item.id || item.modelId) === String(entry.modelId),
-          );
-          return {
-            ...entry,
-            clientId: entry.id,
-            dispatchNo:
-              entry.dispatchNo || model?.defaultDispatchNo || "",
-            orderNo: entry.orderNo || model?.defaultOrderNo || "",
-          };
-        }),
-      });
-      const successIds = new Set(
-        (result?.success || []).map((item) => item.clientId),
-      );
-      const failures = new Map(
-        (result?.failed || []).map((item) => [item.clientId, item.error]),
-      );
-      setRows((current) =>
-        current
-          .filter((row) => !successIds.has(row.id))
-          .map((row) =>
-            failures.has(row.id)
-              ? {
-                  ...row,
-                  status: "error",
-                  warnings: [failures.get(row.id)],
-                }
-              : row,
-          ),
-      );
-      setMessage(
-        `${successIds.size} satır kaydedildi; ${failures.size} satır düzeltme için kaldı.`,
-      );
-      if (!failures.size && successIds.size === entries.length) {
-        setText("");
-        localStorage.removeItem(storageKey);
+    const entries=checked.filter(row=>row.status==="ready"||row.pendingConfirmation);
+    if(!entries.length){setMessage("Kaydedilecek hazır satır bulunmuyor.");return;}
+    if(entries.length>100){setMessage("Bir işlemde en fazla 100 satır hazırlayın.");return;}
+    saveLock.current=true;setSaving(true);setMessage("");
+    let count=0, failure="";
+    try{
+      const fresh=entries.filter(row=>!row.pendingConfirmation);
+      if(fresh.length&&!confirmed){
+        setMessage("Yapay zekâ taslağı kontrol ediyor...");
+        let review;
+        try{
+          const result=await reviewProductionDraft(activeMainCompany,fresh);
+          if(result?.reviewedRows!==fresh.length||result?.advisory!==true||!["CLEAR","REVIEW"].includes(result?.status)||!result.message)throw Error("AI sonucu doğrulanamadı");
+          review={key:reviewKey,status:result.status,message:result.message};
+        }catch{review={key:reviewKey,status:"UNAVAILABLE",message:"Yapay zekâ kontrolü tamamlanamadı; satırları elle inceleyin."};}
+        if(tenantRef.current!==storageKey)return;
+        setAiReview(review);
+        if(review.status!=="CLEAR"){setMessage(review.message+" Kontrol ettim, kaydet seçeneğiyle devam edebilirsiniz.");return;}
       }
-      await onSaved?.();
-      await load();
-    } catch (error) {
-      setMessage(error?.message || "Seri üretim kaydı tamamlanamadı.");
-    } finally {
-      setSaving(false);
-    }
+      for(let i=0;i<entries.length;i+=15){
+        if(tenantRef.current!==storageKey)return;
+        const chunk=entries.slice(i,i+15);
+        let payload=[];
+        try{
+          payload=chunk.map(row=>row.pendingPayload||{
+            clientId:row.id,requestId:row.requestId,modelId:row.modelId,date:row.date,quantity:row.quantity,
+            shift:row.shift,machineId:row.machineId,machineName:row.machineName,ground:row.ground,
+            printRegion:row.printRegion,printDefectQty:row.printDefectQty??0,fabricDefectQty:row.fabricDefectQty??0,
+            testQty:0,operatorName:row.operatorName,
+            dispatchNo:row.dispatchNo||dictionaries.models.find(m=>String(m.id||m.modelId)===String(row.modelId))?.defaultDispatchNo||"",
+            orderNo:row.orderNo||dictionaries.models.find(m=>String(m.id||m.modelId)===String(row.modelId))?.defaultOrderNo||"",
+          });
+          const result=await createProductionSerialEntries(activeMainCompany,payload);
+          if(tenantRef.current!==storageKey)return;
+          const ids=new Set(chunk.map(row=>row.id));
+          const ok=new Set((Array.isArray(result?.success)?result.success:[]).map(row=>String(row.clientId||"")).filter(id=>ids.has(id)));
+          const failed=new Map((Array.isArray(result?.failed)?result.failed:[]).filter(row=>ids.has(String(row.clientId||""))).map(row=>[String(row.clientId),row]));
+          if(ok.size+failed.size!==chunk.length||[...ok].some(id=>failed.has(id)))throw Error("Seri kayıt sonucu doğrulanamadı.");
+          count+=ok.size;
+          setRows(current=>current.filter(row=>!ok.has(row.id)).map(row=>failed.has(row.id)?{...row,pendingConfirmation:false,pendingPayload:null,status:"error",warnings:[failed.get(row.id)?.error||"Kayıt reddedildi."]}:row));
+          if(failed.size)failure=[...failed.values()][0]?.error||"Bazı satırlar reddedildi.";
+        }catch(error){
+          if(tenantRef.current!==storageKey)return;
+          const ids=new Set(chunk.map(row=>row.id));
+          setRows(current=>current.map(row=>ids.has(row.id)?{...row,pendingConfirmation:true,pendingPayload:payload.find(p=>p.clientId===row.id)||row.pendingPayload,warnings:["Kayıt sonucu belirsiz; aynı işlem kimliğiyle yeniden doğrulayın."]}:row));
+          failure=(error?.message||"Bağlantı kesildi.")+" Aynı işlem kimliği korundu.";break;
+        }
+      }
+      if(!failure&&count===entries.length){setText("");localStorage.removeItem(storageKey);}
+      if(count)await Promise.allSettled([onSaved?.(),load()]);
+      if(tenantRef.current===storageKey)setMessage(count+" satır kaydedildi. "+failure);
+      setAiReview(null);
+    }finally{saveLock.current=false;setSaving(false);}
+  }
+  function requestClose(){
+    if(saveLock.current)return;
+    if(pending){setMessage("Belirsiz kayıtlar var. Aynı işlem kimliğiyle önce Hazırları Kaydet işlemini yeniden deneyin.");return;}
+    onClose?.();
   }
 
   if (!open) return null;
 
   return (
-    <div className="pcc-drawer-layer" role="presentation" onMouseDown={onClose}>
+    <div className="pcc-drawer-layer" role="presentation" onMouseDown={requestClose}>
       <aside
         className="pcc-drawer pcc-drawer-wide"
         role="dialog"
@@ -281,7 +292,7 @@ export default function ProductionSmartEntryDrawer({
               ve açık irsaliyeye bağlanır.
             </p>
           </div>
-          <button type="button" onClick={onClose} aria-label="Kapat">
+          <button type="button" onClick={requestClose} disabled={saving} aria-label="Kapat">
             <X size={20} />
           </button>
         </header>
@@ -335,6 +346,7 @@ export default function ProductionSmartEntryDrawer({
             <textarea
               className="pcc-smart-textarea"
               value={text}
+              disabled={saving||pending}
               onChange={(event) => setText(event.target.value)}
               onKeyDown={(event) => {
                 if (event.ctrlKey && event.key === "Enter") {
@@ -352,13 +364,14 @@ export default function ProductionSmartEntryDrawer({
                 type="button"
                 className="primary"
                 onClick={parse}
-                disabled={loading}
+                disabled={loading||saving||pending}
               >
                 <ScanText size={16} /> Çözümle ve Denetle
               </button>
               <button
                 type="button"
                 onClick={() => {
+                  if(saveLock.current||pending)return;
                   setText("");
                   setRows([]);
                   setMessage("");
@@ -509,21 +522,20 @@ export default function ProductionSmartEntryDrawer({
 
         <footer className="pcc-drawer-footer">
           <span>
-            <CheckCircle2 size={16} /> Yalnız denetimden geçen satırlar
-            kaydedilir.
+            <CheckCircle2 size={16} /> Sistem kontrolü ve yapay zekâ incelemesi kayıt öncesi yapılır.
           </span>
           <div>
-            <button type="button" onClick={onClose}>
+            <button type="button" onClick={requestClose} disabled={saving}>
               Kapat
             </button>
             <button
               type="button"
               className="primary"
               onClick={save}
-              disabled={saving || !totals.readyCount}
+              disabled={saving || (!totals.readyCount&&!pending)}
             >
               <Save size={16} />
-              {saving ? "Kaydediliyor..." : `Hazırları Kaydet (${totals.readyCount})`}
+              {saving ? "Kontrol / kayıt..." : confirmed&&aiReview.status!=="CLEAR" ? "Kontrol ettim, kaydet" : `Hazırları Kaydet (${totals.readyCount})`}
             </button>
           </div>
         </footer>
