@@ -1190,7 +1190,8 @@ async function runGoogleSyncBatch(c: Context<AppEnv>, slug: string, connectionId
   const resumed = meta.cloudSyncCursor && meta.cloudSyncCursor.rootId === rootId && Array.isArray(meta.cloudSyncCursor.queue);
   const previousComplete = Date.parse(text(meta.cloudSyncProgress?.completedAt)) || 0;
   if ((Date.parse(text(meta.cloudSyncLeaseUntil)) || 0) > Date.now()) return { ...json(meta.cloudSyncProgress), inProgress: true, busy: true };
-  if((resumeOnly||(!scheduled&&!allowFullRescan&&previousComplete&&!meta.cloudNeedsFullRescan))&&!resumed)return {completed:!!previousComplete&&!meta.cloudNeedsFullRescan,inProgress:false,stopped:true,totalFiles:Number(meta.cloudSyncProgress?.files||0),totalFolders:Number(meta.cloudSyncProgress?.folders||0)};
+  resumeOnly=resumeOnly||Boolean(!scheduled&&!allowFullRescan&&previousComplete&&!meta.cloudNeedsFullRescan);
+  if(resumeOnly&&!resumed)return {completed:!!previousComplete&&!meta.cloudNeedsFullRescan,inProgress:false,stopped:true,totalFiles:Number(meta.cloudSyncProgress?.files||0),totalFolders:Number(meta.cloudSyncProgress?.folders||0)};
   // The initial tree walk is shared in D1. All subsequent routine Google
   // checks use provider change tokens, not another 22,000-file tree walk.
   if (scheduled && !resumed && previousComplete && !meta.cloudNeedsFullRescan) {
