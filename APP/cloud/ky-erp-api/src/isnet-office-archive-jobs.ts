@@ -4,7 +4,8 @@ import type {Context} from "hono";
 import {officeFenceCondition,type OfficeFence} from "./isnet-office-coordinator.ts";
 import {completedOfficeReadManifest,officeReadCompanyTax,type Source} from "./isnet-office-read-jobs.ts";
 import {archiveVerifiedIsnetGoogleOriginal} from "./file-hub-cloud-oauth.ts";
-import {ingestIndexedFileHubEBelge} from "./e-belge-center-cloud.ts";
+// Canonical File Hub accounting intake runs separately; never parse/post documents inside the office upload request.
+import {officeArchiveFailureCode} from "./isnet-office-archive-diagnostics.ts";
 import {validateOfficeArchiveXml,OFFICE_ARCHIVE_MAX_BYTES} from "./isnet-office-archive-identity.ts";
 export {OFFICE_ARCHIVE_MAX_BYTES} from "./isnet-office-archive-identity.ts";
 import {verifyIsnetDownloadedFile} from "./isnet-file-validation.ts";
@@ -15,7 +16,7 @@ const UUID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const folders:Record<Source,string>={INVOICE_IN:"GELEN-FATURA",INVOICE_OUT:"GIDEN-FATURA",ARCHIVE_OUT:"GIDEN-EARSIV",DISPATCH_IN:"GELEN-IRSALIYE",DISPATCH_OUT:"GIDEN-IRSALIYE"};
 type Entry={source:Source;ettn:string};
 type Binding={connectionId:string;root:string;companyFolder:string};
-type Job={id:string;queryId:string;from:string;to:string;taxHash:string;binding:Binding;entries:Entry[];cursor:number;state:"QUEUED"|"RUNNING"|"COMPLETE"|"REVIEW_REQUIRED";xml:number;pdf:number;pdfPending:number;existing:number;failed:number;claim?:{id:string;fence:string;at:number};expiresAt:number;updatedAt:number;error?:string;failureCodes?:Record<string,number>};
+type Job={id:string;queryId:string;from:string;to:string;taxHash:string;binding:Binding;entries:Entry[];cursor:number;state:"QUEUED"|"RUNNING"|"COMPLETE"|"REVIEW_REQUIRED";xml:number;pdf:number;pdfPending:number;existing:number;failed:number;claim?:{id:string;fence:string;at:number};expiresAt:number;updatedAt:number;error?:string;failureCodes?:Record<string,number>;archiveOnly?:boolean;pendingIntake?:number;failureStage?:string;failureSource?:Source;failureCode?:string};
 type Stored={raw:string;job:Job};
 const key=(tenant:string)=>SCOPE+":"+tenant;
 const active=(j:Job,now:number)=>["QUEUED","RUNNING"].includes(j.state)&&j.expiresAt>now;
@@ -23,7 +24,7 @@ const txt=(v:unknown)=>String(v??"").trim();
 const rootParts=(s:string)=>s.replace(/\\/g,"/").replace(/^\/+|\/+$/g,"").split("/").filter(Boolean);
 const safePart=(s:string)=>s.length>0&&s.length<=250&&!/[\x00-\x1f/\\]/.test(s)&&s!=="."&&s!=="..";
 async function stored(db:DB,tenant:string):Promise<Stored|null>{const r=await db.prepare("SELECT data FROM json_store WHERE id=? AND scope=? AND main_company_slug=?").bind(key(tenant),SCOPE,tenant).first<{data:string}>();return r?{raw:r.data,job:JSON.parse(r.data) as Job}:null}
-function view(j:Job|null,now=Date.now()){return j?{id:j.id,queryId:j.queryId,from:j.from,to:j.to,state:["QUEUED","RUNNING"].includes(j.state)&&j.expiresAt<=now?"EXPIRED":j.state,total:j.entries.length,processed:j.cursor,xml:j.xml,pdf:j.pdf,pdfPending:j.pdfPending,existing:j.existing,failed:j.failed,failureCodes:j.failureCodes||{},error:j.error||null,updatedAt:j.updatedAt}:null}
+function view(j:Job|null,now=Date.now()){return j?{id:j.id,queryId:j.queryId,from:j.from,to:j.to,state:["QUEUED","RUNNING"].includes(j.state)&&j.expiresAt<=now?"EXPIRED":j.state,total:j.entries.length,processed:j.cursor,xml:j.xml,pdf:j.pdf,pdfPending:j.pdfPending,existing:j.existing,failed:j.failed,failureCodes:j.failureCodes||{},error:j.error||null,archiveOnly:j.archiveOnly===true,pendingIntake:j.pendingIntake??null,failureStage:j.failureStage||null,failureSource:j.failureSource||null,failureCode:j.failureCode||null,blockedCurrent:Boolean(j.error&&j.state==="REVIEW_REQUIRED"&&j.cursor<j.entries.length),updatedAt:j.updatedAt}:null}
 export async function getOfficeArchiveJob(db:DB,tenant:string){return view((await stored(db,tenant))?.job||null)}
 async function bindingOf(db:DB,tenant:string,requireIndex:boolean):Promise<Binding>{
  const rows=(await db.prepare("SELECT b.storage_connection_id,b.root_path,b.read_enabled,b.write_enabled,b.sync_enabled,c.last_sync_at,c.connection_status,c.metadata FROM file_hub_bindings b JOIN file_hub_connections c ON c.id=b.storage_connection_id AND c.main_company_slug=b.main_company_slug WHERE b.main_company_slug=? AND b.module_code IN ('E_BELGE','EBELGE') AND b.purpose_code='E_DOCUMENT' AND c.is_active=1 AND c.provider_type='GOOGLE_DRIVE' AND c.sync_mode='CLOUD_API' LIMIT 2").bind(tenant).all<Record<string,any>>()).results;
@@ -56,9 +57,11 @@ async function bindingOf(db:DB,tenant:string,requireIndex:boolean):Promise<Bindi
 export async function queueOfficeArchiveJob(db:DB,tenant:string,queryId:string,now=Date.now()){
  if(!UUID.test(queryId))throw Error("READ_MANIFEST_REQUIRED");
  const manifest=await completedOfficeReadManifest(db,tenant,queryId,now);if(!manifest.entries.length)throw Error("NO_MISSING_DOCUMENTS");if(manifest.entries.length>MAX_DOCS)throw Error("ARCHIVE_JOB_LIMIT");
+ const previous=await stored(db,tenant);
+ if(previous?.job.queryId===queryId)throw Error("ARCHIVE_REQUERY_REQUIRED");
  const binding=await bindingOf(db,tenant,true),ts=new Date(now).toISOString(),id=key(tenant);
- const j:Job={id:crypto.randomUUID(),queryId,...manifest,binding,cursor:0,state:"QUEUED",xml:0,pdf:0,pdfPending:0,existing:0,failed:0,expiresAt:now+TTL,updatedAt:now};
- const result=await db.prepare("INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE scope=excluded.scope AND main_company_slug=excluded.main_company_slug AND json_extract(data,'$.claim.id') IS NULL AND (json_extract(data,'$.state') NOT IN ('QUEUED','RUNNING') OR json_extract(data,'$.expiresAt')<=?)").bind(id,SCOPE,tenant,id,JSON.stringify(j),ts,ts,now).run();
+ const j:Job={id:crypto.randomUUID(),queryId,...manifest,binding,cursor:0,state:"QUEUED",xml:0,pdf:0,pdfPending:0,existing:0,failed:0,archiveOnly:true,pendingIntake:0,expiresAt:now+TTL,updatedAt:now};
+ const result=await db.prepare("INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE scope=excluded.scope AND main_company_slug=excluded.main_company_slug AND json_extract(data,'$.claim.id') IS NULL AND json_extract(data,'$.queryId')<>json_extract(excluded.data,'$.queryId') AND (json_extract(data,'$.state') NOT IN ('QUEUED','RUNNING') OR json_extract(data,'$.expiresAt')<=?)").bind(id,SCOPE,tenant,id,JSON.stringify(j),ts,ts,now).run();
  if(Number(result.meta.changes)!==1)throw Error("ARCHIVE_JOB_ALREADY_RUNNING");return view(j,now);
 }
 async function save(db:DB,lease:OfficeFence,s:Stored,now:number){
@@ -80,7 +83,7 @@ export async function officeArchiveTick(db:DB,lease:OfficeFence,now=Date.now()){
   return {busy:true,task:{jobId:j.id,...entry,from:j.from,to:j.to,taxCode:tax,fence:lease.fence}};
  }catch{j.state="REVIEW_REQUIRED";j.error="ARCHIVE_CONFIGURATION_CHANGED";await save(db,lease,s,now);return{busy:true,task:null}}
 }
-function noteFailure(j:Job,code:unknown){const raw=String(code||"");const safe=/^(?:PROVIDER|SOAP|WSDL|PAGING|XML|UBL|DATE|COMPANY|DOCUMENT|NETWORK|SIZE|SOURCE|IDENTITY|RESPONSE|ARCHIVE|FILE|PDF)_[A-Z0-9_]{1,60}$/.test(raw)?raw:"DOCUMENT_REVIEW_REQUIRED";j.failureCodes??={};j.failureCodes[safe]=(j.failureCodes[safe]||0)+1;}
+function noteFailure(j:Job,error:unknown,stage="VALIDATE_SOURCE"){const safe=officeArchiveFailureCode(error,stage);j.failureCodes??={};j.failureCodes[safe]=(j.failureCodes[safe]||0)+1;j.failureStage=stage;j.failureCode=safe;j.failureSource=j.entries[j.cursor]?.source;}
 function advance(j:Job){j.cursor++;delete j.claim;if(j.cursor>=j.entries.length)j.state=j.failed||j.pdfPending?"REVIEW_REQUIRED":"COMPLETE";else j.state="RUNNING"}
 export async function acceptOfficeArchiveDocument(c:Context<Env>,lease:OfficeFence,form:FormData){
  const db=c.env.DB,tenant=lease.tenant,s=await stored(db,tenant),now=Date.now();if(!s||!active(s.job,now)||s.job.claim)throw Error("ARCHIVE_CLAIM_UNAVAILABLE");
@@ -99,7 +102,7 @@ export async function acceptOfficeArchiveDocument(c:Context<Env>,lease:OfficeFen
   if(pdf!==null&&(!(pdf instanceof File)||xml.size+pdf.size>OFFICE_ARCHIVE_MAX_BYTES))throw Error("FILE_SIZE_INVALID");
   xb=await xml.arrayBuffer();identity=validateOfficeArchiveXml(xb,entry,tax,j.from,j.to);
   if(pdf instanceof File&&pdf.size){pb=await pdf.arrayBuffer();verifyIsnetDownloadedFile("pdf",pb,"application/pdf")}
- }catch(e){noteFailure(j,(e as Error).message);j.failed++;advance(j);if(!await save(db,lease,s,now))throw Error("ARCHIVE_CLAIM_UNAVAILABLE");return view(j)}
+ }catch(e){noteFailure(j,e);j.failed++;advance(j);if(!await save(db,lease,s,now))throw Error("ARCHIVE_CLAIM_UNAVAILABLE");return view(j)}
  // For an existing XML, only attach its unique sibling PDF in the same bound Drive. Never create a second invoice or guess an archive path.
  let existingXmlPath="";
  if(prior){
@@ -111,22 +114,22 @@ export async function acceptOfficeArchiveDocument(c:Context<Env>,lease:OfficeFen
  // Claim before any external side effect. No automatic replay after uncertain response.
  j.claim={id:crypto.randomUUID(),fence:lease.fence,at:now};if(!await save(db,lease,s,now))throw Error("ARCHIVE_CLAIM_UNAVAILABLE");
  const claimRaw=JSON.stringify(j),base=[binding.root,folders[entry.source],binding.companyFolder,identity.date.slice(0,4),identity.date.slice(5,7),identity.no+"_"+entry.ettn].filter(Boolean).join("/");
+ let stage="XML_ARCHIVE_INDEX";
  try{
   const xa=await archiveVerifiedIsnetGoogleOriginal(c,tenant,binding.connectionId,binding.root,existingXmlPath||base+"/"+identity.no+".xml","application/xml",xb);
   if(prior&&xa!==prior.xml_file_asset_id)throw Error("ARCHIVE_ORIGINAL_CONFLICT");
-  const record=prior?{documentId:txt(prior.id),sourceConflict:false}:await ingestIndexedFileHubEBelge(c.env,tenant,xa);
-  if(("sourceConflict" in record&&record.sourceConflict)||!record.documentId)throw Error("ARCHIVE_CANONICAL_CONFLICT");
   if(prior)j.existing++;else j.xml++;
+  j.pendingIntake=(j.pendingIntake||0)+1;
+  // Original XML/PDF upload and checksum/index proof are independent of the
+  // existing scheduled canonical accounting intake. No second parser, no
+  // synchronous multi-line document writes inside the office agent request.
   if(pb){
-   const pa=await archiveVerifiedIsnetGoogleOriginal(c,tenant,binding.connectionId,binding.root,(existingXmlPath?existingXmlPath.replace(/\.xml$/i,".pdf"):base+"/"+identity.no+".pdf"),"application/pdf",pb);
-   const linked=await ingestIndexedFileHubEBelge(c.env,tenant,pa);
-   if(linked.documentId!==record.documentId)throw Error("ARCHIVE_CANONICAL_CONFLICT");
-  }
-  const actual=await db.prepare("SELECT uuid,direction,xml_file_asset_id,pdf_file_asset_id FROM accounting_documents WHERE main_company_slug=? AND id=? AND deleted_at IS NULL").bind(tenant,record.documentId).first<Record<string,any>>();
-  if(!actual||txt(actual.uuid).toLowerCase()!==entry.ettn||actual.direction!==identity.direction||!actual.xml_file_asset_id)throw Error("ARCHIVE_CANONICAL_UNVERIFIED");
-  if(actual.pdf_file_asset_id)j.pdf++;else {j.pdfPending++;noteFailure(j,"PDF_PROVIDER_MISSING")}
+   stage="PDF_ARCHIVE_INDEX";
+   await archiveVerifiedIsnetGoogleOriginal(c,tenant,binding.connectionId,binding.root,(existingXmlPath?existingXmlPath.replace(/\.xml$/i,".pdf"):base+"/"+identity.no+".pdf"),"application/pdf",pb);
+   j.pdf++;
+  }else{j.pdfPending++;noteFailure(j,"PDF_PROVIDER_MISSING","PDF_SOURCE")}
   advance(j);
- }catch(e){noteFailure(j,(e as Error).message);j.state="REVIEW_REQUIRED";j.error="ARCHIVE_RESULT_UNCERTAIN";delete j.claim}
+ }catch(e){noteFailure(j,e,stage);j.state="REVIEW_REQUIRED";j.error="ARCHIVE_RESULT_UNCERTAIN";delete j.claim}
  // If the leader expired, do not report success or retry; next leader exposes review.
  if(!await save(db,lease,{raw:claimRaw,job:j},Date.now()))throw Error("ARCHIVE_RESULT_UNCERTAIN");
  return view(j);
