@@ -1,0 +1,3 @@
+# İşNet tek işlem akışı
+
+Yetkili kullanıcının Sorgula ve Aktar işlemi aynı read job kaydında otomatik arşiv niyeti taşır. Mevcut yetkili ofis heartbeat'i tamamlanmış manifesti bir defa arşiv kuyruğuna alır; tarayıcı kapalı olsa da. Arşiv yazma yetkisi ayrıca kontrol edilir. İndeks hazır değilse 60s aralıklı, en fazla manifestin 30 dakikalık süresi içinde bekleme; belirsiz yazma tekrar edilmez. Google Drive tarafından sağlanan SHA256 varsa özgün bayt hash'i karşılaştırılır, yoksa mevcut tam readback. D1 indeks hatası güvenli aşama koduyla görünür. Mevcut XML ve PDF üzerine yazılmaz. Muhasebe onayı ve resmi gönderim yok. Gerçek ilk belge yeniden kabulü ve sürekli zamanlanmış iş ayrı açık.

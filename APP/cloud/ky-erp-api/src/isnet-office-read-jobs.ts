@@ -7,7 +7,7 @@ export const READ_SOURCES=["INVOICE_IN","INVOICE_OUT","ARCHIVE_OUT","DISPATCH_IN
 export type Source=typeof READ_SOURCES[number];
 type DB=Cloudflare.Env["DB"];
 type Counts={source:Source;total:number|null;seen:string[];missingIds?:string[];repairPdfIds?:string[];matched:number;withXml:number;withPdf:number;posted:number;complete:boolean;error?:string};
-type Job={id:string;from:string;to:string;expiresAt:number;state:"QUEUED"|"RUNNING"|"COMPLETE"|"REVIEW_REQUIRED";taxHash:string;companyVerified:boolean;index:number;page:number;counts:Counts[];updatedAt:number;error?:string};
+type Job={id:string;from:string;to:string;expiresAt:number;state:"QUEUED"|"RUNNING"|"COMPLETE"|"REVIEW_REQUIRED";taxHash:string;companyVerified:boolean;index:number;page:number;counts:Counts[];updatedAt:number;error?:string;autoArchive?:boolean;autoArchiveState?:"WAITING"|"QUEUED"|"NOTHING"|"REVIEW";autoArchiveError?:string;autoArchiveNextAt?:number};
 type Task={jobId:string;source:Source|"COMPANY";page:number;from:string;to:string;taxCode:string;fence:string};
 const key=(tenant:string)=>SCOPE+":"+tenant;
 const date=(v:unknown)=>{if(typeof v!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(v))throw Error("DATE_INVALID");const n=Date.parse(v+"T00:00:00Z");if(!Number.isFinite(n)||new Date(n).toISOString().slice(0,10)!==v)throw Error("DATE_INVALID");return n};
@@ -16,13 +16,13 @@ const sha=async(s:string)=>Array.from(new Uint8Array(await crypto.subtle.digest(
 async function taxOf(db:DB,tenant:string){const r=await db.prepare("SELECT tax_number FROM main_companies WHERE slug=? AND is_active=1 LIMIT 2").bind(tenant).all<{tax_number:string}>();if(r.results.length!==1||!/^\d{10,11}$/.test(r.results[0]!.tax_number||""))throw Error("COMPANY_TAX_REQUIRED");return r.results[0]!.tax_number}
 async function current(db:DB,tenant:string){const row=await db.prepare("SELECT data FROM json_store WHERE id=? AND scope=? AND main_company_slug=?").bind(key(tenant),SCOPE,tenant).first<{data:string}>();if(!row)return null;return {raw:row.data,job:JSON.parse(row.data) as Job}}
 const active=(job:Job,now:number)=>["QUEUED","RUNNING"].includes(job.state)&&job.expiresAt>now;
-export function publicOfficeReadJob(job:Job|null,now=Date.now()){if(!job)return null;return {id:job.id,from:job.from,to:job.to,companyVerified:job.companyVerified,state:["QUEUED","RUNNING"].includes(job.state)&&job.expiresAt<=now?"EXPIRED":job.state,updatedAt:job.updatedAt,error:job.error||null,counts:job.counts.map(({seen,missingIds:_missingIds,repairPdfIds,...c})=>({...c,read:seen.length,missing:seen.length-c.matched,missingXml:c.matched-c.withXml,missingPdf:c.matched-c.withPdf,unposted:c.matched-c.posted,repairPdf:repairPdfIds?.length??0}))}}
+export function publicOfficeReadJob(job:Job|null,now=Date.now()){if(!job)return null;return {id:job.id,from:job.from,to:job.to,companyVerified:job.companyVerified,state:["QUEUED","RUNNING"].includes(job.state)&&job.expiresAt<=now?"EXPIRED":job.state,updatedAt:job.updatedAt,error:job.error||null,autoArchive:job.autoArchive===true,autoArchiveState:job.autoArchiveState||null,autoArchiveError:job.autoArchiveError||null,counts:job.counts.map(({seen,missingIds:_missingIds,repairPdfIds,...c})=>({...c,read:seen.length,missing:seen.length-c.matched,missingXml:c.matched-c.withXml,missingPdf:c.matched-c.withPdf,unposted:c.matched-c.posted,repairPdf:repairPdfIds?.length??0}))}}
 export async function getOfficeReadJob(db:DB,tenant:string,now=Date.now()){return publicOfficeReadJob((await current(db,tenant))?.job||null,now)}
-export async function queueOfficeReadJob(db:DB,tenant:string,input:{from:unknown;to:unknown;sources?:unknown},now=Date.now()){
+export async function queueOfficeReadJob(db:DB,tenant:string,input:{from:unknown;to:unknown;sources?:unknown;autoArchive?:boolean},now=Date.now()){
  const range=validateOfficeReadRange(input.from,input.to),sources=input.sources??READ_SOURCES;
  if(!Array.isArray(sources)||!sources.length||sources.length>READ_SOURCES.length||new Set(sources).size!==sources.length||sources.some(s=>!READ_SOURCES.includes(s)))throw Error("SOURCE_INVALID");
  const taxHash=await sha(await taxOf(db,tenant)),id=key(tenant),ts=new Date(now).toISOString();
- const job:Job={id:crypto.randomUUID(),...range,expiresAt:now+TTL,state:"QUEUED",taxHash,companyVerified:false,index:0,page:1,updatedAt:now,counts:sources.map(source=>({source,total:null,seen:[],missingIds:[],repairPdfIds:[],matched:0,withXml:0,withPdf:0,posted:0,complete:false}))};
+ const job:Job={id:crypto.randomUUID(),...range,expiresAt:now+TTL,state:"QUEUED",taxHash,companyVerified:false,index:0,page:1,updatedAt:now,...(input.autoArchive===true?{autoArchive:true,autoArchiveState:"WAITING" as const}:{}),counts:sources.map(source=>({source,total:null,seen:[],missingIds:[],repairPdfIds:[],matched:0,withXml:0,withPdf:0,posted:0,complete:false}))};
  const result=await db.prepare("INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE scope=excluded.scope AND main_company_slug=excluded.main_company_slug AND (json_extract(data,'$.state') NOT IN ('QUEUED','RUNNING') OR json_extract(data,'$.expiresAt')<=?)").bind(id,SCOPE,tenant,id,JSON.stringify(job),ts,ts,now).run();
  if(Number(result.meta.changes)!==1)throw Error("READ_JOB_ALREADY_RUNNING");return publicOfficeReadJob(job,now);
 }
@@ -82,3 +82,18 @@ export async function completedOfficeReadManifest(db:DB,tenant:string,jobId:stri
  return {from:job.from,to:job.to,taxHash:job.taxHash,entries};
 }
 export async function officeReadCompanyTax(db:DB,tenant:string,expectedHash:string){const tax=await taxOf(db,tenant);if(await sha(tax)!==expectedHash)throw Error("COMPANY_IDENTITY_CHANGED");return tax}
+
+// Only a user-authorized read job may chain into an archive job. Persist the
+// handoff with the same live leader fence, independently of browser polling.
+export async function getOfficeAutoArchiveCandidate(db:DB,tenant:string,now=Date.now()){
+ const s=await current(db,tenant);const j=s?.job;
+ if(!j||j.state!=="COMPLETE"||!j.companyVerified||j.autoArchive!==true||j.autoArchiveState!=="WAITING"||(j.autoArchiveNextAt||0)>now)return null;
+ return {id:j.id,expired:now-j.updatedAt>TTL||now<j.updatedAt};
+}
+export async function settleOfficeAutoArchive(db:DB,lease:OfficeFence,id:string,state:"WAITING"|"QUEUED"|"NOTHING"|"REVIEW",code="",now=Date.now()){
+ const s=await current(db,lease.tenant);if(!s||s.job.id!==id||s.job.autoArchiveState!=="WAITING")return false;
+ const j=s.job;j.autoArchiveState=state;j.autoArchiveError=code||undefined;j.autoArchiveNextAt=state==="WAITING"?now+60000:undefined;
+ // Keep original completion timestamp: retries must never extend the manifest TTL.
+ const guard=officeFenceCondition(lease,lease.tenant,now);
+ const x=await db.prepare("UPDATE json_store SET data=?,updated_at=? WHERE id=? AND scope=? AND main_company_slug=? AND data=?"+guard.sql).bind(JSON.stringify(j),new Date(now).toISOString(),key(lease.tenant),SCOPE,lease.tenant,s.raw,...guard.args).run();return Number(x.meta.changes)===1;
+}

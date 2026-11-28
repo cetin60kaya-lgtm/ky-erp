@@ -2,7 +2,7 @@
 // Existing JSON store and File Hub document intake are the canonical records.
 import type {Context} from "hono";
 import {officeFenceCondition,type OfficeFence} from "./isnet-office-coordinator.ts";
-import {completedOfficeReadManifest,officeReadCompanyTax,type Source} from "./isnet-office-read-jobs.ts";
+import {completedOfficeReadManifest,officeReadCompanyTax,getOfficeAutoArchiveCandidate,settleOfficeAutoArchive,type Source} from "./isnet-office-read-jobs.ts";
 import {archiveVerifiedIsnetGoogleOriginal} from "./file-hub-cloud-oauth.ts";
 // Canonical File Hub accounting intake runs separately; never parse/post documents inside the office upload request.
 import {officeArchiveFailureCode} from "./isnet-office-archive-diagnostics.ts";
@@ -133,4 +133,19 @@ export async function acceptOfficeArchiveDocument(c:Context<Env>,lease:OfficeFen
  // If the leader expired, do not report success or retry; next leader exposes review.
  if(!await save(db,lease,{raw:claimRaw,job:j},Date.now()))throw Error("ARCHIVE_RESULT_UNCERTAIN");
  return view(j);
+}
+
+// Runs on the already-authorized native heartbeat. Never repeats an archive
+// for a consumed manifest; index readiness may be rechecked without writes.
+export async function maybeQueueOfficeAutoArchive(db:DB,lease:OfficeFence,now=Date.now()){
+ const candidate=await getOfficeAutoArchiveCandidate(db,lease.tenant,now);if(!candidate)return;
+ const prior=await stored(db,lease.tenant);
+ if(prior?.job.queryId===candidate.id){await settleOfficeAutoArchive(db,lease,candidate.id,"QUEUED","",now);return;}
+ if(candidate.expired){await settleOfficeAutoArchive(db,lease,candidate.id,"REVIEW","READ_MANIFEST_REQUIRED",now);return;}
+ try{await queueOfficeArchiveJob(db,lease.tenant,candidate.id,now);await settleOfficeAutoArchive(db,lease,candidate.id,"QUEUED","",now)}catch(e){const code=String((e as Error).message||"");
+  if(code==="NO_MISSING_DOCUMENTS"){await settleOfficeAutoArchive(db,lease,candidate.id,"NOTHING","",now);return;}
+  if(code==="ARCHIVE_REQUERY_REQUIRED"||code==="ARCHIVE_JOB_ALREADY_RUNNING"){const current=await stored(db,lease.tenant);if(current?.job.queryId===candidate.id){await settleOfficeAutoArchive(db,lease,candidate.id,"QUEUED","",now);return;}}
+  if(code==="DRIVE_INDEX_NOT_READY"||code==="ARCHIVE_JOB_ALREADY_RUNNING"){await settleOfficeAutoArchive(db,lease,candidate.id,"WAITING",code,now);return;}
+  const safe=["DRIVE_BINDING_REQUIRED","DRIVE_WRITE_REQUIRED","DRIVE_COMPANY_FOLDER_AMBIGUOUS","DRIVE_ROOT_INVALID","ARCHIVE_JOB_LIMIT","READ_MANIFEST_REQUIRED","COMPANY_IDENTITY_CHANGED","SOURCE_IDENTITY_CONFLICT"].includes(code)?code:"ARCHIVE_STORAGE_UNAVAILABLE";await settleOfficeAutoArchive(db,lease,candidate.id,"REVIEW",safe,now);
+ }
 }
