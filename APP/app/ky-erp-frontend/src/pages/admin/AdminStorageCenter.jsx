@@ -97,8 +97,8 @@ function ServiceCard({row,loading,onSync,onDisconnect,scanSession,onStop}){
       <div className="ky-scan-current" role="status"><div><small>Güncel durum</small><strong>{indexState.text}</strong></div><div><small>Son kaydedilen aşama</small><span>{stepPhase||"Henüz bildirilmedi"}</span></div><div><small>Son adımın klasörü (kayıtlı)</small><span>{sync.stepFolderPath??"Henüz bildirilmedi"}</span></div><div><small>Sıradaki klasör (kayıtlı)</small><span>{sync.nextFolderPath??(sync.state==="COMPLETED"?"Kuyruk tamamlandı":"Henüz bildirilmedi")}</span></div></div>
       {Number(sync.pageSize)>0?<div className="storage-scan-page"><div><span>Mevcut sağlayıcı sayfası</span><strong>{sync.pageOffset??0} / {sync.pageSize}</strong></div><progress max={sync.pageSize} value={Math.min(sync.pageSize,Math.max(0,Number(sync.pageOffset)||0))}/><small>Bu oran yalnız geçerli sayfaya aittir; toplam dosya sayısı bilinmiyor.</small></div>:null}
       <h4 className="ky-scan-subtitle">Son adım özeti</h4><dl className="storage-scan-details"><div><dt>Son ilerleme</dt><dd>{formatDate(sync.updatedAt)}</dd></div><div><dt>Son kaydedilen adım</dt><dd>{sync.stepFiles==null?"—":`${sync.stepFiles} dosya / ${sync.stepFolders??0} klasör`}</dd></div><div><dt>Adım süresi</dt><dd>{sync.stepDurationMs==null?"—":`${(sync.stepDurationMs/1000).toFixed(1)} sn`}</dd></div><div><dt>Sonraki adım kapasitesi</dt><dd>{sync.chunkLimit==null?"—":`${sync.chunkLimit} kayıt`}</dd></div></dl>
-      <h4 className="ky-scan-subtitle">Tarama modu</h4><div className="ky-index-modes"><div><strong>Otomatik tarama</strong><small>Worker 5 dakikada bir uygun kayıtlı kuyruğu işler.</small></div><div><strong>Hızlı devam</strong><small>Açık ekranda ilk indeks için geçici, ardışık kontrollü adımlar.</small></div></div>
-      {!session&&meta.cloudSyncCursor?<div className="ky-scan-auto" role="status">Devam konumu kayıtlı · ekran kapalı olsa da otomatik görev kaldığı yerden devam eder.</div>:null}
+      <h4 className="ky-scan-subtitle">Tarama modu</h4><div className="ky-index-modes"><div><strong>Otomatik tarama</strong><small>Worker 5 dakikada bir uygun kayıtlı kuyruğu işler. Yeni seçilen bulut kökü otomatik sıraya alınır.</small></div><div><strong>Hızlı devam</strong><small>Açık ekranda ilk indeks için geçici, ardışık kontrollü adımlar.</small></div></div>
+      {!session&&meta.cloudSyncCursor?<div className="ky-scan-auto" role="status">Devam konumu kayıtlı · ekran kapalı olsa da otomatik görev kaldığı yerden devam eder.</div>:!session&&meta.cloudIndexAutoStart&&!sync.completedAt?<div className="ky-scan-auto" role="status">İlk indeks otomatik sırada · Hızlı Devam ile öne alınabilir.</div>:null}
       {scanSession?.id===row.id?<div className="storage-scan-session" role="status">{scanSession.steps} tamamlanan istek · {scanSession.files} dosya · {scanSession.folders} klasör · {scanSession.state}<button type="button" onClick={onStop}>Hızlı Tarama Oturumunu Durdur</button></div>:null}
       {meta.cloudDeltaCheckedAt?<small>Son değişiklik kontrolü: {formatDate(meta.cloudDeltaCheckedAt)} · Yeni/değişen: {Number(meta.cloudDeltaChanges||0)} · Erişimi kalkmış: {Number(meta.cloudDeltaUnavailable||0)}</small>:null}
       <p className="storage-muted ky-index-foot">Ortak D1 indeksi kullanılıyor. İlk indeksleme sırasında kontrollü adımlar uygulanır. Otomatik kontrol 5 dakikada bir, ekran durumu görünürken dakikada bir yenilenir.</p><details className="ky-management-details"><summary>Teknik Ayrıntılar</summary><dl className="storage-scan-details ky-index-technical"><div><dt>Sağlayıcı</dt><dd>{providerLabel(row.provider_type)}</dd></div><div><dt>Tarama tipi</dt><dd>{meta.cloudSyncCursor?"Kaldığı yerden devam":sync.state==="COMPLETED"?"Ortak indeks": "İlk indeks"}</dd></div><div><dt>Bağlantı türü</dt><dd>Bulut API</dd></div><div><dt>Senkron modeli</dt><dd>Ortak firma indeksi</dd></div><div><dt>Hata koruması</dt><dd>Kontrollü D1 yük penceresi</dd></div><div><dt>Devam konumu</dt><dd>{meta.cloudSyncCursor?"Kayıtlı":sync.state==="COMPLETED"?"Tamamlandı":"Henüz bildirilmedi"}</dd></div></dl><p>Toplam kaynak dosya adedi bilinmediği için genel yüzde gösterilmez. Klasör ve aşama bilgileri son kayıt noktasına aittir. Orijinaller taşınmaz; muhasebeleştirme yapılmaz.</p></details>
@@ -168,7 +168,10 @@ export default function AdminStorageCenter({activeMainCompany,activeTab,showTool
      }finally{inFlight=false}
    };
    const timer=window.setInterval(poll,60000);
-   return ()=>{alive=false;window.clearInterval(timer)};
+   const onVisible=()=>{if(document.visibilityState!=="hidden")void poll()};
+   document.addEventListener("visibilitychange",onVisible);
+   void poll();
+   return ()=>{alive=false;window.clearInterval(timer);document.removeEventListener("visibilitychange",onVisible)};
  },[slug,tab,watchKey]);
  useEffect(()=>{setBinding(x=>{if(connections.some(row=>row.isActive&&row.id===x.storageConnectionId))return x;const next=connections.find(row=>row.isActive&&row.isPrimary)||connections.filter(row=>row.isActive).length===1&&connections.find(row=>row.isActive);return {...x,storageConnectionId:next?.id||"",rootPath:"",folderSelected:false}})},[connections,slug]);
  useEffect(()=>{setVerifiedScope("");setSectionHealth({});setMessage("");setError("");setServiceWarning("");setWizard(null);setFolderPicker(null);setConnections([]);setAccounts([]);setBindings([]);setFiles([]);setFileTotal(null);setOverview({});setInsights([]);setMailAccounts([]);setBinding({moduleCode:"DESEN",purposeCode:"MODEL_IMAGE",storageConnectionId:"",rootPath:"",readEnabled:true,writeEnabled:true,syncEnabled:true,folderSelected:false})},[slug]);
@@ -206,13 +209,14 @@ export default function AdminStorageCenter({activeMainCompany,activeTab,showTool
   const delay=ms=>new Promise(resolve=>window.setTimeout(resolve,ms));
   const central=["GOOGLE_DRIVE","ONEDRIVE","SHAREPOINT"].includes(row.provider_type);
   let steps=0,files=0,folders=0,done=false,totalFiles=null,resumeOnly=!!row.metadata?.cloudSyncCursor;
+  const allowFullRescan=row.metadata?.cloudSyncProgress?.state==="COMPLETED"&&!row.metadata?.cloudNeedsFullRescan;
   const update=state=>{if(valid())setScanSession({id:row.id,steps,files,folders,state})};
   try{
    update("İlk adım başlatılıyor");
    // One request at a time, with a D1 resource-window cooldown. Never retry an uncertain write.
    while(!run.stop&&valid()&&document.visibilityState!=="hidden"){
     update("Tarama adımı çalışıyor");
-    const r=await apiPost(`/file-hub/cloud/connections/${row.id}/sync`,{mainCompanySlug:slug,resumeOnly}),d=r?.data||{};
+    const r=await apiPost(`/file-hub/cloud/connections/${row.id}/sync`,{mainCompanySlug:slug,resumeOnly,allowFullRescan:allowFullRescan&&!resumeOnly}),d=r?.data||{};
     if(!valid()||run.stop)break;
     if(Number.isFinite(d.totalFiles))totalFiles=d.totalFiles;
     if(d.busy){update("Ortak tarama kilidi bekleniyor");}
@@ -220,7 +224,7 @@ export default function AdminStorageCenter({activeMainCompany,activeTab,showTool
     if(central){
       const status=await apiGet(`/file-hub/cloud/connections/${row.id}/status`,{mainCompanySlug:slug},{forceFresh:true});const v=status?.data;
       if(!valid()||run.stop)break;
-      if(!v?.sync)throw Error("Canlı adım sonucu doğrulanamadı.");
+      if(v?.id!==row.id||!v?.sync)throw Error("Canlı adım sonucu doğrulanamadı.");
       setConnections(old=>old.map(x=>x.id!==row.id?x:mergeStorageIndexStatus(x,v)));
       if(v.connectionStatus==="ERROR")throw Error("Tarama hatası kaydedildi. Devam konumu korunuyor.");
       if(v.sync.state==="COMPLETED"&&!v.sync.inProgress){done=true;break;}

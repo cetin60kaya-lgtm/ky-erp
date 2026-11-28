@@ -9,6 +9,7 @@ export function storageIndexState(row,session,now=Date.now()){
  if(sync.state==="COMPLETED"&&!meta.cloudNeedsFullRescan)return {label:"Tamamlandı",tone:"complete",text:"Ortak dosya indeksi tamamlandı."};
  if(meta.cloudNeedsFullRescan)return {label:"Beklemede",tone:"waiting",text:"Klasör değişikliği için ortak indeks uzlaştırması bekleniyor."};
  if(meta.cloudSyncCursor||sync.inProgress)return {label:"Beklemede",tone:"waiting",text:"Devam konumu kayıtlı; sıradaki kontrollü adım bekleniyor."};
+ if(meta.cloudIndexAutoStart)return {label:"Beklemede",tone:"waiting",text:"İlk indeks otomatik sırada."};
  return {label:"Beklemede",tone:"waiting",text:"Henüz ilk indeks başlatılmadı."};
 }
 export function mergeStorageIndexStatus(row,value){
@@ -16,6 +17,6 @@ export function mergeStorageIndexStatus(row,value){
  if(!value?.sync)return {...row,metadata:{...metadata,indexStatusUnavailable:true}};
  const sync=value.sync,delta=value.changeTracking;
  return {...row,connection_status:value.connectionStatus,last_error:value.lastError,last_sync_at:value.lastSyncAt,
-  metadata:{...metadata,indexStatusUnavailable:false,cloudSyncProgress:sync,cloudSyncCursor:sync.inProgress?(metadata.cloudSyncCursor||{queue:[]}):null,
+  metadata:{...metadata,indexStatusUnavailable:false,cloudIndexAutoStart:value.autoIndexEnabled??metadata.cloudIndexAutoStart,cloudSyncProgress:sync,cloudSyncCursor:sync.inProgress?(metadata.cloudSyncCursor||{queue:[]}):null,
    ...(delta?{cloudDeltaCheckedAt:delta.checkedAt,cloudDeltaChanges:delta.changes,cloudDeltaUnavailable:delta.unavailable,cloudNeedsFullRescan:delta.needsFullRescan,cloudChangeTrackingEnabled:delta.enabled}:{})}};
 }

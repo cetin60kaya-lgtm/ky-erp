@@ -87,7 +87,7 @@ test("manual scan advances the shared checkpoint before any DESEN image-only sca
   const end = cloud.indexOf('app.get("/api/file-hub/cloud/files/:assetId/download"', start);
   assert.ok(start > 0 && end > start);
   const manual = cloud.slice(start, end);
-  assert.match(manual, /await runGoogleSyncBatch\(c, gate\.slug, connectionId, 1, false\)/);
+  assert.match(manual, /await runGoogleSyncBatch\(c, gate\.slug, connectionId, 1, false, false, body\.allowFullRescan!==false\)/);
   assert.doesNotMatch(manual, /syncRecentBoundGoogleImages|designImagePriority/);
   // Scheduled fast image indexing remains independent of the central index.
   const cronStart = cloud.indexOf("export async function runFileHubCloudScheduledSync");
@@ -119,3 +119,7 @@ test("unfinished server cursor continues without browser, with a globally bounde
 
 
 test("read-only status exposes safe delta counters, not provider delta credentials",()=>{const start=cloud.indexOf('app.get("/api/file-hub/cloud/connections/:id/status"');const end=cloud.indexOf('app.post("/api/file-hub/cloud/authorize"',start);assert.ok(start>=0&&end>start);const status=cloud.slice(start,end);assert.match(status,/changeTracking:\{checkedAt:/);assert.match(status,/enabled:Boolean\(metadata.cloudDeltaToken\|\|metadata.cloudGraphDeltaLink\)/);assert.doesNotMatch(status,/cloudDeltaToken:|cloudGraphDeltaLink:/);});
+
+
+test("new explicitly saved roots join cron without another click; old unassigned roots are not opted in",()=>{assert.match(cloud,/json_extract\(c\.metadata,'\$\.cloudIndexAutoStart'\)=1/);assert.match(cloud,/cloudIndexAutoStart:\["GOOGLE_DRIVE","ONEDRIVE","SHAREPOINT"\]\.includes\(provider\)/);assert.match(cloud,/WHERE a\.connection_id=c\.id AND a\.main_company_slug=c\.main_company_slug/);});
+test("scan lease precedes resume-only and stale start cannot silently rescan a finished tree",()=>{const p=cloud.slice(cloud.indexOf("async function runGoogleSyncBatch"),cloud.indexOf("export async function runFileHubCloudScheduledSync"));assert.ok(p.indexOf("...json(meta.cloudSyncProgress), inProgress: true, busy: true")<p.indexOf("if((resumeOnly||"));assert.match(p,/!scheduled&&!allowFullRescan&&previousComplete&&!meta.cloudNeedsFullRescan/);});

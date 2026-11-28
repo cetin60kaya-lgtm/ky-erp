@@ -22,3 +22,5 @@ test("status read failure preserves counters; success refreshes completed delta 
  assert.equal(next.metadata.accountEmail,"example.invalid");
  assert.equal(next.metadata.cloudSyncCursor,null);
 });
+
+test("new saved service awaits automatic start",()=>{assert.equal(storageIndexState(row({},{cloudIndexAutoStart:true}),null).text,"İlk indeks otomatik sırada.");});
