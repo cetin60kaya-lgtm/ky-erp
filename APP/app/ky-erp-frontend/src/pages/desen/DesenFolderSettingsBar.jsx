@@ -69,7 +69,7 @@ function CompanyDesenFolderSettingsBar({ companyKey }) {
   const [bindingPlacement, setBindingPlacement] = useState(false);
   const [bindingOutgoing, setBindingOutgoing] = useState(false);
   const generation=useRef(0),alive=useRef(true);
-  useEffect(()=>{alive.current=true;return()=>{alive.current=false;generation.current++}},[]);
+  useEffect(()=>{alive.current=true;return()=>{alive.current=false}},[]);
 
   const load = useCallback(async () => {
     if (!companyKey) { setTargets([]); setImageSyncStatus(null); setMessage(""); return; }
