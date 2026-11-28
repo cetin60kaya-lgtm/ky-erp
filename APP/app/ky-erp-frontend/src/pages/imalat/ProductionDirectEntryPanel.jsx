@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, CheckCircle2, ClipboardList, Edit3, ImageIcon, Plus, RotateCcw, Save, Search, ShieldAlert, Trash2, X } from "lucide-react";
 import { createPortal } from "react-dom";
-import { createProductionCenterEntry, createProductionCenterModel, getProductionCenterRecent } from "../../services/productionCenterApi";
+import { createProductionSerialEntries, createProductionCenterModel, getProductionCenterRecent } from "../../services/productionCenterApi";
 import { validateDirectProduction, validCount } from "./productionDirectEntryValidation";
 import { availableProductionRegions, filterProductionModels, productionLineNet } from "./productionDirectEntryOptions";
 import { assetUrl } from "../desen/DesenWorkflowShared";
@@ -241,6 +241,7 @@ export default function ProductionDirectEntryPanel({
     setError("");
   }
   function editLine(row) {
+    if(row.pendingConfirmation){setError("Bu satırın kayıt sonucu belirsiz. Önce aynı kimlikle Toplu Kaydet yapın.");return;}
     setEntry({ modelId: row.modelId, date: row.date, shift: row.shift,
       quantity: String(row.quantity), machineId: row.machineId, ground: row.ground,
       printRegion: row.printRegion, printDefectQty: String(row.printDefectQty),
@@ -268,25 +269,30 @@ export default function ProductionDirectEntryPanel({
     saveLock.current = true; setSaving(true); setProgress(0); clearFeedback();
     let saved = 0;
     let failure = "";
-    // Her satır kendi kalıcı requestId'sini kullanır. Ağ kesilirse kalan satırlar
-    // aynı kimlikle yeniden denenir; başarılı satırlar listeden anında çıkar.
-    for (const row of queue) {
-      try {
-        await createProductionCenterEntry(activeMainCompany, {
-          modelId: row.modelId, date: row.date, quantity: row.quantity,
-          shift: row.shift, machineId: row.machineId, machineName: row.machineName,
-          ground: row.ground, printRegion: row.printRegion,
-          printDefectQty: row.printDefectQty, fabricDefectQty: row.fabricDefectQty,
-          testQty: 0, operatorName: row.operatorName,
-          requestId: row.requestId,
-        });
-        saved += 1;
-        setProgress(saved);
-        setQueue((current) => current.filter((item) => item.id !== row.id));
-        setSelectedIds((current) => current.filter((id) => id !== row.id));
-      } catch (cause) {
-        failure = cause?.message || "Kayıt sırasında bağlantı veya doğrulama hatası oluştu.";
-        break; // Hatalı satır ve henüz gönderilmemiş satırlar korunur.
+    // One user action, bounded requests; each row keeps its old permanent ID.
+    // No auto-retry on a timeout, and never drop rows without an exact receipt.
+    for(let offset=0;offset<queue.length;offset+=15){
+      const chunk=queue.slice(offset,offset+15);
+      try{
+        const result=await createProductionSerialEntries(activeMainCompany,chunk.map(row=>({
+          clientId:row.id,requestId:row.requestId,modelId:row.modelId,date:row.date,
+          quantity:row.quantity,shift:row.shift,machineId:row.machineId,machineName:row.machineName,
+          ground:row.ground,printRegion:row.printRegion,printDefectQty:row.printDefectQty,
+          fabricDefectQty:row.fabricDefectQty,testQty:0,operatorName:row.operatorName,
+        })));
+        const ids=new Set(chunk.map(row=>row.id));
+        const ok=new Set((Array.isArray(result?.success)?result.success:[]).map(row=>String(row.clientId||"")).filter(id=>ids.has(id)));
+        const failed=new Map((Array.isArray(result?.failed)?result.failed:[]).filter(row=>ids.has(String(row.clientId||""))).map(row=>[String(row.clientId),row]));
+        if(ok.size+failed.size!==chunk.length||[...ok].some(id=>failed.has(id)))throw Error("Seri kayıt sonucu doğrulanamadı.");
+        saved+=ok.size;setProgress(saved);
+        setQueue(current=>current.filter(row=>!ok.has(row.id)).map(row=>failed.has(row.id)?{...row,pendingConfirmation:false}:row));
+        setSelectedIds(current=>current.filter(id=>!ok.has(id)));
+        if(failed.size)failure=[...failed.values()][0]?.error||"Bazı satırlar kontrol bekliyor.";
+      }catch(cause){
+        const ids=new Set(chunk.map(row=>row.id));
+        setQueue(current=>current.map(row=>ids.has(row.id)?{...row,pendingConfirmation:true}:row));
+        failure=(cause?.message||"Bağlantı kesildi.")+" Sonucu belirsiz satırlar aynı işlem kimliğiyle korundu.";
+        break;
       }
     }
     saveLock.current = false; setSaving(false);
