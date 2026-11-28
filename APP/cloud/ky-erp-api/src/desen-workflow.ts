@@ -1,5 +1,5 @@
 import type { Context, Hono } from "hono";
-import { analyzeDesignWithAi, needsAiAnalysis } from "./desen-ai";
+import { analyzeDesignWithAi, needsAiAnalysis, designAnalysisFingerprint } from "./desen-ai";
 import { ensureCanonicalModel } from "./canonical-model-identity.ts";
 
 type Bindings = Cloudflare.Env;
@@ -866,16 +866,13 @@ function analysisFromModel(model: Row) {
 
 async function analyzeAndSave(c: Context<AppEnv>, model: Row, slug: string) {
   const view = modelView(model);
-  const analysis = await analyzeDesignWithAi(c, view);
-  return saveModel(
-    c,
-    view.id,
-    {
-      ...view,
-      metadata: { ...view.metadata, analysis },
-    },
-    slug,
-  );
+  const fingerprint=designAnalysisFingerprint(view);
+  const analysis = await analyzeDesignWithAi(c, view, slug);
+  // Re-read after the AI request. Do not restore a stale model or overwrite a
+  // newer image, customer assignment, file revision or production status.
+  const current=await getModel(c,view.id,slug);
+  if(!current||designAnalysisFingerprint(current)!==fingerprint)throw Error("Görsel değişti; yeniden kontrol gerekli.");
+  return saveModel(c,view.id,{metadata:{...current.metadata,analysis}},slug);
 }
 
 async function syncDyehouse(c: Context<AppEnv>, model: Row, slug: string) {
@@ -1534,7 +1531,10 @@ export function registerDesenWorkflowRoutes(app: Hono<AppEnv>) {
     const slug = slugOf(c, body);
     const ids = Array.isArray(body.ids) ? body.ids.map(text) : [];
     const models = (await storeList(c, MODEL_SCOPE, slug)).map(modelView);
-    const targets = ids.length ? models.filter((row) => ids.includes(row.id)) : models;
+    if(!ids.length||ids.length>24)return c.json(errorBody("ANALYSIS_BATCH_LIMIT","Bir kontrolde en fazla 24 model seçin."),400);
+    const selected=models.filter((row)=>ids.includes(row.id));
+    const targets=selected.filter((row)=>body.force===true||needsAiAnalysis(row));
+    const skipped=selected.length-targets.length;
     let analyzed = 0;
     let errors = 0;
     for (let index = 0; index < targets.length; index += 4) {
@@ -1555,7 +1555,7 @@ export function registerDesenWorkflowRoutes(app: Hono<AppEnv>) {
     return c.json({
       ok: true,
       success: true,
-      data: { analyzed, errors, mode: "CLOUDFLARE_AI_VISION_OCR" },
+      data: { analyzed, errors, skipped, mode: "CLOUDFLARE_AI_VISION_OCR" },
     });
   });
 
