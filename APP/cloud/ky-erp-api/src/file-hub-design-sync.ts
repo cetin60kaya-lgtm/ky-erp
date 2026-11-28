@@ -241,6 +241,7 @@ export async function syncFileHubDesignModel(c: Context<AppEnv>, input: Row) {
     contentType:text(input.mimeType),
     size:Number(input.sizeBytes || 0),
     sourceSha256:text(input.sha256),
+    sourceModifiedAt:text(input.sourceModifiedAt),
     sourceRelativePath:text(input.relativePath),
     sourceProvider:upper(input.providerType),
     storageConnectionId:text(input.storageConnectionId),
