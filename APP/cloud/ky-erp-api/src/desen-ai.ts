@@ -1,11 +1,13 @@
 import type { Context } from "hono";
+import { ensureCloudModelImagePreview } from "./file-hub-cloud-oauth";
+import { checkCompanyAiAllowance } from "./company-billing-cloud";
 
 type Bindings = Cloudflare.Env;
 type Variables = { requestId: string };
 type AppEnv = { Bindings: Bindings; Variables: Variables };
 type Row = Record<string, any>;
 
-const ANALYSIS_VERSION = 3;
+const ANALYSIS_VERSION = 4;
 const ANALYSIS_MODE = "CLOUDFLARE_AI_VISION_OCR";
 const MAX_DESCRIPTION = 7000;
 
@@ -65,12 +67,30 @@ function modelText(model: Row) {
 
 function pickAsset(model: Row): Row | null {
   const files = Array.isArray(model.files) ? model.files : [];
-  return (
-    files.find((row: Row) => row.role === "MODEL_IMAGE" && row.storageKey) ||
-    files.find((row: Row) => /^image\//i.test(text(row.contentType)) && row.storageKey) ||
-    files.find((row: Row) => row.storageKey) ||
-    (model.mainImage?.storageKey ? model.mainImage : null)
-  );
+  // Only the explicitly designated primary RGB image. Never use a revision,
+  // PSD, PDF, channel image or placement file as the primary design.
+  const asset=files.find((row:Row)=>row.role==="MODEL_IMAGE") ||
+    (model.mainImage?.role==="MODEL_IMAGE" ? model.mainImage : null);
+  if(!asset||!/^(image\/(jpeg|png|webp))$/i.test(text(asset.contentType)) && !/\.(jpe?g|png|webp)$/i.test(text(asset.fileName)))return null;
+  return asset;
+}
+
+export function designAnalysisFingerprint(model:Row) {
+  const asset=pickAsset(model);
+  return asset ? [text(asset.fileHubAssetId||asset.id),text(asset.sourceSha256||asset.fileHash||asset.sourceModifiedAt||asset.storageKey)].join(":") : "";
+}
+
+async function cloudPreviewKey(c:Context<AppEnv>,slug:string,model:Row,asset:Row){
+  const id=text(asset.fileHubAssetId);
+  if(!slug||!id||!model.id)return "";
+  const read=()=>c.env.DB.prepare(
+    "SELECT a.preview_storage_key FROM file_hub_assets a JOIN file_hub_relations r ON r.file_asset_id=a.id AND r.main_company_slug=a.main_company_slug WHERE a.main_company_slug=? AND a.id=? AND a.status='AVAILABLE' AND a.extension IN ('JPG','JPEG','PNG','WEBP') AND r.entity_type='MODEL' AND r.entity_id=? AND r.relation_type='MODEL_IMAGE' LIMIT 1"
+  ).bind(slug,id,text(model.id)).first<Row>();
+  const row=await read();
+  if(!row)return "";
+  if(row.preview_storage_key)return text(row.preview_storage_key);
+  if(!await ensureCloudModelImagePreview(c,slug,id))return "";
+  return text((await read())?.preview_storage_key);
 }
 
 function extFromType(contentType: string) {
@@ -182,12 +202,26 @@ function metadataFallback(model: Row, reason = "") {
 
 export function needsAiAnalysis(model: Row) {
   const analysis = model?.metadata?.analysis || {};
-  return analysis.analysisMode !== ANALYSIS_MODE || Number(analysis.analysisVersion || 0) < ANALYSIS_VERSION;
+  return Boolean(pickAsset(model)) && (analysis.analysisMode !== ANALYSIS_MODE || Number(analysis.analysisVersion || 0) < ANALYSIS_VERSION || analysis.visionStatus!=="COMPLETED" || analysis.sourceFingerprint!==designAnalysisFingerprint(model));
 }
 
-export async function analyzeDesignWithAi(c: Context<AppEnv>, model: Row) {
+export async function analyzeDesignWithAi(c: Context<AppEnv>, model: Row, slug: string) {
   const asset = pickAsset(model);
-  if (!asset?.storageKey) return metadataFallback(model);
+  if (!asset) return metadataFallback(model);
+  const fingerprint=designAnalysisFingerprint(model);
+  const allowance=await checkCompanyAiAllowance(c.env.DB,slug);
+  if(!allowance.allowed)return {...metadataFallback(model,"Firma AI kullanımına kapalı."),visionStatus:"FAILED",analysisMode:"AI_BLOCKED",sourceFingerprint:fingerprint};
+  let storageKey=text(asset.storageKey);
+  let sourceQuality="PRIMARY_RGB";
+  if(asset.fileHubManaged===true || asset.fileHubAssetId){
+    sourceQuality="DRIVE_PREVIEW";
+    try{storageKey=await cloudPreviewKey(c,slug,model,asset);}catch{storageKey="";}
+  }else if(!storageKey.startsWith("desen/models/"+slug+"/") && !storageKey.startsWith("desen/")) {
+    // Keep legacy design assets eligible only through existing design storage;
+    // arbitrary cross-module R2 keys must never become AI input.
+    storageKey="";
+  }
+  if(!storageKey)return {...metadataFallback(model,"Ana görsel önizlemesi henüz alınamadı."),visionStatus:"WAITING_PREVIEW",analysisMode:"PREVIEW_PENDING",sourceFingerprint:fingerprint};
 
   const ai = (c.env as any).AI;
   if (!ai?.toMarkdown) {
@@ -199,7 +233,7 @@ export async function analyzeDesignWithAi(c: Context<AppEnv>, model: Row) {
     };
   }
 
-  const object = await c.env.FILES.get(text(asset.storageKey));
+  const object = await c.env.FILES.get(storageKey);
   if (!object) {
     return {
       ...metadataFallback(model, "R2 görseli bulunamadı."),
@@ -210,7 +244,9 @@ export async function analyzeDesignWithAi(c: Context<AppEnv>, model: Row) {
   }
 
   try {
-    const contentType = text(asset.contentType || object.httpMetadata?.contentType || "image/webp");
+    if(object.size>10_000_000)throw Error("Görsel analiz boyut sınırını aşıyor.");
+    const contentType = text(object.httpMetadata?.contentType || asset.contentType || "image/webp");
+    if(!/^image\/(jpeg|png|webp)$/i.test(contentType))throw Error("RGB görsel formatı doğrulanamadı.");
     const fileName = text(asset.fileName || asset.originalFileName) || `${text(model.modelName) || "desen"}${extFromType(contentType)}`;
     const buffer = await object.arrayBuffer();
     const converted = await ai.toMarkdown(
@@ -262,9 +298,10 @@ export async function analyzeDesignWithAi(c: Context<AppEnv>, model: Row) {
       analysisVersion: ANALYSIS_VERSION,
       provider: "CLOUDFLARE_WORKERS_AI",
       sourceFileId: text(asset.id),
-      sourceStorageKey: text(asset.storageKey),
+      sourceFingerprint:fingerprint,
+      sourceQuality,
       tokens: Number(item.tokens || 0),
-      note: "Görsel OCR, nesne/figür açıklaması ve aranabilir desen indeksi otomatik üretildi.",
+      note: sourceQuality==="DRIVE_PREVIEW" ? "Drive önizlemesi analiz edildi; küçük yazılar, spot, Pantone ve kalıp ölçüsü kesin doğrulama değildir." : "RGB görsel OCR ve aranabilir desen indeksi; teknik üretim onayı değildir.",
     };
   } catch (error) {
     const fallback = metadataFallback(model, error instanceof Error ? error.message : "Görsel analizi başarısız.");
