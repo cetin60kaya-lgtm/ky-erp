@@ -40,7 +40,7 @@ async function canonicalRows(c: Context<AppEnv>, slug: string) {
   if(!cache){cache=new Map();canonicalRowsCache.set(c,cache);}
   if(!cache.has(slug))cache.set(slug,(async()=>{
     const result=await c.env.DB.prepare(
-      "SELECT id,model_name,model_code,company_id,customer_id,customer_name,status,raw,created_at FROM model_records WHERE main_company_slug=? AND deleted_at IS NULL"
+      "SELECT id,model_name,model_code,company_id,customer_id,customer_name,status,raw,created_at,image_url FROM model_records WHERE main_company_slug=? AND deleted_at IS NULL"
     ).bind(slug).all<Row>();
     return result.results || [];
   })());
@@ -205,8 +205,8 @@ export async function syncFileHubDesignModel(c: Context<AppEnv>, input: Row) {
     current = {
       ...oldRaw,
       id: identity.id,
-      modelName,
-      modelCode:text(canonical?.model_code) || modelName,
+      modelName:identity.modelName,
+      modelCode:text(canonical?.model_code) || identity.modelName,
       companyId:identity.companyId || defaultCompany.companyId,
       companyName:text(canonical?.customer_name) || defaultCompany.companyName,
       status:text(canonical?.status) || (purposeCode === "MODEL_IMAGE" ? "NEW_ARRIVAL" : "MODEL_INFO_MISSING"),
@@ -231,7 +231,7 @@ export async function syncFileHubDesignModel(c: Context<AppEnv>, input: Row) {
   // A re-scan of an old revision must not silently turn it into the main image.
   // New candidates remain revisions until explicitly chosen when a primary exists.
   if(role==="MODEL_IMAGE" && ((oldIndex>=0 && files[oldIndex].role==="REVISION_IMAGE") ||
-    (oldIndex<0 && files.some((row:Row)=>row.role==="MODEL_IMAGE")))) role="REVISION_IMAGE";
+    (oldIndex<0 && (files.some((row:Row)=>row.role==="MODEL_IMAGE") || (text(canonical?.image_url)&&text(canonical?.image_url)!==previewUrl))))) role="REVISION_IMAGE";
   const fileRow = {
     id:fileAssetId,
     fileHubAssetId:fileAssetId,
