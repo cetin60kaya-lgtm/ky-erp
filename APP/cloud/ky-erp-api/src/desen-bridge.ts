@@ -1,6 +1,6 @@
 import type { Context, Hono } from "hono";
 import { getAuthenticatedUser } from "./auth-cloud";
-import { analyzeDesignWithAi } from "./desen-ai";
+import { analyzeAndSave } from "./desen-workflow";
 
 type Bindings = Cloudflare.Env;
 type Variables = { requestId: string };
@@ -470,11 +470,8 @@ export function registerDesenBridgeRoutes(app: Hono<AppEnv>) {
     });
 
     try {
-      const analysis = await analyzeDesignWithAi(c, saved);
-      await saveModel(c, slug, {
-        ...saved,
-        metadata: { ...objectOf(saved.metadata), analysis },
-      });
+      // Same tenant-scoped, revision-aware metadata-only update as the web workflow.
+      await analyzeAndSave(c, saved, slug);
     } catch (error) {
       console.error("DESEN_AUTO_AI_FAILED", error);
     }
