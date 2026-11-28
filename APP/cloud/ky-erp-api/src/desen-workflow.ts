@@ -865,14 +865,29 @@ function analysisFromModel(model: Row) {
 }
 
 async function analyzeAndSave(c: Context<AppEnv>, model: Row, slug: string) {
-  const view = modelView(model);
-  const fingerprint=designAnalysisFingerprint(view);
-  const analysis = await analyzeDesignWithAi(c, view, slug);
-  // Re-read after the AI request. Do not restore a stale model or overwrite a
-  // newer image, customer assignment, file revision or production status.
-  const current=await getModel(c,view.id,slug);
-  if(!current||designAnalysisFingerprint(current)!==fingerprint)throw Error("Görsel değişti; yeniden kontrol gerekli.");
-  return saveModel(c,view.id,{metadata:{...current.metadata,analysis}},slug);
+  const view=modelView(model);
+  const deferred=(reason:string)=>({...view,metadata:{...view.metadata,analysis:{visionStatus:"FAILED",analysisMode:"REVIEW_REQUIRED",note:reason}}});
+  // Strict tenant read; never analyze a legacy unscoped JSON record.
+  const read=()=>c.env.DB.prepare("SELECT id,data FROM json_store WHERE scope=? AND main_company_slug=? AND file_name=? LIMIT 1")
+    .bind(MODEL_SCOPE,slug,view.id).first<Row>();
+  try{
+    const before=await read();
+    if(!before)return deferred("Modelin firma kapsamlı Desen kaydı bulunamadı.");
+    const source=modelView(objectOf(before.data));
+    const fingerprint=designAnalysisFingerprint(source);
+    const analysis=await analyzeDesignWithAi(c,source,slug);
+    const current=await read();
+    if(!current)return deferred("Model artık mevcut değil.");
+    const currentData=objectOf(current.data);
+    if(designAnalysisFingerprint(modelView(currentData))!==fingerprint)return deferred("Görsel değişti; yeniden kontrol gerekli.");
+    // AI writes only its own metadata. No model status, customer, files,
+    // production plan, canonical model or business date is overwritten.
+    const payload={...currentData,metadata:{...objectOf(currentData.metadata),analysis}};
+    const result=await c.env.DB.prepare("UPDATE json_store SET data=? WHERE id=? AND scope=? AND main_company_slug=? AND data=?")
+      .bind(JSON.stringify(payload),current.id,MODEL_SCOPE,slug,current.data).run();
+    if(Number(result.meta?.changes||0)!==1)return deferred("Model eşzamanlı değişti; yeniden kontrol gerekli.");
+    return modelView(payload);
+  }catch{return deferred("Yapay zekâ kontrolü tamamlanamadı.");}
 }
 
 async function syncDyehouse(c: Context<AppEnv>, model: Row, slug: string) {
@@ -1533,8 +1548,9 @@ export function registerDesenWorkflowRoutes(app: Hono<AppEnv>) {
     const models = (await storeList(c, MODEL_SCOPE, slug)).map(modelView);
     if(!ids.length||ids.length>24)return c.json(errorBody("ANALYSIS_BATCH_LIMIT","Bir kontrolde en fazla 24 model seçin."),400);
     const selected=models.filter((row)=>ids.includes(row.id));
-    const targets=selected.filter((row)=>body.force===true||needsAiAnalysis(row));
-    const skipped=selected.length-targets.length;
+    const targets=selected.filter((row)=>Boolean(designAnalysisFingerprint(row))&&(body.force===true||needsAiAnalysis(row)));
+    const notReady=selected.filter((row)=>!designAnalysisFingerprint(row)).length;
+    const skipped=selected.length-targets.length-notReady;
     let analyzed = 0;
     let errors = 0;
     for (let index = 0; index < targets.length; index += 4) {
@@ -1555,7 +1571,7 @@ export function registerDesenWorkflowRoutes(app: Hono<AppEnv>) {
     return c.json({
       ok: true,
       success: true,
-      data: { analyzed, errors, skipped, mode: "CLOUDFLARE_AI_VISION_OCR" },
+      data: { analyzed, errors, skipped, notReady, mode: "CLOUDFLARE_AI_VISION_OCR" },
     });
   });
 
