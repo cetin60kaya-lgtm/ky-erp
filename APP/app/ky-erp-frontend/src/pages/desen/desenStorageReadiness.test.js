@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { analyzeDesenStorageTargets, canOfferPlacementBinding, canOfferOutgoingCloudBinding } from "./desenStorageReadiness.js";
+import { analyzeDesenStorageTargets, canOfferPlacementBinding, canOfferOutgoingCloudBinding, verifiesDesenBinding } from "./desenStorageReadiness.js";
 
 const connected = (purposeCode) => ({
   purposeCode, ok: true, provider: "GOOGLE_DRIVE", syncMode: "CLOUD_API",
@@ -81,3 +81,5 @@ test("giden PSD yalnız çalışmayan Drive AGENT atamasından, onaylı kaynak b
   assert.equal(canOfferOutgoingCloudBinding([{ ...source, connectionStatus: "ERROR" }, outgoing]), false);
   assert.equal(canOfferOutgoingCloudBinding([source, { ...outgoing, syncEnabled: false }]), false);
 });
+
+test("okuma kapalı atama hazır değildir ve kayıt geri okuması kesin eşleşmelidir",()=>{const row={...connected("PLACEMENT"),exact:true,readEnabled:true,syncEnabled:true,connectionId:"conn-1",rootPath:"yerleşim dosyaları"};assert.equal(analyzeDesenStorageTargets([{...row,readEnabled:false}]).connected.length,0);assert.equal(verifiesDesenBinding(row,"conn-1","yerleşim dosyaları"),true);assert.equal(verifiesDesenBinding({...row,readEnabled:false},"conn-1","yerleşim dosyaları"),false);assert.equal(verifiesDesenBinding(row,"conn-2","yerleşim dosyaları"),false);});
