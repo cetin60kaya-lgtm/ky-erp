@@ -471,7 +471,11 @@ export default function AppShellV3({
           <div id={submenuId} className="ky-pro-sidebar-submenu">
             {sections.length > 1 ? sections.map((section) => {
               const sectionActive = section.tabs.some(([key]) => key === activeTab);
+              const direct = section === sections[0] || section.tabs.length === 1;
               const open = isShellMenuSectionOpen(expandedGroupKey, section.id, sectionActive);
+              if (direct) return <div key={section.id} className="ky-pro-sidebar-direct-section" aria-label={section.label}>
+                {section.tabs.map(([key, label, icon]) => <button type="button" key={key} className={`ky-pro-sidebar-tab ${active && activeTab === key ? "active" : ""}`} aria-current={active && activeTab === key ? "page" : undefined} onClick={() => { setQuickOpen(false); onOpenTab(module.key, key); }}><ErpIcon name={tabVisualIcon(key, icon)} size={14} /><span>{label}</span></button>)}
+              </div>;
               return (
                 <div key={section.id} className="ky-pro-sidebar-subgroup">
                   <button type="button" className={`ky-pro-sidebar-section-trigger ${open ? "open" : ""}`}
@@ -659,15 +663,24 @@ export default function AppShellV3({
       <aside id="ky-shell-main-menu" className="shell-v3-sidebar" inert={effectiveMode !== "pc" && !mobileMenuOpen}>
         <header className="shell-v3-sidebar-brand">
           <button type="button" className="shell-v3-brand-button" onClick={() => onOpenTab("ana-sayfa", "genel-bakis")}>
-            <b>KY</b><span><strong>KY ERP</strong><small>{activeModule?.label || "Yönetim Sistemi"}</small></span>
+            <b>KY</b><span><strong>KYERP</strong><small>{activeModule?.label || "Yönetim Sistemi"}</small></span>
           </button>
           <button type="button" className="shell-v3-sidebar-close" aria-label="Menüyü kapat" onClick={onCloseMobileMenu}><X size={18} /></button>
         </header>
 
         <nav className="shell-v3-sidebar-nav" aria-label="Ana modüller">
-          {visibleMenuModules(modules, KY_PRIMARY_MENU_KEYS).map((module) => renderSidebarModule(module))}
+          {visibleMenuModules(modules, ["ana-sayfa"]).map((module) => renderSidebarModule(module))}
+          {KY_NAV_GROUPS.filter(group => group.key !== "management").map(group => {
+            const entries = visibleMenuModules(modules, KY_PRIMARY_MENU_KEYS.filter(key => group.keys.includes(key)));
+            if (!entries.length) return null;
+            const label = {finance:"Finans ve Belgeler", daily:"Personel", production:"Üretim", company:"Denetim", communication:"İletişim"}[group.key] || group.title;
+            return <div key={group.key} className="ky-pro-primary-section" role="group" aria-label={label}>
+              <div className="ky-pro-primary-caption" aria-hidden="true">{label}</div>
+              {entries.map(module => renderSidebarModule(module))}
+            </div>;
+          })}
           {visibleMenuModules(modules, KY_SETTINGS_MENU_KEYS).length > 0 ? (
-            <div className="ky-pro-settings-group">
+            <div className="ky-pro-settings-group ky-pro-primary-section">
               <button
                 type="button"
                 className={`ky-pro-settings-trigger ${settingsMenuOpen ? "open" : ""}`}
