@@ -220,6 +220,7 @@ export default function AppShellV3({
     generatedAt: "",
   });
   const activeTabLabel = getTabs(activeModule, user).find(([key]) => key === activeTab)?.[1] || "";
+  const primaryMenuModules = visibleMenuModules(modules, KY_PRIMARY_MENU_KEYS);
   const activeGroupLabel = KY_NAV_GROUPS.find((entry) => entry.keys.includes(activeModule?.key))?.title || "";
   const breadcrumbs = activeModule?.key === "ana-sayfa" ? ["Ana Sayfa"] : breadcrumbTitles(activeGroupLabel, activeModule?.label, activeTabLabel);
   const { visible: visibleWorkspaceTabs, overflow: overflowWorkspaceTabs } = partitionWorkspaceTabs(tabs, activeTabId);
@@ -669,9 +670,9 @@ export default function AppShellV3({
         </header>
 
         <nav className="shell-v3-sidebar-nav" aria-label="Ana modüller">
-          {visibleMenuModules(modules, ["ana-sayfa"]).map((module) => renderSidebarModule(module))}
+          {primaryMenuModules.filter(module => module.key === "ana-sayfa").map((module) => renderSidebarModule(module))}
           {KY_NAV_GROUPS.filter(group => group.key !== "management").map(group => {
-            const entries = visibleMenuModules(modules, KY_PRIMARY_MENU_KEYS.filter(key => group.keys.includes(key)));
+            const entries = primaryMenuModules.filter(module => group.keys.includes(module.key));
             if (!entries.length) return null;
             const label = {finance:"Finans ve Belgeler", daily:"Personel", production:"Üretim", company:"Denetim", communication:"İletişim"}[group.key] || group.title;
             return <div key={group.key} className="ky-pro-primary-section" role="group" aria-label={label}>
