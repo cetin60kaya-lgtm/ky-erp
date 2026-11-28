@@ -1143,10 +1143,21 @@ async function saveProductionBatch(c: Context<AppEnv>, body: Row) {
   const success: Row[] = [];
   const failed: Row[] = [];
   const seenThisBatch = new Set<string>();
+  const seenRequestIds = new Set<string>();
+  const acceptedByRegion = new Map<string,number>();
+  const perRowRequestIds = body.perRowRequestIds === true;
 
   for (const [sourceIndex, source] of sourceEntries.entries()) {
     const entry = objectValue(source);
-    const clientId = sourceEntries.length === 1 ? "0" : text(entry.clientId || entry.id) || String(sourceIndex);
+    const clientId = perRowRequestIds ? text(entry.clientId || entry.id) : sourceEntries.length === 1 ? "0" : text(entry.clientId || entry.id) || String(sourceIndex);
+    const rowRequestId = perRowRequestIds ? text(entry.requestId) : requestId;
+    // Compatibility with the old single-row API: same requestId + "0" is the same permanent write identity.
+    const identityClientId = perRowRequestIds ? "0" : clientId;
+    if(perRowRequestIds && (!clientId || !/^[0-9a-f-]{36}$/i.test(rowRequestId) || seenRequestIds.has(rowRequestId) || seenThisBatch.has(clientId))){
+      failed.push({clientId,code:"PRODUCTION_REQUEST_ID_INVALID",error:"Satır işlem kimliği eksik, geçersiz veya mükerrer."});
+      continue;
+    }
+    if(perRowRequestIds)seenRequestIds.add(rowRequestId);
     const modelId = text(entry.modelId || entry.modelKaydiId);
     const card = cardsById.get(modelId);
     const grossQty = numberValue(first(entry.quantity, entry.adet, entry.uretimAdedi));
@@ -1159,6 +1170,7 @@ async function saveProductionBatch(c: Context<AppEnv>, body: Row) {
       normalized(entry.machineId || entry.machineName || entry.makineNo),
       normalized(entry.operatorName || entry.operatorId || entry.makinaci)].join("|");
     const errors: string[] = [];
+    const regionKey=JSON.stringify([modelId,normalized(printArea)]);
     if (seenThisBatch.has(clientId)) errors.push("Aynı toplu istekte aynı clientId ikinci kez kullanılamaz.");
     if (!card || card.isVirtual) errors.push("Kayıtlı tek merkez model seçilmelidir.");
     if (!(grossQty > 0)) errors.push("Brüt üretim adedi sıfırdan büyük olmalıdır.");
@@ -1170,7 +1182,7 @@ async function saveProductionBatch(c: Context<AppEnv>, body: Row) {
       const operation = (card.operationRows || []).find(
         (row: Row) => normalized(row.region) === normalized(printArea),
       );
-      if (numberValue(operation?.producedQty) + grossQty > numberValue(card.incomingQty)) {
+      if (numberValue(operation?.producedQty) + (acceptedByRegion.get(regionKey)||0) + grossQty > numberValue(card.incomingQty)) {
         errors.push("Bu kayıt baskı bölgesi üretimini gelen irsaliye adedinin üzerine çıkarır.");
       }
     }
@@ -1179,8 +1191,8 @@ async function saveProductionBatch(c: Context<AppEnv>, body: Row) {
     const now = new Date().toISOString();
 
     const raw = {
-      requestId,
-      clientId,
+      requestId:rowRequestId,
+      clientId:identityClientId,
       modelId,
       modelName: card?.modelName,
       companyId: card?.companyId,
@@ -1208,13 +1220,13 @@ async function saveProductionBatch(c: Context<AppEnv>, body: Row) {
       operatorName: raw.operatorName, shift: raw.shift, ground: raw.ground, batchNo: raw.batchNo,
       dispatchNo: raw.dispatchNo, orderNo: raw.orderNo, note: raw.note,
     };
-    const identity = await productionIdentity(slug, requestId, clientId, rawPayload);
+    const identity = await productionIdentity(slug, rowRequestId, identityClientId, rawPayload);
     const existingRow = await c.env.DB.prepare(
       "SELECT id FROM production_records WHERE id=? AND main_company_slug=? LIMIT 1",
     ).bind(identity.id, slug).first<Row>().catch(() => null);
     if (existingRow) {
       try {
-        success.push(await writeProductionEntryAtomic(c.env.DB,slug,requestId,clientId,rawPayload,{},{}));
+        success.push({...await writeProductionEntryAtomic(c.env.DB,slug,rowRequestId,identityClientId,rawPayload,{},{}),clientId});
       } catch (error: any) {
         failed.push({ clientId, code: text(error?.code) || "PRODUCTION_REQUEST_PAYLOAD_CONFLICT", error: text(error?.message) });
       }
@@ -1232,9 +1244,11 @@ async function saveProductionBatch(c: Context<AppEnv>, body: Row) {
       production_date: date + "T12:00:00.000Z", note: raw.note, raw, created_at: now, updated_at: now,
     };
     try {
-      success.push(await writeProductionEntryAtomic(
-        c.env.DB,slug,requestId,clientId,rawPayload,record,{model_id:modelId},
-      ));
+      const saved=await writeProductionEntryAtomic(
+        c.env.DB,slug,rowRequestId,identityClientId,rawPayload,record,{model_id:modelId},
+      );
+      success.push({...saved,clientId});
+      if(!saved.idempotent)acceptedByRegion.set(regionKey,(acceptedByRegion.get(regionKey)||0)+grossQty);
     } catch (error: any) {
       failed.push({clientId,code:text(error?.code)||"PRODUCTION_ATOMIC_WRITE_FAILED",
         error:text(error?.message)||"Üretim kaydı ve model bağlantısı birlikte kaydedilemedi."});
@@ -1744,6 +1758,7 @@ export function registerProductionCenterRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/production-center/entries/bulk", async (c) => {
     const body = await requestBody(c);
+    if(body.perRowRequestIds===true && (!Array.isArray(body.entries)||body.entries.length<1||body.entries.length>100)) return c.json(jsonError("PRODUCTION_BATCH_SIZE_INVALID","Bir toplu işlemde 1–100 satır gönderilebilir."),400);
     const result = await saveProductionBatch(c, body);
     return c.json({ ok: result.failedCount===0, success: result.failedCount===0, data: result }, result.failedCount?207:201);
   });
