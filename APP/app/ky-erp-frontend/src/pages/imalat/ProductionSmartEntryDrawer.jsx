@@ -73,6 +73,7 @@ export default function ProductionSmartEntryDrawer({
   const [aiReview,setAiReview]=useState(null);
   const saveLock=useRef(false);
   const pending=rows.some(row=>row.pendingConfirmation);
+  const [partialSaved,setPartialSaved]=useState(false);
   const tenantRef=useRef(storageKey); tenantRef.current=storageKey;
   const reviewKey=JSON.stringify(rows.filter(row=>row.status==="ready").map(row=>[row.requestId,row.modelId,row.date,row.shift,row.machineId,row.printRegion,row.quantity]));
   const confirmed=aiReview?.key===reviewKey;
@@ -165,6 +166,7 @@ export default function ProductionSmartEntryDrawer({
 
   function parse() {
     if(saveLock.current||pending)return;
+    if(partialSaved&&rows.length){setMessage("Kaydedilmiş satırları tekrar oluşturmamak için kalan satırları tamamlayın veya temizleyin.");return;}
     if(rows.length&&!window.confirm("Hazırlanan satırlar yenilensin mi?"))return;
     const parsed = parseProductionEntries(text, dictionaries, defaults).map(row=>({...row,requestId:crypto.randomUUID()}));
     setAiReview(null);
@@ -249,7 +251,7 @@ export default function ProductionSmartEntryDrawer({
           const ok=new Set((Array.isArray(result?.success)?result.success:[]).map(row=>String(row.clientId||"")).filter(id=>ids.has(id)));
           const failed=new Map((Array.isArray(result?.failed)?result.failed:[]).filter(row=>ids.has(String(row.clientId||""))).map(row=>[String(row.clientId),row]));
           if(ok.size+failed.size!==chunk.length||[...ok].some(id=>failed.has(id)))throw Error("Seri kayıt sonucu doğrulanamadı.");
-          count+=ok.size;
+          count+=ok.size;if(ok.size)setPartialSaved(true);
           setRows(current=>current.filter(row=>!ok.has(row.id)).map(row=>failed.has(row.id)?{...row,pendingConfirmation:false,pendingPayload:null,status:"error",warnings:[failed.get(row.id)?.error||"Kayıt reddedildi."]}:row));
           if(failed.size)failure=[...failed.values()][0]?.error||"Bazı satırlar reddedildi.";
         }catch(error){
@@ -259,7 +261,7 @@ export default function ProductionSmartEntryDrawer({
           failure=(error?.message||"Bağlantı kesildi.")+" Aynı işlem kimliği korundu.";break;
         }
       }
-      if(!failure&&count===entries.length){setText("");localStorage.removeItem(storageKey);}
+      if(!failure&&count===entries.length&&!checked.some(row=>row.status!=="context"&&!entries.some(entry=>entry.id===row.id))){setText("");localStorage.removeItem(storageKey);setPartialSaved(false);}
       if(count)await Promise.allSettled([onSaved?.(),load()]);
       if(tenantRef.current===storageKey)setMessage(count+" satır kaydedildi. "+failure);
       setAiReview(null);
@@ -374,6 +376,8 @@ export default function ProductionSmartEntryDrawer({
                   if(saveLock.current||pending)return;
                   setText("");
                   setRows([]);
+                  setPartialSaved(false);
+                  setAiReview(null);
                   setMessage("");
                 }}
               >
@@ -508,7 +512,7 @@ export default function ProductionSmartEntryDrawer({
                           <td>{row.shift || "-"}</td>
                           <td>{row.operatorName || "-"}</td>
                           <td className="pcc-warning-cell">
-                            {(row.warnings || []).join(" · ") || "-"}
+                            {row.pendingConfirmation ? "Kayıt sonucu belirsiz; aynı kimlikle doğrulayın." : (row.warnings || []).join(" · ") || "-"}
                           </td>
                         </tr>
                       ))}
