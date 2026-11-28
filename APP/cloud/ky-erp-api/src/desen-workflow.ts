@@ -67,9 +67,9 @@ function slugOf(c: Context<AppEnv>, body: Row = {}) {
     body.mainCompanySlug ||
       body.main_company_slug ||
       c.req.query("mainCompanySlug") ||
-      c.req.query("mainCompanyId") ||
-      "mecit-hakan",
-  );
+      c.req.header("X-KYERP-Tenant-Slug") ||
+      "",
+  ).toLowerCase();
 }
 
 function stableId(value: string) {
@@ -533,7 +533,7 @@ function modelView(model: Row): Row {
     totals: calculateTotals(operations),
     metadata: objectOf(model.metadata),
     aiReviewStatus: !designAnalysisFingerprint({...model,files,mainImage}) ? "MISSING" :
-      needsAiAnalysis({...model,files,mainImage}) ? (["FAILED","WAITING_PREVIEW"].includes(model.metadata?.analysis?.visionStatus) ? "REVIEW" : "PENDING") :
+      needsAiAnalysis({...model,files,mainImage}) ? (["FAILED","WAITING_PREVIEW"].includes(model.metadata?.analysis?.visionStatus)||model.metadata?.aiAutoAttemptFingerprint===designAnalysisFingerprint({...model,files,mainImage}) ? "REVIEW" : "PENDING") :
       model.metadata?.analysis?.sourceQuality==="DRIVE_PREVIEW" ? "PREVIEW_ANALYZED" : "ANALYZED",
   };
 }
@@ -867,7 +867,7 @@ function analysisFromModel(model: Row) {
   };
 }
 
-async function analyzeAndSave(c: Context<AppEnv>, model: Row, slug: string) {
+async function analyzeAndSave(c: Context<AppEnv>, model: Row, slug: string, force=false) {
   const view=modelView(model);
   const deferred=(reason:string)=>({...view,metadata:{...view.metadata,analysis:{visionStatus:"FAILED",analysisMode:"REVIEW_REQUIRED",note:reason}}});
   // Strict tenant read; never analyze a legacy unscoped JSON record.
@@ -878,6 +878,7 @@ async function analyzeAndSave(c: Context<AppEnv>, model: Row, slug: string) {
     if(!before)return deferred("Modelin firma kapsamlı Desen kaydı bulunamadı.");
     const source=modelView(objectOf(before.data));
     const fingerprint=designAnalysisFingerprint(source);
+    if(!fingerprint||(!force&&!needsAiAnalysis(source)))return source;
     const analysis=await analyzeDesignWithAi(c,source,slug);
     const current=await read();
     if(!current)return deferred("Model artık mevcut değil.");
@@ -891,6 +892,34 @@ async function analyzeAndSave(c: Context<AppEnv>, model: Row, slug: string) {
     if(Number(result.meta?.changes||0)!==1)return deferred("Model eşzamanlı değişti; yeniden kontrol gerekli.");
     return modelView(payload);
   }catch{return deferred("Yapay zekâ kontrolü tamamlanamadı.");}
+}
+
+// Existing five-minute maintenance cron only; one global AI attempt per UTC
+// hour, restricted to recent primary Drive images. No separate workflow,
+// model creation, file copy, migration, or automatic repeat after uncertainty.
+export async function runScheduledDesignAiReview(env:Cloudflare.Env,scheduledTime:number){
+  const at=new Date(scheduledTime);
+  if(!Number.isFinite(at.getTime())||at.getUTCMinutes()!==10||!env.AI||Date.now()-at.getTime()>3600000)return;
+  const c={env} as Context<AppEnv>;
+  const recent=new Date(at.getTime()-7*86400000).toISOString();
+  const result=await env.DB.prepare(
+    "SELECT DISTINCT j.id,j.main_company_slug,j.file_name,j.data FROM json_store j JOIN model_records m ON m.id=j.file_name AND m.main_company_slug=j.main_company_slug AND m.deleted_at IS NULL JOIN main_companies mc ON mc.slug=j.main_company_slug AND COALESCE(mc.is_active,1)=1 JOIN json_each(CASE WHEN json_valid(j.data) THEN j.data ELSE '{}' END,'$.files') f ON json_extract(f.value,'$.role')='MODEL_IMAGE' JOIN file_hub_assets a ON a.id=json_extract(f.value,'$.fileHubAssetId') AND a.main_company_slug=j.main_company_slug AND a.status='AVAILABLE' WHERE j.scope=? AND j.main_company_slug IS NOT NULL AND j.updated_at>=? AND COALESCE(m.status,'')<>'ARCHIVE' AND COALESCE(json_extract(j.data,'$.metadata.aiAutoAttemptFingerprint'),'')<>(a.id||':'||COALESCE(NULLIF(json_extract(f.value,'$.sourceSha256'),''),NULLIF(json_extract(f.value,'$.fileHash'),''),NULLIF(json_extract(f.value,'$.sourceModifiedAt'),''),NULLIF(json_extract(f.value,'$.storageKey'),''),'')) AND (COALESCE(json_extract(j.data,'$.metadata.analysis.visionStatus'),'')<>'COMPLETED' OR COALESCE(json_extract(j.data,'$.metadata.analysis.sourceFingerprint'),'')<>(a.id||':'||COALESCE(NULLIF(json_extract(f.value,'$.sourceSha256'),''),NULLIF(json_extract(f.value,'$.fileHash'),''),NULLIF(json_extract(f.value,'$.sourceModifiedAt'),''),NULLIF(json_extract(f.value,'$.storageKey'),''),''))) ORDER BY j.updated_at DESC LIMIT 32"
+  ).bind(MODEL_SCOPE,recent).all<Row>();
+  const candidate=(result.results||[]).map(row=>({row,model:modelView(objectOf(row.data))})).find(({model})=>{
+    const fingerprint=designAnalysisFingerprint(model);
+    return Boolean(fingerprint)&&needsAiAnalysis(model)&&model.metadata?.aiAutoAttemptFingerprint!==fingerprint;
+  });
+  if(!candidate)return;
+  const {row,model}=candidate,slug=text(row.main_company_slug),fingerprint=designAnalysisFingerprint(model);
+  const windowKey="desen-ai-hour-"+at.toISOString().slice(0,13);
+  const lease=await env.DB.prepare("INSERT OR IGNORE INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) VALUES(?,?,?,?,?,?,?)")
+    .bind(windowKey,"DESEN_AI_AUTO_WINDOW",slug,windowKey,JSON.stringify({scheduledAt:at.toISOString()}),nowIso(),nowIso()).run();
+  if(Number(lease.meta?.changes||0)!==1)return;
+  const raw=objectOf(row.data),next={...raw,metadata:{...objectOf(raw.metadata),aiAutoAttemptFingerprint:fingerprint,aiAutoAttemptAt:nowIso()}};
+  const claimed=await env.DB.prepare("UPDATE json_store SET data=? WHERE id=? AND scope=? AND main_company_slug=? AND data=?")
+    .bind(JSON.stringify(next),row.id,MODEL_SCOPE,slug,row.data).run();
+  if(Number(claimed.meta?.changes||0)!==1)return;
+  await analyzeAndSave(c,model,slug);
 }
 
 async function syncDyehouse(c: Context<AppEnv>, model: Row, slug: string) {
@@ -1561,7 +1590,7 @@ export function registerDesenWorkflowRoutes(app: Hono<AppEnv>) {
       const results = await Promise.all(
         batch.map(async (model) => {
           try {
-            const saved = await analyzeAndSave(c, model, slug);
+            const saved = await analyzeAndSave(c, model, slug,body.force===true);
             return saved.metadata?.analysis?.visionStatus === "COMPLETED";
           } catch {
             return false;
@@ -1583,7 +1612,7 @@ export function registerDesenWorkflowRoutes(app: Hono<AppEnv>) {
     const slug = slugOf(c, body);
     const model = await getModel(c, c.req.param("id"), slug);
     if (!model) return c.json(errorBody("NOT_FOUND", "Desen modeli bulunamadı."), 404);
-    const saved = await analyzeAndSave(c, model, slug);
+    const saved = await analyzeAndSave(c, model, slug,body.force===true);
     return c.json({ ok: true, success: true, data: saved });
   });
 
