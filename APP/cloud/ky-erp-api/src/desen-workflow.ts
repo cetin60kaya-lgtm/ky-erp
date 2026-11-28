@@ -532,6 +532,9 @@ function modelView(model: Row): Row {
     sourceModifiedAt,
     totals: calculateTotals(operations),
     metadata: objectOf(model.metadata),
+    aiReviewStatus: !designAnalysisFingerprint({...model,files,mainImage}) ? "MISSING" :
+      needsAiAnalysis({...model,files,mainImage}) ? (["FAILED","WAITING_PREVIEW"].includes(model.metadata?.analysis?.visionStatus) ? "REVIEW" : "PENDING") :
+      model.metadata?.analysis?.sourceQuality==="DRIVE_PREVIEW" ? "PREVIEW_ANALYZED" : "ANALYZED",
   };
 }
 
