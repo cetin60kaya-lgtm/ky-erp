@@ -1,0 +1,21 @@
+// Shared, pure guard: a document line is never allocated by model name or header.
+type Row = Record<string, any>;
+const clean=(value:unknown)=>String(value??"").trim();
+const upper=(value:unknown)=>clean(value).toLocaleUpperCase("tr-TR").normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/İ/g,"I");
+type Decision = {ok:true;quantity:number}|{ok:false;reason:string};
+export function productionDocumentLineDecision(row:Row):Decision {
+ const review=(reason:string):Decision=>({ok:false,reason});
+ const kind=upper(row.documentKind),status=upper(row.status),scope=upper(row.recordScope);
+ if(!["RECEIVED","SHIPPED","INVOICED"].includes(kind))return review("DOCUMENT_KIND_REVIEW");
+ if(/CANCEL|IPTAL|REJECT|REDDED|VOID|DRAFT|TASLAK|RETURN|IADE/.test(status+" "+upper(row.documentType)+" "+upper(row.invoiceType)))return review("DOCUMENT_STATE_REVIEW");
+ if(scope&&scope!=="OFFICIAL")return review("DOCUMENT_SCOPE_REVIEW");
+ if(row.ublVerified!==true&&row.ublVerified!==1&&!["APPROVED","POSTED","PROCESSED"].includes(status))return review("DOCUMENT_UNVERIFIED");
+ if(row.conflict)return review("MODEL_LINK_CONFLICT");
+ if(!clean(row.lineId)||!clean(row.modelId))return review("MODEL_LINE_UNMATCHED");
+ if(!clean(row.companyId)||!clean(row.modelCompanyId))return review("COMPANY_UNVERIFIED");
+ if(clean(row.companyId)!==clean(row.modelCompanyId))return review("COMPANY_CONFLICT");
+ if(upper(row.unit)!=="ADET")return review("UNIT_REVIEW");
+ const quantity=Number(row.quantity);
+ if(row.quantity===null||row.quantity===undefined||typeof row.quantity==="boolean"||!clean(row.quantity)||!Number.isSafeInteger(quantity)||quantity<=0)return review("QUANTITY_REVIEW");
+ return {ok:true,quantity};
+}
