@@ -1,6 +1,7 @@
 import type { Context } from "hono";
 import { ensureCloudModelImagePreview } from "./file-hub-cloud-oauth";
-import { checkCompanyAiAllowance } from "./company-billing-cloud";
+import { checkCompanyAiAllowance, recordCompanyAiUsage } from "./company-billing-cloud";
+import { getAuthenticatedUser } from "./auth-cloud";
 
 type Bindings = Cloudflare.Env;
 type Variables = { requestId: string };
@@ -216,9 +217,9 @@ export async function analyzeDesignWithAi(c: Context<AppEnv>, model: Row, slug: 
   if(asset.fileHubManaged===true || asset.fileHubAssetId){
     sourceQuality="DRIVE_PREVIEW";
     try{storageKey=await cloudPreviewKey(c,slug,model,asset);}catch{storageKey="";}
-  }else if(!storageKey.startsWith("desen/models/"+slug+"/") && !storageKey.startsWith("desen/")) {
-    // Keep legacy design assets eligible only through existing design storage;
-    // arbitrary cross-module R2 keys must never become AI input.
+  }else if(!storageKey.startsWith("desen/models/"+slug+"/"+text(model.id)+"/")) {
+    // Only the tenant and model bound R2 prefix is eligible. Legacy unscoped
+    // files must be resolved by File Hub, not by a guessed storage key.
     storageKey="";
   }
   if(!storageKey)return {...metadataFallback(model,"Ana görsel önizlemesi henüz alınamadı."),visionStatus:"WAITING_PREVIEW",analysisMode:"PREVIEW_PENDING",sourceFingerprint:fingerprint};
@@ -265,6 +266,7 @@ export async function analyzeDesignWithAi(c: Context<AppEnv>, model: Row, slug: 
     if (!item || item.format === "error") {
       throw new Error(text(item?.error) || "Görsel analizi sonuç üretmedi.");
     }
+    try{const actor=await getAuthenticatedUser(c);await recordCompanyAiUsage(c.env.DB,{mainCompanySlug:slug,usage:{total_tokens:Number(item.tokens||0)},actorUserId:text((actor as Row|null)?.id),model:"CLOUDFLARE_AI_TO_MARKDOWN",note:"Desen RGB kontrolü"});}catch{/* Never infer a usage number or a successful ledger write. */}
     const description = text(item.data).slice(0, MAX_DESCRIPTION);
     if (!description) throw new Error("Görsel açıklaması boş döndü.");
 
