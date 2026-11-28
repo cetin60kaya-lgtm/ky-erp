@@ -7,6 +7,7 @@ import {
   Grid2X2,
   List,
   LoaderCircle,
+  Layers3,
   MoreHorizontal,
   Palette,
   Pencil,
@@ -44,6 +45,15 @@ import {
   WideModal,
 } from "./DesenWorkflowShared";
 
+function aiStatus(model) {
+  return model.aiReviewStatus || (model.mainImage ? "PENDING" : "MISSING");
+}
+function aiPending(model) { return ["PENDING","REVIEW"].includes(aiStatus(model)); }
+function AiStatus({model}) {
+  const state=aiStatus(model);
+  const label=({MISSING:"Ana görsel eksik",PENDING:"AI kontrol bekliyor",REVIEW:"AI yeniden kontrol",PREVIEW_ANALYZED:"AI: önizleme incelendi",ANALYZED:"AI: görsel incelendi"})[state] || "AI durumu bilinmiyor";
+  return <span className={"dsg-ai-state "+(["ANALYZED","PREVIEW_ANALYZED"].includes(state)?"done":"waiting")} title="AI sonucu teknik kalıp veya üretim onayı değildir.">{label}</span>;
+}
 function runTouchRowAction(event, action) {
   if (!window.matchMedia?.("(pointer: coarse)")?.matches) return;
   if (event.target?.closest?.("button,a,input,select,textarea,[role='button']")) return;
@@ -57,6 +67,9 @@ export default function DesenModeller({ activeMainCompany, openModule }) {
   const [message, setMessage] = useState("");
   const [view, setView] = useState("cards");
   const [onlyMissingImages, setOnlyMissingImages] = useState(false);
+  const [onlyAiPending,setOnlyAiPending]=useState(false);
+  const [dataReady,setDataReady]=useState(false);
+  const loadSeq=useRef(0);
   const [selectedIds, setSelectedIds] = useState([]);
   const [detail, setDetail] = useState(null);
   const [editor, setEditor] = useState(null);
@@ -71,7 +84,8 @@ export default function DesenModeller({ activeMainCompany, openModule }) {
 
   const load = useCallback(async () => {
     if (!activeMainCompany?.slug && !activeMainCompany?.id) return;
-    setLoading(true); setMessage("");
+    const seq=++loadSeq.current;
+    setLoading(true); setDataReady(false); setMessage("");
     try {
       const tenant = activeMainCompany?.slug || activeMainCompany?.id;
       const result = await loadModuleData({
@@ -81,6 +95,8 @@ export default function DesenModeller({ activeMainCompany, openModule }) {
           companies: { fallback: [], load: () => getDesignCompanies(activeMainCompany) },
         },
       });
+      if(seq!==loadSeq.current)return false;
+      setDataReady(result.states.models.status==="success" && Array.isArray(result.data.models?.rows));
       if (result.states.models.status !== "error") {
         const modelPayload = result.data.models;
         setModels(modelPayload?.rows || []);
@@ -94,15 +110,16 @@ export default function DesenModeller({ activeMainCompany, openModule }) {
         "Desen Havuzu ana listesi yüklenemedi; son başarılı modeller korunuyor.",
         "Firma filtresi geçici olarak yenilenemedi; Desen Havuzu kullanılabilir.",
       ));
-    } catch (error) { setMessage(error?.message || "Desen Havuzu yüklenemedi."); }
-    finally { setLoading(false); }
+    } catch (error) { if(seq===loadSeq.current)setMessage(error?.message || "Desen Havuzu yüklenemedi."); }
+    finally { if(seq===loadSeq.current)setLoading(false); }
   }, [activeMainCompany, filters]);
 
-  useEffect(() => { const timer = window.setTimeout(load, 220); return () => window.clearTimeout(timer); }, [activeMainCompany?.slug, filters.q, filters.companyId, filters.status, filters.printAreaCode, filters.placementStatus, filters.dateField, filters.dateFrom, filters.dateTo, filters.sort, load]);
+  useEffect(() => { setDataReady(false);setSelectedIds([]);const timer = window.setTimeout(load, 220); return () => {window.clearTimeout(timer);loadSeq.current+=1;}; }, [activeMainCompany?.slug, filters.q, filters.companyId, filters.status, filters.printAreaCode, filters.placementStatus, filters.dateField, filters.dateFrom, filters.dateTo, filters.sort, load]);
   useEffect(() => { setPage(0); }, [view, filters.q, filters.companyId, filters.status, filters.printAreaCode, filters.placementStatus, filters.dateField, filters.dateFrom, filters.dateTo, filters.sort]);
 
   const missingImagesCount = models.filter((model) => !model.mainImage).length;
-  const displayedModels = onlyMissingImages ? models.filter((model) => !model.mainImage) : models;
+  const pendingAiCount=models.filter(aiPending).length;
+  const displayedModels = onlyMissingImages ? models.filter((model) => !model.mainImage) : onlyAiPending ? models.filter(aiPending) : models;
   const pageSize = view === "cards" ? 24 : 100;
   const pageCount = Math.ceil(displayedModels.length / pageSize);
   const visibleModels = displayedModels.slice(page * pageSize, page * pageSize + pageSize);
@@ -161,13 +178,17 @@ export default function DesenModeller({ activeMainCompany, openModule }) {
   };
 
   const analyzeVisible = async () => {
-    const ids = selectedIds.length ? selectedIds : visibleModels.map((model) => model.id);
-    if (!ids.length) return;
+    if(!dataReady||analyzing)return;
+    const selected=selectedIds.length?models.filter(model=>selectedIds.includes(model.id)):visibleModels;
+    const candidates=selected.filter(aiPending);
+    const ids=candidates.slice(0,24).map(model=>model.id);
+    if (!ids.length) {setMessage("Seçilen modellerde AI kontrolü bekleyen ana görsel yok.");return;}
     setAnalyzing(true); setMessage(`${ids.length} desen OCR, Pantone, figür ve desen tarifi için taranıyor…`);
     try {
-      const result = await analyzeDesignModels(activeMainCompany, ids, { force: true, useVision: true });
-      setMessage(`${result?.analyzed || 0} desen indekslendi${result?.errors ? `, ${result.errors} hata var` : ""}. Pantone, yazı, figür, karakter ve desen tarifi araması hazır.`);
+      const result = await analyzeDesignModels(activeMainCompany, ids, { force: false, useVision: true });
       await load();
+      setSelectedIds([]);
+      setMessage(`AI kontrolü: ${result?.analyzed || 0} incelendi · ${result?.errors || 0} tekrar kontrol · ${result?.notReady || 0} görsel eksik · ${result?.skipped || 0} zaten incelenmiş. ${Math.max(0,candidates.length-ids.length)} seçili model sonraki grupta.`);
     } catch (error) { setMessage(error?.message || "Akıllı desen taraması tamamlanamadı."); }
     finally { setAnalyzing(false); }
   };
@@ -175,7 +196,7 @@ export default function DesenModeller({ activeMainCompany, openModule }) {
   return <>
     <section className="dsg-toolbar-card dsg-pool-toolbar">
       <div className="dsg-filter-grid">
-        <label className="dsg-search"><Search size={16} /><input value={filters.q} onChange={(event) => setFilters((current) => ({ ...current, q: event.target.value }))} placeholder="Model, Pantone, yazı, figür, karakter veya desen tarifi ara" /></label>
+        <label className="dsg-search"><Search size={16} /><input value={filters.q} onChange={(event) => setFilters((current) => ({ ...current, q: event.target.value }))} placeholder="Model, firma, Pantone veya desen ara" aria-label="Desen ara" /></label>
         <details className="dsg-filter-disclosure" open={advancedFiltersOpen} onToggle={(event) => setAdvancedFiltersOpen(event.currentTarget.open)}><summary>Detaylı Filtreler <span>{[filters.companyId, filters.status, filters.printAreaCode, filters.placementStatus, filters.dateFrom, filters.dateTo].filter(Boolean).length} aktif</span></summary><div className="dsg-filter-extra">
         <select value={filters.companyId} onChange={(event) => setFilters((current) => ({ ...current, companyId: event.target.value }))}><option value="">Tüm firmalar</option>{companies.map((company) => <option key={company.id} value={company.id}>{company.name}</option>)}</select>
         <select value={filters.status} onChange={(event) => setFilters((current) => ({ ...current, status: event.target.value }))}><option value="">Tüm durumlar</option>{MODEL_STATUSES.map(([code, label]) => <option key={code} value={code}>{label}</option>)}</select>
@@ -183,12 +204,23 @@ export default function DesenModeller({ activeMainCompany, openModule }) {
         <select value={filters.placementStatus} onChange={(event) => setFilters((current) => ({ ...current, placementStatus: event.target.value }))}><option value="">Tüm yerleşimler</option><option value="WAITING">Yerleşim Bekliyor</option><option value="READY">Yerleşim Hazır</option><option value="REVISION_PENDING">Revize Bekliyor</option></select>
         <select value={filters.dateField} onChange={(event) => setFilters((current) => ({ ...current, dateField: event.target.value }))}><option value="createdAt">Tarih: ERP'ye Eklenme</option><option value="sourceModifiedAt">Tarih: Dosya Tarihi</option><option value="updatedAt">Tarih: Son Güncelleme</option></select><input className="dsg-date-input" type="date" aria-label="Başlangıç tarihi" value={filters.dateFrom} onChange={(event) => setFilters((current) => ({ ...current, dateFrom: event.target.value }))} /><input className="dsg-date-input" type="date" aria-label="Bitiş tarihi" value={filters.dateTo} onChange={(event) => setFilters((current) => ({ ...current, dateTo: event.target.value }))} /><select value={filters.sort} onChange={(event) => setFilters((current) => ({ ...current, sort: event.target.value }))}><option value="created_desc">Yeni Eklenenler</option><option value="source_desc">Yeni Dosya Tarihi</option><option value="updated_desc">Son Güncellenenler</option><option value="name_asc">Model A-Z</option></select></div></details><div className="dsg-view-switch"><button className={view === "cards" ? "active" : ""} onClick={() => setView("cards")}><Grid2X2 size={16} /></button><button className={view === "list" ? "active" : ""} onClick={() => setView("list")}><List size={17} /></button></div>
       </div>
-      <div className="dsg-toolbar-main"><button className="dsg-btn" onClick={goInbox}><ScanLine size={16} /> Gelen Desenler</button><button className="dsg-btn primary" onClick={() => setNewModel(true)}><Plus size={16} /> Yeni Model</button><button className="dsg-btn" onClick={analyzeVisible} disabled={analyzing || loading}>{analyzing ? <LoaderCircle className="spin" size={16} /> : <ScanLine size={16} />} {selectedIds.length ? `Seçiliyi Akıllı Tara (${selectedIds.length})` : "Görünenleri Akıllı Tara"}</button><button className="dsg-btn" disabled={!selectedIds.length} onClick={() => setBulkOpen(true)}><CheckSquare size={16} /> Toplu Düzenle ({selectedIds.length})</button><button type="button" className={`dsg-btn ${onlyMissingImages ? "active" : ""}`} aria-pressed={onlyMissingImages} onClick={() => { setOnlyMissingImages((current) => !current); setPage(0); }}><FileImage size={16} /> Görselsizler ({missingImagesCount})</button><button className="dsg-btn" onClick={load}><RefreshCw size={16} /> Yenile</button><button className="dsg-btn" onClick={() => downloadDesignReport(activeMainCompany, filters).catch((error) => setMessage(error?.message || "CSV raporu indirilemedi."))}><Download size={16} /> CSV</button></div>
+      <div className="dsg-toolbar-main dsg-daily-actions">
+        <button className="dsg-btn primary" onClick={()=>setNewModel(true)} disabled={!dataReady}><Plus size={16}/> Yeni Model</button>
+        <button className="dsg-btn" onClick={goInbox}><ScanLine size={16}/> Gelen Desenler</button>
+        <button className="dsg-btn" onClick={analyzeVisible} disabled={analyzing||loading||!dataReady}>{analyzing?<LoaderCircle className="spin" size={16}/>:<ScanLine size={16}/>} AI Kontrol{selectedIds.length?` (${selectedIds.length} seçili)`:""}</button>
+        <button className={`dsg-btn ${onlyAiPending?"active":""}`} aria-pressed={onlyAiPending} disabled={!dataReady} onClick={()=>{setOnlyMissingImages(false);setOnlyAiPending(v=>!v);setPage(0);setSelectedIds([]);}}>Kontrol bekleyen ({dataReady?pendingAiCount:"—"})</button>
+        <details className="dsg-daily-more"><summary>Diğer işlemler</summary><div>
+          <button className="dsg-btn" disabled={!selectedIds.length||!dataReady} onClick={()=>setBulkOpen(true)}><CheckSquare size={16}/> Toplu Düzenle ({selectedIds.length})</button>
+          <button className={`dsg-btn ${onlyMissingImages?"active":""}`} aria-pressed={onlyMissingImages} onClick={()=>{setOnlyAiPending(false);setOnlyMissingImages(v=>!v);setPage(0);setSelectedIds([]);}}><FileImage size={16}/> Görselsizler ({dataReady?missingImagesCount:"—"})</button>
+          <button className="dsg-btn" onClick={load} disabled={loading}><RefreshCw size={16}/> Yenile</button>
+          <button className="dsg-btn" disabled={!dataReady} onClick={()=>downloadDesignReport(activeMainCompany,filters).catch(error=>setMessage(error?.message||"CSV raporu indirilemedi."))}><Download size={16}/> CSV</button>
+        </div></details>
+      </div>
     </section>
-    <DesenPlateFinder activeMainCompany={activeMainCompany} query={filters.q} />
+    {filters.q.trim().length>=2 && <DesenPlateFinder activeMainCompany={activeMainCompany} query={filters.q} />}
     {message && <div className="dsg-page-message">{message}</div>}
-    <section className="dsg-results-head"><div><strong>{displayedModels.length}</strong><span>{onlyMissingImages ? "görselsiz model" : "model bulundu"}</span></div><span>Toplam {models.length} model · {missingImagesCount} eksik görsel · Kaynak: Drive / File Hub</span></section>
-    {loading ? <div className="dsg-loading"><LoaderCircle className="spin" /> Desen modelleri yükleniyor…</div> : !displayedModels.length ? <EmptyState icon={FileImage} title={onlyMissingImages ? "Görselsiz model yok" : "Filtreye uygun model yok"} text={onlyMissingImages ? "Bu filtrede eksik görsel görünmüyor. Model kartları güncel listeyle kontrol edildi." : "Gelen klasörü tarayarak veya Yeni Model düğmesiyle ilk kaydı oluşturabilirsiniz."} action={!onlyMissingImages ? <button className="dsg-btn primary" onClick={() => setNewModel(true)}><Plus size={16} /> Yeni Model</button> : null} /> : <>{view === "cards" ? <div className="dsg-model-grid">{visibleModels.map((model) => <ModelCard key={model.id} model={model} selected={selectedIds.includes(model.id)} onSelect={() => toggleSelection(model.id)} onDetail={() => openDetail(model)} onUnified={() => openUnified(model)} onUpload={(file) => uploadPreview(model, file)} uploadBusy={Boolean(uploadingModelId)} onEdit={() => openEditor(model)} onDyehouse={() => syncDyehouse(model)} onProduction={() => sendToProduction(model)} productionBusy={Boolean(sendingModelId)} />)}</div> : <ModelTable models={visibleModels} selectedIds={selectedIds} onSelect={toggleSelection} onDetail={openDetail} onUnified={openUnified} onEdit={openEditor} onProduction={sendToProduction} productionBusy={Boolean(sendingModelId)} />}<Pager index={page} count={pageCount} onPrevious={() => setPage((value) => Math.max(0, value - 1))} onNext={() => setPage((value) => Math.min(pageCount - 1, value + 1))} /></>}
+    <section className="dsg-results-head"><div><strong>{dataReady?displayedModels.length:"—"}</strong><span>{onlyMissingImages ? "görselsiz model" : onlyAiPending?"AI kontrol bekleyen":"model bulundu"}</span></div><span>{dataReady?`${models.length} model · ${missingImagesCount} eksik görsel`:"Güncel liste doğrulanamadı"} · File Hub</span></section>
+    {loading ? <div className="dsg-loading"><LoaderCircle className="spin" /> Desen modelleri yükleniyor…</div> : !dataReady ? <EmptyState icon={FileImage} title="Güncel model listesi doğrulanamadı" text="Güvenli işlem için listeyi yenileyin." action={<button className="dsg-btn" onClick={load}>Yenile</button>}/> : !displayedModels.length ? <EmptyState icon={FileImage} title={onlyMissingImages ? "Görselsiz model yok" : "Filtreye uygun model yok"} text={onlyMissingImages ? "Bu filtrede eksik görsel görünmüyor. Model kartları güncel listeyle kontrol edildi." : "Gelen klasörü tarayarak veya Yeni Model düğmesiyle ilk kaydı oluşturabilirsiniz."} action={!onlyMissingImages ? <button className="dsg-btn primary" onClick={() => setNewModel(true)}><Plus size={16} /> Yeni Model</button> : null} /> : <>{view === "cards" ? <div className="dsg-model-grid">{visibleModels.map((model) => <ModelCard key={model.id} model={model} selected={selectedIds.includes(model.id)} onSelect={() => toggleSelection(model.id)} onDetail={() => openDetail(model)} onUnified={() => openUnified(model)} onUpload={(file) => uploadPreview(model, file)} uploadBusy={Boolean(uploadingModelId)} onEdit={() => openEditor(model)} onDyehouse={() => syncDyehouse(model)} onProduction={() => sendToProduction(model)} productionBusy={Boolean(sendingModelId)} />)}</div> : <ModelTable models={visibleModels} selectedIds={selectedIds} onSelect={toggleSelection} onDetail={openDetail} onUnified={openUnified} onEdit={openEditor} onProduction={sendToProduction} productionBusy={Boolean(sendingModelId)} />}<Pager index={page} count={pageCount} onPrevious={() => setPage((value) => Math.max(0, value - 1))} onNext={() => setPage((value) => Math.min(pageCount - 1, value + 1))} /></>}
     {(newModel || editor) && <ModelEditorModal activeMainCompany={activeMainCompany} companies={companies} model={editor} onClose={() => { setNewModel(false); setEditor(null); }} onSaved={async () => { setNewModel(false); setEditor(null); await load(); }} />}
     {detail && <ModelDetailModal model={detail} activeMainCompany={activeMainCompany} models={models} onFilesUpdated={load} onClose={() => setDetail(null)} onEdit={() => openEditor(detail)} onArchive={() => archive(detail)} onDyehouse={() => syncDyehouse(detail)} onInvoiceMail={() => openModule?.("muhasebe", { tabKey: "musteri-belgeleri", actionContext: { mailModelId: detail.id, mailModelName: detail.modelName, mailCompanyName: detail.companyName } })} />}
     {bulkOpen && <BulkEditModal activeMainCompany={activeMainCompany} models={models.filter((model) => selectedIds.includes(model.id))} onClose={() => setBulkOpen(false)} onSaved={async () => { setBulkOpen(false); setSelectedIds([]); await load(); }} />}
@@ -201,15 +233,25 @@ function ModelCard({ model, selected, onSelect, onDetail, onUnified, onUpload, u
   const analysis = model.metadata?.analysis || {};
   const analysisTags = [...(analysis.pantoneCodes || []), ...(analysis.characters || []), ...(analysis.themes || []), ...(analysis.shapes || [])].filter(Boolean).slice(0, 4);
   return <article className={`dsg-model-card ${selected ? "selected" : ""}`}>
-    <button className="dsg-select-btn" onClick={onSelect}>{selected ? <CheckSquare size={18} /> : <Square size={18} />}</button>
+    <button className="dsg-select-btn" aria-label={model.modelName+" seç"} aria-pressed={selected} onClick={onSelect}>{selected ? <CheckSquare size={18} /> : <Square size={18} />}</button>
     <button className="dsg-model-image" onClick={onDetail}>{model.mainImage ? <DesenImage src={model.mainImage.thumbnailUrl || model.mainImage.previewUrl} alt={model.modelName} /> : <FileImage size={38} />}<span>{model.mainImage ? "Zoom" : "Görsel Yüklenecek"}</span></button>
-    <div className="dsg-model-card-body"><div className="dsg-card-title"><div><h3>{model.modelName}</h3><p>{model.companyName}</p></div><StatusBadge value={model.status} /></div><div className="dsg-area-tags">{model.operations.map((operation) => <span key={operation.id}>{operation.printAreaName}</span>)}</div>{analysisTags.length > 0 && <div className="dsg-analysis-tags">{analysisTags.map((tag) => <span key={tag}>{tag}</span>)}</div>}<div className="dsg-metrics"><span>Kanal<strong>{model.totals.activeChannelCount}</strong></span><span>Kalıp<strong>{model.totals.totalMoldCount}</strong></span><span>Benzersiz boya<strong>{model.totals.uniqueColorCount}</strong></span><span>Eksik renk<strong>{model.totals.unresolvedColorCount}</strong></span></div><div className="dsg-progress-lines"><span>Yerleşim <strong>{model.operations.every((operation) => operation.placementStatus === "READY") ? "Hazır" : "Bekliyor"}</strong></span><span>Boyahane <strong>{model.operations.every((operation) => operation.dyehouseStatus === "READY") ? "Hazır" : "Bekliyor"}</strong></span></div><div className="dsg-date-meta"><small>ERP eklenme: {formatDate(model.createdAt)}</small><small>Dosya tarihi: {formatDate(model.sourceModifiedAt)}</small><small>{analysis.analyzedAt ? `Akıllı tarama: ${formatDate(analysis.analyzedAt)}` : `Güncelleme: ${formatDate(model.updatedAt)}`}</small></div></div>
-    <footer><button className="dsg-btn" onClick={onUnified}><Layers3 size={15}/> Model 360°</button><button className="dsg-btn" onClick={onDetail}>DESEN Detayı</button>{!model.mainImage && <><button type="button" className="dsg-btn" disabled={uploadBusy} onClick={() => fileInputRef.current?.click()}><FileImage size={15} /> {uploadBusy ? "Yükleniyor…" : "Önizleme Yükle"}</button><input ref={fileInputRef} hidden type="file" accept="image/jpeg,image/png,image/webp" disabled={uploadBusy} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) onUpload(file); }} /></>}<button className="dsg-btn" onClick={onEdit}><Pencil size={15} /> Düzenle</button><div className="dsg-more"><button className="dsg-icon-btn" onClick={() => setMenu((value) => !value)}><MoreHorizontal /></button>{menu && <div className="dsg-more-menu"><button onClick={onDyehouse}><Palette size={15} /> Boyahaneye Hazırla</button><button disabled={productionBusy} onClick={() => { setMenu(false); onProduction(); }}><Factory size={15} /> İmalata Al</button><button onClick={onDetail}><Archive size={15} /> Diğer işlemler</button></div>}</div></footer>
+    <div className="dsg-model-card-body"><div className="dsg-card-title"><div><h3>{model.modelName}</h3><p>{model.companyName||"Cari eşleşmesi bekliyor"}</p></div><StatusBadge value={model.status} /></div><AiStatus model={model}/><div className="dsg-area-tags">{model.operations.map((operation) => <span key={operation.id}>{operation.printAreaName}</span>)}</div>{["ANALYZED","PREVIEW_ANALYZED"].includes(aiStatus(model))&&analysisTags.length > 0 && <div className="dsg-analysis-tags">{analysisTags.map((tag) => <span key={tag}>{tag}</span>)}</div>}<div className="dsg-metrics"><span>Kanal<strong>{model.totals.activeChannelCount}</strong></span><span>Kalıp<strong>{model.totals.totalMoldCount}</strong></span><span>Benzersiz boya<strong>{model.totals.uniqueColorCount}</strong></span><span>Eksik renk<strong>{model.totals.unresolvedColorCount}</strong></span></div><div className="dsg-progress-lines"><span>Yerleşim <strong>{model.operations.every((operation) => operation.placementStatus === "READY") ? "Hazır" : "Bekliyor"}</strong></span><span>Boyahane <strong>{model.operations.every((operation) => operation.dyehouseStatus === "READY") ? "Hazır" : "Bekliyor"}</strong></span></div><details className="dsg-card-tech"><summary>Teknik tarihler</summary><div className="dsg-date-meta"><small>ERP eklenme: {formatDate(model.createdAt)}</small><small>Dosya tarihi: {formatDate(model.sourceModifiedAt)}</small><small>{analysis.analyzedAt ? `Akıllı tarama: ${formatDate(analysis.analyzedAt)}` : `Güncelleme: ${formatDate(model.updatedAt)}`}</small></div></details></div>
+    <footer><button className="dsg-btn" onClick={onUnified}><Layers3 size={15}/> Model 360°</button><button className="dsg-btn primary" onClick={onDetail}>Desen</button>{!model.mainImage && <><button type="button" className="dsg-btn" disabled={uploadBusy} onClick={() => fileInputRef.current?.click()}><FileImage size={15} /> {uploadBusy ? "Yükleniyor…" : "Önizleme Yükle"}</button><input ref={fileInputRef} hidden type="file" accept="image/jpeg,image/png,image/webp" disabled={uploadBusy} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) onUpload(file); }} /></>}<div className="dsg-more"><button className="dsg-icon-btn" aria-label="Diğer model işlemleri" aria-expanded={menu} onClick={() => setMenu((value) => !value)}><MoreHorizontal /></button>{menu && <div className="dsg-more-menu"><button onClick={()=>{setMenu(false);onEdit();}}><Pencil size={15}/> Düzenle</button><button onClick={onDyehouse}><Palette size={15} /> Boyahaneye Hazırla</button><button disabled={productionBusy} onClick={() => { setMenu(false); onProduction(); }}><Factory size={15} /> İmalata Al</button><button onClick={onDetail}><Archive size={15} /> Diğer işlemler</button></div>}</div></footer>
   </article>;
 }
 
 function ModelTable({ models, selectedIds, onSelect, onDetail, onUnified, onEdit, onProduction, productionBusy }) {
-  return <div className="dsg-card dsg-table-wrap"><table className="dsg-table model-list"><thead><tr><th /><th>Görsel</th><th>Model</th><th>Firma</th><th>Baskı Bölgeleri</th><th>Bölge</th><th>Kanal</th><th>Kalıp</th><th>Benzersiz Boya</th><th>Kayıtlı / Eksik</th><th>Yerleşim</th><th>Boyahane</th><th>Durum</th><th>ERP Eklenme</th><th>Dosya Tarihi</th><th>Son Güncelleme</th><th /></tr></thead><tbody>{models.map((model) => <tr key={model.id} onClick={(event) => runTouchRowAction(event, () => onDetail(model))} onDoubleClick={() => onDetail(model)}><td><button className="dsg-icon-btn" onClick={() => onSelect(model.id)}>{selectedIds.includes(model.id) ? <CheckSquare size={17} /> : <Square size={17} />}</button></td><td><button className="dsg-table-thumb" onClick={() => onDetail(model)}>{model.mainImage ? <DesenImage src={model.mainImage.thumbnailUrl || model.mainImage.previewUrl} alt="" /> : <FileImage />}</button></td><td><strong>{model.modelName}</strong></td><td>{model.companyName}</td><td>{model.operations.map((operation) => operation.printAreaName).join(", ")}</td><td>{model.operations.length}</td><td>{model.totals.activeChannelCount}</td><td>{model.totals.totalMoldCount}</td><td>{model.totals.uniqueColorCount}</td><td>{model.totals.registeredColorCount} / {model.totals.unresolvedColorCount}</td><td>{model.operations.every((operation) => operation.placementStatus === "READY") ? "Hazır" : "Bekliyor"}</td><td>{model.operations.every((operation) => operation.dyehouseStatus === "READY") ? "Hazır" : "Bekliyor"}</td><td><StatusBadge value={model.status} /></td><td>{formatDate(model.createdAt)}</td><td>{formatDate(model.sourceModifiedAt)}</td><td>{formatDate(model.updatedAt)}</td><td><button className="dsg-icon-btn" onClick={() => onUnified(model)} title="Ortak Model 360 kartını aç"><Layers3 size={16}/></button><button className="dsg-icon-btn" onClick={() => onEdit(model)} title="Deseni düzenle"><Pencil size={16} /></button><button className="dsg-icon-btn" onClick={() => onProduction(model)} title="İmalata al" disabled={productionBusy}><Factory size={16} /></button></td></tr>)}</tbody></table></div>;
+  return <div className="dsg-card dsg-table-wrap"><table className="dsg-table model-list dsg-compact-list"><thead><tr><th>Seç</th><th>Görsel</th><th>Model / Firma</th><th>Baskı</th><th>Hazırlık</th><th>AI kontrol</th><th>Durum</th><th>İşlem</th></tr></thead><tbody>
+    {models.map(model=><tr key={model.id} onClick={event=>runTouchRowAction(event,()=>onDetail(model))} onDoubleClick={()=>onDetail(model)}>
+      <td><button className="dsg-icon-btn" aria-label={model.modelName+" seç"} aria-pressed={selectedIds.includes(model.id)} onClick={()=>onSelect(model.id)}>{selectedIds.includes(model.id)?<CheckSquare size={17}/>:<Square size={17}/>}</button></td>
+      <td><button className="dsg-table-thumb" aria-label={model.modelName+" desen detayı"} onClick={()=>onDetail(model)}>{model.mainImage?<DesenImage src={model.mainImage.thumbnailUrl||model.mainImage.previewUrl} alt=""/>:<FileImage/>}</button></td>
+      <td><strong>{model.modelName}</strong><small>{model.companyName||"Cari bekliyor"}</small></td>
+      <td>{model.operations.map(operation=>operation.printAreaName).join(", ")}<small>{model.totals.activeChannelCount} kanal · {model.totals.totalMoldCount} kalıp · {model.totals.uniqueColorCount} boya</small></td>
+      <td>Yerleşim: {model.operations.length&&model.operations.every(o=>o.placementStatus==="READY")?"Hazır":"Bekliyor"}<small>Boyahane: {model.operations.length&&model.operations.every(o=>o.dyehouseStatus==="READY")?"Hazır":"Bekliyor"} · {model.totals.unresolvedColorCount} eksik renk</small></td>
+      <td><AiStatus model={model}/></td><td><StatusBadge value={model.status}/></td>
+      <td><div className="dsg-list-actions"><button className="dsg-btn primary" onClick={()=>onDetail(model)}>Desen</button><button className="dsg-btn" onClick={()=>onUnified(model)}>Model 360°</button><button className="dsg-icon-btn" aria-label="Deseni düzenle" title="Düzenle" onClick={()=>onEdit(model)}><Pencil size={16}/></button><button className="dsg-icon-btn" aria-label="İmalata al" title="İmalata al" onClick={()=>onProduction(model)} disabled={productionBusy}><Factory size={16}/></button></div></td>
+    </tr>)}
+  </tbody></table></div>;
 }
 
 function BulkEditModal({ activeMainCompany, models, onClose, onSaved }) {
