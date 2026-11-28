@@ -94,7 +94,7 @@ export default function EBelgeIsnetPortalSync({ activeMainCompany, openModule, e
       {DIRECTIONS.map(title => <div key={title}><FileText size={16}/><span><strong>{title}</strong><small>Orijinal XML + PDF</small></span></div>)}
     </div>
 
-    {canShowFrame && <div className="eis-local-embedded eis-single-frame">
+    {connected && <div className="eis-local-embedded eis-single-frame">
       <header>
         <strong><Monitor size={16}/> İşNet arşiv kontrol paneli</strong>
         <small>Firma seçimi · Tarih aralığı · Dört yönü al · Arşiv durumu</small>
