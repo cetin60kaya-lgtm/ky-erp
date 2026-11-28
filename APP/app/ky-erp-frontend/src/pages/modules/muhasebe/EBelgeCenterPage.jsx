@@ -64,6 +64,26 @@ const FOUR_DOCUMENT_VIEWS = [
  ["outgoing-dispatches","giden-irsaliyeler","Giden İrsaliyeler"],
  ["outgoing-invoices","giden-faturalar","Giden Faturalar"],
 ];
+// Aynı canonical kayıt rotaları: liste ekranında ilgili belge türü ve kontrol filtrelerine hızlı erişim.
+const DOCUMENT_NAV_FAMILIES = [
+  { label: "Fatura görünümleri", tabs: [
+    ["incoming-invoices", "gelen-faturalar", "Gelen"],
+    ["unread-invoices", "okunmamis-faturalar", "Okunmamış"],
+    ["outgoing-invoices", "giden-faturalar", "Giden"],
+    ["outgoing-archive", "earchive-out", "e-Arşiv"],
+  ] },
+  { label: "İrsaliye görünümleri", tabs: [
+    ["incoming-dispatches", "gelen-irsaliyeler", "Gelen"],
+    ["unread-dispatches", "okunmamis-irsaliyeler", "Okunmamış"],
+    ["outgoing-dispatches", "giden-irsaliyeler", "Giden"],
+  ] },
+  { label: "Belge kontrol görünümleri", tabs: [
+    ["matching", "eslestirmeler", "Eşleştirme"],
+    ["issues", "onay-sorunlar", "Kontrol ve Onay"],
+    ["review-documents", "muhasebe-onayi", "Muhasebe Onayı"],
+    ["missing-originals", "eksik-orijinaller", "Eksik XML / PDF"],
+  ] },
+];
 const FOUR_DOCUMENT_FILTERS={
  "incoming-invoices":"INCOMING_INVOICE",
  "unread-invoices":"INCOMING_INVOICE",
@@ -910,6 +930,7 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
   const poolTitle = viewMeta[0];
   const poolHint = viewMeta[1];
   const showPool = poolViews.includes(view);
+  const documentNavFamily = DOCUMENT_NAV_FAMILIES.find(family => family.tabs.some(([key]) => key === view));
   const pageCount = Math.max(1, Math.ceil(Number(pool.total || 0) / Math.max(1, Number(pool.pageSize || 50))));
   const pageSelected = rows.filter(row => archiveSelectedIds.includes(row.id));
   const beginArchiveQueue = () => {
@@ -957,8 +978,8 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
           {!showPool&&["pool","issues"].includes(view)&&<button type="button" onClick={runVerifiedCompanyRecovery} disabled={companyBatchBusy||busy} title="Yalnız asıl XML ile doğrulanan carileri eşleştir; kesin muhasebeleştirme yapma">{companyBatchBusy?<LoaderCircle className="eb-spin" size={17}/>:<Link2 size={17}/>} XML'den Carileri Eşleştir</button>}
         </>}
         {showPool && <>
-      <nav className="eb-four-document-nav" aria-label="Dört belge işlem ekranı">
-        {FOUR_DOCUMENT_VIEWS.map(([key,tabKey,title])=><button type="button" key={key}
+      <nav className="eb-four-document-nav" aria-label={documentNavFamily?.label || "Belge işlem ekranları"}>
+        {(documentNavFamily?.tabs || FOUR_DOCUMENT_VIEWS).map(([key,tabKey,title])=><button type="button" key={key}
           className={view===key?"active":""} aria-current={view===key?"page":undefined}
           onClick={()=>openEBelgeTab(tabKey)}>{title}</button>)}
       </nav>
