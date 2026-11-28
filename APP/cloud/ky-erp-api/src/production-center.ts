@@ -2,6 +2,8 @@ import type { Context, Hono } from "hono";
 import { ensureCanonicalModel } from "./canonical-model-identity.ts";
 import { isHistoricalProduction, matchesProductionPool, PRODUCTION_POOL_CONTRACT } from "./production-pool-classification.ts";
 import { productionIdentity, writeProductionEntryAtomic } from "./production-idempotency";
+import { model360Kind, model360Unit } from "./model-360-document-lines-core";
+import { productionDocumentLineDecision } from "./production-document-line-policy";
 
 type AppEnv = {
   Bindings: Cloudflare.Env;
@@ -757,7 +759,7 @@ async function loadLinks(c: Context<AppEnv>, slug: string) {
   };
 }
 
-async function loadDocuments(c: Context<AppEnv>, slug: string, companyById: Map<string, Row>) {
+async function loadLegacyDocuments(c: Context<AppEnv>, slug: string, companyById: Map<string, Row>) {
   const [documents, itemRows] = await Promise.all([
     tableRows(c, "documents", slug),
     tableRows(c, "invoice_items", slug),
@@ -805,6 +807,57 @@ async function loadDocuments(c: Context<AppEnv>, slug: string, companyById: Map<
       raw,
     };
   });
+}
+
+/** Canonical accounting lines are the source of model document quantities.
+ * Legacy-only documents are visible as review evidence, never a second quantity source.
+ */
+async function loadDocuments(c: Context<AppEnv>, slug: string, companyById: Map<string, Row>) {
+  const schema=await tableColumns(c,"accounting_document_model_links");
+  const hasLinks=["main_company_slug","document_id","document_line_id","model_id"].every(key=>schema.has(key));
+  const linkFilter=hasLinks && schema.has("deleted_at") ? " AND x.deleted_at IS NULL" : "";
+  const linkCount=hasLinks ? `(SELECT COUNT(DISTINCT x.model_id) FROM accounting_document_model_links x WHERE x.main_company_slug=l.main_company_slug AND x.document_id=l.document_id AND x.document_line_id=l.id${linkFilter})` : "0";
+  const linkModel=hasLinks ? `(SELECT MIN(x.model_id) FROM accounting_document_model_links x WHERE x.main_company_slug=l.main_company_slug AND x.document_id=l.document_id AND x.document_line_id=l.id${linkFilter})` : "NULL";
+  const lineSchema=await tableColumns(c,"accounting_document_lines");
+  const lineFilter=lineSchema.has("deleted_at") ? " AND l.deleted_at IS NULL" : "";
+  const [headers,lineResult,legacy]=await Promise.all([
+    c.env.DB.prepare("SELECT * FROM accounting_documents WHERE main_company_slug=? AND deleted_at IS NULL ORDER BY issue_date DESC,id LIMIT 20001").bind(slug).all<Row>(),
+    c.env.DB.prepare(`SELECT l.*, ${linkCount} AS production_link_count,${linkModel} AS production_link_model
+      FROM accounting_document_lines l JOIN accounting_documents d ON d.id=l.document_id AND d.main_company_slug=l.main_company_slug AND d.deleted_at IS NULL
+      WHERE l.main_company_slug=?${lineFilter} ORDER BY l.document_id,l.id LIMIT 20001`).bind(slug).all<Row>(),
+    loadLegacyDocuments(c,slug,companyById),
+  ]);
+  const docs=headers.results||[],lineRows=lineResult.results||[];
+  if(docs.length>20000||lineRows.length>20000)throw new Error("PRODUCTION_DOCUMENT_SOURCE_TRUNCATED");
+  const byDoc=new Map<string,Row[]>();
+  for(const line of lineRows){
+    const raw=objectValue(line.raw_metadata);
+    const explicitIds=[raw.modelId,raw.model_id,raw.modelRecordId].map(text).filter(Boolean);
+    const ids=[...new Set(explicitIds)];
+    const linkId=text(line.production_link_model);
+    const count=Number(line.production_link_count||0);
+    const modelId=count===1?linkId:count===0&&ids.length===1?ids[0]:"";
+    const conflict=count>1||ids.length>1||(count===1&&ids.length===1&&ids[0]!==linkId);
+    const mapped={
+      id:text(line.id),modelId,modelName:"",quantity:line.quantity,unit:text(line.unit_code),
+      rawName:text(line.description),orderNo:text(raw.orderNo),dispatchNo:text(raw.dispatchNo),
+      conflict,source:"CANONICAL",
+    };
+    const list=byDoc.get(text(line.document_id))||[];list.push(mapped);byDoc.set(text(line.document_id),list);
+  }
+  const canonical=docs.map(row=>{
+    const raw=objectValue(row.raw_metadata);
+    return {id:text(row.id),documentNo:text(row.document_no),date:isoDate(row.issue_date),
+      kind:model360Kind(row.document_type,row.direction),direction:text(row.direction),
+      companyId:text(row.party_company_id),companyName:text(companyById.get(text(row.party_company_id))?.name||row.party_name),
+      status:text(row.status),sourceType:text(row.source_type),documentType:text(row.document_type),
+      recordScope:text(row.record_scope),raw,source:"CANONICAL",lines:byDoc.get(text(row.id))||[]};
+  });
+  const key=(row:Row)=>{const kind=row.kind==="DISPATCH"?(row.direction==="OUTGOING"?"SHIPPED":"RECEIVED"):row.kind==="CUSTOMER_INVOICE"?"INVOICED":row.kind;
+    return row.documentNo&&row.companyId&&row.date?[kind,normalized(row.documentNo),row.companyId,row.date].join("|"):"";};
+  const ids=new Set(canonical.map(row=>row.id)),keys=new Set(canonical.map(key).filter(Boolean));
+  const legacyReview=legacy.filter(row=>!ids.has(row.id)&&(!key(row)||!keys.has(key(row)))&&["DISPATCH","CUSTOMER_INVOICE"].includes(row.kind));
+  return {canonical,legacyReview};
 }
 
 async function loadProductionRows(c: Context<AppEnv>, slug: string): Promise<Row[]> {
@@ -863,7 +916,9 @@ async function buildCenter(
   }));
   const modelMap = new Map(models.map((model) => [model.id, model]));
   const dispatchesByModel = new Map<string, Row[]>();
+  const shipmentsByModel = new Map<string, Row[]>();
   const invoicesByModel = new Map<string, Row[]>();
+  const documentReview: Row[] = [];
   const productionByModel = new Map<string, Row[]>();
   let ambiguousMatchCount = 0;
   let unmatchedSourceCount = 0;
@@ -880,42 +935,39 @@ async function buildCenter(
     return virtual;
   }
 
-  for (const document of documents) {
-    if (document.kind === "SUPPLIER_INVOICE" || document.kind === "OTHER") continue;
-    if (document.kind === "DISPATCH" && document.direction === "OUTGOING") continue;
-    for (const line of document.lines || []) {
-      const model = ensureModel(
-        {
-          modelId: line.modelId,
-          modelName: line.modelName,
-          companyId: document.companyId,
-          companyName: document.companyName,
-          orderNo: line.orderNo || document.raw.orderNo || document.raw.siparisNo,
-          dispatchNo: line.dispatchNo || document.documentNo,
-          expectedQty: line.quantity,
-          createdAt: document.date,
-        },
-        document.id,
-        links.document,
-      );
-      const mapped = {
-        documentId: document.id,
-        lineId: line.id,
-        documentNo: document.documentNo,
-        date: document.date,
-        companyId: document.companyId,
-        companyName: document.companyName,
-        orderNo: line.orderNo || document.raw.orderNo || document.raw.siparisNo || "",
-        quantity: line.quantity,
-        unit: line.unit,
-        status: document.status,
-        sourceType: document.sourceType,
-        rawName: line.rawName,
-      };
-      const target = document.kind === "DISPATCH" ? dispatchesByModel : invoicesByModel;
-      const current = target.get(model.id) || [];
-      current.push(mapped);
-      target.set(model.id, current);
+  for (const legacy of documents.legacyReview) {
+    unmatchedSourceCount+=1;
+    documentReview.push({documentId:legacy.id,documentNo:legacy.documentNo,reason:"LEGACY_DOCUMENT_REVIEW"});
+  }
+  for (const document of documents.canonical) {
+    if(document.kind==="OTHER")continue;
+    const lines=document.lines||[];
+    if(!lines.length){
+      unmatchedSourceCount+=1;
+      documentReview.push({documentId:document.id,documentNo:document.documentNo,reason:"DOCUMENT_WITHOUT_LINES"});
+    }
+    for(const line of lines){
+      const model=modelMap.get(line.modelId);
+      const decision=productionDocumentLineDecision({
+        documentKind:document.kind,documentType:document.documentType,status:document.status,
+        recordScope:document.recordScope,invoiceType:document.raw.invoiceTypeCode||document.raw.invoiceType,
+        ublVerified:document.raw.ublVerified,
+        lineId:line.id,modelId:line.modelId,modelCompanyId:model?.companyId,companyId:document.companyId,
+        quantity:line.quantity,unit:model360Unit(line.unit),conflict:line.conflict,
+      });
+      if(!decision.ok || !model || model.isVirtual){
+        const reason=decision.ok?"MODEL_UNVERIFIED":decision.reason;
+        if(reason==="MODEL_LINK_CONFLICT"||reason==="COMPANY_CONFLICT")ambiguousMatchCount+=1;
+        else unmatchedSourceCount+=1;
+        documentReview.push({documentId:document.id,documentNo:document.documentNo,lineId:line.id,reason});
+        continue;
+      }
+      const mapped={documentId:document.id,lineId:line.id,documentNo:document.documentNo,
+        date:document.date,companyId:document.companyId,companyName:document.companyName,
+        orderNo:line.orderNo||"",quantity:decision.quantity,unit:"ADET",
+        status:document.status,sourceType:document.sourceType,rawName:line.rawName};
+      const target=document.kind==="RECEIVED"?dispatchesByModel:document.kind==="SHIPPED"?shipmentsByModel:invoicesByModel;
+      const current=target.get(model.id)||[];current.push(mapped);target.set(model.id,current);
     }
   }
 
@@ -939,6 +991,7 @@ async function buildCenter(
   const cards = [...modelMap.values()].map((model) => {
     const dispatches = dispatchesByModel.get(model.id) || [];
     const invoices = invoicesByModel.get(model.id) || [];
+    const shipments = shipmentsByModel.get(model.id) || [];
     const entries = productionByModel.get(model.id) || [];
     const incomingFromDocuments = dispatches.reduce(
       (sum, row) => sum + numberValue(row.quantity),
@@ -958,6 +1011,9 @@ async function buildCenter(
       ...model,
       incomingQty,
       dispatchQty: incomingFromDocuments,
+      receivedQty: incomingFromDocuments,
+      shippedQty: shipments.reduce((sum,row)=>sum+numberValue(row.quantity),0),
+      shipments,
       dispatchCount: new Set(dispatches.map((row) => row.documentId)).size,
       grossOperationQty: metrics.totalGross,
       completedGrossQty: metrics.completedGrossQty,
@@ -1028,6 +1084,9 @@ async function buildCenter(
     totalInvoiceRemainingQty: cards.reduce((sum, row) => sum + numberValue(row.invoiceRemainingQty), 0),
     ambiguousMatchCount,
     unmatchedSourceCount,
+    documentReviewCount: documentReview.length,
+    documentActivitySource: "CANONICAL_ACCOUNTING_LINES",
+    documentReview: documentReview.slice(0,100),
   };
   return {
     slug,
