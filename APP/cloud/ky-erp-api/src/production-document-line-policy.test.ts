@@ -1,0 +1,20 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { productionDocumentLineDecision as decide } from "./production-document-line-policy.ts";
+const line={documentKind:"RECEIVED",status:"APPROVED",recordScope:"OFFICIAL",lineId:"line-1",modelId:"model-1",companyId:"customer-1",modelCompanyId:"customer-1",quantity:100,unit:"ADET"};
+test("exact model/customer line accepted; quantities remain separate by direction",()=>{
+ assert.deepEqual(decide(line),{ok:true,quantity:100});
+ assert.deepEqual(decide({...line,documentKind:"SHIPPED",quantity:60}),{ok:true,quantity:60});
+ assert.deepEqual(decide({...line,documentKind:"INVOICED",quantity:50}),{ok:true,quantity:50});
+});
+test("ambiguous, header-only, unknown company or wrong unit never enter totals",()=>{
+ for(const [patch,reason] of [
+  [{conflict:true},"MODEL_LINK_CONFLICT"],[{lineId:""},"MODEL_LINE_UNMATCHED"],
+  [{modelId:""},"MODEL_LINE_UNMATCHED"],[{modelCompanyId:""},"COMPANY_UNVERIFIED"],
+  [{companyId:"customer-2"},"COMPANY_CONFLICT"],[{unit:"KG"},"UNIT_REVIEW"],
+  [{quantity:null},"QUANTITY_REVIEW"],[{quantity:1.5},"QUANTITY_REVIEW"],
+  [{status:"CANCELLED",ublVerified:true},"DOCUMENT_STATE_REVIEW"],
+  [{invoiceType:"IADE"},"DOCUMENT_STATE_REVIEW"],[{status:"DRAFT",ublVerified:true},"DOCUMENT_STATE_REVIEW"],
+  [{status:"INGESTED"},"DOCUMENT_UNVERIFIED"],
+ ] as const) assert.deepEqual(decide({...line,...patch}),{ok:false,reason});
+});
