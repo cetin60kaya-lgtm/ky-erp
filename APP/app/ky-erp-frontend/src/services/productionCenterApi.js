@@ -240,6 +240,6 @@ export async function deleteProductionCenterMachine(activeMainCompany, machineId
 export async function reviewProductionDraft(activeMainCompany, rows) {
   const models=new Map(), machines=new Map(), regions=new Map();
   const group=(map,key)=>{if(!map.has(key))map.set(key,map.size+1);return map.get(key);};
-  const safeRows=rows.map(row=>({modelGroup:group(models,row.modelId),machineGroup:group(machines,row.machineId),regionGroup:group(regions,row.printRegion),date:row.date,shift:row.shift,quantity:Number(row.quantity),printDefectQty:Number(row.printDefectQty),fabricDefectQty:Number(row.fabricDefectQty)}));
+  const safeRows=rows.map(row=>({modelGroup:group(models,row.modelId),machineGroup:group(machines,row.machineId),regionGroup:group(regions,row.printRegion),date:row.date,shift:row.shift,quantity:Number(row.quantity),printDefectQty:Number(row.printDefectQty??0),fabricDefectQty:Number(row.fabricDefectQty??0)}));
   return unwrap(await apiPost("/ai/production-review",companyPayload(activeMainCompany,{rows:safeRows}),{timeoutMs:30000}));
 }
