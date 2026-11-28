@@ -745,14 +745,8 @@ async function loadPrintRegions(c: Context<AppEnv>, slug: string): Promise<Map<s
 }
 
 async function loadLinks(c: Context<AppEnv>, slug: string) {
-  const [documentLinks, productionLinks] = await Promise.all([
-    tableRows(c, "model_document_links", slug),
-    tableRows(c, "model_production_links", slug),
-  ]);
+  const productionLinks=await tableRows(c, "model_production_links", slug);
   return {
-    document: new Map(
-      documentLinks.map((row) => [text(row.document_id), text(row.model_id)]),
-    ),
     production: new Map(
       productionLinks.map((row) => [text(row.production_record_id), text(row.model_id)]),
     ),
@@ -893,7 +887,7 @@ async function loadMachines(c: Context<AppEnv>, slug: string): Promise<Row[]> {
   }).filter((row) => row.machineNo));
 }
 
-async function buildCenter(
+export async function buildCenter(
   c: Context<AppEnv>,
   forcedSlug = companySlug(c),
 ) {
@@ -1103,10 +1097,11 @@ async function buildCenter(
 }
 
 function listCard(card: Row): Row {
-  const { dispatches, productionEntries, invoices, timeline, raw, ...rest } = card;
+  const { dispatches, shipments, productionEntries, invoices, timeline, raw, ...rest } = card;
   return {
     ...rest,
     dispatchPreview: (dispatches || []).slice(0, 3),
+    shipmentPreview: (shipments || []).slice(0, 3),
     invoicePreview: (invoices || []).slice(0, 3),
     raw: undefined,
   };
