@@ -70,7 +70,7 @@ export function registerAiCloudRoutes(app:Hono<AppEnv>){
   // Advisory-only check of staged rows; no customer or operator names and no business writes.
   app.post("/api/ai/production-review",async c=>{
     const user=await getAuthenticatedUser(c) as Row|null;
-    if(!user||!userCanView(user,"IMALAT"))return c.json({ok:false,error:{code:"IMALAT_FORBIDDEN",message:"İmalat kontrolü için yetki gerekli."}},403);
+    if(!user||(!isOwner(user)&&!(Array.isArray(user.permissions)&&user.permissions.some((p:Row)=>normalizeModuleKey(p.moduleKey||p.module_key)==="IMALAT"&&[true,1,"1"].includes(p.canView??p.can_view)))))return c.json({ok:false,error:{code:"IMALAT_FORBIDDEN",message:"İmalat kontrolü için yetki gerekli."}},403);
     const body=await bodyOf(c),scope=await secureSlugOf(c,user,body);
     if(!scope.ok)return scopeError(c,scope);
     if(!c.env.AI)return c.json({ok:false,error:{code:"AI_UNAVAILABLE",message:"Yapay zekâ bağlantısı hazır değil."}},503);
