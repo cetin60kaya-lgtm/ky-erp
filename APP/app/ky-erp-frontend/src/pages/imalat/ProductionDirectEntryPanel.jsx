@@ -260,12 +260,14 @@ export default function ProductionDirectEntryPanel({
   }
   function removeSelected() {
     if (!selectedIds.length || saving) return;
+    if(queue.some(row=>selectedIds.includes(row.id)&&row.pendingConfirmation)){setError("Belirsiz kayıtlar silinemez; önce aynı işlem kimliğiyle sonucu doğrulayın.");return;}
     setQueue((current) => current.filter((row) => !selectedIds.includes(row.id)));
     if (selectedIds.includes(editingId)) setEditingId("");
     setSelectedIds([]); clearFeedback();
   }
   function clearQueue() {
     if (saving || !queue.length) return;
+    if(queue.some(row=>row.pendingConfirmation)){setError("Belirsiz kayıtları önce doğrulayın.");return;}
     if (!window.confirm("Henüz kaydedilmemiş tüm üretim satırlarını temizlemek istiyor musunuz?")) return;
     setQueue([]); setSelectedIds([]); setEditingId(""); clearFeedback();
   }
@@ -305,6 +307,7 @@ export default function ProductionDirectEntryPanel({
           ground:row.ground,printRegion:row.printRegion,printDefectQty:row.printDefectQty,
           fabricDefectQty:row.fabricDefectQty,testQty:0,operatorName:row.operatorName,
         })));
+        if(tenantRef.current!==activeTenant){saveLock.current=false;setSaving(false);return;}
         const ids=new Set(chunk.map(row=>row.id));
         const ok=new Set((Array.isArray(result?.success)?result.success:[]).map(row=>String(row.clientId||"")).filter(id=>ids.has(id)));
         const failed=new Map((Array.isArray(result?.failed)?result.failed:[]).filter(row=>ids.has(String(row.clientId||""))).map(row=>[String(row.clientId),row]));
@@ -314,6 +317,7 @@ export default function ProductionDirectEntryPanel({
         setSelectedIds(current=>current.filter(id=>!ok.has(id)));
         if(failed.size)failure=[...failed.values()][0]?.error||"Bazı satırlar kontrol bekliyor.";
       }catch(cause){
+        if(tenantRef.current!==activeTenant){saveLock.current=false;setSaving(false);return;}
         const ids=new Set(chunk.map(row=>row.id));
         setQueue(current=>current.map(row=>ids.has(row.id)?{...row,pendingConfirmation:true}:row));
         failure=(cause?.message||"Bağlantı kesildi.")+" Sonucu belirsiz satırlar aynı işlem kimliğiyle korundu.";
@@ -334,6 +338,7 @@ export default function ProductionDirectEntryPanel({
   const selectAll = queue.length > 0 && selectedIds.length === queue.length;
   function requestClose() {
     if (saving || creatingModel) return;
+    if(queue.some(row=>row.pendingConfirmation)){setError("Sonucu belirsiz satırlar var; önce aynı işlem kimliğiyle doğrulayın.");return;}
     if (queue.length > 0 && !window.confirm(`${queue.length} üretim satırı henüz kaydedilmedi. Başka sayfaya geçerseniz hazırlanan satırlar kaybolabilir. Pencere kapatılsın mı?`)) return;
     setSuggestionsOpen(false);
     onClose?.();
