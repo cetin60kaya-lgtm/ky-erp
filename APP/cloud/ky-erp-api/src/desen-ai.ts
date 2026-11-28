@@ -1,5 +1,6 @@
 import type { Context } from "hono";
 import { ensureCloudModelImagePreview } from "./file-hub-cloud-oauth";
+import { normalizeFileHubFolder } from "./file-hub-cloud-model-binding";
 import { checkCompanyAiAllowance, recordCompanyAiUsage } from "./company-billing-cloud";
 import { getAuthenticatedUser } from "./auth-cloud";
 
@@ -78,19 +79,26 @@ function pickAsset(model: Row): Row | null {
 
 export function designAnalysisFingerprint(model:Row) {
   const asset=pickAsset(model);
-  return asset ? [text(asset.fileHubAssetId||asset.id),text(asset.sourceSha256||asset.fileHash||asset.sourceModifiedAt||asset.storageKey)].join(":") : "";
+  if(!asset || !text(asset.fileHubAssetId||asset.id||asset.storageKey))return "";
+  return [text(asset.fileHubAssetId||asset.id||asset.storageKey),text(asset.sourceSha256||asset.fileHash||asset.sourceModifiedAt||asset.storageKey)].join(":");
 }
 
 async function cloudPreviewKey(c:Context<AppEnv>,slug:string,model:Row,asset:Row){
   const id=text(asset.fileHubAssetId);
   if(!slug||!id||!model.id)return "";
-  const read=()=>c.env.DB.prepare(
-    "SELECT a.preview_storage_key FROM file_hub_assets a JOIN file_hub_relations r ON r.file_asset_id=a.id AND r.main_company_slug=a.main_company_slug WHERE a.main_company_slug=? AND a.id=? AND a.status='AVAILABLE' AND a.extension IN ('JPG','JPEG','PNG','WEBP') AND r.entity_type='MODEL' AND r.entity_id=? AND r.relation_type='MODEL_IMAGE' LIMIT 1"
-  ).bind(slug,id,text(model.id)).first<Row>();
+  const read=async()=>{
+    const result=await c.env.DB.prepare(
+      "SELECT a.preview_storage_key,l.relative_path,l.storage_connection_id,b.root_path FROM file_hub_assets a JOIN file_hub_relations r ON r.file_asset_id=a.id AND r.main_company_slug=a.main_company_slug JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1 JOIN file_hub_connections sc ON sc.id=l.storage_connection_id AND sc.main_company_slug=l.main_company_slug AND sc.is_active=1 JOIN file_hub_bindings b ON b.main_company_slug=sc.main_company_slug AND b.storage_connection_id=sc.id WHERE a.main_company_slug=? AND a.id=? AND a.status='AVAILABLE' AND a.extension IN ('JPG','JPEG','PNG','WEBP') AND r.entity_type='MODEL' AND r.entity_id=? AND r.relation_type='MODEL_IMAGE' AND sc.provider_type='GOOGLE_DRIVE' AND b.module_code='DESEN' AND b.purpose_code='MODEL_IMAGE' AND b.read_enabled=1 AND b.sync_enabled=1"
+    ).bind(slug,id,text(model.id)).all<Row>();
+    return (result.results||[]).find(row=>{
+      const root=normalizeFileHubFolder(row.root_path),path=normalizeFileHubFolder(row.relative_path);
+      return Boolean(root)&&path.startsWith(root+"/");
+    });
+  };
   const row=await read();
   if(!row)return "";
   if(row.preview_storage_key)return text(row.preview_storage_key);
-  if(!await ensureCloudModelImagePreview(c,slug,id))return "";
+  if(!await ensureCloudModelImagePreview(c,slug,id,text(row.storage_connection_id)))return "";
   return text((await read())?.preview_storage_key);
 }
 
@@ -266,7 +274,7 @@ export async function analyzeDesignWithAi(c: Context<AppEnv>, model: Row, slug: 
     if (!item || item.format === "error") {
       throw new Error(text(item?.error) || "Görsel analizi sonuç üretmedi.");
     }
-    try{const actor=await getAuthenticatedUser(c);await recordCompanyAiUsage(c.env.DB,{mainCompanySlug:slug,usage:{total_tokens:Number(item.tokens||0)},actorUserId:text((actor as Row|null)?.id),model:"CLOUDFLARE_AI_TO_MARKDOWN",note:"Desen RGB kontrolü"});}catch{/* Never infer a usage number or a successful ledger write. */}
+    try{const actor=c.req?await getAuthenticatedUser(c).catch(()=>null):null;await recordCompanyAiUsage(c.env.DB,{mainCompanySlug:slug,usage:{total_tokens:Number(item.tokens||0)},actorUserId:text((actor as Row|null)?.id),model:"CLOUDFLARE_AI_TO_MARKDOWN",note:"Desen RGB kontrolü"});}catch{/* Never infer a usage number or a successful ledger write. */}
     const description = text(item.data).slice(0, MAX_DESCRIPTION);
     if (!description) throw new Error("Görsel açıklaması boş döndü.");
 
