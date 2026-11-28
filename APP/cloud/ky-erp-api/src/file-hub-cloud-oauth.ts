@@ -1535,6 +1535,7 @@ export function registerFileHubCloudOauthRoutes(app: Hono<AppEnv>) {
       lastSyncAt:row.last_sync_at,lastError:row.last_error,
       sync:{...progress, state:progress.state==="ERROR"?"ERROR":inProgress?(leaseActive?"RUNNING":"WAITING"):progress.state||"NOT_STARTED",
         inProgress, leaseActive, pendingFolders:Number(progress.pendingFolders||metadata.cloudSyncCursor?.queue?.length||0)},
+      changeTracking:{checkedAt:text(metadata.cloudDeltaCheckedAt)||null,changes:Number(metadata.cloudDeltaChanges||0),unavailable:Number(metadata.cloudDeltaUnavailable||0),needsFullRescan:Boolean(metadata.cloudNeedsFullRescan),enabled:Boolean(metadata.cloudDeltaToken||metadata.cloudGraphDeltaLink)},
       modelImageSync:json(metadata.modelImageFastProgress)
     }});
   });
