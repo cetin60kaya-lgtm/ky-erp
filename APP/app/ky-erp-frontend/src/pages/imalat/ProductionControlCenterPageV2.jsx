@@ -621,6 +621,14 @@ export default function ProductionControlCenterPageV2({ activeMainCompany, pool 
       {message ? <div className="pc2-notice"><CircleAlert size={17} /> {message}</div> : null}
       {listError ? <div className="pc2-notice warning" role="alert"><CircleAlert size={17} /> {listError} <button type="button" onClick={load} disabled={loading}>Tekrar Yükle</button></div> : null}
 
+      {dataReady && Number(summary.documentReviewCount)>0 ? <details className="pc2-notice warning">
+        <summary>{summary.documentReviewCount} belge / kalem kontrol bekliyor · doğrulanmamış adetler toplam dışı</summary>
+        <p>Bu sayı seçili ana firmanın tamamına aittir. Eski veya belirsiz belgeler kesin model adedi olarak kullanılmadı.</p>
+        <a href="/e-belge/eslestirmeler">Belge eşleştirme merkezine git</a>
+        <ul>{(summary.documentReview||[]).slice(0,20).map((item,index)=><li key={item.documentId+":"+(item.lineId||index)}>{item.documentNo||"Belge numarası yok"} · {({
+          LEGACY_DOCUMENT_REVIEW:"Eski belge kaynağı",DOCUMENT_WITHOUT_LINES:"Kalem eksik",MODEL_LINE_UNMATCHED:"Model bağlantısı eksik",MODEL_LINK_CONFLICT:"Birden fazla model",COMPANY_CONFLICT:"Cari uyuşmuyor",COMPANY_UNVERIFIED:"Cari doğrulanmadı",DOCUMENT_UNVERIFIED:"Belge doğrulanmadı",DOCUMENT_STATE_REVIEW:"Belge durumu kontrol edilmeli",UNIT_REVIEW:"Birim uyuşmuyor",QUANTITY_REVIEW:"Adet geçersiz"
+        })[item.reason]||"İnceleme gerekli"}</li>)}</ul>
+      </details> : null}
       <ProductionDirectEntryPanel activeMainCompany={activeMainCompany} models={dictionaries.models} machines={dictionaries.machines} companies={dictionaries.companies} preselectModelId={quickSelectedModel} openRequestToken={openRequestToken} modalOpen={directEntryModalOpen} onClose={() => setDirectEntryModalOpen(false)} optionsLoading={loading} onRefreshOptions={load} onSaved={load} onModelCreated={load} />
 
       <section className="pc2-toolbar pc2-period-toolbar" aria-label="Üretim dönem filtresi">
