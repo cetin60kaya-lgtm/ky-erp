@@ -220,14 +220,13 @@ function withOperationalGroups(module) {
       ...module,
       label: "e-Belge Merkezi",
       groups: [
-        { label: "Genel", tabs: [["genel-bakis", "Genel Bakış", "dashboard"], ["olustur", "e-Belge Oluştur", "dosya"], ["ai-center", "Akıllı İşlem Merkezi", "dashboard"]] },
-        { label: "Fatura İşlemleri", tabs: [["gelen-faturalar", "Gelen Faturalar", "dosya"], ["okunmamis-faturalar", "Okunmamış Faturalar", "dosya"], ["giden-faturalar", "Giden Faturalar", "dosya"], ["fatura-taslaklari", "Fatura Taslakları", "dosya"]] },
-        { label: "İrsaliye İşlemleri", tabs: [["gelen-irsaliyeler", "Gelen İrsaliyeler", "dosya"], ["okunmamis-irsaliyeler", "Okunmamış İrsaliyeler", "dosya"], ["giden-irsaliyeler", "Giden İrsaliyeler", "dosya"], ["irsaliye-taslaklari", "İrsaliye Taslakları", "dosya"]] },
-        { label: "e-Arşiv İşlemleri", tabs: [["earchive-out", "Giden e-Arşiv", "dosya"], ["earchive-drafts", "e-Arşiv Taslakları", "dosya"], ["earchive-cancel", "İptal ve İtirazlar", "uyari"]] },
-        { label: "Belge Yönetimi", tabs: [["dosya-kutusu", "Dosya Kutusu", "dosya"], ["belgeleri-al", "Belge Aktarımı", "upload"], ["belge-havuzu", "Belge Havuzu", "upload"], ["eslestirmeler", "Belge Eşleştirme", "file-check"], ["onay-sorunlar", "Belge Kontrol ve Onay", "uyari"], ["muhasebe-onayi", "Muhasebe Onayı Bekleyenler", "file-check"], ["eksik-orijinaller", "Eksik XML / PDF", "uyari"], ["is-akislari", "Sevk ve Faturalandırma", "file-check"]] },
-        { label: "Diğer İşlemler", tabs: [["other-docs", "Diğer e-Belgeler", "dosya"], ["responses", "Belge Yanıtları", "dosya"], ["send-queue", "Gönderim Takibi", "dosya"], ["reports", "Raporlar", "raporlar"], ["directory", "Cari / Ürün / Adres", "firma-kartlari"]] },
-        { label: "Arşiv ve Çıktılar", tabs: [["arsiv-cikti", "Belge Arşivi ve Çıktılar", "dosya"]] },
-        { label: "Ayarlar ve Bağlantılar", tabs: [["entegrasyonlar", "Entegrasyon Yönetimi", "ayarlar"], ["gorsel-sablonlar", "Belge Şablonları", "dosya"]] },
+        { label: "Günlük İşlemler", tabs: [["genel-bakis","Genel Bakış","dashboard"],["olustur","e-Belge Oluştur","dosya"],["belgeleri-al","Belge Aktarımı","upload"],["belge-havuzu","Belge Havuzu","upload"],["is-akislari","Sevk ve Faturalandırma","file-check"]] },
+        { label: "Faturalar", tabs: [["gelen-faturalar","Gelen Faturalar","dosya"],["okunmamis-faturalar","Okunmamış Faturalar","dosya"],["giden-faturalar","Giden Faturalar","dosya"],["earchive-out","Giden e-Arşiv","dosya"]] },
+        { label: "İrsaliyeler", tabs: [["gelen-irsaliyeler","Gelen İrsaliyeler","dosya"],["okunmamis-irsaliyeler","Okunmamış İrsaliyeler","dosya"],["giden-irsaliyeler","Giden İrsaliyeler","dosya"]] },
+        { label: "Taslaklar & Akıllı İşlem", tabs: [["fatura-taslaklari","Fatura Taslakları","dosya"],["irsaliye-taslaklari","İrsaliye Taslakları","dosya"],["earchive-drafts","e-Arşiv Taslakları","dosya"],["ai-center","Akıllı İşlem Merkezi","dashboard"]] },
+        { label: "Kontrol & Onay", tabs: [["eslestirmeler","Belge Eşleştirme","file-check"],["onay-sorunlar","Belge Kontrol ve Onay","uyari"],["muhasebe-onayi","Muhasebe Onayı Bekleyenler","file-check"],["eksik-orijinaller","Eksik XML / PDF","uyari"]] },
+        { label: "Dosya, Arşiv & Başvuru", tabs: [["dosya-kutusu","Dosya Kutusu","dosya"],["arsiv-cikti","Belge Arşivi ve Çıktılar","dosya"],["reports","Raporlar","raporlar"],["directory","Cari / Ürün / Adres","firma-kartlari"]] },
+        { label: "Servis Kabulü & Ayarlar", tabs: [["entegrasyonlar","Entegrasyon Yönetimi","ayarlar"],["gorsel-sablonlar","Belge Şablonları","dosya"],["other-docs","Diğer e-Belgeler","dosya"],["responses","Belge Yanıtları","dosya"],["send-queue","Gönderim Takibi","dosya"],["earchive-cancel","İptal ve İtirazlar","uyari"]] },
       ],
     };
   }
