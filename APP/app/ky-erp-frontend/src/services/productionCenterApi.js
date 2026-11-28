@@ -115,6 +115,18 @@ export async function createProductionCenterEntries(
   );
 }
 
+// Same canonical writer; the distinct route protects old Worker deployments.
+export async function createProductionSerialEntries(activeMainCompany, entries) {
+  try {
+    return unwrap(await apiPost("/production-center/entries/serial",
+      companyPayload(activeMainCompany,{entries}),{timeoutMs:60000}));
+  } catch(error) {
+    if(error?.status===207 && Array.isArray(error?.payload?.data?.success) &&
+      Array.isArray(error?.payload?.data?.failed))return error.payload.data;
+    throw error;
+  }
+}
+
 export async function createProductionCenterEntry(
   activeMainCompany,
   payload = {},
