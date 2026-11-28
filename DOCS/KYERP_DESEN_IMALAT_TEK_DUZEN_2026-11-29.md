@@ -24,3 +24,10 @@ Senkron checkpoint/lease korunur; mevcut indeks tekrar tam taratılmaz. Canlı b
 3. Tenant + aynı ad farklı müşteri; açık müşteri doğrulaması; Drive modeli yanlış müşteriyle eşleştirmesin. Unmatched File Hub asset nedeni görünür kontrol listesi ve tekrar tarama/missing/revision kabulü. Gerçek dört binding, indeks checkpoint ve ilişki sayıları salt okunur teyit; fiziksel taşıma yok.
 4. Seri giriş iki kez aynı requestId, partial/timeout/reload ve firma değişimi, kapasite ve eşzamanlılık, klavye ve mobil. Taslakların yenileme sonrası kurtarılması henüz uygulanmadı. Desen ve İmalat gerçek browser kabulü, e-Belge taslak bağlantısı.
 5. Testler, merge ve Cloudflare yayın kanıtı ayrı. Canlı gerçek iş kayıtlarına yazma/migration, resmî belge gönderme bu dal kapsamında yapılmadı.
+
+## 29.11.2026 — Kompakt ekran ve AI kontrol ilavesi
+- Desen: günlük model kartları ve liste sadeleştirildi; teknik işlemler detayda, AI durum filtresi, ana RGB veya yetkili Drive önizlemesi üzerinde gerçek Workers AI OCR/görsel incelemesi. Kaynak revizyonu değişince yeniden inceleme; AI metadata CAS, model/firma/dosya kaydı değişmez. Önizleme analizi teknik kalıp veya kesin renk onayı değildir.
+- Otomasyon: mevcut cron üzerinden saat başına en fazla bir yeni görsel denemesi (son 7 gün), manuel seçili modellerde en fazla 24; aynı kaynak hatasında otomatik tekrar yok. Kota ve firmanın AI izni korunur. Eski arşiv topluca yeniden taranmaz.
+- İmalat: kompakt masaüstü / mobil kart listesi; normal ve metin seri girişinde mevcut Workers AI Gateway ile anonim gruplar ve sayısal kontrol. Şüphe veya AI erişim hatasında açık manuel kontrol gerekir; D1 doğrulamaları her zaman geçerlidir. AI kayıt onayı veya resmî belge gönderimi yapmaz.
+- Seri giriş, kısmi ve belirsiz yanıtlar: aynı satır işlem kimliği, doğrulanmış alındı, 15 satırlık parçalar. Tarayıcı yenilemesi sonrası belirsiz taslak kurtarma ayrıca tamamlanmalı.
+- Bu ek kod dalda; gerçek browser, OAuth, AI binding, D1 mutabakatı, CI ve canlı dağıtım kanıtı alınmadan tamamlandı denmez.
