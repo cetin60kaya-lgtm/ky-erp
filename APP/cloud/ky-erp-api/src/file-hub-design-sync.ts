@@ -1,6 +1,6 @@
 // @ts-nocheck
 import type { Context } from "hono";
-import { ensureCanonicalModel } from "./canonical-model-identity.ts";
+import { ensureCanonicalModel, canonicalModelKey } from "./canonical-model-identity.ts";
 
 type Bindings = Cloudflare.Env;
 type Variables = { requestId: string };
@@ -16,7 +16,7 @@ const objectOf = (v: unknown): Row => {
   try { const parsed = JSON.parse(text(v) || "{}"); return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {}; }
   catch { return {}; }
 };
-const normalize = (v: unknown) => upper(v).replace(/İ/g, "I").replace(/[^A-Z0-9ÇĞÖŞÜ]+/g, " ").replace(/\s+/g, " ").trim();
+const normalize = canonicalModelKey;
 
 /** Bir PSD/PDF kaynağının senkronu mevcut RGB model görselini boşaltamaz. */
 export function preserveCanonicalImageUrl(...candidates: unknown[]): string | null {
@@ -33,23 +33,25 @@ async function defaultDesignCompany(_c: Context<AppEnv>, _slug: string) {
 }
 
 // Desen JSON kaydı henüz yoksa mevcut imalat/model ana kartını tekrar oluşturma.
+// Canonical lookup is tenant-scoped and uses the same normalization as model creation.
+const canonicalRowsCache = new WeakMap<object,Map<string,Promise<Row[]>>>();
+async function canonicalRows(c: Context<AppEnv>, slug: string) {
+  let cache=canonicalRowsCache.get(c);
+  if(!cache){cache=new Map();canonicalRowsCache.set(c,cache);}
+  if(!cache.has(slug))cache.set(slug,(async()=>{
+    const result=await c.env.DB.prepare(
+      "SELECT id,model_name,model_code,company_id,customer_id,customer_name,status,raw,created_at FROM model_records WHERE main_company_slug=? AND deleted_at IS NULL"
+    ).bind(slug).all<Row>();
+    return result.results || [];
+  })());
+  return await cache.get(slug)!;
+}
 async function existingCanonicalModel(c: Context<AppEnv>, slug: string, modelName: string) {
-  try {
-    const result = await c.env.DB.prepare(
-      `SELECT id,model_name,model_code,company_id,customer_id,customer_name,status,raw,created_at
-         FROM model_records
-        WHERE main_company_slug=? AND COALESCE(TRIM(deleted_at),'')=''
-          AND (model_name=? COLLATE NOCASE OR model_code=? COLLATE NOCASE)
-        ORDER BY updated_at DESC LIMIT 20`,
-    ).bind(slug,modelName,modelName).all<Row>();
-    const candidates = (result.results || []).filter((row: Row) =>
-      (normalize(row.model_name) === normalize(modelName) || normalize(row.model_code) === normalize(modelName)));
-    // Aynı ada sahip birden fazla firma varsa dosyadan firma tahmin etme.
-    if (candidates.length > 1) return { ambiguous:true };
-    return candidates[0] || null;
-  } catch {
-    return null;
-  }
+  const key=normalize(modelName);
+  const candidates=(await canonicalRows(c,slug)).filter((row:Row)=>
+    key && (normalize(row.model_name)===key || normalize(row.model_code)===key));
+  if(candidates.length>1 || candidates.some((row:Row)=>upper(row.status)==="ARCHIVE")) return {ambiguous:true};
+  return candidates[0] || null;
 }
 
 async function upsertCanonicalModelRecord(c: Context<AppEnv>, slug: string, model: Row) {
@@ -61,7 +63,7 @@ async function upsertCanonicalModelRecord(c: Context<AppEnv>, slug: string, mode
   // Kaynak PDF/AI/PSD ayrı senkron olduğunda workflow files içinde ana JPEG
   // bulunmayabilir. Bu, model_records üzerindeki mevcut görseli SİLME sebebi olamaz.
   const existing = await c.env.DB.prepare(
-    "SELECT id,image_url,raw FROM model_records WHERE id=? AND (main_company_slug=? OR main_company_slug IS NULL) LIMIT 1",
+    "SELECT id,image_url,raw FROM model_records WHERE id=? AND main_company_slug=? AND deleted_at IS NULL LIMIT 1",
   ).bind(text(model.id), slug).first<Row>();
   const existingRaw = objectOf(existing?.raw);
   const workflowRaw = objectOf(model.raw);
@@ -75,6 +77,7 @@ async function upsertCanonicalModelRecord(c: Context<AppEnv>, slug: string, mode
   );
   const raw = {
     ...objectOf(model.raw),
+    ...existingRaw,
     workflowModelId:text(model.id),
     modelName:text(model.modelName),
     modelCode:text(model.modelCode || model.modelName),
@@ -99,17 +102,15 @@ async function upsertCanonicalModelRecord(c: Context<AppEnv>, slug: string, mode
     created_at:text(model.createdAt || now()),
     updated_at:now(),
   };
-  const entries = Object.entries(payload).filter(([key]) => columns.has(key));
-  if (existing?.id) {
-    const update = entries.filter(([key]) => !["id","created_at"].includes(key));
-    if (update.length) {
-      await c.env.DB.prepare(`UPDATE model_records SET ${update.map(([key]) => `"${key}"=?`).join(",")} WHERE id=? AND (main_company_slug=? OR main_company_slug IS NULL)`)
-        .bind(...update.map(([,value]) => value), payload.id, slug).run();
-    }
-  } else {
-    await c.env.DB.prepare(`INSERT INTO model_records(${entries.map(([key]) => `"${key}"`).join(",")}) VALUES(${entries.map(() => "?").join(",")})`)
-      .bind(...entries.map(([,value]) => value)).run();
+  // The model identity/tenant/customer/status belongs to model_records, not a file scan.
+  // ensureCanonicalModel has already created the row if needed; never recreate an orphan here.
+  if (!existing?.id) throw new Error("MODEL_FILE_SYNC_IDENTITY_MISSING");
+  const update = Object.entries(payload).filter(([key]) => columns.has(key) && ["image_url","raw"].includes(key));
+  if (update.length) {
+    await c.env.DB.prepare(`UPDATE model_records SET ${update.map(([key]) => `"${key}"=?`).join(",")} WHERE id=? AND main_company_slug=? AND deleted_at IS NULL`)
+      .bind(...update.map(([,value]) => value), payload.id, slug).run();
   }
+
 }
 
 // Bir senkron batch'inde aynı yüzlerce model kartını her dosyada tekrar okuma.
@@ -121,7 +122,7 @@ async function modelRows(c: Context<AppEnv>, slug: string) {
     const result = await c.env.DB.prepare(
       `SELECT id,file_name,data,created_at,updated_at
          FROM json_store
-        WHERE scope=? AND (main_company_slug=? OR main_company_slug IS NULL)
+        WHERE scope=? AND main_company_slug=?
         ORDER BY updated_at DESC`,
     ).bind(MODEL_SCOPE, slug).all<Row>();
     return (result.results || []).map((row: Row) => ({ ...objectOf(row.data), storeId:row.id, fileName:row.file_name }));
@@ -133,7 +134,7 @@ async function saveModel(c: Context<AppEnv>, slug: string, model: Row) {
   const ts = now();
   const payload = { ...model, id:text(model.id), createdAt:text(model.createdAt || ts), updatedAt:ts };
   const existing = await c.env.DB.prepare(
-    `SELECT id FROM json_store WHERE scope=? AND file_name=? AND (main_company_slug=? OR main_company_slug IS NULL) LIMIT 1`,
+    `SELECT id FROM json_store WHERE scope=? AND file_name=? AND main_company_slug=? LIMIT 1`,
   ).bind(MODEL_SCOPE, payload.id, slug).first<Row>();
   if (existing?.id) {
     await c.env.DB.prepare(`UPDATE json_store SET data=?,updated_at=? WHERE id=?`).bind(JSON.stringify(payload),ts,existing.id).run();
@@ -173,8 +174,15 @@ export async function syncFileHubDesignModel(c: Context<AppEnv>, input: Row) {
   // Firma ID'si dosya adından çıkarılamaz; birden fazla adayda otomatik bağlama kapalı.
   if(matching.length>1)return null;
   let current = matching[0] || null;
-  const canonical = current ? null : await existingCanonicalModel(c, slug, modelName);
+  const canonical = await existingCanonicalModel(c, slug, modelName);
   if(canonical?.ambiguous)return null;
+  // Even a cached workflow hit must be checked against the authoritative record.
+  if(current && (!canonical || text(current.id)!==text(canonical.id)))return null;
+  if(current && canonical)current={...current,
+    modelName:text(canonical.model_name),modelCode:text(canonical.model_code||canonical.model_name),
+    companyId:text(canonical.company_id||canonical.customer_id),companyName:text(canonical.customer_name),
+    status:text(canonical.status||current.status),
+  };
   // Modeli otomatik AÇAN dosya yalnız görseldir. PSD/PDF/AI mevcut modele
   // bağlanabilir, ancak tek başına yeni ve eksik hayalet model üretmez.
   if (!current && !canonical && purposeCode !== "MODEL_IMAGE") return null;
@@ -192,6 +200,7 @@ export async function syncFileHubDesignModel(c: Context<AppEnv>, input: Row) {
       requestedId: text(canonical?.id),
     });
     created = identity.created && !canonical;
+    if(created)canonicalRowsCache.get(c)?.delete(slug);
     const oldRaw = objectOf(canonical?.raw);
     current = {
       ...oldRaw,
@@ -216,9 +225,13 @@ export async function syncFileHubDesignModel(c: Context<AppEnv>, input: Row) {
   }
 
   const previewUrl = `/api/file-hub/files/${encodeURIComponent(fileAssetId)}/preview`;
-  const role = roleFor(purposeCode, extension, input.isDtf === true);
+  let role = roleFor(purposeCode, extension, input.isDtf === true);
   let files = Array.isArray(current.files) ? [...current.files] : [];
   const oldIndex = files.findIndex((row: Row) => text(row.id) === fileAssetId || text(row.fileHubAssetId) === fileAssetId);
+  // A re-scan of an old revision must not silently turn it into the main image.
+  // New candidates remain revisions until explicitly chosen when a primary exists.
+  if(role==="MODEL_IMAGE" && ((oldIndex>=0 && files[oldIndex].role==="REVISION_IMAGE") ||
+    (oldIndex<0 && files.some((row:Row)=>row.role==="MODEL_IMAGE")))) role="REVISION_IMAGE";
   const fileRow = {
     id:fileAssetId,
     fileHubAssetId:fileAssetId,
@@ -235,16 +248,13 @@ export async function syncFileHubDesignModel(c: Context<AppEnv>, input: Row) {
     previewStatus:["SOURCE_PSD","DTF_SOURCE","OUTGOING_DESIGN"].includes(role) ? "NOT_GENERATED" : "PENDING",
     bridgeManaged:false,
     fileHubManaged:true,
-    previewUrl: ["MODEL_IMAGE","PLACEMENT_PDF","RIP_PDF"].includes(role) || ["PSD","PSB","AI","PDF","TIF","TIFF"].includes(extension) ? previewUrl : "",
-    thumbnailUrl: role === "MODEL_IMAGE" ? previewUrl : "",
+    previewUrl: ["MODEL_IMAGE","REVISION_IMAGE","PLACEMENT_PDF","RIP_PDF"].includes(role) || ["PSD","PSB","AI","PDF","TIF","TIFF"].includes(extension) ? previewUrl : "",
+    thumbnailUrl: ["MODEL_IMAGE","REVISION_IMAGE"].includes(role) ? previewUrl : "",
     createdAt:text(input.createdAt || now()),
     updatedAt:now(),
   };
   if (oldIndex >= 0) files[oldIndex] = { ...files[oldIndex], ...fileRow };
   else {
-    if (role === "MODEL_IMAGE") {
-      files = files.map((row: Row) => row.fileHubManaged === true && row.role === "MODEL_IMAGE" ? { ...row, role:"REVISION_IMAGE" } : row);
-    }
     files.unshift(fileRow);
   }
 
