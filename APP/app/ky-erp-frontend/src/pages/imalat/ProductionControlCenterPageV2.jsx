@@ -593,17 +593,16 @@ export default function ProductionControlCenterPageV2({ activeMainCompany, pool 
     <div className="pc2-page">
       <section className="pc2-head">
         <div>
-          <span>İMALAT · İŞLEM MERKEZİ</span>
           <h1>{WORKFLOW[pool]?.title || "Üretim Merkezi"}</h1>
-          <p>{WORKFLOW[pool]?.description || "Model ve üretim takibi."}</p>
+          <p>{pool==="IMALATTA"?"Modeli seç, fişi gir. Toplu kayıtta yapay zekâ kontrolü yapılır.":WORKFLOW[pool]?.description||"Model ve üretim takibi."}</p>
         </div>
         <div className="pc2-actions">
           {pool === "IMALATTA" ? <>
-            <button className="primary" type="button" onClick={() => { setDirectEntryModalOpen(true); setOpenRequestToken((current) => current + 1); }}><Layers3 size={16} /> Üretim Fişi Gir</button>
+            <button className="primary" type="button" onClick={() => { setDirectEntryModalOpen(true); setOpenRequestToken((current) => current + 1); }}><Layers3 size={16} /> Üretim Girişi</button>
+            <button type="button" onClick={()=>setSmartOpen(true)}><Zap size={16}/> Metinden Seri Giriş</button>
             <details className="pc2-more-actions"><summary>Diğer işlemler</summary><div className="pc2-more-menu">
               <button type="button" onClick={() => setDesignOpen(true)}><ImageIcon size={16}/> Desenlerden Model Al</button>
               <button type="button" onClick={() => setModelOpen(true)}><CirclePlus size={16}/> Yeni Model</button>
-              <button type="button" onClick={() => setSmartOpen(true)}><Zap size={16}/> Akıllı Seri Giriş</button>
             </div></details>
           </> : null}
           {pool === "IRSALIYE" ? <a className="pc2-link-action" href="/e-belge/eslestirmeler"><FileCheck2 size={16}/> İrsaliye Eşleştirme</a> : null}
@@ -678,7 +677,7 @@ export default function ProductionControlCenterPageV2({ activeMainCompany, pool 
         <button type="button" disabled={loading || !dataReady || page * PAGE_SIZE >= Number(recordTotal || 0)} onClick={() => setPage((value) => value + 1)}>Sonraki →</button>
       </nav>
 
-      <section className="pc2-table-card">
+      <section className="pc2-table-card pc2-main-list">
         <div className="pc2-table-wrap">
           <table>
             <thead><tr>
@@ -698,34 +697,34 @@ export default function ProductionControlCenterPageV2({ activeMainCompany, pool 
                   {pool === "IMALATTA" ? <button className="primary" type="button" onClick={() => {setDirectEntryModalOpen(true);setOpenRequestToken((v)=>v+1);}}><Layers3 size={16}/> Üretim Fişi Gir</button> : null}
                 </div>
               </td></tr> : null}
-              {visibleRows.map((row) => <tr key={row.id}>
-                <td><ModelThumbnail row={row} onOpen={() => openDetail(row)} /></td>
-                <td><strong>{row.modelName}</strong><small>{row.companyName || "Firma bekliyor"}</small><small className="pc2-model-id">ID: {row.id}</small></td>
-                <td><strong>{productionDateTime(row).date}</strong><small>{productionDateTime(row).time}</small></td>
+              {visibleRows.map((row) => <tr key={row.id} className="pc2-main-row">
+                <td className="pc2-list-thumb"><ModelThumbnail row={row} onOpen={() => openDetail(row)} /></td>
+                <td className="pc2-list-model"><strong>{row.modelName}</strong><small>{row.companyName || "Firma bekliyor"}</small></td>
+                <td data-label="Tarih"><strong>{productionDateTime(row).date}</strong><small>{productionDateTime(row).time}</small></td>
                 {pool === "IMALATTA" ? <>
-                  <td>{qty(row.incomingQty)}</td><td>{qty(row.completedGrossQty)}</td><td>{qty(row.productionRemainingQty)}</td>
-                  <td><span className={`pc2-status ${statusTone(row.legacyApproved ? "COMPLETED" : row.status)}`}>{row.legacyApproved ? "Tamamlandı" : statusLabel(row.status)}</span></td>
+                  <td data-label="Hedef">{qty(row.incomingQty)}</td><td data-label="Üretim">{qty(row.completedGrossQty)}</td><td data-label="Kalan">{qty(row.productionRemainingQty)}</td>
+                  <td data-label="Durum"><span className={`pc2-status ${statusTone(row.legacyApproved ? "COMPLETED" : row.status)}`}>{row.legacyApproved ? "Tamamlandı" : statusLabel(row.status)}</span></td>
                 </> : null}
                 {pool === "IRSALIYE" ? <>
-                  <td>{qty(row.incomingQty)}</td><td>{qty(row.completedGrossQty)}</td>
-                  <td><span className="pc2-status warning">İrsaliye eşleşmedi</span></td>
+                  <td data-label="Beklenen">{qty(row.incomingQty)}</td><td data-label="Üretilen">{qty(row.completedGrossQty)}</td>
+                  <td data-label="İrsaliye"><span className="pc2-status warning">Eşleşmedi</span></td>
                 </> : null}
                 {pool === "TAMAMLANAN" ? <>
-                  <td>{qty(row.completedGrossQty)}</td><td>{qty(row.completedNetQty)}</td>
-                  <td><span className="pc2-status success">{row.legacyApproved ? "Geçmiş tamamlandı" : "Tamamlandı"}</span></td>
+                  <td data-label="Brüt">{qty(row.completedGrossQty)}</td><td data-label="Net">{qty(row.completedNetQty)}</td>
+                  <td data-label="Durum"><span className="pc2-status success">{row.legacyApproved ? "Geçmiş tamamlandı" : "Tamamlandı"}</span></td>
                 </> : null}
                 {pool === "FATURA" ? <>
-                  <td>{Number(row.dispatchCount || 0) > 0 ? qty(row.dispatchQty) : <span className="pc2-readonly">İrsaliye yok · plan: {qty(row.incomingQty)}</span>}</td><td>{qty(row.invoicedQty)}</td><td><strong>{qty(row.invoiceRemainingQty)}</strong></td>
-                  <td><span className="pc2-status warning">{Number(row.invoicedQty || 0) > 0 ? "Kısmi fatura" : "Fatura bekliyor"}</span></td>
+                  <td data-label="İrsaliye">{Number(row.dispatchCount || 0) > 0 ? qty(row.dispatchQty) : <span className="pc2-readonly">Plan: {qty(row.incomingQty)}</span>}</td><td data-label="Faturalanan">{qty(row.invoicedQty)}</td><td data-label="Kalan fatura"><strong>{qty(row.invoiceRemainingQty)}</strong></td>
+                  <td data-label="Durum"><span className="pc2-status warning">{Number(row.invoicedQty || 0) > 0 ? "Kısmi fatura" : "Fatura bekliyor"}</span></td>
                 </> : null}
                 {pool === "ARSIV" ? <>
-                  <td>{qty(row.completedNetQty)}</td><td><span className="pc2-status success">Geçmiş tamamlandı</span></td>
+                  <td data-label="Net">{qty(row.completedNetQty)}</td><td data-label="Durum"><span className="pc2-status success">Geçmiş tamamlandı</span></td>
                 </> : null}
-                <td><div className="pc2-row-actions">
+                <td className="pc2-list-actions"><div className="pc2-row-actions">
                   {pool === "IMALATTA" ? <button className="primary" type="button" onClick={() => focusQuick(row)}><Layers3 size={14}/> Fiş Gir</button> : null}
                   {pool === "IRSALIYE" ? <a href="/e-belge/eslestirmeler" className="pc2-action-link"><FileCheck2 size={13}/> Eşleştir</a> : null}
                   {pool === "FATURA" ? <a href="/e-belge/giden-faturalar" className="pc2-action-link"><FileText size={13}/> Faturalar</a> : null}
-                  <button type="button" onClick={() => openModel360Card({modelId:row.id,tab:"general",source:"imalat"})}>Model 360°</button><button type="button" onClick={() => openDetail(row)}>İmalat Detayı</button>
+                  <button type="button" onClick={() => openModel360Card({modelId:row.id,tab:"general",source:"imalat"})}>Model 360°</button><button type="button" onClick={() => openDetail(row)}>Detay</button>
                 </div></td>
               </tr>)}
             </tbody>
