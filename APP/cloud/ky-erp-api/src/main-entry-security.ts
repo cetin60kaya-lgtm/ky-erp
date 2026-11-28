@@ -11,6 +11,7 @@ import { registerAiPlatformAccessRoutes } from "./ai-platform-access";
 import { registerUiDialogLayoutRoutes } from "./ui-dialog-layout-cloud";
 import { runSecurityWorkspaceReminderSweep } from "./auth-security-mobile-control";
 import { runFileHubCloudScheduledSync } from "./file-hub-cloud-oauth";
+import { runScheduledDesignAiReview } from "./desen-workflow";
 import { runMicrosoftMailScheduledSync } from "./mail-microsoft-graph";
 import { runGmailMailScheduledSync } from "./mail-google-gmail";
 import { runFileHubAccountingDocumentIntake } from "./file-hub-accounting-intake.ts";
@@ -128,6 +129,8 @@ export default {
       await runSecurityWorkspaceReminderSweep(env).catch(()=>console.error("SECURITY_REMINDER_CRON_FAILED"));
       await runMicrosoftMailScheduledSync(env).catch(()=>console.error("MICROSOFT_MAIL_SCHEDULED_SYNC_FAILED"));
       await runGmailMailScheduledSync(env).catch(()=>console.error("GMAIL_MAIL_SCHEDULED_SYNC_FAILED"));
+      // Existing cron; accounting/mail get their turn first. Bounded advisory AI only.
+      await runScheduledDesignAiReview(env,_controller.scheduledTime).catch(()=>console.error("DESEN_AI_REVIEW_FAILED"));
     })());
   },
   async fetch(request: Request, env: Cloudflare.Env, ctx: ExecutionContext) {
