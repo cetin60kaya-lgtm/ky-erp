@@ -22,6 +22,11 @@ export const sourceLookupSql = `SELECT d.id AS documentId,d.document_no AS docum
  FROM accounting_documents d JOIN accounting_document_lines l ON l.main_company_slug=d.main_company_slug AND l.document_id=d.id
  WHERE d.main_company_slug=? AND d.party_company_id=? AND d.document_no=? AND ${sourceEligible} AND ${sourceQuantity}
  ORDER BY d.id,l.line_no LIMIT 201`;
+// Browse the selected customer's verified sources; the exact-ID path is for one-click conversion.
+export const sourceBrowseSql=sourceLookupSql
+ .replace("d.document_no AS documentNo,","d.document_no AS documentNo,substr(d.issue_date,1,10) AS issueDate,")
+ .replace("d.document_no=?","(?='' OR d.document_no=?) AND (?='' OR d.id=?)")
+ .replace("ORDER BY d.id,l.line_no LIMIT 201","ORDER BY date(d.issue_date) DESC,d.id,l.line_no,l.id LIMIT ? OFFSET ?");
 // All source references are validated again inside the same INSERT/UPDATE that persists
 // the reservation. The current draft is excluded for edits; cancelled drafts release capacity.
 export function sourceReservationGuard(tenant:string,draftId:string,partyId:string,payload:string){
