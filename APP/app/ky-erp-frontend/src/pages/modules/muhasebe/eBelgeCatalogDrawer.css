@@ -14,3 +14,5 @@
 .eb-catalog-party-id{font-size:12px;margin-top:4px;color:#334b63;font-variant-numeric:tabular-nums}.eb-catalog-drawer .eb-catalog-name-select{padding:0;border:0;background:transparent;font-weight:650;text-align:left;color:#1762a5;min-height:28px;overflow-wrap:anywhere;white-space:normal}.eb-catalog-drawer .eb-catalog-name-select:hover{text-decoration:underline}
 
 .eb-catalog-drawer .eb-catalog-price-action{margin-top:5px;font-size:12px;background:#edf5ff;color:#1762a5}.eb-catalog-drawer .eb-catalog-price-action:disabled{opacity:.45}
+
+.eb-catalog-tools{border:0;border-bottom:1px solid #dbe4ee;margin:0;min-width:0}.eb-catalog-tools:disabled{opacity:.65}

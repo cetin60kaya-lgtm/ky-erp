@@ -3,6 +3,7 @@ import {getAuthenticatedUser} from "./auth-cloud";
 import {accountingAccess,accountingTenantReadAllowed} from "./accounting-access-policy";
 import {selections} from "./e-belge-adapter-company-routes";
 import {resolveRegisteredItemIds} from "./isnet-registered-items";
+import {createEBelgeCatalogProduct} from "./e-belge-product-store";
 import {searchOperatorItems,getCommercialHistory,recentPartySql} from "./e-belge-commercial-history";
 import {parseDirectCommand,resolveDirectFields,storedWorkflowFields} from "./e-belge-command-core";
 import {checkCompanyAiAllowance,recordCompanyAiUsage} from "./company-billing-cloud";
@@ -130,6 +131,12 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
       const after=await aiPolicy(c,a.tenant);if(!after.aiEnabled||after.version!==policy.version)return c.json(err("AI_POLICY_CHANGED","AI politikası değişti; öneri uygulanmadı."),409);
       c.header("Cache-Control","no-store");return c.json({ok:true,data:{mainCompanySlug:a.tenant,...suggestion,requiresReview:true,sendAllowed:false}});
     }catch{return c.json(err("AI_REVIEW_REQUIRED","Komut güvenli biçimde doğrulanamadı. Doğrudan komut veya ortak editör kullanılabilir."),422)}
+  });
+  app.post("/api/e-belge/operator-catalog/products",async c=>{
+    const body=await c.req.json<Row>().catch(()=>null);if(!body)return c.json(err("INVALID_BODY","Ürün kartı bilgileri gerekli."),400);
+    const a=await operatorAccess(c,"POST",body);if(!a)return c.json(err("FORBIDDEN","Ürün oluşturma yetkisi doğrulanamadı."),403);
+    try{const item=await createEBelgeCatalogProduct(c,a.tenant,body);c.header("Cache-Control","private, no-store");return c.json({ok:true,data:{mainCompanySlug:a.tenant,item}},201)}
+    catch(e){const code=String((e as Row)?.code||"");if(code==="PRODUCT_ALREADY_EXISTS")return c.json(err(code,"Mevcut ürün kartını arayıp seçin."),409);if(code==="PRODUCT_SCHEMA_REQUIRED")return c.json(err(code,"Ortak ürün tablosu kayıt için hazır değil."),503);if(code==="PRODUCT_RESULT_UNCERTAIN")return c.json(err(code,"Sonuç doğrulanamadı. Yeniden kayıttan önce katalogda arayın."),503);return c.json(err("PRODUCT_CREATE_FAILED","Ürün kaydı tamamlanamadı. Bilgileri kontrol edin; yeniden denemeden önce katalogda arayın."),422)}
   });
   app.get("/api/e-belge/operator-catalog",async c=>{
     const a=await operatorAccess(c,"GET");if(!a)return c.json(err("FORBIDDEN","Firma yetkisi doğrulanamadı."),403);
