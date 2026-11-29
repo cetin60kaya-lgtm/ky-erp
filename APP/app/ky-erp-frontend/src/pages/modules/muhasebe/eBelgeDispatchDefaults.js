@@ -9,3 +9,17 @@ export function applyDispatchDefaults(form,defaults,overwrite=false){
  for(const key of dispatchDefaultKeys){const v=typeof defaults?.[key]==="string"?defaults[key].trim():"";if(v&&(overwrite||!String(form[key]||"").trim()))patch[key]=v}
  return Object.keys(patch).length?{...form,...patch}:form;
 }
+
+// Only the four editable shared carrier defaults are sent; other settings remain untouched.
+export function carrierSettingsFields(v){
+ const field=(key,max)=>typeof v?.[key]==="string"?v[key].trim().replace(/\s+/g," ").slice(0,max):"";
+ return {carrierName:field("carrierName",160),driverName:field("driverName",160),vehiclePlate:field("vehiclePlate",32),deliveryAddress:field("deliveryAddress",500)};
+}
+export function carrierSettingsEqual(actual,expected){
+ if(!actual||typeof actual!=="object")return false;
+ const a=carrierSettingsFields(actual),b=carrierSettingsFields(expected);
+ return Object.keys(b).every(k=>a[k]===b[k]);
+}
+export function hasEnteredLines(lines){
+ return (lines||[]).some(l=>Boolean(l.catalogId||l.description?.trim()||l.note?.trim()||l.sourceLineId||l.freeKind||Number(l.quantity)!==1||Number(l.price)!==0||String(l.vatRate??"")!==""||Number(l.discountRate)!==0||l.unit!=="C62"));
+}
