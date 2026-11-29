@@ -1,4 +1,4 @@
-import {apiPatch} from "../../../utils/api";
+import {apiPatch,getApiActiveMainCompanySlug} from "../../../utils/api";
 import {canonicalCompanySlug} from "../../../utils/companyIdentity";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -173,7 +173,7 @@ function Empty({ title, text }) {
   return <div className="eb-empty"><FileText size={30} /><strong>{title}</strong><span>{text}</span></div>;
 }
 
-function UploadPanel({ onUploaded }) {
+function UploadPanel({ onUploaded,mainCompanySlug }) {
   const inputRef = useRef(null);
   const [files, setFiles] = useState([]);
   const [busy, setBusy] = useState(false);
@@ -201,7 +201,7 @@ function UploadPanel({ onUploaded }) {
       for(const batch of batches){
         setProgress(`Parti ${index+1}/${batches.length} · ${acceptedItems.length} belge alındı`);
         let result;
-        try{result=await uploadEBelge(batch)}
+        try{result=await uploadEBelge(batch,{mainCompanySlug})}
         catch(err){
           // Transport failures have unknown outcomes; never auto-retry or drop affected files.
           setFiles([...failedFiles,...batches.slice(index).flat()]);
@@ -249,7 +249,7 @@ function UploadPanel({ onUploaded }) {
     <div className="eb-section-title">
       <div>
         <strong>Belge Yükle</strong>
-        <span>Dosyayı yükleyin; sistem Hakan Emprime tarafını, belge türünü ve gelen/giden yönünü kendisi belirlesin.</span>
+        <span>Dosyayı yükleyin; sistem seçili ana firmaya göre belge türünü ve gelen/giden yönünü belirlesin.</span>
       </div>
     </div>
     <div className="eb-overview-note">
@@ -289,7 +289,7 @@ function UploadPanel({ onUploaded }) {
       </div>)}
       {files.length>80&&<small>İlk 80 dosya gösteriliyor; kalan {files.length-80} dosya da işleme dahil.</small>}
     </div>}
-    {manualFile&&<EBelgeManualFallback key={manualFileKey} file={manualFile} onSaved={onManualSaved} onCancel={()=>setManualFileKey("")}/>}
+    {manualFile&&<EBelgeManualFallback key={manualFileKey} mainCompanySlug={mainCompanySlug} file={manualFile} onSaved={onManualSaved} onCancel={()=>setManualFileKey("")}/>}
     {progress&&<p role="status" className="eb-inline-message">{progress}</p>}
     {uploadErrors.length > 0 ? <div className="eb-inline-message warning" role="alert">
       <strong>Alınamayan dosyalar</strong>
@@ -810,6 +810,7 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
     setDashboard({ summary: {}, recent: [], verified: false });
     setIntegrations({ providers: [], archive: [], fileHub: [] });
     setSelectedId("");
+    setArchiveQueue({items:[],index:0});setArchiveSelectedIds([]);setAutoPdfDocumentId("");
     setPrintStatuses({});setPrintStatusError("");setOnlyPrintPending(false);
     setLastUpload(null);
     setQuery("");
@@ -829,12 +830,14 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
   // The click is the user's explicit approval. The backend still requires
   // authenticated tenant-scoped MUHASEBE create rights and validated UBL XML.
   const runVerifiedCompanyRecovery = async () => {
-    if(companyBatchLock.current || busy || companyBatchBusy)return;
+    if(companyBatchLock.current || busy || companyBatchBusy||!mainCompanySlug)return;
     companyBatchLock.current=true;setCompanyBatchBusy(true);setError("");setNotice("");
     let cursor=null,hasMore=true,processed=0,created=0,linked=0,review=0,routing=0,failed=0;
     try{
       for(let batch=0;batch<8 && hasMore;batch+=1){
-        const result=await recoverVerifiedEBelgeCompaniesBatch(cursor);
+        if(getApiActiveMainCompanySlug()!==mainCompanySlug)throw Error("Ana firma değişti; kalan partiler gönderilmedi.");
+        const result=await recoverVerifiedEBelgeCompaniesBatch(cursor,mainCompanySlug);
+        if(getApiActiveMainCompanySlug()!==mainCompanySlug)return;
         processed+=Number(result?.scanned||0);
         created+=Number(result?.created||0);
         linked+=Number(result?.linked||0);
@@ -860,7 +863,8 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
     setError("");
     setNotice("");
     try {
-      const result = await reconcileAllEBelge();
+      const result = await reconcileAllEBelge(mainCompanySlug);
+      if(getApiActiveMainCompanySlug()!==mainCompanySlug)return;
       const checked = Number(result?.total || 0);
       const responses = Array.isArray(result?.results) ? result.results : [];
       const failed = responses.filter((row) => row?.status === "ERROR" || row?.ok === false || Boolean(row?.error)).length;
@@ -1018,7 +1022,7 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
     </>}
 
     {view === "pool" && <>
-      <UploadPanel onUploaded={handleUploaded} />
+      <UploadPanel key={mainCompanySlug} mainCompanySlug={mainCompanySlug} onUploaded={handleUploaded} />
       <div className="eb-section-title"><div><strong>PDF Görünüm Şablonu</strong><span>Firma bazlı bir kez tanıtılır, sonraki belgelerde tekrar kullanılabilir.</span></div>
         <button type="button" onClick={() => openEBelgeTab("gorsel-sablonlar")}>Belge Şablonlarını Aç</button></div>
       {lastUpload && <div className="eb-upload-result"><CheckCircle2 size={20} /><div><strong>Yükleme tamamlandı</strong><span>{lastUpload.items?.length || 0} belge havuza alındı. {lastUpload.errors?.length ? `${lastUpload.errors.length} dosya ayrıca kontrol istiyor.` : "Kayıtlar Belge Havuzu'nda hazır."}</span></div></div>}
@@ -1136,7 +1140,7 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
         <footer><button type="button" disabled={matching} onClick={() => setMatchingConfirmOpen(false)}>Vazgeç</button><button type="button" className="eb-primary" disabled={matching || !matchingApproved} onClick={runMatching}>{matching ? "Kontrol Ediliyor..." : "Onayla ve Kontrol Et"}</button></footer>
       </section>
     </div> : null}
-    <DetailDrawer key={selectedId || "empty-document"} id={selectedId} autoOpenPdf={Boolean(selectedId && autoPdfDocumentId === selectedId)}
+    <DetailDrawer key={mainCompanySlug+":"+(selectedId || "empty-document")} id={selectedId} autoOpenPdf={Boolean(selectedId && autoPdfDocumentId === selectedId)}
       mainCompanySlug={mainCompanySlug}
       onOpenMailDrafts={(doc)=>{
         const no=String(doc.document_no||"").trim().toUpperCase();
