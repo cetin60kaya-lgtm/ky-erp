@@ -97,3 +97,32 @@ export async function settleOfficeAutoArchive(db:DB,lease:OfficeFence,id:string,
  const guard=officeFenceCondition(lease,lease.tenant,now);
  const x=await db.prepare("UPDATE json_store SET data=?,updated_at=? WHERE id=? AND scope=? AND main_company_slug=? AND data=?"+guard.sql).bind(JSON.stringify(j),new Date(now).toISOString(),key(lease.tenant),SCOPE,lease.tenant,s.raw,...guard.args).run();return Number(x.meta.changes)===1;
 }
+
+const AUTO_SCOPE="ISNET_OFFICE_AUTOMATION_V1",AUTO_INTERVAL=60*60*1000;
+type Automation={enabled:boolean;autoArchive:boolean};
+export async function getOfficeAutomation(db:DB,tenant:string):Promise<Automation>{
+ const row=await db.prepare("SELECT data FROM json_store WHERE id=? AND scope=? AND main_company_slug=?").bind(AUTO_SCOPE+":"+tenant,AUTO_SCOPE,tenant).first<{data:string}>();
+ if(!row)return {enabled:false,autoArchive:false};
+ const v=JSON.parse(row.data);return {enabled:v.enabled===true,autoArchive:v.enabled===true&&v.autoArchive===true};
+}
+export async function saveOfficeAutomation(db:DB,tenant:string,input:Automation,now=Date.now()){
+ if(typeof input.enabled!=="boolean"||typeof input.autoArchive!=="boolean"||(!input.enabled&&input.autoArchive))throw Error("AUTOMATION_INVALID");
+ const id=AUTO_SCOPE+":"+tenant,stamp=new Date(now).toISOString();
+ await db.prepare("INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE scope=excluded.scope AND main_company_slug=excluded.main_company_slug").bind(id,AUTO_SCOPE,tenant,id,JSON.stringify(input),stamp,stamp).run();
+ return await getOfficeAutomation(db,tenant);
+}
+export function officeAutomationRange(now:number){
+ const day=new Intl.DateTimeFormat("sv-SE",{timeZone:"Europe/Istanbul",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date(now));
+ const from=new Date(Date.parse(day+"T00:00:00Z")-13*86400000).toISOString().slice(0,10);
+ return {from,to:day};
+}
+// Called only by the existing authorized leader heartbeat. A manual or scheduled
+// live job and its archive handoff cannot be overwritten. No send or ledger write.
+export async function maybeQueueOfficeScheduledRead(db:DB,tenant:string,archive:{state?:string;error?:string|null}|null,now=Date.now()){
+ const config=await getOfficeAutomation(db,tenant);if(!config.enabled)return null;
+ if(archive&&["QUEUED","RUNNING"].includes(archive.state||""))return null;
+ const prior=await current(db,tenant);
+ if(prior&&(active(prior.job,now)||now-prior.job.updatedAt<AUTO_INTERVAL))return null;
+ const archiveBlocked=archive?.state==="REVIEW_REQUIRED"||archive?.state==="EXPIRED";
+ return await queueOfficeReadJob(db,tenant,{...officeAutomationRange(now),autoArchive:config.autoArchive&&!archiveBlocked},now);
+}

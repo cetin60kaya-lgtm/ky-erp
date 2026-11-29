@@ -6,3 +6,5 @@ test("previous archive is separate and changed filters cannot archive stale resu
 test("normal transfer is one explicit click and displays persisted server queue",()=>{assert.match(jsx,/sources:selected,autoArchive:!readOnly/);assert.match(jsx,/Sorgula ve Aktar/);assert.match(jsx,/autoArchiveState==="WAITING"/);assert.match(jsx,/!job.autoArchive&&<button/);});
 
 test("Canlı salt-okunur sorgu otomatik arşiv niyetini kapatır, normal aktarım korunur",()=>{assert.match(jsx,/const readOnly=mode==="query",read=readOnly\|\|mode==="read"/);assert.match(jsx,/sources:selected,autoArchive:!readOnly/);assert.match(jsx,/onClick=\{\(\)=>start\("query"\)\}/);assert.match(jsx,/onClick=\{\(\)=>start\("read"\)\}/);assert.match(jsx,/mode==="archive"&&!window.confirm/);assert.match(jsx,/Bu sorgu otomatik arşiv başlatmaz/);});
+
+test("automatic office sync is a persisted tenant setting, not a browser timer",()=>{assert.match(jsx,/apiPut\("\/isnet\/office\/automation"/);assert.match(jsx,/apiGet\("\/isnet\/office\/automation"/);assert.match(jsx,/Otomatik sorgu ve arşiv/);assert.match(jsx,/Muhasebe onayı ve resmî gönderim ayrı/);});

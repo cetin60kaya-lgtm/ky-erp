@@ -16,7 +16,7 @@ test("2026 model dosyalari tarihsel binlerce klasor oncesinde indekslenir",()=>{
   assert.equal(queue[0].pageToken,"next-page");
   assert.ok(googleFolderScanPriority("görsel")<googleFolderScanPriority("modeller"));
   assert.ok(googleFolderScanPriority("görsel\\2026")<googleFolderScanPriority("görsel/2025"));
-  assert.match(cloud,/prioritizeGoogleScanQueue\(cursor\.queue, preferredPaths\)/);
+  assert.match(cloud,/prioritizeGoogleScanQueue\(cursor\.queue, preferredPaths, imagePaths\)/);
   assert.match(cloud,/cloudSyncCursor/);
 });
 test("hata sonrasi onceki sayfa imleci silinmez",()=>{
@@ -67,3 +67,5 @@ test("özel firma klasör adının üst dizini önce sıraya alınır",()=>{
   prioritizeGoogleScanQueue(queue,["Belgeler/Muhasebe/2026"]);
   assert.equal(queue[0].id,"parent");
 });
+
+test("assigned nested image root is prioritized after accounting and before historical folders",()=>{const q=[{path:"DESEN/Modeller",pageToken:"x"},{path:"DESEN/Görseller",pageToken:"y"},{path:"MUHASEBE/e-Belgeler",pageToken:"z"},{path:"DESEN",pageToken:"w"}];prioritizeGoogleScanQueue(q,["MUHASEBE/e-Belgeler"],["DESEN/Görseller"]);assert.deepEqual(q.map(x=>x.pageToken),["z","y","w","x"]);});

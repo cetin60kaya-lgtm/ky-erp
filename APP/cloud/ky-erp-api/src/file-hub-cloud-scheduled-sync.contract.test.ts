@@ -54,7 +54,7 @@ test("full index runs once per company and provider delta, not per Desktop clien
 
 test("scan priority comes from tenant E_BELGE / E_DOCUMENT, never machine path",()=>{
   assert.match(cloud, /module_code='E_BELGE' AND purpose_code='E_DOCUMENT'/);
-  assert.match(cloud, /prioritizeGoogleScanQueue\(cursor\.queue, preferredPaths\)/);
+  assert.match(cloud, /prioritizeGoogleScanQueue\(cursor\.queue, preferredPaths, imagePaths\)/);
   assert.match(cloud, /pageSize: "30"/);
   assert.doesNotMatch(cloud, /D:\\\\Googledrive\\\\Drive/);
 });

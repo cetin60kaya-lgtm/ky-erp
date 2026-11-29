@@ -8,7 +8,7 @@ const normalizeFolder = (input: unknown): string =>
   String(input ?? "").normalize("NFC").replace(/\\/g, "/")
     .replace(/^\/+|\/+$/g, "").toLocaleLowerCase("en-US");
 
-export function googleFolderScanPriority(input: unknown, preferredPaths: readonly string[] = []): number {
+export function googleFolderScanPriority(input: unknown, preferredPaths: readonly string[] = [], imagePaths: readonly string[] = []): number {
   const path = normalizeFolder(input);
   if (!path) return -100;
   for (const raw of preferredPaths) {
@@ -21,6 +21,11 @@ export function googleFolderScanPriority(input: unknown, preferredPaths: readonl
   // Yalnız eski arşivler için geriye uyum; hiçbir firmaya sabit kök yolu yok.
   if (path === "ky-isnet-belgeler" || path.startsWith("ky-isnet-belgeler/")) return -96;
   if (path === "muhasebe/e-belgeler" || path.startsWith("muhasebe/e-belgeler/")) return -95;
+  for(const raw of imagePaths){
+    const root=normalizeFolder(raw);if(!root)continue;
+    if(path===root||path.startsWith(root+"/"))return -92;
+    if(root.startsWith(path+"/"))return -91;
+  }
   if (path === "görsel/2026" || path.startsWith("görsel/2026/")) return -90;
   if (path === "görsel") return -80;
   if (path === "yerleşim dosyaları" || path.startsWith("yerleşim dosyaları/")) return -70;
@@ -30,7 +35,7 @@ export function googleFolderScanPriority(input: unknown, preferredPaths: readonl
   return 10;
 }
 
-export function prioritizeGoogleScanQueue<T extends {path?:unknown}>(queue: T[], preferredPaths: readonly string[] = []): T[] {
+export function prioritizeGoogleScanQueue<T extends {path?:unknown}>(queue: T[], preferredPaths: readonly string[] = [], imagePaths: readonly string[] = []): T[] {
   // Array.sort stable: aynı öncelikteki sayfa imleçleri silinmez/atılmaz.
-  return queue.sort((a,b)=>googleFolderScanPriority(a.path, preferredPaths)-googleFolderScanPriority(b.path, preferredPaths));
+  return queue.sort((a,b)=>googleFolderScanPriority(a.path, preferredPaths,imagePaths)-googleFolderScanPriority(b.path, preferredPaths,imagePaths));
 }
