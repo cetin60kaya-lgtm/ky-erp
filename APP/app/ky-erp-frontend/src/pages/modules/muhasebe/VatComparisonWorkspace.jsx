@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight, CircleAlert, RefreshCcw, X } from "lucide-react";
 import { apiGet } from "../../../utils/api";
 import "./vatComparisonWorkspace.css";
+import { istanbulReportDay } from "./accountingReportSafety.js";
 
 const money = (value) =>
   Number(value || 0).toLocaleString("tr-TR", {
@@ -94,8 +95,7 @@ function FirmSide({ title, subtitle, rows, direction, onSelect }) {
 }
 
 export default function VatComparisonWorkspace({ activeMainCompany, refreshKey }) {
-  const current = new Date().toISOString().slice(0, 7);
-  const [month, setMonth] = useState(current);
+  const [month, setMonth] = useState(() => istanbulReportDay().slice(0,7));
   const [state, setState] = useState({ loading: true, error: "", data: {} });
   const [selected, setSelected] = useState(null);
   const [detail, setDetail] = useState({ loading: false, error: "", data: {} });
@@ -112,13 +112,19 @@ export default function VatComparisonWorkspace({ activeMainCompany, refreshKey }
 
   const requestKey = JSON.stringify(params);
   const requestSequence = useRef(0);
+  const detailSequence = useRef(0);
+  const closeDetail = () => { detailSequence.current += 1; setSelected(null); };
   const load = useCallback(async () => {
+    detailSequence.current += 1;
+    setSelected(null);
     const sequence = ++requestSequence.current;
     setState((old) => ({ ...old, loading: true, error: "" }));
     try {
       const response = await apiGet("/vat/summary", { ...params, _ts: Date.now() });
       if (sequence !== requestSequence.current) return;
-      setState({ loading: false, error: "", data: unwrap(response), requestKey });
+      const data=unwrap(response);
+      if(data.year!==params.year||data.month!==params.month||!Array.isArray(data.liste))throw Error("KDV dönem sonucu doğrulanamadı.");
+      setState({ loading: false, error: "", data, requestKey });
     } catch (error) {
       if (sequence !== requestSequence.current) return;
       setState({
@@ -132,7 +138,7 @@ export default function VatComparisonWorkspace({ activeMainCompany, refreshKey }
 
   useEffect(() => {
     load();
-    return () => { requestSequence.current += 1; };
+    return () => { requestSequence.current += 1; detailSequence.current += 1; };
   }, [load, refreshKey]);
 
   const rows = Array.isArray(state.data?.liste) ? state.data.liste : [];
@@ -153,6 +159,7 @@ export default function VatComparisonWorkspace({ activeMainCompany, refreshKey }
 
   const openFirm = async (row, direction) => {
     if (!row.firmId) return;
+    const sequence=++detailSequence.current;
     setSelected({ ...row, direction });
     setDetail({ loading: true, error: "", data: {} });
     try {
@@ -160,8 +167,10 @@ export default function VatComparisonWorkspace({ activeMainCompany, refreshKey }
         ...params,
         _ts: Date.now(),
       });
+      if(sequence!==detailSequence.current)return;
       setDetail({ loading: false, error: "", data: unwrap(response) });
     } catch (error) {
+      if(sequence!==detailSequence.current)return;
       setDetail({
         loading: false,
         error: error?.message || "Firma KDV detayı alınamadı.",
@@ -189,7 +198,7 @@ export default function VatComparisonWorkspace({ activeMainCompany, refreshKey }
       <div className="vcw-toolbar">
         <label>
           Dönem
-          <input type="month" value={month} onChange={(event) => setMonth(event.target.value)} />
+          <input type="month" value={month} disabled={Boolean(selected)} onChange={(event) => { if(event.target.value) setMonth(event.target.value); }} />
         </label>
         <button type="button" onClick={load}><RefreshCcw size={16} /> Güncelle</button>
         <span>{Number(state.data?.recordCount || 0)} KDV kaydı</span>
@@ -260,14 +269,14 @@ export default function VatComparisonWorkspace({ activeMainCompany, refreshKey }
       </footer>
 
       {selected ? (
-        <div className="vcw-drawer-layer" role="presentation" onMouseDown={() => setSelected(null)}>
+        <div className="vcw-drawer-layer" role="presentation" onMouseDown={closeDetail}>
           <aside className="vcw-drawer" role="dialog" aria-modal="true" onMouseDown={(event) => event.stopPropagation()}>
             <header>
               <div>
                 <h2>{selected.firma || "Firma KDV Detayı"}</h2>
                 <p>{month} dönemi · {selected.direction === "incoming" ? "Gelen faturalar" : "Kesilen faturalar"}</p>
               </div>
-              <button type="button" onClick={() => setSelected(null)} aria-label="Kapat"><X size={20} /></button>
+              <button type="button" onClick={closeDetail} aria-label="Kapat"><X size={20} /></button>
             </header>
             <div className="vcw-drawer-body">
               {detail.loading ? <div className="vcw-empty">Firma detayları yükleniyor…</div> : null}
@@ -277,9 +286,7 @@ export default function VatComparisonWorkspace({ activeMainCompany, refreshKey }
                   <section className="vcw-detail-summary">
                     <div><span>Hesaplanan KDV</span><strong>{money(detail.data?.hesaplananKdv)}</strong></div>
                     <div><span>İndirilecek KDV</span><strong>{money(detail.data?.indirilecekKdv)}</strong></div>
-                    <div><span>Önceki devreden</span><strong>{money(detail.data?.oncekiDevredenKdv)}</strong></div>
-                    <div><span>Ödenecek</span><strong>{money(detail.data?.odenecekKdv)}</strong></div>
-                    <div><span>Devreden</span><strong>{money(detail.data?.devredenKdv)}</strong></div>
+                    <div><span>Firma bazlı alış / satış KDV karşılaştırmasıdır; ana firmanın vergi yükümlülüğü değildir.</span></div>
                   </section>
                   <section className="vcw-detail-section">
                     <h3>Faturalar</h3>
