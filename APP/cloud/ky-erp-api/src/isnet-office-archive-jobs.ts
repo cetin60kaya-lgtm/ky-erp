@@ -13,7 +13,8 @@ type Env={Bindings:Cloudflare.Env;Variables:{requestId:string}};
 type DB=Cloudflare.Env["DB"];
 const SCOPE="ISNET_OFFICE_ARCHIVE_V1",MAX_DOCS=500,TTL=3*60*60*1000,CLAIM_TIMEOUT=5*60*1000;
 const UUID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
-const folders:Record<Source,string>={INVOICE_IN:"GELEN-FATURA",INVOICE_OUT:"GIDEN-FATURA",ARCHIVE_OUT:"GIDEN-EARSIV",DISPATCH_IN:"GELEN-IRSALIYE",DISPATCH_OUT:"GIDEN-IRSALIYE"};
+import { archiveDirectionFolder, acceptedArchiveDirectionFolders } from "./e-belge-archive-folders.ts";
+const directionPlaceholders=acceptedArchiveDirectionFolders.map(()=>"?").join(",");
 type Entry={source:Source;ettn:string};
 type Binding={connectionId:string;root:string;companyFolder:string};
 type Job={id:string;queryId:string;from:string;to:string;taxHash:string;binding:Binding;entries:Entry[];cursor:number;state:"QUEUED"|"RUNNING"|"COMPLETE"|"REVIEW_REQUIRED";xml:number;pdf:number;pdfPending:number;existing:number;failed:number;claim?:{id:string;fence:string;at:number};expiresAt:number;updatedAt:number;error?:string;failureCodes?:Record<string,number>;archiveOnly?:boolean;pendingIntake?:number;failureStage?:string;failureSource?:Source;failureCode?:string};
@@ -34,7 +35,7 @@ async function bindingOf(db:DB,tenant:string,requireIndex:boolean):Promise<Bindi
  const root=parts.join("/"),prefix=root?root+"/":"",connectionId=txt(row.storage_connection_id);
  if(!connectionId)throw Error("DRIVE_BINDING_REQUIRED");
  // Existing structure: one company folder under each direction. No parallel archive root.
- const names=(await db.prepare("WITH p AS (SELECT substr(relative_path,?) rel FROM file_hub_locations WHERE main_company_slug=? AND storage_connection_id=? AND is_available=1 AND substr(relative_path,1,?)=? AND LOWER(relative_path) LIKE '%.xml'), f AS (SELECT substr(rel,1,instr(rel,'/')-1) folder,substr(rel,instr(rel,'/')+1) rest FROM p WHERE instr(rel,'/')>0), n AS (SELECT substr(rest,1,instr(rest,'/')-1) company,substr(rest,instr(rest,'/')+1) tail FROM f WHERE folder IN ('GELEN-FATURA','GIDEN-FATURA','GELEN-IRSALIYE','GIDEN-IRSALIYE','GIDEN-EARSIV') AND instr(rest,'/')>0) SELECT DISTINCT company FROM n WHERE tail GLOB '[0-9][0-9][0-9][0-9]/[0-9][0-9]/*' LIMIT 2").bind(prefix.length+1,tenant,connectionId,prefix.length,prefix).all<{company:string}>()).results;
+ const names=(await db.prepare("WITH p AS (SELECT substr(relative_path,?) rel FROM file_hub_locations WHERE main_company_slug=? AND storage_connection_id=? AND is_available=1 AND substr(relative_path,1,?)=? AND LOWER(relative_path) LIKE '%.xml'), f AS (SELECT substr(rel,1,instr(rel,'/')-1) folder,substr(rel,instr(rel,'/')+1) rest FROM p WHERE instr(rel,'/')>0), n AS (SELECT substr(rest,1,instr(rest,'/')-1) company,substr(rest,instr(rest,'/')+1) tail FROM f WHERE folder IN ("+directionPlaceholders+") AND instr(rest,'/')>0) SELECT DISTINCT company FROM n WHERE tail GLOB '[0-9][0-9][0-9][0-9]/[0-9][0-9]/*' LIMIT 2").bind(prefix.length+1,tenant,connectionId,prefix.length,prefix,...acceptedArchiveDirectionFolders).all<{company:string}>()).results;
  if(names.length>1)throw Error("DRIVE_COMPANY_FOLDER_AMBIGUOUS");
  const companyFolder=names[0]?.company||tenant;
  if(!safePart(companyFolder))throw Error("DRIVE_ROOT_INVALID");
@@ -49,7 +50,7 @@ async function bindingOf(db:DB,tenant:string,requireIndex:boolean):Promise<Bindi
    if(cursor.queue.some((x:any)=>{if(typeof x?.path!=="string")return true;const p=normalize(x.path);return !p||p===bound||p.startsWith(bound+"/")||bound.startsWith(p+"/")}))throw Error("DRIVE_INDEX_NOT_READY");
   }else if(!row.last_sync_at)throw Error("DRIVE_INDEX_NOT_READY");
   // Any unlinked official-looking original under this archive must be reconciled first.
-  const pending=await db.prepare("SELECT COUNT(*) n FROM file_hub_locations l JOIN file_hub_assets a ON a.id=l.file_asset_id AND a.main_company_slug=l.main_company_slug WHERE l.main_company_slug=? AND l.storage_connection_id=? AND l.is_available=1 AND a.status='AVAILABLE' AND UPPER(a.extension)='XML' AND substr(l.relative_path,1,?)=? AND (substr(l.relative_path,?,12)='GELEN-FATURA' OR substr(l.relative_path,?,12)='GIDEN-FATURA' OR substr(l.relative_path,?,14)='GELEN-IRSALIYE' OR substr(l.relative_path,?,14)='GIDEN-IRSALIYE' OR substr(l.relative_path,?,12)='GIDEN-EARSIV') AND instr(lower(l.relative_path),'/_inceleme/')=0 AND instr(lower(l.relative_path),'/_durum/')=0 AND instr(lower(l.relative_path),'/_uygulama/')=0 AND NOT EXISTS(SELECT 1 FROM file_hub_relations x JOIN accounting_documents d ON d.id=x.entity_id AND d.main_company_slug=x.main_company_slug AND d.deleted_at IS NULL WHERE x.main_company_slug=l.main_company_slug AND x.file_asset_id=l.file_asset_id AND x.entity_type='DOCUMENT' AND x.relation_type='XML')").bind(tenant,connectionId,prefix.length,prefix,prefix.length+1,prefix.length+1,prefix.length+1,prefix.length+1,prefix.length+1).first<{n:number}>();
+  const pending=await db.prepare("SELECT COUNT(*) n FROM file_hub_locations l JOIN file_hub_assets a ON a.id=l.file_asset_id AND a.main_company_slug=l.main_company_slug WHERE l.main_company_slug=? AND l.storage_connection_id=? AND l.is_available=1 AND a.status='AVAILABLE' AND UPPER(a.extension)='XML' AND substr(l.relative_path,1,?)=? AND (substr(substr(l.relative_path,?),1,instr(substr(l.relative_path,?),'/')-1) IN ("+directionPlaceholders+")) AND instr(lower(l.relative_path),'/_inceleme/')=0 AND instr(lower(l.relative_path),'/_durum/')=0 AND instr(lower(l.relative_path),'/_uygulama/')=0 AND NOT EXISTS(SELECT 1 FROM file_hub_relations x JOIN accounting_documents d ON d.id=x.entity_id AND d.main_company_slug=x.main_company_slug AND d.deleted_at IS NULL WHERE x.main_company_slug=l.main_company_slug AND x.file_asset_id=l.file_asset_id AND x.entity_type='DOCUMENT' AND x.relation_type='XML')").bind(tenant,connectionId,prefix.length,prefix,prefix.length+1,prefix.length+1,...acceptedArchiveDirectionFolders).first<{n:number}>();
   if(Number(pending?.n||0)>0)throw Error("DRIVE_INDEX_NOT_READY");
  }
  return {connectionId,root,companyFolder};
@@ -113,7 +114,7 @@ export async function acceptOfficeArchiveDocument(c:Context<Env>,lease:OfficeFen
  }
  // Claim before any external side effect. No automatic replay after uncertain response.
  j.claim={id:crypto.randomUUID(),fence:lease.fence,at:now};if(!await save(db,lease,s,now))throw Error("ARCHIVE_CLAIM_UNAVAILABLE");
- const claimRaw=JSON.stringify(j),base=[binding.root,folders[entry.source],binding.companyFolder,identity.date.slice(0,4),identity.date.slice(5,7),identity.no+"_"+entry.ettn].filter(Boolean).join("/");
+ const claimRaw=JSON.stringify(j),base=[binding.root,archiveDirectionFolder(binding.root,entry.source),binding.companyFolder,identity.date.slice(0,4),identity.date.slice(5,7),identity.no+"_"+entry.ettn].filter(Boolean).join("/");
  let stage="XML_ARCHIVE_INDEX";
  try{
   const xa=await archiveVerifiedIsnetGoogleOriginal(c,tenant,binding.connectionId,binding.root,existingXmlPath||base+"/"+identity.no+".xml","application/xml",xb);
