@@ -97,7 +97,7 @@ async function storeList(
     `SELECT id, file_name, data, created_at, updated_at
        FROM json_store
       WHERE scope = ?
-        AND (main_company_slug = ? OR main_company_slug IS NULL)
+        AND main_company_slug = ?
       ORDER BY updated_at DESC, id DESC`,
   )
     .bind(scope, slug)
@@ -122,7 +122,7 @@ async function storeGet(
        FROM json_store
       WHERE scope = ?
         AND file_name = ?
-        AND (main_company_slug = ? OR main_company_slug IS NULL)
+        AND main_company_slug = ?
       ORDER BY updated_at DESC
       LIMIT 1`,
   )
@@ -153,7 +153,7 @@ async function storePut(
       `UPDATE json_store
           SET data = ?, updated_at = ?
         WHERE id = ?
-          AND (main_company_slug = ? OR main_company_slug IS NULL)`,
+          AND main_company_slug = ?`,
     )
       .bind(JSON.stringify(payload), timestamp, existing.storeId, slug)
       .run();
@@ -188,7 +188,7 @@ async function storeDelete(
     `DELETE FROM json_store
       WHERE scope = ?
         AND file_name = ?
-        AND (main_company_slug = ? OR main_company_slug IS NULL)`,
+        AND main_company_slug = ?`,
   )
     .bind(scope, fileName, slug)
     .run();
@@ -260,7 +260,7 @@ async function canonicalModelRow(c: Context<AppEnv>, id: string, slug: string): 
   const row = await c.env.DB.prepare(
     `SELECT * FROM model_records
       WHERE id = ?
-        AND (main_company_slug = ? OR main_company_slug IS NULL)
+        AND main_company_slug = ?
       LIMIT 1`,
   ).bind(id, slug).first<Row>();
   if (!row || text(row.deleted_at)) return null;
@@ -270,7 +270,7 @@ async function canonicalModelRow(c: Context<AppEnv>, id: string, slug: string): 
 async function canonicalModelRows(c: Context<AppEnv>, slug: string): Promise<Row[]> {
   const result = await c.env.DB.prepare(
     `SELECT * FROM model_records
-      WHERE (main_company_slug = ? OR main_company_slug IS NULL)
+      WHERE main_company_slug = ?
       ORDER BY updated_at DESC, created_at DESC, id DESC`,
   ).bind(slug).all<Row>();
   return (result.results || []).filter((row) => !text(row.deleted_at));
@@ -312,7 +312,7 @@ async function upsertCanonicalModel(c: Context<AppEnv>, id: string, data: Row, s
     if (entries.length) {
       await c.env.DB.prepare(
         `UPDATE model_records SET ${entries.map(([key]) => `${quoteIdentifier(key)} = ?`).join(", ")}
-          WHERE id = ? AND (main_company_slug = ? OR main_company_slug IS NULL)`,
+          WHERE id = ? AND main_company_slug = ?`,
       ).bind(...entries.map(([, value]) => databaseValue(value)), id, slug).run();
     }
     return canonicalModelRow(c, id, slug);
@@ -943,11 +943,18 @@ async function syncDyehouse(c: Context<AppEnv>, model: Row, slug: string) {
       colorSources.push({ ...group, printRegion: operation.printAreaName }),
     );
   }
+  const priorJob=await storeGet(c,BOYAHANE_JOB_SCOPE,jobId,slug);
+  const priorColors=(await storeList(c,BOYAHANE_COLOR_SCOPE,slug)).filter(row=>text(row.jobId||row.dyehouseModelId)===jobId);
+  // Never rewrite a dyehouse job once preparation or stock consumption may have started.
+  if(priorJob&&(!["WAITING",""].includes(upper(priorJob.status))||priorColors.some(row=>!["WAITING","DRAFT",""].includes(upper(row.status))))){
+    return {job:priorJob,jobId,colorCount:priorColors.length,reviewRequired:true,reason:"DYEHOUSE_JOB_ALREADY_STARTED"};
+  }
   const job = await storePut(
     c,
     BOYAHANE_JOB_SCOPE,
     jobId,
     {
+      ...priorJob,
       id: jobId,
       designId: model.id,
       modelCardId: model.id,
@@ -961,16 +968,14 @@ async function syncDyehouse(c: Context<AppEnv>, model: Row, slug: string) {
       uniqueColorCount: model.totals.uniqueColorCount,
       moldCount: model.totals.totalMoldCount,
       imageUrl: model.mainImage?.thumbnailUrl || model.mainImage?.previewUrl || "",
-      status: "WAITING",
-      priority: "NORMAL",
+      status: priorJob?.status||"WAITING",
+      priority: priorJob?.priority||"NORMAL",
       source: "DESEN_WORKFLOW",
-      createdAt: nowIso(),
+      createdAt: priorJob?.createdAt||nowIso(),
     },
     slug,
   );
-  const existingColors = (await storeList(c, BOYAHANE_COLOR_SCOPE, slug)).filter(
-    (row) => text(row.jobId || row.dyehouseModelId) === jobId,
-  );
+  const existingColors=priorColors;
   const activeKeys = new Set<string>();
   for (const source of colorSources) {
     const key = text(source.id || source.groupKey || stableId(JSON.stringify(source)));
@@ -1622,6 +1627,7 @@ export function registerDesenWorkflowRoutes(app: Hono<AppEnv>) {
     const model = await getModel(c, c.req.param("id"), slug);
     if (!model) return c.json(errorBody("NOT_FOUND", "Desen modeli bulunamadı."), 404);
     const data = await syncDyehouse(c, model, slug);
+    if(data.reviewRequired)return c.json(errorBody("DYEHOUSE_JOB_ALREADY_STARTED","Boyahane işi başlamış veya tamamlanmış; renkleri ve iş durumunu değiştirmeden kontrol edin."),409);
     return c.json({ ok: true, success: true, data });
   });
 
