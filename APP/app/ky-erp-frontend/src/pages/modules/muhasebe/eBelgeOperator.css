@@ -64,3 +64,10 @@
 .ebo-quick-hub .ebo-create-group>h4{font-size:14px;line-height:1.4;color:inherit;font-weight:700}
 .ebo-quick-hub .ebo-create-actions{grid-template-columns:repeat(auto-fit,minmax(min(205px,100%),1fr))}
 @media(max-width:600px){.ebo-quick-hub .ebo-create-actions{grid-template-columns:1fr}}
+
+/* Cari sonuçları alanın altında örtüşen liste: grid satırı ve form yüksekliği değişmez. */
+.ebo-draft-party .ebo-party-select{position:relative;min-width:0;align-self:start}
+.ebo-draft-party .ebo-party-select:focus-within{z-index:20}
+.ebo-draft-party .ebo-party-options{position:absolute;top:calc(100% + 4px);left:0;right:0;z-index:21;max-height:min(280px,40dvh);overflow-y:auto;overscroll-behavior:contain;box-sizing:border-box;background:var(--surface,#fff);color:var(--text,#24344a);border:1px solid var(--border,#c9d2df);border-radius:7px;box-shadow:0 8px 24px #142b4326;padding:4px}
+.ebo-draft-party .ebo-party-options button{display:grid;gap:3px;text-align:left;width:100%;border:0;border-bottom:1px solid var(--border,#d6dce4);border-radius:4px;padding:9px 10px;white-space:normal;overflow-wrap:anywhere;background:var(--surface,#fff);color:var(--text,#24344a)}
+.ebo-draft-party .ebo-party-options button:hover,.ebo-draft-party .ebo-party-options button:focus-visible{background:var(--surface-hover,#edf5ff);outline:2px solid #1762a5;outline-offset:-2px}.ebo-party-options small{font-size:11px;color:var(--text-secondary,#637488)}.ebo-party-options p{margin:0;padding:10px;font-size:13px}
