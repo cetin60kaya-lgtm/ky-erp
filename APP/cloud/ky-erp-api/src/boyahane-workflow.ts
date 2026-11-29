@@ -88,7 +88,7 @@ async function storeList(
     `SELECT id, file_name, data, created_at, updated_at
        FROM json_store
       WHERE scope = ?
-        AND (main_company_slug = ? OR main_company_slug IS NULL)
+        AND main_company_slug = ?
       ORDER BY updated_at DESC, id DESC`,
   )
     .bind(scope, slug)
@@ -113,7 +113,7 @@ async function storeGet(
        FROM json_store
       WHERE scope = ?
         AND file_name = ?
-        AND (main_company_slug = ? OR main_company_slug IS NULL)
+        AND main_company_slug = ?
       ORDER BY updated_at DESC
       LIMIT 1`,
   )
@@ -144,7 +144,7 @@ async function storePut(
       `UPDATE json_store
           SET data = ?, updated_at = ?
         WHERE id = ?
-          AND (main_company_slug = ? OR main_company_slug IS NULL)`,
+          AND main_company_slug = ?`,
     )
       .bind(JSON.stringify(payload), timestamp, existing.storeId, slug)
       .run();
@@ -179,7 +179,7 @@ async function storeDelete(
     `DELETE FROM json_store
       WHERE scope = ?
         AND file_name = ?
-        AND (main_company_slug = ? OR main_company_slug IS NULL)`,
+        AND main_company_slug = ?`,
   )
     .bind(scope, fileName, slug)
     .run();
