@@ -4,6 +4,7 @@ import { isHistoricalProduction, matchesProductionPool, PRODUCTION_POOL_CONTRACT
 import { productionIdentity, writeProductionEntryAtomic } from "./production-idempotency";
 import { model360Kind, model360Unit } from "./model-360-document-lines-core";
 import { productionDocumentLineDecision, productionDocumentReadMode } from "./production-document-line-policy";
+import {validateSerialInput} from "./production-serial-input";
 
 type AppEnv = {
   Bindings: Cloudflare.Env;
@@ -1225,7 +1226,7 @@ async function saveProductionBatch(c: Context<AppEnv>, body: Row) {
     const fingerprint = [modelId, date, normalized(printArea), grossQty,
       normalized(entry.machineId || entry.machineName || entry.makineNo),
       normalized(entry.operatorName || entry.operatorId || entry.makinaci)].join("|");
-    const errors: string[] = [];
+    const errors: string[] = perRowRequestIds?validateSerialInput(entry,card,center.machines):[];
     const regionKey=JSON.stringify([modelId,normalized(printArea)]);
     if (seenThisBatch.has(clientId)) errors.push("Aynı toplu istekte aynı clientId ikinci kez kullanılamaz.");
     if (!card || card.isVirtual) errors.push("Kayıtlı tek merkez model seçilmelidir.");
@@ -1279,7 +1280,7 @@ async function saveProductionBatch(c: Context<AppEnv>, body: Row) {
     const identity = await productionIdentity(slug, rowRequestId, identityClientId, rawPayload);
     const existingRow = await c.env.DB.prepare(
       "SELECT id FROM production_records WHERE id=? AND main_company_slug=? LIMIT 1",
-    ).bind(identity.id, slug).first<Row>().catch(() => null);
+    ).bind(identity.id, slug).first<Row>();
     if (existingRow) {
       try {
         success.push({...await writeProductionEntryAtomic(c.env.DB,slug,rowRequestId,identityClientId,rawPayload,{},{}),clientId});
