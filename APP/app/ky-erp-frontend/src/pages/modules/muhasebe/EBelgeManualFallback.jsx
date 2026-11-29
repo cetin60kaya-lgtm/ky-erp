@@ -3,7 +3,7 @@ import {AlertTriangle,CheckCircle2,Plus,Trash2} from "lucide-react";
 import {uploadEBelge} from "../../../services/eBelgeApi";
 const blankLine=()=>({description:"",quantity:"1",unitCode:"ADET",unitPrice:"0",taxRate:"20"});
 const formatMoney=value=>new Intl.NumberFormat("tr-TR",{minimumFractionDigits:2,maximumFractionDigits:2}).format(value);
-export default function EBelgeManualFallback({file,onSaved,onCancel}){
+export default function EBelgeManualFallback({file,onSaved,onCancel,mainCompanySlug}){
   const [form,setForm]=useState({documentKind:"FATURA",direction:"INCOMING",documentNo:"",issueDate:"",
     partyName:"",partyTaxNo:"",recipientTaxNo:"",ettn:"",currency:"TRY"});
   const [lines,setLines]=useState([blankLine()]);
@@ -20,7 +20,7 @@ export default function EBelgeManualFallback({file,onSaved,onCancel}){
     if(busy||!confirmed)return;
     setBusy(true);setError("");
     try{
-      const result=await uploadEBelge([file],{manualOnly:true,manualData:{...form,lines}});
+      const result=await uploadEBelge([file],{mainCompanySlug,manualOnly:true,manualData:{...form,lines}});
       if(result?.errors?.length||!result?.items?.length)
         throw Error(result?.errors?.[0]?.message||"Manuel kayıt sonucu doğrulanamadı.");
       await onSaved?.(result,file);
