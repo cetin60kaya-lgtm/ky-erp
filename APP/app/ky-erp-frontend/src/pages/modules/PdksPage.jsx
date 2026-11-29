@@ -5,7 +5,6 @@ import PdksDeviceCenter from "../pdks/PdksDeviceCenter";
 import PdksLiveHome from "../pdks/PdksLiveHome";
 import PdksPersonnelDesk from "../pdks/PdksPersonnelDesk";
 import PdksReportCenter from "../pdks/PdksReportCenter";
-import PdksDesktopNavigation from "../pdks/PdksDesktopNavigation";
 import PdksRulesCenter from "../pdks/PdksRulesCenter";
 import PdksPageV2 from "./PdksPageV2";
 import "./pdks-shell.css";
@@ -121,13 +120,12 @@ export default function PdksPage(props) {
         <span className={"pdks-context-mode " + (isAuditAccount ? "audit" : "full")}>{isAuditAccount ? "DENETİM" : "PDKS 6.0"}</span>
       </header>
 
-      <details className="pdks-desktop-menu-expander">
-        <summary>Masaüstü PDKS bölümleri <span>9 bölüm · 49 sekme</span></summary>
-        <PdksDesktopNavigation activeTab={activeTab} onNavigate={go} isAuditAccount={isAuditAccount} />
-      </details>
+      <nav className="pdks-compact-centers" aria-label="PDKS çalışma merkezleri">
+        {groups.map(group=><button type="button" key={group.key} className={currentGroup?.key===group.key?"active":""} onClick={()=>go(group.items[0][0])}>{group.label}</button>)}
+      </nav>
       <main className="pdks-module-content">
         {activeTab === "ana-ekran" ? (
-          <PdksLiveHome activeMainCompany={activeMainCompany} openModule={openModule} />
+          <PdksLiveHome key={mainCompanyId||"no-company"} activeMainCompany={activeMainCompany} openModule={openModule} />
         ) : deviceCenterTab ? (
           <PdksDeviceCenter activeTab={activeTab} activeMainCompany={activeMainCompany} isAuditAccount={isAuditAccount} />
         ) : personnelDeskTab ? (
