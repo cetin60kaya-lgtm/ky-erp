@@ -258,7 +258,7 @@ async function jsonStoreList(c: Context<AppEnv>, scope: string, slug: string): P
   const clauses = ["scope = ?"];
   const bindings: Array<string | number> = [scope];
   if (slug && columns.has("main_company_slug")) {
-    clauses.push("(main_company_slug = ? OR main_company_slug IS NULL)");
+    clauses.push("main_company_slug = ?");
     bindings.push(slug);
   }
   const order = columns.has("updated_at") ? "updated_at DESC" : "id DESC";
