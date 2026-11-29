@@ -70,7 +70,7 @@ async function storeGet(
     `SELECT id, file_name, data, created_at, updated_at
        FROM json_store
       WHERE scope = ? AND file_name = ?
-        AND (main_company_slug = ? OR main_company_slug IS NULL)
+        AND main_company_slug = ?
       ORDER BY updated_at DESC LIMIT 1`,
   )
     .bind(scope, fileName, slug)
@@ -90,7 +90,7 @@ async function storeList(c: Context<AppEnv>, scope: string, slug: string) {
     `SELECT id, file_name, data, created_at, updated_at
        FROM json_store
       WHERE scope = ?
-        AND (main_company_slug = ? OR main_company_slug IS NULL)
+        AND main_company_slug = ?
       ORDER BY updated_at DESC, id DESC`,
   )
     .bind(scope, slug)
@@ -117,7 +117,7 @@ async function storePut(
   if (current?.storeId) {
     await c.env.DB.prepare(
       `UPDATE json_store SET data = ?, updated_at = ?
-        WHERE id = ? AND (main_company_slug = ? OR main_company_slug IS NULL)`,
+        WHERE id = ? AND main_company_slug = ?`,
     )
       .bind(JSON.stringify(payload), timestamp, current.storeId, slug)
       .run();
