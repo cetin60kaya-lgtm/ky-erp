@@ -95,7 +95,7 @@ async function modelRows(c: Context<AppEnv>, slug: string): Promise<Row[]> {
     `SELECT id, file_name, data, created_at, updated_at
        FROM json_store
       WHERE scope = ?
-        AND (main_company_slug = ? OR main_company_slug IS NULL)
+        AND main_company_slug = ?
       ORDER BY updated_at DESC, id DESC`,
   )
     .bind(MODEL_SCOPE, slug)
@@ -120,7 +120,7 @@ async function saveModel(c: Context<AppEnv>, slug: string, model: Row): Promise<
   const existing = await c.env.DB.prepare(
     `SELECT id FROM json_store
       WHERE scope = ? AND file_name = ?
-        AND (main_company_slug = ? OR main_company_slug IS NULL)
+        AND main_company_slug = ?
       LIMIT 1`,
   )
     .bind(MODEL_SCOPE, payload.id, slug)
@@ -162,7 +162,7 @@ async function saveBridgeStatus(c: Context<AppEnv>, slug: string, deviceName: st
   const existing = await c.env.DB.prepare(
     `SELECT id, data FROM json_store
       WHERE scope = ? AND file_name = ?
-        AND (main_company_slug = ? OR main_company_slug IS NULL)
+        AND main_company_slug = ?
       LIMIT 1`,
   )
     .bind(BRIDGE_SCOPE, fileName, slug)
@@ -197,7 +197,7 @@ async function bridgeStatuses(c: Context<AppEnv>, slug: string) {
     `SELECT file_name, data, updated_at
        FROM json_store
       WHERE scope = ?
-        AND (main_company_slug = ? OR main_company_slug IS NULL)
+        AND main_company_slug = ?
       ORDER BY updated_at DESC`,
   )
     .bind(BRIDGE_SCOPE, slug)
