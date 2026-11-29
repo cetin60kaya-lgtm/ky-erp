@@ -38,6 +38,8 @@ import ProductionDirectEntryPanel from "./ProductionDirectEntryPanel";
 import { productionImagePath } from "./productionModelImage";
 import {openModel360Card} from "../../components/shared/model360Bridge";
 import "./productionControlCenterV2.css";
+import {useAuth} from "../../context/AuthContext";
+import {productionDraftKey} from "./productionDraftJournal";
 
 const PAGE_SIZE = 100;
 const WORKFLOW = {
@@ -244,6 +246,8 @@ function defaultEntry(model, dictionaries, source = null, preferences = {}) {
 }
 
 export default function ProductionControlCenterPageV2({ activeMainCompany, pool = "IMALATTA" }) {
+  const {user}=useAuth();
+  const ownerId=String(user?.id||user?.userId||"");
   const [center, setCenter] = useState({ rows: [], summary: {}, pagination: {} });
   const [dictionaries, setDictionaries] = useState({ models: [], machines: [], operators: [], companies: [] });
   const [loading, setLoading] = useState(true);
@@ -277,6 +281,8 @@ export default function ProductionControlCenterPageV2({ activeMainCompany, pool 
   companyRef.current = activeMainCompany;
   const tenantKey = String(activeMainCompany?.slug || activeMainCompany?.id || "");
   const queryKey = JSON.stringify([tenantKey, pool, search, status, startDate, endDate, pool === "ARSIV" ? archiveYear : "", page]);
+  const directDraftKey=productionDraftKey(ownerId,tenantKey,"direct");
+  const smartDraftKey=productionDraftKey(ownerId,tenantKey,"smart");
   const saveLock = useRef(false);
   const entryModel = dictionaries.models.find((row) => String(row.id || row.modelId) === String(entry.modelId)) || null;
   const entryPrintRegions = (entryModel?.printRegions || [])
@@ -362,6 +368,8 @@ export default function ProductionControlCenterPageV2({ activeMainCompany, pool 
     setDetail(null);
     setEntryOpen(false);
     setQuickSelectedModel("");
+    setDirectEntryModalOpen(false);
+    setSmartOpen(false);
     listCache.current.clear();
     setCenter({ rows: [], summary: {}, pagination: {}, __queryKey: "" });
     setDictionaries({ models: [], machines: [], operators: [], companies: [] });
@@ -629,7 +637,7 @@ export default function ProductionControlCenterPageV2({ activeMainCompany, pool 
           LEGACY_DOCUMENT_REVIEW:"Eski belge kaynağı",DOCUMENT_WITHOUT_LINES:"Kalem eksik",MODEL_LINE_UNMATCHED:"Model bağlantısı eksik",MODEL_LINK_CONFLICT:"Birden fazla model",COMPANY_CONFLICT:"Cari uyuşmuyor",COMPANY_UNVERIFIED:"Cari doğrulanmadı",DOCUMENT_UNVERIFIED:"Belge doğrulanmadı",DOCUMENT_STATE_REVIEW:"Belge durumu kontrol edilmeli",DOCUMENT_DUPLICATE_REVIEW:"Mükerrer belge",UNIT_REVIEW:"Birim uyuşmuyor",QUANTITY_REVIEW:"Adet geçersiz"
         })[item.reason]||"İnceleme gerekli"}</li>)}</ul>
       </details> : null}
-      <ProductionDirectEntryPanel activeMainCompany={activeMainCompany} models={dictionaries.models} machines={dictionaries.machines} companies={dictionaries.companies} preselectModelId={quickSelectedModel} openRequestToken={openRequestToken} modalOpen={directEntryModalOpen} onClose={() => setDirectEntryModalOpen(false)} optionsLoading={loading} onRefreshOptions={load} onSaved={load} onModelCreated={load} />
+      <ProductionDirectEntryPanel key={directDraftKey} draftKey={directDraftKey} activeMainCompany={activeMainCompany} models={dictionaries.models} machines={dictionaries.machines} companies={dictionaries.companies} preselectModelId={quickSelectedModel} openRequestToken={openRequestToken} modalOpen={directEntryModalOpen} onClose={() => setDirectEntryModalOpen(false)} optionsLoading={loading} onRefreshOptions={load} onSaved={load} onModelCreated={load} />
 
       <section className="pc2-toolbar pc2-period-toolbar" aria-label="Üretim dönem filtresi">
         <label>Dönem <select aria-label="Üretim dönemi" value={period} onChange={(event) => {
@@ -741,6 +749,7 @@ export default function ProductionControlCenterPageV2({ activeMainCompany, pool 
       />
 
       <ProductionSmartEntryDrawer
+        key={smartDraftKey} draftKey={smartDraftKey}
         open={smartOpen}
         activeMainCompany={activeMainCompany}
         onClose={() => setSmartOpen(false)}
