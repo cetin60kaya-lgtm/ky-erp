@@ -4,6 +4,8 @@ import {accountingAccess,accountingTenantReadAllowed} from "./accounting-access-
 import {selections} from "./e-belge-adapter-company-routes";
 import {resolveRegisteredItemIds} from "./isnet-registered-items";
 import {createEBelgeCatalogProduct} from "./e-belge-product-store";
+import {readSettings} from "./isnet-business-settings-cloud";
+import {dispatchDefaultsFromRecords} from "./e-belge-dispatch-defaults";
 import {searchOperatorItems,getCommercialHistory,recentPartySql} from "./e-belge-commercial-history";
 import {parseDirectCommand,resolveDirectFields,storedWorkflowFields} from "./e-belge-command-core";
 import {checkCompanyAiAllowance,recordCompanyAiUsage} from "./company-billing-cloud";
@@ -153,6 +155,14 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
       const data=await getCommercialHistory(c,a.tenant,partyId,clean(c.req.query("catalogId")),clean(c.req.query("asOf")),clean(c.req.query("referenceModelId")),clean(c.req.query("candidateQuery")));
       c.header("Cache-Control","private, no-store");return c.json({ok:true,data:{mainCompanySlug:a.tenant,...data}});
     }catch{return c.json(err("COMMERCIAL_HISTORY_UNAVAILABLE","Cari/model ilişkisi veya fiyat geçmişi doğrulanamadı."),422)}
+  });
+  app.get("/api/e-belge/operator-dispatch-defaults",async c=>{
+    const a=await operatorAccess(c,"GET");if(!a)return c.json(err("FORBIDDEN","Firma erişimi gerekli."),403);
+    const partyId=clean(c.req.query("partyId"));
+    const company=partyId?await c.env.DB.prepare("SELECT address FROM companies WHERE main_company_slug=? AND id=? AND deleted_at IS NULL AND is_active=1 LIMIT 1").bind(a.tenant,partyId).first<Row>():null;
+    if(partyId&&!company)return c.json(err("PARTY_NOT_FOUND","Seçili cari doğrulanamadı."),404);
+    const settings=await readSettings(c,a.tenant);
+    c.header("Cache-Control","private, no-store");return c.json({ok:true,data:{mainCompanySlug:a.tenant,partyId,defaults:dispatchDefaultsFromRecords(settings.carrier,company?.address,Boolean(partyId))}});
   });
   app.get("/api/e-belge/operator-companies",async c=>{
     const a=await operatorAccess(c,"GET");if(!a)return c.json(err("FORBIDDEN","Firma yetkisi doğrulanamadı."),403);

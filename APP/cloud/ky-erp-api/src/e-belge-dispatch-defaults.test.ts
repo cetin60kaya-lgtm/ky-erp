@@ -1,0 +1,4 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {dispatchDefaultsFromRecords} from "./e-belge-dispatch-defaults.ts";
+test("only stored logistics fields, selected customer address wins and absent values stay empty",()=>{const c={deliveryAddress:"default address",carrierName:"Carrier",driverName:"Driver",vehiclePlate:"Plate",driverId:"private"};assert.deepEqual(dispatchDefaultsFromRecords(c,"customer address",true),{deliveryAddress:"customer address",carrier:"Carrier",driver:"Driver",plate:"Plate"});assert.equal(dispatchDefaultsFromRecords(c,"",true).deliveryAddress,"default address");assert.equal(dispatchDefaultsFromRecords(c,"",false).deliveryAddress,"");assert.deepEqual(dispatchDefaultsFromRecords(null,null,true),{deliveryAddress:"",carrier:"",driver:"",plate:""})});
