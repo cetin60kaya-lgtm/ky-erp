@@ -95,3 +95,5 @@
 
 /* A4 is a centered working-document viewer, never an inline expansion. */
 .ebo-history-modal[data-preview="true"]{width:min(960px,calc(100% - 32px));max-height:calc(100dvh - 32px);background:#eef2f7}.ebo-history-modal[data-preview="true"] .ebo-history-shell{background:#eef2f7;padding:0 14px 16px}.ebo-history-modal[data-preview="true"] .ebo-history-shell>header{margin:0 -14px;padding:12px 16px;border-bottom:1px solid #d5e0eb}.ebo-history-modal[data-preview="true"] .ebo-a4{min-height: min(1050px,130vw);border:1px solid #d5e0eb;box-shadow:0 3px 12px #24344a18}.ebo-history-modal[data-preview="true"] .ebo-a4 td,.ebo-history-modal[data-preview="true"] .ebo-a4 th{font-size:12px;padding:8px 5px}@media(max-width:760px){.ebo-history-modal[data-preview="true"]{width:calc(100% - 16px);max-height:calc(100dvh - 16px)}}
+
+.ebo-dispatch-clock,.ebo-dispatch-defaults{display:flex;align-items:center;gap:6px;min-width:0}.ebo-dispatch-clock input{flex:1;min-width:0}.ebo-dispatch-clock button{flex:none;white-space:nowrap}.ebo-dispatch-defaults{flex-wrap:wrap}.ebo-dispatch-defaults small{color:var(--text-secondary,#637488)}

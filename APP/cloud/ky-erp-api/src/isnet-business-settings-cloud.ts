@@ -194,7 +194,7 @@ function mergeSettings(value: unknown) {
   };
 }
 
-async function readSettings(c: Context<AppEnv>, slug: string) {
+export async function readSettings(c: Context<AppEnv>, slug: string) {
   const row = await storeGet(c, SETTINGS_SCOPE, slug, slug);
   return mergeSettings(row || {});
 }
