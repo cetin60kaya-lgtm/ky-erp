@@ -16,6 +16,7 @@ import { loadModuleData, moduleLoadMessage } from "../../../utils/resilientDataL
 import CompanyFibeSection from "./CompanyFibeSection";
 import KyRecordDialog from "../../../components/shared/KyRecordDialog";
 import "./companiesCurrentWorkspace.css";
+import { istanbulReportDay } from "./accountingReportSafety.js";
 
 const unwrap = (payload) => payload?.data?.data ?? payload?.data ?? payload ?? {};
 const listOf = (payload) => {
@@ -76,7 +77,7 @@ function movementTypeLabel(value) {
 function emptyTransaction() {
   return {
     requestId: crypto.randomUUID(),
-    date: new Date().toISOString().slice(0, 10),
+    date: istanbulReportDay(),
     transactionType: "DEBIT",
     amount: "",
     recordType: "RESMI",

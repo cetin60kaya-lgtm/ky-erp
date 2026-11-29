@@ -47,8 +47,9 @@ export async function postAccountingPaymentAtomic(
   if (!["PLANNED","PARTIAL"].includes(str(snapshot.plan.status)))
     return fail(409, "PAYMENT_PLAN_CLOSED", "Plan açık değil; ödeme işlenemez.", summary);
 
-  const date = str(body.paymentDate) || new Date().toISOString().slice(0,10);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date + "T00:00:00Z")))
+  const date = str(body.paymentDate) || new Intl.DateTimeFormat("sv-SE", {timeZone:"Europe/Istanbul",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
+  const dayStamp = Date.parse(date + "T00:00:00Z");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(dayStamp) || new Date(dayStamp).toISOString().slice(0,10)!==date)
     return fail(400, "PAYMENT_DATE_INVALID", "Geçerli ödeme tarihi seçilmelidir.");
   const timestamp = new Date().toISOString();
   const newStatus = paid === total ? "PAID" : "PARTIAL";
