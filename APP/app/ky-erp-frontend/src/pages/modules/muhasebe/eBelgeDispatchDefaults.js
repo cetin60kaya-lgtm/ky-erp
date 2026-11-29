@@ -16,7 +16,7 @@ export function carrierSettingsFields(v){
  return {carrierName:field("carrierName",160),driverName:field("driverName",160),vehiclePlate:field("vehiclePlate",32),deliveryAddress:field("deliveryAddress",500)};
 }
 export function carrierSettingsEqual(actual,expected){
- if(!actual||typeof actual!=="object")return false;
+ if(!actual||typeof actual!=="object"||!["carrierName","driverName","vehiclePlate","deliveryAddress"].every(k=>typeof actual[k]==="string"))return false;
  const a=carrierSettingsFields(actual),b=carrierSettingsFields(expected);
  return Object.keys(b).every(k=>a[k]===b[k]);
 }
