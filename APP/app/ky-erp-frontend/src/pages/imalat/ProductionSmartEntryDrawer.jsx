@@ -17,8 +17,10 @@ import {
   parseProductionEntries,
   validateProductionRows,
 } from "./smart/productionEntryParser";
+import {useProductionDraft} from "./useProductionDraft";
+import {markProductionPending,applyProductionReceipt} from "./productionDraftJournal";
 
-const today = () => new Date().toLocaleDateString("en-CA", {timeZone:"Europe/Istanbul"});
+const today = () => new Date().toLocaleDateString("sv-SE", {timeZone:"Europe/Istanbul"});
 
 function machineId(machine) {
   return String(machine?.id || machine?.machineNo || machine?.no || "");
@@ -44,12 +46,11 @@ function rowTone(status) {
 export default function ProductionSmartEntryDrawer({
   open,
   activeMainCompany,
+  draftKey:storageKey,
   onClose,
   onSaved,
 }) {
-  const storageKey = `kyerp-production-center-smart-${
-    activeMainCompany?.slug || activeMainCompany?.id || "default"
-  }`;
+  const {draft,update:updateDraft,storageError,blocked}=useProductionDraft(storageKey);
   const [dictionaries, setDictionaries] = useState({
     models: [],
     machines: [],
@@ -62,10 +63,9 @@ export default function ProductionSmartEntryDrawer({
     machineName: "",
     operatorName: "",
   });
-  const [text, setText] = useState(
-    () => localStorage.getItem(storageKey) || "",
-  );
-  const [rows, setRows] = useState([]);
+  const {text,rows,partialSaved}=draft;
+  const setText=value=>updateDraft(current=>({...current,text:value}));
+  const setRows=(fn,required=false)=>updateDraft(current=>({...current,rows:typeof fn==="function"?fn(current.rows):fn}),required);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
@@ -73,8 +73,8 @@ export default function ProductionSmartEntryDrawer({
   const [aiReview,setAiReview]=useState(null);
   const saveLock=useRef(false);
   const pending=rows.some(row=>row.pendingConfirmation);
-  const [partialSaved,setPartialSaved]=useState(false);
   const tenantRef=useRef(storageKey); tenantRef.current=storageKey;
+  useEffect(()=>{tenantRef.current=storageKey;return()=>{tenantRef.current=null;};},[storageKey]);
   const reviewKey=JSON.stringify(rows.filter(row=>row.status==="ready").map(row=>[row.requestId,row.modelId,row.date,row.shift,row.machineId,row.printRegion,row.quantity]));
   const confirmed=aiReview?.key===reviewKey;
 
@@ -115,15 +115,10 @@ export default function ProductionSmartEntryDrawer({
     load();
   }, [load]);
 
-  useEffect(() => {
-    if (text) localStorage.setItem(storageKey, text);
-    else localStorage.removeItem(storageKey);
-  }, [storageKey, text]);
-
   const visibleRows = useMemo(
     () =>
       issuesOnly
-        ? rows.filter((row) => !["ready", "context"].includes(row.status))
+        ? rows.filter((row) => row.pendingConfirmation||!["ready", "context"].includes(row.status))
         : rows,
     [issuesOnly, rows],
   );
@@ -165,8 +160,8 @@ export default function ProductionSmartEntryDrawer({
   }
 
   function parse() {
-    if(saveLock.current||pending)return;
-    if(partialSaved&&rows.length){setMessage("Kaydedilmiş satırları tekrar oluşturmamak için kalan satırları tamamlayın veya temizleyin.");return;}
+    if(saveLock.current||pending||blocked)return;
+    if(partialSaved){setMessage("Kaydedilmiş satırları tekrar oluşturmamak için kalan satırları tamamlayın veya temizleyin.");return;}
     if(rows.length&&!window.confirm("Hazırlanan satırlar yenilensin mi?"))return;
     const parsed = parseProductionEntries(text, dictionaries, defaults).map(row=>({...row,requestId:crypto.randomUUID()}));
     setAiReview(null);
@@ -210,8 +205,8 @@ export default function ProductionSmartEntryDrawer({
   }
 
   async function save() {
-    if(saveLock.current)return;
-    const checked=validateProductionRows(rows);
+    if(saveLock.current||blocked)return;
+    const checked=validateProductionRows(rows).map(row=>{const original=rows.find(r=>r.id===row.id);return original?.pendingConfirmation?original:row;});
     setRows(checked);
     const entries=checked.filter(row=>row.status==="ready"||row.pendingConfirmation);
     if(!entries.length){setMessage("Kaydedilecek hazır satır bulunmuyor.");return;}
@@ -245,23 +240,24 @@ export default function ProductionSmartEntryDrawer({
             dispatchNo:row.dispatchNo||dictionaries.models.find(m=>String(m.id||m.modelId)===String(row.modelId))?.defaultDispatchNo||"",
             orderNo:row.orderNo||dictionaries.models.find(m=>String(m.id||m.modelId)===String(row.modelId))?.defaultOrderNo||"",
           });
+          if(!setRows(current=>markProductionPending(current,payload),true)){
+            failure="Taslak güvenle saklanamadı; bu satırlar sunucuya gönderilmedi.";break;
+          }
           const result=await createProductionSerialEntries(activeMainCompany,payload);
           if(tenantRef.current!==storageKey)return;
-          const ids=new Set(chunk.map(row=>row.id));
-          const ok=new Set((Array.isArray(result?.success)?result.success:[]).map(row=>String(row.clientId||"")).filter(id=>ids.has(id)));
-          const failed=new Map((Array.isArray(result?.failed)?result.failed:[]).filter(row=>ids.has(String(row.clientId||""))).map(row=>[String(row.clientId),row]));
-          if(ok.size+failed.size!==chunk.length||[...ok].some(id=>failed.has(id)))throw Error("Seri kayıt sonucu doğrulanamadı.");
-          count+=ok.size;if(ok.size)setPartialSaved(true);
-          setRows(current=>current.filter(row=>!ok.has(row.id)).map(row=>failed.has(row.id)?{...row,pendingConfirmation:false,pendingPayload:null,status:"error",warnings:[failed.get(row.id)?.error||"Kayıt reddedildi."]}:row));
-          if(failed.size)failure=[...failed.values()][0]?.error||"Bazı satırlar reddedildi.";
+          let receipt;
+          if(!updateDraft(current=>{
+            receipt=applyProductionReceipt(current.rows,payload,result);
+            const complete=receipt.okIds.length===payload.length&&receipt.rows.every(row=>row.status==="context");
+            return {...current,rows:complete?[]:receipt.rows,text:complete?"":current.text,partialSaved:complete?false:current.partialSaved||receipt.okIds.length>0};
+          },true))throw Error("Kayıt cevabı yerelde saklanamadı; aynı kimlikle doğrulayın.");
+          count+=receipt.okIds.length;
+          if(receipt.failure)failure=receipt.failure;
         }catch(error){
           if(tenantRef.current!==storageKey)return;
-          const ids=new Set(chunk.map(row=>row.id));
-          setRows(current=>current.map(row=>ids.has(row.id)?{...row,pendingConfirmation:true,pendingPayload:payload.find(p=>p.clientId===row.id)||row.pendingPayload,warnings:["Kayıt sonucu belirsiz; aynı işlem kimliğiyle yeniden doğrulayın."]}:row));
           failure=(error?.message||"Bağlantı kesildi.")+" Aynı işlem kimliği korundu.";break;
         }
       }
-      if(!failure&&count===entries.length&&!checked.some(row=>row.status!=="context"&&!entries.some(entry=>entry.id===row.id))){setText("");localStorage.removeItem(storageKey);setPartialSaved(false);}
       if(count)await Promise.allSettled([onSaved?.(),load()]);
       if(tenantRef.current===storageKey)setMessage(count+" satır kaydedildi. "+failure);
       setAiReview(null);
@@ -269,7 +265,7 @@ export default function ProductionSmartEntryDrawer({
   }
   function requestClose(){
     if(saveLock.current)return;
-    if(pending){setMessage("Belirsiz kayıtlar var. Aynı işlem kimliğiyle önce Hazırları Kaydet işlemini yeniden deneyin.");return;}
+    if(storageError&&rows.length&&!window.confirm("Taslak güvenle saklanamadı. Pencere kapatılsın mı?"))return;
     onClose?.();
   }
 
@@ -300,6 +296,7 @@ export default function ProductionSmartEntryDrawer({
         </header>
 
         <div className="pcc-drawer-body pcc-smart-body">
+          {storageError?<div className="pcc-notice warning" role="alert">Taslak saklama kullanılamıyor. Güvenli kayıt için tarayıcı oturum depolaması gerekli; sunucuya yeni satır gönderilmeyecek.</div>:rows.length?<div className="pcc-notice">Satırlar bu tarayıcı sekmesinde firma ve kullanıcı bazında saklanır.</div>:null}
           <section className="pcc-form-card">
             <div className="pcc-form-grid four">
               <label>
@@ -348,7 +345,7 @@ export default function ProductionSmartEntryDrawer({
             <textarea
               className="pcc-smart-textarea"
               value={text}
-              disabled={saving||pending}
+              disabled={saving||pending||partialSaved||blocked}
               onChange={(event) => setText(event.target.value)}
               onKeyDown={(event) => {
                 if (event.ctrlKey && event.key === "Enter") {
@@ -366,7 +363,7 @@ export default function ProductionSmartEntryDrawer({
                 type="button"
                 className="primary"
                 onClick={parse}
-                disabled={loading||saving||pending}
+                disabled={loading||saving||pending||partialSaved||blocked}
               >
                 <ScanText size={16} /> Çözümle ve Denetle
               </button>
@@ -374,9 +371,8 @@ export default function ProductionSmartEntryDrawer({
                 type="button"
                 onClick={() => {
                   if(saveLock.current||pending)return;
-                  setText("");
-                  setRows([]);
-                  setPartialSaved(false);
+                  if((rows.length||text)&&!window.confirm("Hazırlanan taslak temizlensin mi?"))return;
+                  updateDraft(current=>({...current,text:"",rows:[],partialSaved:false}));
                   setAiReview(null);
                   setMessage("");
                 }}
@@ -536,7 +532,7 @@ export default function ProductionSmartEntryDrawer({
               type="button"
               className="primary"
               onClick={save}
-              disabled={saving || (!totals.readyCount&&!pending)}
+              disabled={blocked || saving || (!totals.readyCount&&!pending)}
             >
               <Save size={16} />
               {saving ? "Kontrol / kayıt..." : confirmed&&aiReview.status!=="CLEAR" ? "Kontrol ettim, kaydet" : `Hazırları Kaydet (${totals.readyCount})`}
