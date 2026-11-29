@@ -3,7 +3,7 @@ import { ensureCanonicalModel } from "./canonical-model-identity.ts";
 import { isHistoricalProduction, matchesProductionPool, PRODUCTION_POOL_CONTRACT } from "./production-pool-classification.ts";
 import { productionIdentity, writeProductionEntryAtomic } from "./production-idempotency";
 import { model360Kind, model360Unit } from "./model-360-document-lines-core";
-import { productionDocumentLineDecision } from "./production-document-line-policy";
+import { productionDocumentLineDecision, productionDocumentReadMode } from "./production-document-line-policy";
 
 type AppEnv = {
   Bindings: Cloudflare.Env;
@@ -745,8 +745,14 @@ async function loadPrintRegions(c: Context<AppEnv>, slug: string): Promise<Map<s
 }
 
 async function loadLinks(c: Context<AppEnv>, slug: string) {
-  const productionLinks=await tableRows(c, "model_production_links", slug);
+  const [documentLinks, productionLinks] = await Promise.all([
+    tableRows(c, "model_document_links", slug),
+    tableRows(c, "model_production_links", slug),
+  ]);
   return {
+    document: new Map(
+      documentLinks.map((row) => [text(row.document_id), text(row.model_id)]),
+    ),
     production: new Map(
       productionLinks.map((row) => [text(row.production_record_id), text(row.model_id)]),
     ),
@@ -845,13 +851,13 @@ async function loadDocuments(c: Context<AppEnv>, slug: string, companyById: Map<
       kind:model360Kind(row.document_type,row.direction),direction:text(row.direction),
       companyId:text(row.party_company_id),companyName:text(companyById.get(text(row.party_company_id))?.name||row.party_name),
       status:text(row.status),sourceType:text(row.source_type),documentType:text(row.document_type),
-      recordScope:text(row.record_scope),raw,source:"CANONICAL",lines:byDoc.get(text(row.id))||[]};
+      recordScope:text(row.record_scope),duplicateOfId:text(row.duplicate_of_id),raw,source:"CANONICAL",lines:byDoc.get(text(row.id))||[]};
   });
   const key=(row:Row)=>{const kind=row.kind==="DISPATCH"?(row.direction==="OUTGOING"?"SHIPPED":"RECEIVED"):row.kind==="CUSTOMER_INVOICE"?"INVOICED":row.kind;
     return row.documentNo&&row.companyId&&row.date?[kind,normalized(row.documentNo),row.companyId,row.date].join("|"):"";};
   const ids=new Set(canonical.map(row=>row.id)),keys=new Set(canonical.map(key).filter(Boolean));
   const legacyReview=legacy.filter(row=>!ids.has(row.id)&&(!key(row)||!keys.has(key(row)))&&["DISPATCH","CUSTOMER_INVOICE"].includes(row.kind));
-  return {canonical,legacyReview};
+  return {canonical,legacyReview,legacy};
 }
 
 async function loadProductionRows(c: Context<AppEnv>, slug: string): Promise<Row[]> {
@@ -944,7 +950,7 @@ export async function buildCenter(
       const model=modelMap.get(line.modelId);
       const decision=productionDocumentLineDecision({
         documentKind:document.kind,documentType:document.documentType,status:document.status,
-        recordScope:document.recordScope,invoiceType:document.raw.invoiceTypeCode||document.raw.invoiceType,
+        recordScope:document.recordScope,duplicateOfId:document.duplicateOfId,invoiceType:document.raw.invoiceTypeCode||document.raw.invoiceType,
         ublVerified:document.raw.ublVerified,
         lineId:line.id,modelId:line.modelId,modelCompanyId:model?.companyId,companyId:document.companyId,
         quantity:line.quantity,unit:model360Unit(line.unit),conflict:line.conflict,
@@ -965,6 +971,58 @@ export async function buildCenter(
     }
   }
 
+  // During reconciliation keep the already-live legacy calculation intact. Never
+  // add legacy and canonical quantities: only one source drives cards/status.
+  // Canonical verified totals remain separately auditable until every review is resolved.
+  const documentActivitySource=productionDocumentReadMode(documentReview.length);
+  const sumLines=(groups:Map<string,Row[]>)=>[...groups.values()].flat().reduce((sum,row)=>sum+numberValue(row.quantity),0);
+  const canonicalDocumentTotals={
+    received:sumLines(dispatchesByModel),shipped:sumLines(shipmentsByModel),invoiced:sumLines(invoicesByModel),
+  };
+  if(documentActivitySource==="LEGACY_TRANSITION"){
+    dispatchesByModel.clear();shipmentsByModel.clear();invoicesByModel.clear();
+    for (const document of documents.legacy) {
+      if (document.kind === "SUPPLIER_INVOICE" || document.kind === "OTHER") continue;
+      if (document.kind === "DISPATCH" && document.direction === "OUTGOING") continue;
+      for (const line of document.lines || []) {
+        const model = ensureModel(
+          {
+            modelId: line.modelId,
+            modelName: line.modelName,
+            companyId: document.companyId,
+            companyName: document.companyName,
+            orderNo: line.orderNo || document.raw.orderNo || document.raw.siparisNo,
+            dispatchNo: line.dispatchNo || document.documentNo,
+            expectedQty: line.quantity,
+            createdAt: document.date,
+          },
+          document.id,
+          links.document,
+        );
+        const mapped = {
+          documentId: document.id,
+          lineId: line.id,
+          documentNo: document.documentNo,
+          date: document.date,
+          companyId: document.companyId,
+          companyName: document.companyName,
+          orderNo: line.orderNo || document.raw.orderNo || document.raw.siparisNo || "",
+          quantity: line.quantity,
+          unit: line.unit,
+          status: document.status,
+          sourceType: document.sourceType,
+          rawName: line.rawName,
+        };
+        const target = document.kind === "DISPATCH" ? dispatchesByModel : invoicesByModel;
+        const current = target.get(model.id) || [];
+        current.push(mapped);
+        target.set(model.id, current);
+      }
+    }
+  
+  
+  }
+  
   for (const entry of productionEntries) {
     const model = ensureModel(
       {
@@ -1004,6 +1062,7 @@ export async function buildCenter(
     const card: Row = {
       ...model,
       incomingQty,
+      documentActivitySource,
       dispatchQty: incomingFromDocuments,
       receivedQty: incomingFromDocuments,
       shippedQty: shipments.reduce((sum,row)=>sum+numberValue(row.quantity),0),
@@ -1079,7 +1138,9 @@ export async function buildCenter(
     ambiguousMatchCount,
     unmatchedSourceCount,
     documentReviewCount: documentReview.length,
-    documentActivitySource: "CANONICAL_ACCOUNTING_LINES",
+    documentActivitySource,
+    canonicalDocumentTotals,
+    documentTotalsVerified:documentActivitySource==="CANONICAL_ACCOUNTING_LINES",
     documentReview: documentReview.slice(0,100),
   };
   return {
