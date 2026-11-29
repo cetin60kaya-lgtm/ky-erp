@@ -1,4 +1,5 @@
-import { apiFetch, apiGet, apiPatch, apiPost, apiUpload } from "../utils/api";
+import { apiFetch, apiGet, apiPatch, apiPost, apiUpload, getApiActiveMainCompanySlug } from "../utils/api";
+function requireCurrentTenant(slug){if(!slug||slug!==getApiActiveMainCompanySlug())throw Error("Ana firma değişti veya seçilmedi; işlem güvenli biçimde durduruldu.");}
 
 function unwrap(payload) {
   return payload && payload.ok === true && Object.prototype.hasOwnProperty.call(payload, "data")
@@ -73,7 +74,8 @@ export const setEBelgeAccountingPrintStatus = (id, mainCompanySlug, action, reas
 export const getEBelgeDetail = (id) =>
   apiGet(`/e-belge/documents/${encodeURIComponent(id)}`, undefined, { timeoutMs: 60_000 }).then(unwrap);
 
-export async function uploadEBelge(files, { direction = "AUTO", documentKind = "AUTO", manualOnly = false, manualData = null } = {}) {
+export async function uploadEBelge(files, { direction = "AUTO", documentKind = "AUTO", manualOnly = false, manualData = null, mainCompanySlug = getApiActiveMainCompanySlug() } = {}) {
+  requireCurrentTenant(mainCompanySlug);
   const selected = Array.from(files || []);
   const form = new FormData();
   selected.forEach((file) => form.append("files", file));
@@ -89,6 +91,8 @@ export async function uploadEBelge(files, { direction = "AUTO", documentKind = "
   form.set("direction", direction);
   form.set("documentKind", documentKind);
   if(manualOnly){form.set("manualOnly","true");form.set("manualData",JSON.stringify(manualData||{}));}
+  requireCurrentTenant(mainCompanySlug);
+  form.set("mainCompanySlug",mainCompanySlug);
   try {
     return unwrap(await apiUpload("/e-belge/upload", form));
   } catch (error) {
@@ -133,15 +137,19 @@ export const getEBelgeVisualSample = (issuer, kind) =>
 export const recoverEBelgeCompanyFromXml = (id) =>
   apiPost(`/e-belge/documents/${encodeURIComponent(id)}/recover-company-from-xml`, { confirmed: true }).then(unwrap);
 
-export const recoverVerifiedEBelgeCompaniesBatch = (cursor = null) =>
-  apiPost("/e-belge/recover-companies-batch", { confirmed: true, ...(cursor ? { cursor } : {}) },
+export const recoverVerifiedEBelgeCompaniesBatch = (cursor = null,mainCompanySlug=getApiActiveMainCompanySlug()) => {
+  requireCurrentTenant(mainCompanySlug);
+  return apiPost("/e-belge/recover-companies-batch", { mainCompanySlug,confirmed: true, ...(cursor ? { cursor } : {}) },
     { timeoutMs: 120_000 }).then(unwrap);
+};
 
 export const reconcileEBelge = (id) =>
   apiPost(`/e-belge/documents/${encodeURIComponent(id)}/reconcile`, {}).then(unwrap);
 
-export const reconcileAllEBelge = () =>
-  apiPost("/e-belge/reconcile-all", {}, { timeoutMs: 180_000 }).then(unwrap);
+export const reconcileAllEBelge = (mainCompanySlug=getApiActiveMainCompanySlug()) => {
+  requireCurrentTenant(mainCompanySlug);
+  return apiPost("/e-belge/reconcile-all", {mainCompanySlug}, { timeoutMs: 180_000 }).then(unwrap);
+};
 
 export const updateEBelge = (id, payload) =>
   apiPatch(`/e-belge/documents/${encodeURIComponent(id)}`, payload).then(unwrap);
