@@ -15,7 +15,9 @@ test("Günlük listelerde dört ayrı sekme, canonical havuzda dört filtre",()=
  for(const key of ["INCOMING_INVOICE","OUTGOING_INVOICE","INCOMING_DISPATCH","OUTGOING_DISPATCH"])
   assert.ok(page.includes(key),key);
  assert.match(page,/getEBelgePool\(params\)/);
- assert.match(page,/FOUR_DOCUMENT_VIEWS\.map/);
+ assert.match(page,/\(documentNavFamily\?\.tabs \|\| FOUR_DOCUMENT_VIEWS\)\.map/);
+ assert.match(page,/DOCUMENT_NAV_FAMILIES\.find/);
+ for(const k of ["okunmamis-faturalar","okunmamis-irsaliyeler","earchive-out","muhasebe-onayi","eksik-orijinaller"]) assert.ok(page.includes(k),k);
  assert.match(page,/setSelectedId\(row\.id\)/);
 });
 test("Gelen faturada muhasebe çıktısı bekleyenler sunucuda filtrelenir ve listede gösterilir",()=>{

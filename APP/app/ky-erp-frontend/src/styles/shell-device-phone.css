@@ -6,9 +6,15 @@
   padding-bottom: max(12px, env(safe-area-inset-bottom, 0px));
 }
 .shell-v3[data-layout-mode="phone"] .shell-v3-sidebar-nav {
-  height: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
 }
 .shell-v3[data-layout-mode="phone"] .shell-v3-sidebar-nav :is(
+  .ky-pro-direct-link,
+  .ky-pro-settings-trigger,
+  .ky-pro-sidebar-section-trigger,
+  .ky-pro-sidebar-submenu button,
   .ky-pro-home-link,
   .ky-pro-nav-group-trigger,
   .shell-v3-module-button,

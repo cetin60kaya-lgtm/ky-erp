@@ -11,6 +11,7 @@ export function buildShellMenuSections(module, groups = []) {
       label: group.label || module?.label || "İşlemler",
       icon: matchingSidebar?.[2] || firstTab?.[2] || module?.icon || "dashboard",
       tabs: group.tabs,
+      direct: index === 0 || group.tabs.length === 1,
     };
   });
 }
