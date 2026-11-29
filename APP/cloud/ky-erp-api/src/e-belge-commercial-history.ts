@@ -21,6 +21,10 @@ export function modelPricePredicate(hasLinks:boolean){
  OR (NOT EXISTS(SELECT 1 FROM accounting_document_model_links x WHERE x.main_company_slug=l.main_company_slug AND x.document_id=l.document_id AND x.document_line_id=l.id) AND ${rawModel}=?))`;
 }
 export const priceOrder=" ORDER BY date(d.issue_date) DESC,d.document_no DESC,l.line_no DESC,l.id LIMIT 101";
+export const recentPartySql=`SELECT c.id,c.name,c.tax_no FROM accounting_documents d
+ JOIN companies c ON c.main_company_slug=d.main_company_slug AND c.id=d.party_company_id
+ WHERE d.main_company_slug=? AND c.deleted_at IS NULL AND c.is_active=1 AND ${invoice}
+ GROUP BY c.id,c.name,c.tax_no ORDER BY MAX(date(d.issue_date)) DESC,c.id LIMIT 3`;
 export const catalogHistorySql=`SELECT l.id,l.description,l.unit_code AS unit,d.document_no AS documentNo,substr(d.issue_date,1,10) AS issueDate,d.currency,l.quantity,l.unit_price AS unitPrice,l.tax_rate AS taxRate,l.line_total AS lineTotal
  FROM accounting_document_lines l JOIN accounting_documents d ON d.id=l.document_id AND d.main_company_slug=l.main_company_slug
  WHERE l.main_company_slug=? AND d.party_company_id=? AND ${invoice}
