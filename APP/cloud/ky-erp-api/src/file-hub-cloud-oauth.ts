@@ -315,12 +315,20 @@ async function connectionAccount(c: Context<AppEnv>, slug: string, connectionId:
   const { account, accessToken } = await usableAccount(c, slug, text(link.oauth_account_id));
   return { link: { ...link, ...account }, accessToken };
 }
-async function upsertCloudFile(c: Context<AppEnv>, slug: string, connectionId: string, provider: string, item: Row, relativePath: string, seenAt: string) {
+// One bounded page lookup replaces up to twelve identical per-file reads.
+async function prefetchCloudPathLocations(c:Context<AppEnv>,slug:string,connectionId:string,paths:string[]):Promise<Map<string,Row>|undefined>{
+  if(!paths.length||new Set(paths).size!==paths.length)return undefined;
+  const result=await c.env.DB.prepare(`SELECT l.*,a.id asset_id,a.file_name asset_file_name,a.mime_type asset_mime_type,a.size_bytes asset_size_bytes,a.status asset_status,a.metadata asset_metadata,EXISTS(SELECT 1 FROM file_hub_relations r JOIN model_records m ON m.id=r.entity_id AND m.main_company_slug=r.main_company_slug WHERE r.main_company_slug=a.main_company_slug AND r.file_asset_id=a.id AND r.entity_type='MODEL') model_relation_count FROM file_hub_locations l JOIN file_hub_assets a ON a.id=l.file_asset_id AND a.main_company_slug=l.main_company_slug WHERE l.main_company_slug=? AND l.storage_connection_id=? AND l.relative_path IN (${paths.map(()=>"?").join(",")})`).bind(slug,connectionId,...paths).all<Row>();
+  return new Map((result.results||[]).map(row=>[text(row.relative_path),row]));
+}
+async function upsertCloudFile(c: Context<AppEnv>, slug: string, connectionId: string, provider: string, item: Row, relativePath: string, seenAt: string, prefetched?:Map<string,Row>) {
   // Indexed tenant+connection+path lookup first; only reuse it when the
   // provider identity also matches. Rename/collision still uses provider ID.
-  const pathLocation = await c.env.DB.prepare(`SELECT l.*,a.id asset_id,a.file_name asset_file_name,a.mime_type asset_mime_type,a.size_bytes asset_size_bytes,a.status asset_status,a.metadata asset_metadata,EXISTS(SELECT 1 FROM file_hub_relations r JOIN model_records m ON m.id=r.entity_id AND m.main_company_slug=r.main_company_slug WHERE r.main_company_slug=a.main_company_slug AND r.file_asset_id=a.id AND r.entity_type='MODEL') model_relation_count FROM file_hub_locations l JOIN file_hub_assets a ON a.id=l.file_asset_id AND a.main_company_slug=l.main_company_slug WHERE l.main_company_slug=? AND l.storage_connection_id=? AND l.relative_path=? LIMIT 1`).bind(slug, connectionId, relativePath).first<Row>();
+  const pathLocation = prefetched ? prefetched.get(relativePath) : await c.env.DB.prepare(`SELECT l.*,a.id asset_id,a.file_name asset_file_name,a.mime_type asset_mime_type,a.size_bytes asset_size_bytes,a.status asset_status,a.metadata asset_metadata,EXISTS(SELECT 1 FROM file_hub_relations r JOIN model_records m ON m.id=r.entity_id AND m.main_company_slug=r.main_company_slug WHERE r.main_company_slug=a.main_company_slug AND r.file_asset_id=a.id AND r.entity_type='MODEL') model_relation_count FROM file_hub_locations l JOIN file_hub_assets a ON a.id=l.file_asset_id AND a.main_company_slug=l.main_company_slug WHERE l.main_company_slug=? AND l.storage_connection_id=? AND l.relative_path=? LIMIT 1`).bind(slug, connectionId, relativePath).first<Row>();
   let location = pathLocation && text(pathLocation.provider_file_id)===text(item.id) ? pathLocation : await c.env.DB.prepare(`SELECT l.*,a.id asset_id,a.file_name asset_file_name,a.mime_type asset_mime_type,a.size_bytes asset_size_bytes,a.status asset_status,a.metadata asset_metadata,EXISTS(SELECT 1 FROM file_hub_relations r JOIN model_records m ON m.id=r.entity_id AND m.main_company_slug=r.main_company_slug WHERE r.main_company_slug=a.main_company_slug AND r.file_asset_id=a.id AND r.entity_type='MODEL') model_relation_count FROM file_hub_locations l JOIN file_hub_assets a ON a.id=l.file_asset_id AND a.main_company_slug=l.main_company_slug WHERE l.main_company_slug=? AND l.storage_connection_id=? AND l.provider_file_id=? LIMIT 1`).bind(slug, connectionId, text(item.id)).first<Row>();
-  if(!location)location=pathLocation;
+  // A same-name replacement is a different provider identity, never the existing asset.
+  // Stop with an explicit reviewable conflict rather than stealing its model/document links.
+  if(pathLocation && text(pathLocation.provider_file_id)!==text(item.id))throw Object.assign(new Error("CLOUD_PATH_IDENTITY_CONFLICT"),{code:"CLOUD_PATH_IDENTITY_CONFLICT",status:409});
   const fileName = text(item.name) || "dosya";
   const extension = fileName.includes(".") ? fileName.split(".").pop()!.toUpperCase() : "";
   if (location) {
@@ -1277,6 +1285,8 @@ async function runGoogleSyncBatch(c: Context<AppEnv>, slug: string, connectionId
       const discoveredFolders: Row[] = pending.discoveredFolders;
       const chunkStart=Date.now();
       const end=Math.min(pending.children.length,pending.offset+chunkLimit);
+      const paths=pending.children.slice(pending.offset,end).filter((child:Row)=>!child.isFolder).map((child:Row)=>folder.path?folder.path+"/"+child.name:child.name);
+      const prefetched=await prefetchCloudPathLocations(c,slug,connectionId,paths);
       for (;pending.offset<end;pending.offset++) {
         const child=pending.children[pending.offset];
         const relativePath = folder.path ? folder.path + "/" + child.name : child.name;
@@ -1285,7 +1295,7 @@ async function runGoogleSyncBatch(c: Context<AppEnv>, slug: string, connectionId
           discoveredFolders.push({ id: child.id, path: relativePath, pageToken: "" });
         } else {
           phase="FILE_INDEX";
-          const indexed = await upsertCloudFile(c, slug, connectionId, providerType, child, relativePath, now());
+          const indexed = await upsertCloudFile(c, slug, connectionId, providerType, child, relativePath, now(),prefetched);
           files += 1; cursor.files += 1;
           if (indexed.changed) cursor.changedFiles += 1;
           if (indexed.needsModelSync && isDesignCandidate(relativePath)) {
@@ -1660,6 +1670,12 @@ export function registerFileHubCloudOauthRoutes(app: Hono<AppEnv>) {
     ).bind(gate.slug, provider, accountId, rootFolderId, driveId).first<Row>();
     if (existing?.id) return c.json({ok:true,data:{id:existing.id,reused:true,
       message:"Bu firmaya ait aynı Drive/OneDrive kökü zaten bağlı; mevcut ortak indeks kullanılıyor."}});
+    // A real Google folder ID identifies the same tree even when another OAuth
+    // account can access it. Do not create a second active index for that tree.
+    if(provider==="GOOGLE_DRIVE" && rootFolderId!=="root"){
+      const sameRoot=await c.env.DB.prepare("SELECT id FROM file_hub_connections WHERE main_company_slug=? AND provider_type='GOOGLE_DRIVE' AND sync_mode='CLOUD_API' AND remote_root_id=? AND is_active=1 LIMIT 1").bind(gate.slug,rootFolderId).first<Row>();
+      if(sameRoot)return c.json(err("CLOUD_ROOT_ALREADY_CONNECTED","Bu Drive klasörü zaten aktif bir ortak indekse bağlı. Mevcut bağlantıyı kullanın."),409);
+    }
     const id = crypto.randomUUID(), ts = now(), name = text(body.name) || `${text(account.display_name || account.account_email) || provider} · ${rootFolderName}`;
     if (isPrimary) await c.env.DB.prepare(`UPDATE file_hub_connections SET is_primary=0,updated_at=? WHERE main_company_slug=?`).bind(ts, gate.slug).run();
     await c.env.DB.prepare(`INSERT INTO file_hub_connections(id,main_company_slug,provider_type,name,is_active,is_primary,local_root_path,remote_root_id,remote_root_name,sync_mode,connection_status,last_sync_at,last_error,metadata,created_at,updated_at) VALUES(?,?,?,?,1,?,NULL,?,?,'CLOUD_API','CONNECTED',NULL,NULL,?,?,?)`)
@@ -1728,7 +1744,7 @@ export function registerFileHubCloudOauthRoutes(app: Hono<AppEnv>) {
 
   app.get("/api/file-hub/cloud/files/:assetId/download", async (c) => {
     const gate = await assertCompanyOwner(c); if (gate.error) return gate.error; const slug = gate.slug!, assetId = c.req.param("assetId");
-    const row = await c.env.DB.prepare(`SELECT a.file_name,a.mime_type,l.provider_file_id,l.storage_connection_id,x.oauth_account_id,x.provider_drive_id,c.provider_type FROM file_hub_assets a JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug JOIN file_hub_connections c ON c.id=l.storage_connection_id AND c.main_company_slug=l.main_company_slug JOIN file_hub_cloud_connection_accounts x ON x.connection_id=c.id AND x.main_company_slug=c.main_company_slug WHERE a.id=? AND a.main_company_slug=? LIMIT 1`).bind(assetId, slug).first<Row>();
+    const row = await c.env.DB.prepare(`SELECT a.file_name,a.mime_type,l.provider_file_id,l.storage_connection_id,x.oauth_account_id,x.provider_drive_id,c.provider_type FROM file_hub_assets a JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug JOIN file_hub_connections c ON c.id=l.storage_connection_id AND c.main_company_slug=l.main_company_slug JOIN file_hub_cloud_connection_accounts x ON x.connection_id=c.id AND x.main_company_slug=c.main_company_slug WHERE a.id=? AND a.main_company_slug=? AND c.is_active=1 AND l.is_available=1 ORDER BY c.is_primary DESC,l.id ASC LIMIT 1`).bind(assetId, slug).first<Row>();
     if (!row) return c.json(err("NOT_FOUND", "Bulut dosyası bulunamadı."), 404);
     try {
       const { accessToken } = await usableAccount(c, slug, text(row.oauth_account_id)); const provider = upper(row.provider_type), fileId = text(row.provider_file_id), driveId = text(row.provider_drive_id);
