@@ -1,4 +1,4 @@
-import {productionDocumentLineDecision} from "./production-document-line-policy";
+import {productionDocumentLineDecision} from "./production-document-line-policy.ts";
 // Read-only canonical model-line accounting: no guessed allocation of a shared document line.
 type Row = Record<string, any>;
 const text=(v:unknown)=>v==null?"":String(v).trim();
