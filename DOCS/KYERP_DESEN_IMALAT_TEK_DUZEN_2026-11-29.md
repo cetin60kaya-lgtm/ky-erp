@@ -31,3 +31,8 @@ Senkron checkpoint/lease korunur; mevcut indeks tekrar tam taratılmaz. Canlı b
 - İmalat: kompakt masaüstü / mobil kart listesi; normal ve metin seri girişinde mevcut Workers AI Gateway ile anonim gruplar ve sayısal kontrol. Şüphe veya AI erişim hatasında açık manuel kontrol gerekir; D1 doğrulamaları her zaman geçerlidir. AI kayıt onayı veya resmî belge gönderimi yapmaz.
 - Seri giriş, kısmi ve belirsiz yanıtlar: aynı satır işlem kimliği, doğrulanmış alındı, 15 satırlık parçalar. Tarayıcı yenilemesi sonrası belirsiz taslak kurtarma ayrıca tamamlanmalı.
 - Bu ek kod dalda; gerçek browser, OAuth, AI binding, D1 mutabakatı, CI ve canlı dağıtım kanıtı alınmadan tamamlandı denmez.
+
+
+## 29.11.2026 canlı salt okunur mutabakat ve geçiş kapısı
+DESEN mevcut Wrangler erişimi üzerinden gerçek D1 şeması ve aggregate sorgusu doğrulandı: kapsam genelinde 32 gelen irsaliye/65 kalem, 25 giden irsaliye/29 kalem, 26 giden fatura/32 kalem; 126 ilgili kalemin kesin model bağlantısı yok. 42 eski fatura kaydı başlık eşleşmesi yok. DESEN MODEL_IMAGE ve MODEL_SOURCE Google Drive bağları DISCONNECTED/inactive; OUTGOING_DESIGN aktif ancak bağlantı durumu UNKNOWN. D1 yazma, fiziksel dosya taşıma, OAuth değişikliği yok.
+Geçiş güvenliği: çözülmemiş belge/kalem varken önceki İmalat belge hesabı sadece geçiş görünümü olarak korunur; yeni kesin canonical kalemler ayrı kısmi mutabakat sayacı, eski ve yeni miktarlar toplanmaz. Belge toplamları doğrulanmış kabul edilmez. Mükerrer canonical belgeler dışarıda. İnceleme kuyruğu sıfırlanmadan canonical hesap geçişi yok; gerçek eşleştirme ve Drive yetkisi tamamlanmadan tam kabul yok. Bu bir yeni arşiv veya yeni veri kaynağı değildir.
