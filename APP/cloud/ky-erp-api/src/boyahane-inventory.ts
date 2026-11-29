@@ -666,69 +666,6 @@ export function registerBoyahaneInventoryRoutes(app: Hono<AppEnv>) {
     }, 201);
   });
 
-  app.post("/api/boyahane/workflow/lots/:id/movements", async (c) => {
-    const body = await bodyOf(c);
-    const slug = slugOf(c, body);
-    const id = c.req.param("id");
-    const lot = await storeGet(c, LOT_SCOPE, id, slug);
-    if (!lot) return c.json(jsonError("NOT_FOUND", "Lot bulunamadı."), 404);
-
-    const type = normalize(body.type || "OUT");
-    const quantity = numberValue(body.quantity);
-    const remaining = numberValue(
-      lot.remainingKg ?? lot.remainingQuantity ?? lot.entryKg ?? lot.quantity,
-    );
-    if (!/IN|OUT|ADJUSTMENT IN|ADJUSTMENT OUT/.test(type) || quantity <= 0) {
-      return c.json(
-        jsonError(
-          "INVALID_MOVEMENT",
-          "Geçerli hareket türü ve sıfırdan büyük miktar zorunludur.",
-        ),
-        400,
-      );
-    }
-
-    const incoming = /(^| )IN$/.test(type);
-    if (!incoming && quantity > remaining) {
-      return c.json(
-        jsonError("INSUFFICIENT_STOCK", "Lot bakiyesi hareket miktarından düşük.", {
-          remaining,
-          requested: quantity,
-        }),
-        409,
-      );
-    }
-
-    const nextRemaining = incoming ? remaining + quantity : remaining - quantity;
-    const entryKg = numberValue(lot.entryKg || lot.quantity);
-    const nextLot = await storePut(c, LOT_SCOPE, id, {
-      ...lot,
-      entryKg: incoming ? entryKg + quantity : entryKg,
-      quantity: incoming ? entryKg + quantity : entryKg,
-      remainingKg: nextRemaining,
-      remainingQuantity: nextRemaining,
-      usedKg: Math.max(0, (incoming ? entryKg + quantity : entryKg) - nextRemaining),
-      status: nextRemaining <= 0 ? "DEPLETED" : "AVAILABLE",
-    }, slug);
-
-    const movementId = crypto.randomUUID();
-    await storePut(c, MOVEMENT_SCOPE, movementId, {
-      id: movementId,
-      lotId: id,
-      productId: lot.productId || lot.inventoryId,
-      type: incoming ? "IN" : "OUT",
-      movementType: type,
-      quantity,
-      unit: lot.unit || "KG",
-      recipeId: body.recipeId || null,
-      productionId: body.productionId || null,
-      note: text(body.note || "Boyahane stok hareketi"),
-      createdAt: new Date().toISOString(),
-    }, slug);
-
-    return c.json({ ok: true, success: true, data: nextLot });
-  });
-
   app.post("/api/boyahane/workflow/lots/:id/action", async (c) => {
     const body = await bodyOf(c);
     const slug = slugOf(c, body);
