@@ -75,10 +75,10 @@ export function validateProductionRows(rows = []) {
     if (!validDate(row.date)) warnings.push("Geçersiz tarih");
     if (!String(row.modelId || "").trim()) warnings.push("Model seçilmelidir");
     if (!String(row.printRegion || "").trim()) warnings.push("Baskı bölgesi seçilmelidir");
-    if (!(Number(row.quantity || 0) > 0)) warnings.push("Adet 0'dan büyük olmalıdır");
-    if (!String(row.shift || "").trim()) warnings.push("Vardiya seçilmelidir");
-    if (!String(row.machineId || row.machineName || "").trim()) warnings.push("Makine seçilmelidir");
-    if (!String(row.operatorName || row.operatorId || "").trim()) warnings.push("Makinacı seçilmelidir");
+    if (!Number.isSafeInteger(Number(row.quantity))||Number(row.quantity)<=0) warnings.push("Adet sıfırdan büyük tam sayı olmalıdır");
+    if (!["Gündüz","Gece"].includes(String(row.shift||""))) warnings.push("Vardiya seçilmelidir");
+    if (!String(row.machineId || "").trim()) warnings.push("Makine seçilmelidir");
+    if (!String(row.operatorName || "").trim()) warnings.push("Makinacı seçilmelidir");
     if ((row.warnings || []).some((warning) => String(warning).includes("Birden fazla güçlü model"))) {
       warnings.push("Birden fazla güçlü model adayı var");
     }
