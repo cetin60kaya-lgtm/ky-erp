@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CirclePlus, RefreshCcw, Search, X } from "lucide-react";
 import { apiGet, apiPost } from "../../../utils/api";
 import "./profitLossWorkspace.css";
+import { istanbulReportDay, istanbulReportMonth } from "./accountingReportSafety.js";
 import { reviewExpense } from "./expenseReview";
 import { monthlyPeriods, nextMonth, totalMinor, validateMonthlyPlan } from "./monthlyObligations";
 
@@ -46,19 +47,15 @@ const dateText = (value) => {
   const parsed = new Date(value);
   return Number.isNaN(parsed.getTime()) ? String(value).slice(0, 10) : parsed.toLocaleDateString("tr-TR");
 };
-const iso = (date) => date.toISOString().slice(0, 10);
-
 function defaultPeriod() {
-  const now = new Date();
-  return {
-    startDate: iso(new Date(now.getFullYear(), now.getMonth(), 1)),
-    endDate: iso(new Date(now.getFullYear(), now.getMonth() + 1, 0)),
-  };
+  const {dateFrom,dateTo}=istanbulReportMonth();
+  return {startDate:dateFrom,endDate:dateTo};
 }
 
 function emptyForm() {
+  const date=istanbulReportDay();
   return {
-    date: new Date().toISOString().slice(0, 10),
+    date,
     companyName: "",
     category: "Diğer",
     amount: "",
@@ -66,8 +63,8 @@ function emptyForm() {
     recordType: "RESMI",
     description: "",
     recurring: false,
-    startMonth: new Date().toISOString().slice(0,7),
-    endMonth: nextMonth(new Date().toISOString().slice(0,7),11),
+    startMonth: date.slice(0,7),
+    endMonth: nextMonth(date.slice(0,7),11),
   };
 }
 
