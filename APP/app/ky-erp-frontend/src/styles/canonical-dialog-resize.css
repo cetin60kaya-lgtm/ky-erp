@@ -96,3 +96,18 @@
     height: 28px !important;
   }
 }
+
+
+/* Phone and tablet use the module's responsive geometry, not PC resize dimensions.
+   Only the desktop sizing affordance is hidden; all business actions remain available. */
+html[data-ky-layout-mode="phone"] [data-ky-resizable-dialog="true"],
+html[data-ky-layout-mode="tablet"] [data-ky-resizable-dialog="true"] {
+  min-width: 0 !important;
+  min-height: 0 !important;
+}
+html[data-ky-layout-mode="phone"] .shell-v3 .ky-modal-resize-handle,
+html[data-ky-layout-mode="tablet"] .shell-v3 .ky-modal-resize-handle,
+html[data-ky-layout-mode="phone"] [data-ky-resizable-dialog="true"] > .ky-modal-resize-handle,
+html[data-ky-layout-mode="tablet"] [data-ky-resizable-dialog="true"] > .ky-modal-resize-handle {
+  display: none !important;
+}
