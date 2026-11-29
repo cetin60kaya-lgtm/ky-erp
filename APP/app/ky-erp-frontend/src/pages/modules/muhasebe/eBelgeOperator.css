@@ -58,3 +58,9 @@
 .ebo-office-read-sources{display:flex;flex-wrap:wrap;gap:8px 12px}.ebo-office-read-sources label{display:flex;align-items:center;gap:8px;white-space:normal;min-height:44px;min-width:136px;padding:6px 10px;border:1px solid #dbe4ee;border-radius:7px}.ebo-office-read-sources input{flex:0 0 auto}.ebo-recovery{border:1px solid #dbe4ee;border-radius:8px;padding:10px;margin-top:12px}.ebo-recovery>summary{cursor:pointer;font-weight:600;min-height:32px}
 
 .ebo-operation-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}.ebo-operation-heading h3{margin:0}.ebo-operation-heading p{margin:5px 0 0}.ebo-operation-heading>span{font-size:12px;color:#52677d;padding:6px 8px;border:1px solid #dbe4ed;border-radius:6px}.ebo-office-read h4{font-size:14px;margin:14px 0 8px;color:#263e55}.ebo-office-read .ebo-actions button{min-height:44px}.ebo-office-read .ebo-office-read-dates input{min-height:40px}
+
+/* e-Belge create hub: separate daily operations, never global button styling. */
+.ebo-quick-hub .ebo-create-group{display:grid;gap:8px;min-width:0}
+.ebo-quick-hub .ebo-create-group>h4{font-size:14px;line-height:1.4;color:inherit;font-weight:700}
+.ebo-quick-hub .ebo-create-actions{grid-template-columns:repeat(auto-fit,minmax(min(205px,100%),1fr))}
+@media(max-width:600px){.ebo-quick-hub .ebo-create-actions{grid-template-columns:1fr}}
