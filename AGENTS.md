@@ -1,5 +1,9 @@
 # KY ERP — AI Agent Ana Kuralları
 
+## ZORUNLU — Ortalanmış işlem pencereleri (29.11.2026)
+
+- KYERP genelinde yeni seçim, arama, kayıt ve düzenleme pencereleri ekranın ortasında modal olarak açılır; sağ/sol kenara yapışan drawer/yan panel açılmaz. Mobilde de ekran sınırlarına uyan ortalanmış pencere, içeride kaydırma ve erişilebilir kapatma korunur. Yeni UI işleri bu kurala uymalıdır; mevcut iş akışları kullanıcı kapsamı dışında topluca değiştirilmez.
+
 ## ZORUNLU — Ürün adı (24.11.2026)
 
 - Kullanıcıya görünen resmi proje ve ürün adı **KYERP** (alan adı `kyerp.net`) olarak kullanılacaktır. KayaERP, Kaya ERP, Kaya RP adları kullanılmaz. Yeni arayüz, doküman, menü, teslim ve sohbetlerde KYERP esas alınır.
