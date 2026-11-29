@@ -1,4 +1,4 @@
-import { apiDelete, apiGet, apiPatch, apiPost } from "../utils/api";
+import { apiDelete, apiGet, apiPatch, apiPost, getApiActiveMainCompanySlug } from "../utils/api";
 import {
   DEMO_COLORS,
   DEMO_JOBS,
@@ -316,15 +316,38 @@ export async function createBoyahaneWorkflowLot(company, body) {
   );
 }
 
-export async function createBoyahaneLotMovement(company, id, body) {
-  const reason = body?.reason || body?.movementType || body?.type;
-  return unwrap(
-    await apiPost(
-      `/boyahane/workflow/lots/${encodeURIComponent(id)}/movements-v2`,
-      companyParams(company, { ...body, reason }),
-    ),
-    null,
-  );
+// Same-tab journal: persist the exact payload before requesting a stock mutation.
+// A lost response never generates another stock-movement identity automatically.
+const movementInFlight=new Set();
+export async function createBoyahaneLotMovement(company,id,body,ownerId){
+  const params=companyParams(company,{...body,reason:body?.reason||body?.movementType||body?.type});
+  const tenant=params.mainCompanySlug;
+  if(!ownerId||tenant!==getApiActiveMainCompanySlug())throw Error("Aktif kullanıcı ve firma doğrulanamadı.");
+  const key="kyerp:lot-movement:v1:"+JSON.stringify([String(ownerId),tenant]);
+  if(movementInFlight.has(key))throw Error("Önceki stok hareketi devam ediyor.");
+  const signature=JSON.stringify([String(id),params]);
+  let store,previous,pending;
+  try{
+    store=window.sessionStorage;
+    previous=store.getItem(key);
+    pending=previous?JSON.parse(previous):null;
+    if(pending&&(!pending.requestId||typeof pending.signature!=="string"))throw Error();
+    if(pending&&pending.signature!==signature)throw Error("Önce sonucu belirsiz stok hareketini aynı LOT ve bilgilerle doğrulayın.");
+    if(!pending){pending={signature,requestId:globalThis.crypto.randomUUID()};store.setItem(key,JSON.stringify(pending));}
+    if(store.getItem(key)!==JSON.stringify(pending))throw Error();
+  }catch(e){throw Error(e?.message?.startsWith("Önce sonucu")?e.message:"Stok işlem kimliği güvenle saklanamadı; gönderim yapılmadı.");}
+  movementInFlight.add(key);
+  try{
+    const result=await apiPost(`/boyahane/workflow/lots/${encodeURIComponent(id)}/movements-v2?mainCompanySlug=${encodeURIComponent(tenant)}`,{...params,requestId:pending.requestId});
+    if(result?.ok!==true||!/^BYM2:[a-f0-9]{64}$/.test(String(result?.movement?.id||""))||String(result?.movement?.lotId)!==String(id)||String(result?.data?.id)!==String(id))throw Error("Stok hareketi sonucu doğrulanamadı; aynı bilgilerle tekrar kontrol edin.");
+    store.removeItem(key);
+    return result.data;
+  }catch(e){
+    if(!previous&&["INVALID_MOVEMENT","INVALID_QUANTITY","REQUEST_ID_REQUIRED","INSUFFICIENT_STOCK","LOT_NOT_AVAILABLE","RF_APPROVAL_REQUIRED","LOT_BALANCE_REVIEW"].includes(e?.code)){
+      try{store.removeItem(key);}catch{/* keep journal on failure */}
+    }
+    throw e;
+  }finally{movementInFlight.delete(key);}
 }
 
 export async function reverseBoyahaneLotMovement(company, lotId, movementId, body = {}) {
