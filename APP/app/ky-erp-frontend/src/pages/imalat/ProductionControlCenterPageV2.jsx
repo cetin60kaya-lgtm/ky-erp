@@ -26,6 +26,7 @@ import {
   getProductionCenter,
   getProductionCenterDictionaries,
   getProductionCenterModel,
+  reviewProductionDraft,
   updateProductionCenterEntry,
   updateProductionCenterModel,
 } from "../../services/productionCenterApi";
@@ -40,6 +41,7 @@ import {openModel360Card} from "../../components/shared/model360Bridge";
 import "./productionControlCenterV2.css";
 import {useAuth} from "../../context/AuthContext";
 import {productionDraftKey} from "./productionDraftJournal";
+import {validateDirectProduction,validCount} from "./productionDirectEntryValidation";
 
 const PAGE_SIZE = 100;
 const WORKFLOW = {
@@ -430,22 +432,22 @@ export default function ProductionControlCenterPageV2({ activeMainCompany, pool 
       setMessage("Üretim fişi için ana firma seçin.");
       return;
     }
-    if (!entry.modelId || asNumber(entry.quantity) <= 0) {
-      setMessage("Model ve sıfırdan büyük üretim adedi zorunludur.");
-      return;
-    }
-    if (!entry.printRegion) {
-      setMessage("Baskı bölgesi zorunludur.");
-      return;
-    }
-    const defects = asNumber(entry.printDefectQty) + asNumber(entry.fabricDefectQty) + asNumber(entry.testQty);
-    if (defects > asNumber(entry.quantity)) {
-      setMessage("Sakat ve test toplamı üretim adedini aşamaz.");
-      return;
-    }
+    const issue=validateDirectProduction(entry);
+    if(issue){setMessage(issue);return;}
+    const test=validCount(entry.testQty);
+    const defects=asNumber(entry.printDefectQty)+asNumber(entry.fabricDefectQty)+Number(test);
+    if(test===null||defects>asNumber(entry.quantity)){setMessage("Sakat ve test toplamı geçersiz veya üretim adedinden büyük.");return;}
     saveLock.current = true;
     setSaving(true);
     try {
+      let reviewMessage="";
+      try{
+        const review=await reviewProductionDraft(activeMainCompany,[{...entry,quantity:Number(entry.quantity),printDefectQty:Number(entry.printDefectQty||0),fabricDefectQty:Number(entry.fabricDefectQty||0)}]);
+        if(review?.reviewedRows!==1||review?.advisory!==true||!["CLEAR","REVIEW"].includes(review?.status))throw Error("AI sonucu doğrulanamadı.");
+        if(review.status==="REVIEW")reviewMessage=review.message||"Yapay zekâ kontrol önerdi.";
+      }catch{reviewMessage="Yapay zekâ kontrolü tamamlanamadı.";}
+      if(String(companyRef.current?.slug||companyRef.current?.id||"")!==tenantKey)return;
+      if(reviewMessage&&!window.confirm(reviewMessage+"\nFişi elle kontrol ettiniz mi?"))return;
       if (entry.id) await updateProductionCenterEntry(activeMainCompany, entry.id, entry);
       else await createProductionCenterEntry(activeMainCompany, entry);
       setEntryOpen(false);
