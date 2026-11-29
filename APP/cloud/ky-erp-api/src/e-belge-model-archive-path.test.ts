@@ -32,3 +32,15 @@ test("Windows için geçersiz karakterler/tekrarlı modeller temizlenir, fazlala
  assert.ok(modelArchiveFileStem("DOC",Array.from({length:30},(_,i)=>"LONGMODEL"+i)).length<=188);
  assert.equal(safeArchiveSegment("CON"),"BELIRTILMEDI");
 });
+
+test("accepted e-Belgeler root uses the same five corporate direction folders as office archive",()=>{
+ const root="MUHASEBE/e-Belgeler";
+ for(const [direction,documentType,folder] of [
+  ["INCOMING","GELEN_FATURA","Gelen e-Fatura"],["OUTGOING","GIDEN_FATURA","Giden e-Fatura"],
+  ["INCOMING","GELEN_İRSALİYE","Gelen e-İrsaliye"],["OUTGOING","DESPATCH","Giden e-İrsaliye"],
+  ["OUTGOING","E-ARŞİV","Giden e-Arşiv"]
+ ]){
+  const result=buildEBelgeArchiveRelativePath({...base,root,direction,documentType,originalFileName:"test.xml"});
+  assert.ok(result.startsWith(root+"/"+folder+"/2026/"),result);
+ }
+});

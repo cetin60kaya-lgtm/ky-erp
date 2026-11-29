@@ -23,33 +23,22 @@ function safePart(v: unknown, fallback="BELGE") { return text(v).replace(/[\\/:*
 function joinRel(...parts: string[]) { return parts.map(x=>text(x).replace(/\\/g,"/").replace(/^\/+|\/+$/g,"")).filter(Boolean).join("/"); }
 function previewRetainable(mime:unknown,size:unknown){const type=text(mime).toLowerCase(),bytes=Number(size||0);if(type==="application/pdf")return bytes<=PDF_PREVIEW_MAX;if(["image/jpeg","image/png","image/webp"].includes(type))return bytes<=IMAGE_PREVIEW_MAX;return false;}
 
-async function chooseTarget(c: Context<AppEnv>, slug: string, purposeCode: string) {
-  let row = await c.env.DB.prepare(`SELECT b.storage_connection_id,b.root_path,c.name,c.provider_type,c.local_root_path,c.sync_mode
-      FROM file_hub_bindings b JOIN file_hub_connections c ON c.id=b.storage_connection_id
-     WHERE b.main_company_slug=? AND b.module_code='MUHASEBE' AND b.purpose_code=?
-       AND b.write_enabled=1 AND b.sync_enabled=1 AND c.is_active=1 AND upper(c.sync_mode)='AGENT'
-       AND trim(coalesce(c.local_root_path,''))<>'' LIMIT 1`).bind(slug, upper(purposeCode)).first<Row>();
-  if (row) return row;
-  row = await c.env.DB.prepare(`SELECT c.id storage_connection_id,'' root_path,c.name,c.provider_type,c.local_root_path,c.sync_mode
-      FROM file_hub_connections c
-     WHERE c.main_company_slug=? AND c.is_active=1 AND c.is_primary=1 AND upper(c.sync_mode)='AGENT'
-       AND trim(coalesce(c.local_root_path,''))<>'' LIMIT 1`).bind(slug).first<Row>();
-  return row || null;
+// E-document jobs use the single explicit E_BELGE archive binding. An
+// existing disabled binding cannot silently fall through to a company root.
+// Older tenants without an E_BELGE binding may retain their explicit MUHASEBE target.
+async function selectArchiveBinding(c:Context<AppEnv>,slug:string,purposeCode:string){
+ return c.env.DB.prepare(`SELECT b.storage_connection_id,b.root_path,b.write_enabled,b.sync_enabled,c.is_active,c.name,c.provider_type,c.local_root_path,c.remote_root_id,c.remote_root_name,c.sync_mode
+ FROM file_hub_bindings b JOIN file_hub_connections c ON c.id=b.storage_connection_id AND c.main_company_slug=b.main_company_slug
+ WHERE b.main_company_slug=? AND ((b.module_code='E_BELGE' AND b.purpose_code='E_DOCUMENT') OR (b.module_code='MUHASEBE' AND b.purpose_code=?))
+ ORDER BY CASE WHEN b.module_code='E_BELGE' THEN 0 ELSE 1 END LIMIT 1`).bind(slug,upper(purposeCode)).first<Row>();
 }
-
-
+async function chooseTarget(c:Context<AppEnv>,slug:string,purposeCode:string){
+ const row=await selectArchiveBinding(c,slug,purposeCode);
+ return row && Number(row.write_enabled)===1 && Number(row.sync_enabled)===1 && Number(row.is_active)===1 && upper(row.sync_mode)==='AGENT' && text(row.local_root_path) ? row : null;
+}
 async function chooseCloudTarget(c:Context<AppEnv>,slug:string,purposeCode:string){
-  let row=await c.env.DB.prepare(`SELECT b.storage_connection_id,b.root_path,c.name,c.provider_type,c.remote_root_id,c.remote_root_name,c.sync_mode
-      FROM file_hub_bindings b JOIN file_hub_connections c ON c.id=b.storage_connection_id
-     WHERE b.main_company_slug=? AND b.module_code='MUHASEBE' AND b.purpose_code=?
-       AND b.write_enabled=1 AND b.sync_enabled=1 AND c.is_active=1 AND upper(c.sync_mode)='CLOUD_API'
-     LIMIT 1`).bind(slug,upper(purposeCode)).first<Row>();
-  if(row)return row;
-  row=await c.env.DB.prepare(`SELECT c.id storage_connection_id,'' root_path,c.name,c.provider_type,c.remote_root_id,c.remote_root_name,c.sync_mode
-      FROM file_hub_connections c
-     WHERE c.main_company_slug=? AND c.is_active=1 AND c.is_primary=1 AND upper(c.sync_mode)='CLOUD_API'
-     LIMIT 1`).bind(slug).first<Row>();
-  return row||null;
+ const row=await selectArchiveBinding(c,slug,purposeCode);
+ return row && Number(row.write_enabled)===1 && Number(row.sync_enabled)===1 && Number(row.is_active)===1 && upper(row.sync_mode)==='CLOUD_API' ? row : null;
 }
 async function archiveModelNames(c:Context<AppEnv>,slug:string,job:Row){
   let meta:Row={};try{meta=JSON.parse(text(job.raw_metadata)||"{}")}catch{}

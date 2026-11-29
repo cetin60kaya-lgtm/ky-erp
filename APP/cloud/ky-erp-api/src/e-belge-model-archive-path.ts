@@ -3,6 +3,7 @@
  * used only for NEW accounting archive jobs. Provider root comes from File Hub binding.
  * XML and PDF of one document keep the same stem but remain separate files.
  */
+import { archiveDirectionFolder, isCorporateArchiveRoot } from "./e-belge-archive-folders.ts";
 const val=(v:unknown)=>String(v??"").trim();
 export function safeArchiveSegment(v:unknown,empty="BELIRTILMEDI",max=80){
  const s=val(v).normalize("NFC").replace(/[\\/:*?"<>|\u0000-\u001f]/g,"-")
@@ -31,11 +32,14 @@ export function buildEBelgeArchiveRelativePath(input:{
  const date=val(input.date);
  const year=/^20\d{2}/.test(date)?date.slice(0,4):new Date().getUTCFullYear().toString();
  const direction=/OUTGOING|GIDEN/i.test(val(input.direction))?"GIDEN":"GELEN";
- const kind=/IRSALIYE|DESPATCH|DISPATCH/i.test(val(input.documentType))?"IRSALIYE":"FATURA";
+ const docType=val(input.documentType).normalize("NFKD").replace(/[\u0300-\u036f]/g,"").replace(/ı/g,"i").toUpperCase();
+ const kind=/IRSALIYE|DESPATCH|DISPATCH/.test(docType)?"IRSALIYE":"FATURA";
  const ext=val(input.originalFileName).split(".").pop()?.toLowerCase();
  const extension=/^(xml|pdf|png|jpg|jpeg|webp|tif|tiff)$/i.test(ext||"")?ext:"bin";
  const root=val(input.root).replace(/\\/g,"/").replace(/^\/+|\/+$/g,"");
- const parts=[root,year,safeArchiveSegment(input.party,"ESLESMEYEN-FIRMA"),direction,kind,
-  modelArchiveFileStem(input.documentNo,input.modelNames||[])+"."+extension];
+ const source=kind==="IRSALIYE"?(direction==="GIDEN"?"DISPATCH_OUT":"DISPATCH_IN"):(direction==="GIDEN"?(/E.?ARSIV|ARCHIVE/.test(docType)?"ARCHIVE_OUT":"INVOICE_OUT"):"INVOICE_IN");
+ const filename=modelArchiveFileStem(input.documentNo,input.modelNames||[])+"."+extension;
+ const party=safeArchiveSegment(input.party,"ESLESMEYEN-FIRMA");
+ const parts=isCorporateArchiveRoot(root)?[root,archiveDirectionFolder(root,source),year,party,filename]:[root,year,party,direction,kind,filename];
  return parts.filter(Boolean).join("/");
 }

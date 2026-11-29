@@ -73,12 +73,12 @@ test("direct cloud archive writer uses idempotent provider paths", () => {
 });
 
 test("e-Belge archive queue supports CLOUD_API and keeps AGENT path intact", () => {
-  assert.match(archive, /upper\(c\.sync_mode\)='CLOUD_API'/);
+  assert.match(archive, /upper\(row\.sync_mode\)==='CLOUD_API'/);
   assert.match(archive, /processCloudArchiveJobs/);
   assert.match(archive, /archiveFileToCloudConnection/);
   assert.match(archive, /CANONICAL_CLOUD_ARCHIVED/);
   assert.match(archive, /status='COMPLETED'/);
-  assert.match(archive, /sync_mode\)='AGENT'/);
+  assert.match(archive, /upper\(row\.sync_mode\)==='AGENT'/);
 });
 
 test("final e-Belge approval schedules cloud archive without weakening accounting approval", () => {
