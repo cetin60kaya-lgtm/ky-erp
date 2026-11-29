@@ -111,3 +111,14 @@ test("eski bozuk defter-bakiye farkı otomatik tamamlanmaz",async()=>{
   assert.equal(result.body.error.code,"PAYMENT_LEDGER_OUT_OF_SYNC");
   assert.equal(db.snapshot().count,0);
 });
+
+test("geçersiz ödeme günü deftere yazılmaz, gerçek artık yıl günü kabul edilir",async()=>{
+  const db=new LocalD1();
+  for(const paymentDate of ["2026-02-29","2026-02-30","2026-04-31","2026-13-01","2026-1-01"]){
+    const r=await call(db,25,{paymentDate});
+    assert.equal(r.status,400);assert.equal(r.body.error.code,"PAYMENT_DATE_INVALID");
+    assert.equal(db.snapshot().count,0);
+  }
+  assert.equal((await call(db,25,{paymentDate:"2024-02-29"})).status,200);
+  assert.equal(db.sql.prepare("SELECT entry_date FROM accounting_ledger_entries").get()?.entry_date,"2024-02-29");
+});
