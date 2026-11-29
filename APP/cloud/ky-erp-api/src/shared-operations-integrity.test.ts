@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {aggregateLotUsage,productionRequestFingerprint,exactPositiveNumber} from "./boyahane-production-policy.ts";
 import {model360CanonicalLineAudit} from "./model-360-document-lines-core.ts";
-import {exactOperationTenant,boyahaneAccess} from "./operation-tenant-guard.ts";
+import {exactOperationTenant,boyahaneAccess} from "./operation-tenant-policy.ts";
 test("Boyahane repeats same lot: aggregate usage and reject mixed product",()=>{
  const lines=[{lotId:"l",productId:"p",referenceGram:500},{lotId:"l",productId:"p",referenceGram:600}];
  const result=aggregateLotUsage(lines,2);assert.equal(result.ok,true);
