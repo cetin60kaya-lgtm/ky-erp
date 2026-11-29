@@ -73,3 +73,20 @@
 .ebo-draft-party .ebo-party-options button:hover,.ebo-draft-party .ebo-party-options button:focus-visible{background:var(--surface-hover,#edf5ff);outline:2px solid #1762a5;outline-offset:-2px}.ebo-party-options small{font-size:11px;color:var(--text-secondary,#637488)}.ebo-party-options p{margin:0;padding:10px;font-size:13px}
 
 .ebo-party-confirm{min-width:0}.ebo-party-identity{display:grid;gap:3px;font-size:12px;overflow-wrap:anywhere;margin-top:5px}.ebo-party-identity span{color:var(--text-secondary,#637488)}.ebo-party-identity b{font-variant-numeric:tabular-nums;color:var(--text,#24344a)}.ebo-quick-parties{display:grid;gap:6px;min-width:0}.ebo-quick-parties>strong{font-size:12px;color:var(--text-secondary,#637488)}.ebo-quick-parties>div{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));gap:6px}.ebo-quick-parties button{display:grid;gap:4px;text-align:left;min-width:0;white-space:normal;overflow-wrap:anywhere}.ebo-quick-parties button[aria-pressed=true]{border-color:#1762a5;background:#eaf3fd;color:#172b43}.ebo-quick-parties small{font-size:11px;font-variant-numeric:tabular-nums}
+
+/* Compact document line grid: one physical row per item at every viewport. */
+.ebo-draft-workspace .ebo-line-table-scroll{width:100%;min-width:0;max-width:100%;overflow-x:auto;overscroll-behavior-inline:contain;border:1px solid var(--border,#d6dce4);border-radius:6px}
+.ebo-draft-workspace .ebo-line-table{table-layout:fixed;width:100%;min-width:1160px;border-collapse:collapse}
+.ebo-draft-workspace .ebo-line-table.ebo-line-dispatch{min-width:680px}
+.ebo-line-table .ebo-col-no{width:34px}.ebo-line-table .ebo-col-description{width:27%}.ebo-line-table .ebo-col-quantity{width:78px}.ebo-line-table .ebo-col-unit{width:88px}.ebo-line-table .ebo-col-price{width:94px}.ebo-line-table .ebo-col-discount,.ebo-line-table .ebo-col-vat{width:66px}.ebo-line-table .ebo-col-free{width:115px}.ebo-line-table .ebo-col-note{width:100px}.ebo-line-table .ebo-col-amount{width:120px}.ebo-line-table .ebo-col-actions{width:124px}
+.ebo-draft-workspace .ebo-line-table th,.ebo-draft-workspace .ebo-line-table td{padding:6px 4px;vertical-align:middle;white-space:nowrap;font-size:12px}
+.ebo-draft-workspace .ebo-line-table th{background:var(--surface-hover,#edf3f9);color:var(--text,#24344a);font-weight:650}
+.ebo-draft-workspace .ebo-line-table td:first-child{text-align:center;font-variant-numeric:tabular-nums}
+.ebo-draft-workspace .ebo-line-table :is(input,select,button){min-height:34px;font-size:12px;padding:5px 6px;box-sizing:border-box}
+.ebo-draft-workspace .ebo-line-table :is(input,select){width:100%;min-width:0}
+.ebo-line-description-input,.ebo-compact-line-actions{display:flex;align-items:center;gap:4px;min-width:0;flex-wrap:nowrap}
+.ebo-line-description-input input{flex:1;min-width:0}.ebo-line-description-input button,.ebo-compact-line-actions button{flex:none;white-space:nowrap}
+.ebo-line-table .ebo-compact-amount{text-align:right;font-variant-numeric:tabular-nums}.ebo-source-mark{display:block;font-size:9px}
+.ebo-history-modal{position:fixed;inset:0;margin:auto;width:min(1120px,calc(100% - 32px));max-width:calc(100% - 32px);max-height:calc(100dvh - 32px);padding:0;border:1px solid #d5e0eb;border-radius:10px;background:var(--surface,#fff);color:var(--text,#24344a);overflow:auto;box-sizing:border-box}
+.ebo-history-modal::backdrop{background:#14243855}.ebo-history-shell.ebo-workspace{border:0;border-radius:0;padding:16px;box-sizing:border-box;min-width:0}.ebo-history-shell>header{position:sticky;top:0;background:var(--surface,#fff);z-index:2;padding:4px 0}.ebo-history-shell .ebo-commercial-history{min-width:0}
+@media(max-width:760px){.ebo-draft-workspace .ebo-line-table :is(input,select,button){min-height:44px}.ebo-history-modal{width:calc(100% - 16px);max-width:calc(100% - 16px);max-height:calc(100dvh - 16px)}}
