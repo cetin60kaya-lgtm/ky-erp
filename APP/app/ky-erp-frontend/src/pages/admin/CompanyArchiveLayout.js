@@ -6,17 +6,17 @@
  * kullanır. Firmanın özel klasör ismi File Hub binding.root_path değeridir.
  * Bu dosya Google Drive'da dosya taşımaz veya kendiliğinden yetki vermez.
  */
-export const ARCHIVE_LAYOUT_VERSION="KYERP_COMPANY_ARCHIVE_V2_20261122";
+export const ARCHIVE_LAYOUT_VERSION="KYERP_COMPANY_ARCHIVE_V3_20261129";
 
 export const ARCHIVE_SECTIONS=Object.freeze([
- {key:"DESEN",label:"Desen",path:"DESEN",areas:["Modeller","Görseller","Giden Desenler","Yerleşim Dosyaları","DTF"],hint:"PSD, AI, TIFF, model ve kalıp belgeleri"},
- {key:"MUHASEBE",label:"Muhasebe",path:"MUHASEBE",areas:["e-Belgeler","Sahadan Gelen İrsaliye","Çek ve Ödemeler","Cari ve Gider Evrakları","Vergi ve KDV"],hint:"XML asıl, PDF ek; tek belge kimliği"},
- {key:"BOYAHANE",label:"Boyahane",path:"BOYAHANE",areas:["Model Formları","Reçeteler","Kalite"],hint:"Model bağlantılı formlar, reçete ve kalite"},
+ {key:"DESEN",label:"Desen",path:"DESEN",areas:["Modeller","Görseller","Giden Desenler","Yerleşim Dosyaları","DTF","DESEN EĞİTİM"],hint:"PSD, AI, TIFF, model ve kalıp belgeleri"},
+ {key:"MUHASEBE",label:"Muhasebe",path:"MUHASEBE",areas:["e-Belgeler","Sahadan Gelen İrsaliye","Çek ve Ödemeler","Cari ve Gider Evrakları","Vergi ve KDV"],hint:"e-Belgeler: gelen/giden e-Fatura, gelen/giden e-İrsaliye ve giden e-Arşiv; XML asıl, PDF ek"},
+ {key:"BOYAHANE",label:"Boyahane",path:"BOYAHANE",areas:["Model Formları","Reçeteler","Kalite","Boyahane AI - Renk Laboratuvarı"],hint:"Model bağlantılı formlar, reçete ve kalite"},
  {key:"IK",label:"İnsan Kaynakları",path:"İK",areas:["Personel Evrakları","Bordro ve Ödemeler","İzin ve Puantaj"],hint:"Özlük/maaş belgelerinde ayrıca erişim denetimi gerekir",sensitive:true},
  {key:"IMALAT",label:"İmalat",path:"İMALAT",areas:["İş Emirleri","Sevkiyat"],hint:"Üretim ve sevkiyat belgeleri"},
  {key:"DENETIM",label:"Denetim",path:"DENETİM",areas:["Denetim Evrakları (FAMA, Disney, LC Waikiki)","Standartlar (LCW, ZDHC, GOTS)","MSDS","TDS","Periyodik Bakımlar","Prosedürler ve Talimatlar","Kimyasal Envanter ve Deklarasyonlar","Çevre ve Emisyon","Eğitimler ve Katılım Kayıtları","Denetim Raporları ve CAPA","İmzalı Orijinaller ve Revizyonlar","LOT ve Reçete Kanıtları","İSG ve Acil Durum","Kalite ve Test Raporları"],hint:"Orijinaller File Hub sağlayıcısında; eski revizyonlar korunur, yeni kanıtlar onay bekler",sensitive:true},
  {key:"FORMLAR",label:"Formlar",path:"FORMLAR",areas:["Yemek","Temizlik","Genel"],hint:"Günlük işletme formları"},
- {key:"YONETIM",label:"Yönetim",path:"YÖNETİM",areas:["Firma Yedekleri","Loglar","Sistem Raporları","Firma Belgeleri"],hint:"Yedek ve log dosyaları ayrıca doğrulanan işlerdir",sensitive:true},
+ {key:"YONETIM",label:"Yönetim",path:"YÖNETİM",areas:["Firma Yedekleri","Loglar","Sistem Raporları","Firma Belgeleri","KY ERP Kurulum"],hint:"Yedek ve log dosyaları ayrıca doğrulanan işlerdir",sensitive:true},
  {key:"OTOMASYON",label:"Otomasyon",path:"OTOMASYON",areas:[],hint:"KY Control ve mevcut otomasyon dosyaları korunur"},
  {key:"GELEN",label:"Gelen Dosyalar",path:"gelen dosyalar",areas:[],hint:"Sınıflandırılmayı bekleyen kaynaklar"},
 ].map(row=>Object.freeze({...row,areas:Object.freeze(row.areas)})));
