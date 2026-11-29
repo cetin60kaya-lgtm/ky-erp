@@ -18,7 +18,7 @@ export function modelHintFromArchiveName(fileName:unknown) {
 }
 
 export function chooseCanonicalDocumentModels(input:{
-  models:Row[]; lines:Row[]; fileName?:string; companyId?:string; documentNo?:string; explicitModelName?:string;
+  models:Row[]; lines:Row[]; fileName?:string; companyId?:string; documentNo?:string; explicitModelName?:string; allowEmbeddedExact?:boolean;
 }) {
   const companyId=txt(input.companyId),rows=input.models.filter(m=>!txt(m.deleted_at)&&txt(m.id));
   const eligible=rows.filter(m=>!companyId||!txt(m.company_id||m.customer_id)||txt(m.company_id||m.customer_id)===companyId);
@@ -34,8 +34,19 @@ export function chooseCanonicalDocumentModels(input:{
     const exact=find(name);
     // Only a delimited, explicit model field may be used as a second source.
     const explicit=name.match(/(?:^|\s)(?:MODEL|MODEL ADI)\s*[:=-]\s*([^;|,]+)(?:$|[;|,])/i);
-    const found=exact.length?exact:explicit?find(explicit[1]):[];
-    return found.length===1?{id:txt(found[0].id),name:txt(found[0].model_name),source:"LINE_EXACT"}:
+    // Verified UBL descriptions can contain SKU, model, color and season.
+    // Accept a whole delimited name/code, not a fuzzy or partial match.
+    const embeddedKey=" "+modelKey(name)+" ";
+    const embedded=input.allowEmbeddedExact===true&&companyId&&!exact.length&&!explicit
+      ?rows.filter(m=>[m.model_name,m.model_code].some(v=>{
+        const k=modelKey(v);
+        return k.replace(/ /g,"").length>=5&&/[A-Z]/.test(k)&&
+          !/^(?:MODEL|TEST NUMUNESI|BASKI|BASKI HIZMETI|NUMUNE|HIZMET|KUMAS|ADET)$/.test(k)&&
+          embeddedKey.includes(" "+k+" ");
+      })): [];
+    const found=exact.length?exact:explicit?find(explicit[1]):embedded.length===1&&eligible.includes(embedded[0])?embedded:embedded.length>1?embedded:[];
+    const source=embedded.length===1&&found[0]===embedded[0]?"LINE_DELIMITED_EXACT":"LINE_EXACT";
+    return found.length===1?{id:txt(found[0].id),name:txt(found[0].model_name),source}:
       {id:"",name:"",source:found.length>1?"AMBIGUOUS":"UNMATCHED"};
   });
   const fileMatches=hint&&(!input.documentNo||modelKey(hint.documentNo)===modelKey(input.documentNo))
