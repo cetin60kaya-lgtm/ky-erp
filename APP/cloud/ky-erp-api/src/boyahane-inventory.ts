@@ -93,7 +93,7 @@ async function storeRows(c: Context<AppEnv>, scope: string, slug: string) {
     `SELECT id, file_name, data, created_at, updated_at
        FROM json_store
       WHERE scope = ?
-        AND (main_company_slug IN (${placeholders}) OR main_company_slug IS NULL)
+        AND main_company_slug IN (${placeholders})
       ORDER BY updated_at DESC, id DESC`,
   )
     .bind(scope, ...tenants)
@@ -121,7 +121,7 @@ async function storeGet(
        FROM json_store
       WHERE scope = ?
         AND file_name = ?
-        AND (main_company_slug IN (${placeholders}) OR main_company_slug IS NULL)
+        AND main_company_slug IN (${placeholders})
       ORDER BY updated_at DESC
       LIMIT 1`,
   )
@@ -154,7 +154,7 @@ async function storePut(
       `UPDATE json_store
           SET data = ?, updated_at = ?
         WHERE id = ?
-          AND (main_company_slug = ? OR main_company_slug IS NULL)`,
+          AND main_company_slug = ?`,
     )
       .bind(JSON.stringify(payload), now, existing.storeId, slug)
       .run();
@@ -333,7 +333,7 @@ async function updateDocumentTransfer(
   const row = await c.env.DB.prepare(
     `SELECT metadata, raw FROM documents
       WHERE id = ?
-        AND (main_company_slug = ? OR main_company_slug IS NULL)
+        AND main_company_slug = ?
       LIMIT 1`,
   )
     .bind(documentId, slug)
@@ -351,7 +351,7 @@ async function updateDocumentTransfer(
     `UPDATE documents
         SET metadata = ?, updated_at = ?
       WHERE id = ?
-        AND (main_company_slug = ? OR main_company_slug IS NULL)`,
+        AND main_company_slug = ?`,
   )
     .bind(JSON.stringify(metadata), now, documentId, slug)
     .run();
@@ -889,7 +889,7 @@ export function registerBoyahaneInventoryRoutes(app: Hono<AppEnv>) {
       const document = await c.env.DB.prepare(
         `SELECT * FROM documents
           WHERE id = ?
-            AND (main_company_slug = ? OR main_company_slug IS NULL)
+            AND main_company_slug = ?
           LIMIT 1`,
       )
         .bind(documentId, slug)
