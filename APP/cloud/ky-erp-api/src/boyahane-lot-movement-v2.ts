@@ -113,7 +113,7 @@ async function applyMovement(c:Context<AppEnv>,slug:string,snapshot:StoreSnapsho
   return {movement,lot:nextLot,idempotent:false};
 }
 export function registerBoyahaneLotMovementV2Routes(app:Hono<AppEnv>){
-  app.post("/api/boyahane/workflow/lots/:id/movements-v2",async(c)=>{
+  const submit=async(c:Context<AppEnv>)=>{
     const body=await c.req.json<Row>().catch(()=>({})),slug=slugOf(c,body);
     const reason=normalizeBoyahaneMovementReason(body.reason || body.movementType || body.type);
     if(!reason)return c.json({ok:false,error:{code:"INVALID_MOVEMENT",message:"Hareket türü tanınmadı."}},400);
@@ -121,7 +121,9 @@ export function registerBoyahaneLotMovementV2Routes(app:Hono<AppEnv>){
     if(!lot)return c.json({ok:false,error:{code:"NOT_FOUND",message:"Firma kapsamındaki LOT bulunamadı."}},404);
     try{const result=await applyMovement(c,slug,lot,body,reason);return c.json({ok:true,success:true,data:result.lot,movement:result.movement,idempotent:result.idempotent},result.idempotent?200:201);}
     catch(error:any){return c.json({ok:false,error:{code:text(error?.code)||"MOVEMENT_FAILED",message:text(error?.message)||"LOT hareketi kaydedilemedi."}},409);}
-  });
+  };
+  app.post("/api/boyahane/workflow/lots/:id/movements-v2",submit);
+  app.post("/api/boyahane/workflow/lots/:id/movements",submit);
   app.post("/api/boyahane/workflow/lots/:id/movements-v2/:movementId/reverse",async(c)=>{
     const body=await c.req.json<Row>().catch(()=>({})),slug=slugOf(c,body);
     const [lot,original]=await Promise.all([storeSnapshot(c.env.DB,LOT_SCOPE,slug,c.req.param("id")),storeSnapshot(c.env.DB,MOVEMENT_SCOPE,slug,c.req.param("movementId"))]);
