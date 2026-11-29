@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getPdksLiveDashboard } from "../../services/pdksApi";
 import { pdksLivePresentation } from "../../services/pdksLivePresentation";
+import {pdksMetricCount,pdksMetricList} from "../../services/pdksLiveMetricDetails.js";
 import "./PdksLiveHome.css";
 
 const fmtDate = (value) => {
@@ -57,7 +58,7 @@ export default function PdksLiveHome({ activeMainCompany, openModule }) {
 
   const metrics = useMemo(() => data?.metrics || {}, [data]);
   const display = pdksLivePresentation(metrics, error, lastRefresh);
-  const count = (value) => display.fresh ? Number(value || 0) : "—";
+  const count = value => pdksMetricCount(value,display.fresh);
   const cards = [
     ["absent","Kart kaydı yok · kontrol",display.absenceValue,"bad","⊘"],
     ["late","Geç Kalan",count(metrics.late),"warn","◷"],
@@ -69,8 +70,8 @@ export default function PdksLiveHome({ activeMainCompany, openModule }) {
     ["missingPunch","Eksik Basım",count(metrics.missingPunch),"violet","!"],
   ];
   const chosen=cards.find(([id])=>id===metricDetail);
-  const detailRows=chosen&&Array.isArray(data.metricDetails?.[chosen[0]])?data.metricDetails[chosen[0]]:null;
-  const exactList=display.fresh&&chosen&&typeof chosen[2]==="number"&&detailRows?.length===chosen[2];
+  const detailRows=chosen?pdksMetricList(data.metricDetails,chosen[0],chosen[2],display.fresh):null;
+  const exactList=detailRows!==null;
   const closeDetail=()=>{dialog.current?.close();setMetricDetail(null);};
 
   const go = (tabKey) => openModule?.("pdks", { tabKey });
