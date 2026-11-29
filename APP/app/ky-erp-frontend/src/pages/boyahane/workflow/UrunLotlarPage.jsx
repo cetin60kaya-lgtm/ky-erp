@@ -1,5 +1,6 @@
 /* eslint-disable react-hooks/exhaustive-deps */
 import { useEffect, useMemo, useState } from "react";
+import {useAuth} from "../../../context/AuthContext";
 import {
   createBoyahaneLotMovement,
   createBoyahaneProduct,
@@ -29,6 +30,8 @@ function statusText(value) {
 }
 
 export default function UrunLotlarPage({ activeMainCompany }) {
+  const {user}=useAuth();
+  const movementOwner=String(user?.id||user?.userId||"");
   const [view, setView] = useState("products");
   const [products, setProducts] = useState([]);
   const [lots, setLots] = useState([]);
@@ -175,6 +178,7 @@ export default function UrunLotlarPage({ activeMainCompany }) {
         activeMainCompany,
         movementLot.id,
         form,
+        movementOwner,
       );
       setMovementLot(null);
       setMessage("Stok hareketi kaydedildi; lot bakiyesi güncellendi.");

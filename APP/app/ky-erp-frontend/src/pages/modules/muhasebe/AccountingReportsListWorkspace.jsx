@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { istanbulReportMonth, vatReportPeriod, reportRowsForFirm, reportCsvCell, completeDocumentReport } from "./accountingReportSafety.js";
 import { Download, Eye, FileText, Printer, RefreshCcw, X } from "lucide-react";
 import { apiGet } from "../../../utils/api";
 import "./accountingReportsListWorkspace.css";
@@ -15,7 +16,6 @@ const REPORTS = [
   { key: "aylik-yonetim-ozeti", name: "Aylık yönetim özeti", description: "Cari, fatura, KDV ve çek toplamları", category: "Yönetim" },
 ];
 
-const iso = (date) => date.toISOString().slice(0, 10);
 const unwrap = (payload) => payload?.data?.data ?? payload?.data ?? payload ?? {};
 const listOf = (payload) => {
   const value = unwrap(payload);
@@ -53,18 +53,14 @@ function normalizeTable(columns, rows, summary = []) {
 }
 
 export default function AccountingReportsListWorkspace({ activeMainCompany }) {
-  const initial = useMemo(() => {
-    const now = new Date();
-    return {
-      dateFrom: iso(new Date(now.getFullYear(), now.getMonth(), 1)),
-      dateTo: iso(new Date(now.getFullYear(), now.getMonth() + 1, 0)),
-      firmId: "",
-    };
-  }, []);
+  const initial = useMemo(() => ({ ...istanbulReportMonth(), firmId: "" }), []);
   const [filters, setFilters] = useState(initial);
   const [firms, setFirms] = useState([]);
   const [selected, setSelected] = useState(null);
   const [report, setReport] = useState({ loading: false, error: "", columns: [], rows: [], summary: [] });
+  const requestSequence = useRef(0);
+  const closeReport = () => { requestSequence.current += 1; setSelected(null); };
+  useEffect(() => () => { requestSequence.current += 1; }, []);
 
   const params = useMemo(
     () => ({
@@ -75,9 +71,11 @@ export default function AccountingReportsListWorkspace({ activeMainCompany }) {
   );
 
   useEffect(() => {
+    let live = true;
     apiGet("/muhasebe/firmalar", { ...params, limit: 10000, _ts: Date.now() })
-      .then((payload) => setFirms(listOf(payload)))
-      .catch(() => setFirms([]));
+      .then((payload) => { if (live) setFirms(listOf(payload)); })
+      .catch(() => { if (live) setFirms([]); });
+    return () => { live = false; };
   }, [params]);
 
   const firmMap = useMemo(
@@ -87,9 +85,11 @@ export default function AccountingReportsListWorkspace({ activeMainCompany }) {
 
   const loadReport = useCallback(
     async (definition) => {
+      const sequence = ++requestSequence.current;
       setSelected(definition);
       setReport({ loading: true, error: "", columns: [], rows: [], summary: [] });
       try {
+        if (!filters.dateFrom || !filters.dateTo || filters.dateTo < filters.dateFrom) throw Error("Geçerli tarih aralığı seçin.");
         let table;
         const common = {
           ...params,
@@ -119,10 +119,10 @@ export default function AccountingReportsListWorkspace({ activeMainCompany }) {
             ]),
           );
         } else if (definition.key === "gelen-faturalar") {
-          const rows = listOf(await apiGet("/muhasebe/accounting/documents-read", {
-            ...common,
+          const rows = (await completeDocumentReport(offset => apiGet("/muhasebe/accounting/documents-read", {
+            ...common, offset,
             kind: "SUPPLIER_INVOICE",
-          })).filter((row) => inRange(row.issueDate || row.createdAt, filters.dateFrom, filters.dateTo));
+          }, {forceFresh:true}))).filter((row) => inRange(row.issueDate || row.createdAt, filters.dateFrom, filters.dateTo));
           table = normalizeTable(
             ["Tarih", "Firma", "Fatura No", "Matrah", "KDV", "Toplam", "Kaynak", "Durum"],
             rows.map((row) => [
@@ -138,11 +138,10 @@ export default function AccountingReportsListWorkspace({ activeMainCompany }) {
             [["Belge sayısı", rows.length], ["Genel toplam", money(rows.reduce((sum, row) => sum + Number(row.grandTotal || 0), 0))]],
           );
         } else if (definition.key === "kesilen-faturalar") {
-          const payload = await apiGet("/muhasebe/accounting/documents-read", {
-            ...common,
+          const rows = (await completeDocumentReport(offset => apiGet("/muhasebe/accounting/documents-read", {
+            ...common, offset,
             kind: "CUSTOMER_INVOICE",
-          });
-          const rows = listOf(payload).filter((row) => inRange(row.issueDate || row.createdAt, filters.dateFrom, filters.dateTo));
+          }, {forceFresh:true}))).filter((row) => inRange(row.issueDate || row.createdAt, filters.dateFrom, filters.dateTo));
           table = normalizeTable(
             ["Tarih", "Müşteri", "Fatura No", "Model", "Adet", "Matrah", "KDV", "Toplam", "Durum"],
             rows.map((row) => [
@@ -158,16 +157,12 @@ export default function AccountingReportsListWorkspace({ activeMainCompany }) {
             ]),
           );
         } else if (definition.key === "kdv-raporu") {
-          const month = filters.dateFrom.slice(0, 7);
+          const period = vatReportPeriod(filters.dateFrom, filters.dateTo);
           const data = unwrap(
-            await apiGet("/vat/summary", {
-              ...params,
-              year: Number(month.slice(0, 4)),
-              month: Number(month.slice(5, 7)),
-              _ts: Date.now(),
-            }),
+            await apiGet("/vat/summary", { ...params, ...period, _ts: Date.now() }),
           );
-          const rows = Array.isArray(data.liste) ? data.liste : [];
+          if (data.year !== period.year || data.month !== period.month || !Array.isArray(data.liste)) throw Error("KDV dönem sonucu doğrulanamadı.");
+          const rows = reportRowsForFirm(data.liste, filters.firmId);
           table = normalizeTable(
             ["Firma", "Gelen Matrah", "İndirilecek KDV", "Giden Matrah", "Hesaplanan KDV", "Belge"],
             rows.map((row) => [
@@ -178,7 +173,10 @@ export default function AccountingReportsListWorkspace({ activeMainCompany }) {
               money(row.gidenKdv),
               Number(row.belgeSayisi || 0),
             ]),
-            [
+            filters.firmId ? [
+              ["Seçili firma alış KDV", money(rows.reduce((sum,row)=>sum+Number(row.gelenKdv||0),0))],
+              ["Seçili firma satış KDV", money(rows.reduce((sum,row)=>sum+Number(row.gidenKdv||0),0))],
+            ] : [
               ["İndirilecek KDV", money(data.incomingVat)],
               ["Hesaplanan KDV", money(data.outgoingVat)],
               ["Ödenecek KDV", money(data.payableVat)],
@@ -255,6 +253,8 @@ export default function AccountingReportsListWorkspace({ activeMainCompany }) {
             ]),
           );
         } else {
+          const current = istanbulReportMonth();
+          if (filters.firmId || filters.dateFrom!==current.dateFrom || filters.dateTo!==current.dateTo) throw Error("Yönetim özeti güncel ayın ana firma genelini gösterir. Güncel ay ve tüm firmaları seçin.");
           const data = unwrap(await apiGet("/muhasebe/yonetim-ozeti", common));
           table = normalizeTable(
             ["Gösterge", "Değer"],
@@ -271,8 +271,10 @@ export default function AccountingReportsListWorkspace({ activeMainCompany }) {
             ],
           );
         }
+        if (sequence !== requestSequence.current) return;
         setReport({ loading: false, error: "", ...table });
       } catch (error) {
+        if (sequence !== requestSequence.current) return;
         setReport({
           loading: false,
           error: error?.message || "Rapor oluşturulamadı.",
@@ -287,8 +289,7 @@ export default function AccountingReportsListWorkspace({ activeMainCompany }) {
 
   const exportCsv = () => {
     if (!selected || !report.columns.length) return;
-    const escapeCsv = (value) => `"${String(value ?? "").replace(/"/g, '""')}"`;
-    const lines = [report.columns, ...report.rows].map((row) => row.map(escapeCsv).join(";"));
+    const lines = [report.columns, ...report.rows].map((row) => row.map(reportCsvCell).join(";"));
     const blob = new Blob(["\ufeff", lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
@@ -304,8 +305,9 @@ export default function AccountingReportsListWorkspace({ activeMainCompany }) {
       ? `<section class="summary">${report.summary.map(([label, value]) => `<div><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`).join("")}</section>`
       : "";
     const tableHtml = `<table><thead><tr>${report.columns.map((column) => `<th>${escapeHtml(column)}</th>`).join("")}</tr></thead><tbody>${report.rows.map((row) => `<tr>${row.map((cell) => `<td>${escapeHtml(cell)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
-    const popup = window.open("", "_blank", "noopener,noreferrer");
-    if (!popup) return;
+    const popup = window.open("", "_blank");
+    if (!popup) { setReport(old=>({...old,outputError:"Yazdırma penceresi engellendi. Tarayıcıda açılır pencereye izin verin."})); return; }
+    popup.opener = null;
     popup.document.write(`<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>${escapeHtml(selected.name)}</title><style>body{font-family:Arial,sans-serif;margin:24px;color:#172033}h1{font-size:20px;margin:0 0 4px}p{color:#667085;font-size:12px;margin:0 0 18px}.summary{display:flex;gap:10px;flex-wrap:wrap;margin:0 0 16px}.summary div{border:1px solid #dfe4ea;padding:8px 10px;border-radius:6px;display:grid;gap:3px}.summary span{font-size:10px;color:#667085;text-transform:uppercase}.summary strong{font-size:13px}table{width:100%;border-collapse:collapse;font-size:10px}th,td{border:1px solid #dfe4ea;padding:6px;text-align:left}th{background:#f4f6f8}@media print{body{margin:8mm}}</style></head><body><h1>${escapeHtml(selected.name)}</h1><p>${escapeHtml(filters.dateFrom)} – ${escapeHtml(filters.dateTo)}</p>${summaryHtml}${tableHtml}<script>window.onload=()=>window.print();</script></body></html>`);
     popup.document.close();
   };
@@ -313,9 +315,9 @@ export default function AccountingReportsListWorkspace({ activeMainCompany }) {
   return (
     <div className="arl-root">
       <section className="arl-filters">
-        <label>Başlangıç<input type="date" value={filters.dateFrom} onChange={(event) => setFilters((current) => ({ ...current, dateFrom: event.target.value }))} /></label>
-        <label>Bitiş<input type="date" value={filters.dateTo} onChange={(event) => setFilters((current) => ({ ...current, dateTo: event.target.value }))} /></label>
-        <label>Firma<select value={filters.firmId} onChange={(event) => setFilters((current) => ({ ...current, firmId: event.target.value }))}><option value="">Tüm firmalar</option>{firms.map((firm) => <option key={firm.id} value={firm.id}>{firm.firmaAdi || firm.name}</option>)}</select></label>
+        <label>Başlangıç<input type="date" disabled={Boolean(selected)} value={filters.dateFrom} onChange={(event) => setFilters((current) => ({ ...current, dateFrom: event.target.value }))} /></label>
+        <label>Bitiş<input type="date" disabled={Boolean(selected)} value={filters.dateTo} onChange={(event) => setFilters((current) => ({ ...current, dateTo: event.target.value }))} /></label>
+        <label>Firma<select disabled={Boolean(selected)} value={filters.firmId} onChange={(event) => setFilters((current) => ({ ...current, firmId: event.target.value }))}><option value="">Tüm firmalar</option>{firms.map((firm) => <option key={firm.id} value={firm.id}>{firm.firmaAdi || firm.name}</option>)}</select></label>
       </section>
 
       <section className="arl-list">
@@ -330,15 +332,16 @@ export default function AccountingReportsListWorkspace({ activeMainCompany }) {
       </section>
 
       {selected ? (
-        <div className="arl-drawer-layer" role="presentation" onMouseDown={() => setSelected(null)}>
+        <div className="arl-drawer-layer" role="presentation" onMouseDown={closeReport}>
           <aside className="arl-drawer" role="dialog" aria-modal="true" onMouseDown={(event) => event.stopPropagation()}>
             <header>
               <div><span>{selected.category}</span><h2>{selected.name}</h2><p>{filters.dateFrom} – {filters.dateTo}</p></div>
-              <button type="button" onClick={() => setSelected(null)} aria-label="Kapat"><X size={20} /></button>
+              <button type="button" onClick={closeReport} aria-label="Kapat"><X size={20} /></button>
             </header>
             <div className="arl-drawer-body">
               {report.loading ? <div className="arl-empty"><RefreshCcw size={22} /> Rapor hazırlanıyor…</div> : null}
               {report.error ? <div className="arl-error">{report.error}</div> : null}
+              {report.outputError ? <div className="arl-error" role="alert">{report.outputError}</div> : null}
               {!report.loading && !report.error ? (
                 <>
                   {report.summary.length ? <section className="arl-summary">{report.summary.map(([label, value]) => <div key={label}><span>{label}</span><strong>{value}</strong></div>)}</section> : null}

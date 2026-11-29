@@ -1,5 +1,6 @@
 /* eslint-disable react-hooks/exhaustive-deps */
 import { useEffect, useMemo, useState } from "react";
+import {useAuth} from "../../../context/AuthContext";
 import {
   createBoyahaneLotMovement,
   createBoyahaneProduct,
@@ -77,6 +78,8 @@ function movementText(value) {
 }
 
 export default function BoyahaneInventoryHubV2({ activeMainCompany }) {
+  const {user}=useAuth();
+  const movementOwner=String(user?.id||user?.userId||"");
   const [view, setView] = useState("products");
   const [productView, setProductView] = useState("list");
   const [products, setProducts] = useState([]);
@@ -312,7 +315,7 @@ export default function BoyahaneInventoryHubV2({ activeMainCompany }) {
     setBusy(true);
     setError("");
     try {
-      await createBoyahaneLotMovement(activeMainCompany, movementLot.id, form);
+      await createBoyahaneLotMovement(activeMainCompany, movementLot.id, form,movementOwner);
       setMovementLot(null);
       setMessage("Stok hareketi kaydedildi. Eski kayıt silinmedi.");
       await load();

@@ -12,6 +12,6 @@ export function boyahaneAccess(user:Row,method:string,path:string){
  if(method==="DELETE")return yes("Delete");
  if(["PATCH","PUT"].includes(method))return yes("Update");
  if(/\/(complete|approve|close)$/.test(path))return yes("Approve")||yes("Update");
- if(/\/(start|action)$/.test(path))return yes("Update");
+ if(/\/(start|action|reverse)$/.test(path))return yes("Update");
  return yes("Create");
 }
