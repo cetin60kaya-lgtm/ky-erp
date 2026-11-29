@@ -65,6 +65,7 @@ import { registerDesenStorageRoutes } from "./desen-storage";
 import { registerDesenWorkflowRoutes } from "./desen-workflow";
 import { registerDesenPlateRoutes } from "./desen-plate-routes";
 import { enforceDesenTenant } from "./desen-tenant-guard";
+import {enforceBoyahaneTenant} from "./operation-tenant-guard";
 import { registerDesenVisualSearchRoutes } from "./desen-visual-search";
 import { registerIkAuditReadonlyRoutes } from "./ik-audit-readonly";
 import { registerIkPdksGuardRoutes } from "./ik-pdks-guard";
@@ -363,6 +364,7 @@ shell.use("/api/mail/*", async (c, next) => {
 shell.use("/api/gunluk-operasyon/*", enforceDailyOperationsTenant);
 
 shell.use("/api/desen/*", enforceDesenTenant);
+shell.use("/api/boyahane/*", enforceBoyahaneTenant);
 
 // İmalat raporları/fişleri dahil tüm kanonik ve legacy uyumluluk uçları
 // tenant+yetki kontrolünden aynı şekilde geçer; yalnız oturum kontrolü yeterli değildir.

@@ -43,7 +43,7 @@ function slugOf(c: Context<AppEnv>, body: Row) {
 async function storeList(c: Context<AppEnv>, scope: string, slug: string): Promise<Row[]> {
   const result = await c.env.DB.prepare(
     `SELECT id, file_name, data, created_at, updated_at FROM json_store
-      WHERE scope = ? AND (main_company_slug = ? OR main_company_slug IS NULL)
+      WHERE scope = ? AND main_company_slug = ?
       ORDER BY updated_at DESC, id DESC`,
   ).bind(scope, slug).all<Row>();
   return (result.results || []).map((row) => ({

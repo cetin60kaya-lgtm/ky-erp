@@ -12,15 +12,7 @@ const LOT_SCOPE = "BOYAHANE_LOT";
 const MOVEMENT_SCOPE = "BOYAHANE_STOCK_MOVEMENT";
 const ALIAS_SCOPE = "MUHASEBE_PRODUCT_ALIAS";
 const SUPPLIER_SCOPE = "MUHASEBE_CHEMICAL_SUPPLIER";
-const MECIT_HAKAN_ALIASES = [
-  "mecit-hakan",
-  "main-mecit-hakan",
-  "mecit-hakan-gursu",
-  "hakan-baski",
-  "main-hakan",
-  "main-hakan-baski",
-  "hkn-baski",
-];
+
 
 const text = (value: unknown) =>
   value === undefined || value === null ? "" : String(value).trim();
@@ -70,20 +62,12 @@ async function bodyOf(c: Context<AppEnv>): Promise<Row> {
   }
 }
 
-function slugOf(c: Context<AppEnv>, body: Row = {}) {
-  const slug = text(
-    body.mainCompanySlug ||
-      body.main_company_slug ||
-      c.req.query("mainCompanySlug") ||
-      c.req.query("mainCompanyId") ||
-      "mecit-hakan",
-  ).toLocaleLowerCase("tr-TR").replace(/_/g, "-");
-  return MECIT_HAKAN_ALIASES.includes(slug) ? "mecit-hakan" : slug;
+function slugOf(c: Context<AppEnv>, _body: Row = {}) {
+  return text(c.req.query("mainCompanySlug"));
 }
 
 function tenantSlugs(slug: string) {
-  const normalized = text(slug).toLocaleLowerCase("tr-TR").replace(/_/g, "-");
-  return MECIT_HAKAN_ALIASES.includes(normalized) ? MECIT_HAKAN_ALIASES : [normalized];
+  return [slug];
 }
 
 async function storeRows(c: Context<AppEnv>, scope: string, slug: string) {
@@ -93,7 +77,7 @@ async function storeRows(c: Context<AppEnv>, scope: string, slug: string) {
     `SELECT id, file_name, data, created_at, updated_at
        FROM json_store
       WHERE scope = ?
-        AND (main_company_slug IN (${placeholders}) OR main_company_slug IS NULL)
+        AND main_company_slug IN (${placeholders})
       ORDER BY updated_at DESC, id DESC`,
   )
     .bind(scope, ...tenants)
@@ -121,7 +105,7 @@ async function storeGet(
        FROM json_store
       WHERE scope = ?
         AND file_name = ?
-        AND (main_company_slug IN (${placeholders}) OR main_company_slug IS NULL)
+        AND main_company_slug IN (${placeholders})
       ORDER BY updated_at DESC
       LIMIT 1`,
   )
@@ -154,7 +138,7 @@ async function storePut(
       `UPDATE json_store
           SET data = ?, updated_at = ?
         WHERE id = ?
-          AND (main_company_slug = ? OR main_company_slug IS NULL)`,
+          AND main_company_slug = ?`,
     )
       .bind(JSON.stringify(payload), now, existing.storeId, slug)
       .run();
@@ -333,7 +317,7 @@ async function updateDocumentTransfer(
   const row = await c.env.DB.prepare(
     `SELECT metadata, raw FROM documents
       WHERE id = ?
-        AND (main_company_slug = ? OR main_company_slug IS NULL)
+        AND main_company_slug = ?
       LIMIT 1`,
   )
     .bind(documentId, slug)
@@ -351,7 +335,7 @@ async function updateDocumentTransfer(
     `UPDATE documents
         SET metadata = ?, updated_at = ?
       WHERE id = ?
-        AND (main_company_slug = ? OR main_company_slug IS NULL)`,
+        AND main_company_slug = ?`,
   )
     .bind(JSON.stringify(metadata), now, documentId, slug)
     .run();
@@ -889,7 +873,7 @@ export function registerBoyahaneInventoryRoutes(app: Hono<AppEnv>) {
       const document = await c.env.DB.prepare(
         `SELECT * FROM documents
           WHERE id = ?
-            AND (main_company_slug = ? OR main_company_slug IS NULL)
+            AND main_company_slug = ?
           LIMIT 1`,
       )
         .bind(documentId, slug)

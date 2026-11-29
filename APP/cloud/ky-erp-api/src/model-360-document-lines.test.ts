@@ -3,7 +3,7 @@ import test from "node:test";
 import {model360CanonicalLineAudit} from "./model-360-document-lines-core.ts";
 const row=(extra:Record<string,any>={})=>({document_id:"hkn1",document_no:"HKN2026000000989",
  line_id:"line-a",model_id:"model-a",document_type:"OUTGOING_INVOICE",direction:"OUTGOING",
- party_company_id:"firm-a",quantity:940,unit_code:"C62",link_count:1,...extra});
+ party_company_id:"firm-a",document_status:"APPROVED",record_scope:"OFFICIAL",quantity:940,unit_code:"C62",link_count:1,...extra});
 test("tek HKN üç model olsa bile yalnız seçilen modelin kesin kalemi sayılır",()=>{
  const res=model360CanonicalLineAudit([row(),row()], "firm-a");
  assert.equal(res.totals.invoiced,940);

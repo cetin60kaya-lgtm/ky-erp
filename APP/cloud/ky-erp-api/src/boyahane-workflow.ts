@@ -1,6 +1,7 @@
 import type { Context, Hono } from "hono";
 import {getAuthenticatedUser} from "./auth-cloud";
 import {accountingTenantReadAllowed} from "./accounting-access-policy";
+import {aggregateLotUsage,exactPositiveNumber,productionRequestFingerprint} from "./boyahane-production-policy";
 
 type Bindings = Cloudflare.Env;
 type Variables = { requestId: string };
@@ -87,7 +88,7 @@ async function storeList(
     `SELECT id, file_name, data, created_at, updated_at
        FROM json_store
       WHERE scope = ?
-        AND (main_company_slug = ? OR main_company_slug IS NULL)
+        AND main_company_slug = ?
       ORDER BY updated_at DESC, id DESC`,
   )
     .bind(scope, slug)
@@ -112,7 +113,7 @@ async function storeGet(
        FROM json_store
       WHERE scope = ?
         AND file_name = ?
-        AND (main_company_slug = ? OR main_company_slug IS NULL)
+        AND main_company_slug = ?
       ORDER BY updated_at DESC
       LIMIT 1`,
   )
@@ -143,7 +144,7 @@ async function storePut(
       `UPDATE json_store
           SET data = ?, updated_at = ?
         WHERE id = ?
-          AND (main_company_slug = ? OR main_company_slug IS NULL)`,
+          AND main_company_slug = ?`,
     )
       .bind(JSON.stringify(payload), timestamp, existing.storeId, slug)
       .run();
@@ -178,7 +179,7 @@ async function storeDelete(
     `DELETE FROM json_store
       WHERE scope = ?
         AND file_name = ?
-        AND (main_company_slug = ? OR main_company_slug IS NULL)`,
+        AND main_company_slug = ?`,
   )
     .bind(scope, fileName, slug)
     .run();
@@ -708,198 +709,88 @@ export function registerBoyahaneWorkflowRoutes(app: Hono<AppEnv>) {
   });
 
   app.post("/api/boyahane/productions", async (c) => {
-    const body = await bodyOf(c);
-    const slug = slugOf(c, body);
-    const requestId = text(body.requestId);
-    if (!requestId) {
-      return c.json(errorBody("REQUEST_ID_REQUIRED", "Tekrarlı üretimi önlemek için requestId zorunludur."), 400);
+    const body=await bodyOf(c),slug=slugOf(c,body),requestId=text(body.requestId);
+    if(!requestId||requestId.length>160)return c.json(errorBody("REQUEST_ID_REQUIRED","Tek ve geçerli işlem kimliği zorunludur."),400);
+    const multiplier=exactPositiveNumber(body.multiplier??1);
+    if(multiplier===null||!Array.isArray(body.lines)||!body.lines.length||body.lines.length>30)
+      return c.json(errorBody("PRODUCTION_LINES_REQUIRED","Geçerli çarpan ve 1–30 reçete satırı gerekli."),400);
+    const lines=recipeLines(body.lines);
+    if(body.lines.some((row:Row)=>exactPositiveNumber(row.referenceGram??row.trialTotalGr??row.totalGr)===null))
+      return c.json(errorBody("INVALID_QUANTITY","Reçete gramı sıfırdan büyük olmalı."),400);
+    const fingerprint=productionRequestFingerprint(body,lines,multiplier);
+    const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify([slug,requestId])));
+    const productionId="KYBP:"+[...new Uint8Array(digest)].map(b=>b.toString(16).padStart(2,"0")).join("");
+    const previous=async()=> (await storeList(c,SCOPES.production,slug)).find(row=>text(row.requestId)===requestId);
+    const replay=(row:Row)=>row.requestFingerprint===fingerprint
+      ? c.json({ok:true,success:true,data:{...row,idempotent:true}})
+      : c.json(errorBody("PRODUCTION_REQUEST_CONFLICT","Bu işlem kimliği daha önce kullanılmış; mevcut fişi kontrol edin."),409);
+    const duplicate=await previous();if(duplicate)return replay(duplicate);
+    // Use exact source snapshots. One D1 batch rolls back on a stale row, competing
+    // request or any failed insert. No stock/accounting mutation before this batch.
+    const snapshot=async(scope:string,key:string)=>c.env.DB.prepare(
+      "SELECT id,data FROM json_store WHERE scope=? AND main_company_slug=? AND file_name=? LIMIT 1"
+    ).bind(scope,slug,key).first<Row>();
+    const jobKey=text(body.jobId),colorKey=text(body.jobColorId);
+    const [jobRow,colorRow]=await Promise.all([snapshot(SCOPES.job,jobKey),snapshot(SCOPES.jobColor,colorKey)]);
+    if(!jobRow||!colorRow)return c.json(errorBody("JOB_OR_COLOR_NOT_FOUND","Boyahane işi veya renk kaydı bulunamadı."),404);
+    const job=objectOf(jobRow.data),jobColor=objectOf(colorRow.data);
+    if(text(job.id)!==jobKey||text(jobColor.id)!==colorKey||text(jobColor.jobId||jobColor.dyehouseModelId)!==jobKey)
+      return c.json(errorBody("JOB_COLOR_CONFLICT","Renk seçili işe ait değil."),409);
+    if(["COMPLETED","CANCELLED"].includes(upper(job.status))||["COMPLETED","CANCELLED"].includes(upper(jobColor.status)))
+      return c.json(errorBody("JOB_CLOSED","Tamamlanmış veya iptal edilmiş iş/renk yeniden üretilemez."),409);
+    const usage=aggregateLotUsage(lines,multiplier);
+    if(!usage.ok)return c.json(errorBody("PRODUCTION_VALIDATION_FAILED",usage.error),409);
+    const lotSnapshots=new Map<string,Row>();
+    for(const [key,used] of usage.lots){
+      const row=await snapshot(SCOPES.lot,key);
+      const lot=objectOf(row?.data);
+      const remaining=exactPositiveNumber(lot.remainingKg??lot.remainingQuantity??lot.quantity);
+      if(!row||text(lot.productId||lot.inventoryId)!==used.productId||!["AVAILABLE","ACTIVE"].includes(upper(lot.status))||
+         remaining===null||used.kg>remaining+1e-9)
+        return c.json(errorBody("STOCK_CONFLICT","LOT ürün/durum/toplam sarf kontrolü başarısız; stok değişmedi."),409);
+      lotSnapshots.set(key,{row,lot,remaining});
     }
-    const duplicate = (await storeList(c, SCOPES.production, slug)).find(
-      (row) => text(row.requestId) === requestId,
-    );
-    if (duplicate) {
-      return c.json({ ok: true, success: true, data: { ...duplicate, idempotent: true } });
+    const timestamp=nowIso(),items:Row[]=[],statements:D1PreparedStatement[]=[];
+    // SQLite JSON error is a transactional assertion. CASE lazy evaluation
+    // ensures no error unless the exact snapshot no longer exists.
+    const assertSnapshot=(scope:string,row:Row)=>c.env.DB.prepare(
+      "SELECT CASE WHEN EXISTS(SELECT 1 FROM json_store WHERE id=? AND scope=? AND main_company_slug=? AND data=?) THEN 1 ELSE json_extract('INVALID_SNAPSHOT','$') END AS verified"
+    ).bind(row.id,scope,slug,row.data);
+    const insert=(scope:string,key:string,value:Row)=>c.env.DB.prepare(
+      "INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) VALUES(?,?,?,?,?,?,?)"
+    ).bind(key,scope,slug,key,JSON.stringify({...value,updatedAt:timestamp}),timestamp,timestamp);
+    const update=(scope:string,row:Row,value:Row)=>c.env.DB.prepare(
+      "UPDATE json_store SET data=?,updated_at=? WHERE id=? AND scope=? AND main_company_slug=?"
+    ).bind(JSON.stringify({...value,updatedAt:timestamp}),timestamp,row.id,scope,slug);
+    statements.push(assertSnapshot(SCOPES.job,jobRow),assertSnapshot(SCOPES.jobColor,colorRow));
+    for(const [key,used] of usage.lots){
+      const {row,lot,remaining}=lotSnapshots.get(key)!;
+      const next=Math.max(0,remaining-used.kg),entryKg=num(lot.entryKg||lot.quantity);
+      statements.push(assertSnapshot(SCOPES.lot,row),update(SCOPES.lot,row,{...lot,remainingKg:next,remainingQuantity:next,usedKg:Math.max(0,entryKg-next),status:next<=1e-9?"DEPLETED":"AVAILABLE"}));
     }
-    const job = await storeGet(c, SCOPES.job, text(body.jobId), slug);
-    const jobColor = await storeGet(c, SCOPES.jobColor, text(body.jobColorId), slug);
-    if (!job || !jobColor) {
-      return c.json(errorBody("JOB_OR_COLOR_NOT_FOUND", "Boyahane işi veya renk kaydı bulunamadı."), 404);
+    let totalCost=0;
+    for(const [index,line] of lines.entries()){
+      const {lot}=lotSnapshots.get(line.lotId)!;
+      const consumedKg=line.referenceGram*multiplier/1000,unitCost=num(lot.unitCost),cost=consumedKg*unitCost;
+      totalCost+=cost;
+      const id=productionId+":movement:"+index;
+      statements.push(insert(SCOPES.movement,id,{id,lotId:line.lotId,productId:line.productId,type:"OUT",quantity:consumedKg,unit:lot.unit||"KG",recipeId:body.recipeId||null,productionId,note:"Boyahane üretim sarfı",createdAt:timestamp}));
+      items.push({id:productionId+":item:"+index,productId:line.productId,productNameSnapshot:line.productName,lotId:line.lotId,lotNoSnapshot:lot.lotNo,referenceGram:line.referenceGram,consumedKg,unitCost,totalCost:cost});
     }
-    const multiplier = num(body.multiplier || 1);
-    if (multiplier <= 0) {
-      return c.json(errorBody("INVALID_MULTIPLIER", "Çarpan sıfırdan büyük olmalıdır."), 400);
+    const production={id:productionId,requestId,requestFingerprint:fingerprint,jobId:jobKey,jobColorId:colorKey,modelCardId:job.modelCardId||job.designId||null,
+      colorId:body.colorId||jobColor.registeredColorId||null,recipeId:body.recipeId||jobColor.recipeId||null,modelName:job.modelName,companyName:job.companyName,orderNo:job.orderNo,colorName:jobColor.colorName,pantoneSnapshot:jobColor.pantone,paintTypeSnapshot:jobColor.paintType,version:body.version||"V1",multiplier,jobType:body.jobType||"PRODUCTION",totalReferenceGr:lines.reduce((sum,line)=>sum+line.referenceGram,0),totalPreparedKg:items.reduce((sum,item)=>sum+item.consumedKg,0),totalCost,items,createdAt:timestamp,updatedAt:timestamp};
+    statements.push(insert(SCOPES.production,productionId,production),update(SCOPES.jobColor,colorRow,{...jobColor,registeredColorId:production.colorId,recipeId:production.recipeId,status:"COMPLETED",completedAt:timestamp,preparedKg:production.totalPreparedKg}));
+    const expenseId=productionId+":expense",logId=productionId+":log";
+    statements.push(insert(SCOPES.expense,expenseId,{id:expenseId,productionId,jobId:jobKey,modelName:job.modelName,companyName:job.companyName,orderNo:job.orderNo,description:"Boyahane boya/kimyasal sarfı",amount:totalCost,expenseDate:timestamp.slice(0,10),source:"BOYAHANE_PRODUCTION",createdAt:timestamp}));
+    statements.push(insert(SCOPES.log,logId,{id:logId,mainCompanySlug:slug,module:"BOYAHANE",entityType:"DYE_PRODUCTION",entityId:productionId,action:"PRODUCTION_CREATED",actionType:"PRODUCTION_CREATED",description:"Üretim, stok sarfı ve gider tek işlemde kaydedildi.",createdAt:timestamp}));
+    try{await c.env.DB.batch(statements);}catch{
+      const existing=await previous().catch(()=>null);
+      if(existing)return replay(existing);
+      return c.json(errorBody("PRODUCTION_REVIEW_REQUIRED","Üretim sonucu doğrulanamadı. Aynı işlem kimliğiyle kontrol edin; yeni kayıt oluşturmayın."),409);
     }
-    const lines = recipeLines(body.lines);
-    if (!lines.length) {
-      return c.json(errorBody("PRODUCTION_LINES_REQUIRED", "Üretim reçetesi boş olamaz."), 400);
-    }
-    const lots = await storeList(c, SCOPES.lot, slug);
-    const consumptions: Row[] = [];
-    const validation: string[] = [];
-    for (const [index, line] of lines.entries()) {
-      const lot = lots.find((row) => text(row.id || row.fileName) === line.lotId);
-      const requiredKg = (num(line.referenceGram) * multiplier) / 1000;
-      const remainingKg = num(lot?.remainingKg ?? lot?.remainingQuantity ?? lot?.quantity);
-      if (!line.productId) validation.push(`${index + 1}. satır: ürün seçilmedi.`);
-      if (!lot) validation.push(`${index + 1}. satır: lot bulunamadı.`);
-      else if (text(lot.productId || lot.inventoryId) !== line.productId) {
-        validation.push(`${index + 1}. satır: lot seçilen ürüne ait değil.`);
-      } else if (!/AVAILABLE|ACTIVE/.test(upper(lot.status))) {
-        validation.push(`${index + 1}. satır: lot kullanıma açık değil.`);
-      } else if (requiredKg <= 0 || requiredKg > remainingKg) {
-        validation.push(
-          `${index + 1}. satır: stok yetersiz. Gerekli ${requiredKg.toFixed(3)} KG, kalan ${remainingKg.toFixed(3)} KG.`,
-        );
-      }
-      consumptions.push({ line, lot, requiredKg, remainingKg });
-    }
-    if (validation.length) {
-      return c.json(
-        errorBody("PRODUCTION_VALIDATION_FAILED", "Üretim ve stok kontrolü başarısız.", validation),
-        409,
-      );
-    }
-
-    const productionId = crypto.randomUUID();
-    const items: Row[] = [];
-    let totalCost = 0;
-    for (const consumption of consumptions) {
-      const nextRemaining = consumption.remainingKg - consumption.requiredKg;
-      const lot = consumption.lot as Row;
-      const entryKg = num(lot.entryKg || lot.quantity);
-      await storePut(
-        c,
-        SCOPES.lot,
-        text(lot.id || lot.fileName),
-        {
-          ...lot,
-          remainingKg: nextRemaining,
-          remainingQuantity: nextRemaining,
-          usedKg: Math.max(0, entryKg - nextRemaining),
-          status: nextRemaining <= 0 ? "DEPLETED" : "AVAILABLE",
-        },
-        slug,
-      );
-      const movementId = crypto.randomUUID();
-      await storePut(
-        c,
-        SCOPES.movement,
-        movementId,
-        {
-          id: movementId,
-          lotId: text(lot.id || lot.fileName),
-          productId: consumption.line.productId,
-          type: "OUT",
-          quantity: consumption.requiredKg,
-          unit: lot.unit || "KG",
-          recipeId: body.recipeId || null,
-          productionId,
-          note: `${job.modelName || "Model"} · ${jobColor.colorName || "Renk"} üretim sarfı`,
-          createdAt: nowIso(),
-        },
-        slug,
-      );
-      const cost = consumption.requiredKg * num(lot.unitCost);
-      totalCost += cost;
-      items.push({
-        id: crypto.randomUUID(),
-        productId: consumption.line.productId,
-        productNameSnapshot: consumption.line.productName,
-        lotId: text(lot.id || lot.fileName),
-        lotNoSnapshot: lot.lotNo,
-        referenceGram: consumption.line.referenceGram,
-        consumedKg: consumption.requiredKg,
-        unitCost: num(lot.unitCost),
-        totalCost: cost,
-      });
-    }
-
-    const production = await storePut(
-      c,
-      SCOPES.production,
-      productionId,
-      {
-        id: productionId,
-        requestId,
-        jobId: job.id,
-        jobColorId: jobColor.id,
-        colorId: body.colorId || jobColor.registeredColorId || null,
-        recipeId: body.recipeId || jobColor.recipeId || null,
-        modelName: job.modelName,
-        companyName: body.companyName || job.companyName,
-        orderNo: body.orderNo || job.orderNo,
-        colorName: body.colorName || jobColor.colorName,
-        pantoneSnapshot: body.pantone || jobColor.pantone,
-        paintTypeSnapshot: body.paintType || jobColor.paintType,
-        version: body.version || "V1",
-        multiplier,
-        jobType: body.jobType || "PRODUCTION",
-        totalReferenceGr: lines.reduce((sum, line) => sum + num(line.referenceGram), 0),
-        totalPreparedKg: items.reduce((sum, item) => sum + num(item.consumedKg), 0),
-        totalCost,
-        items,
-        createdAt: nowIso(),
-      },
-      slug,
-    );
-
-    await storePut(
-      c,
-      SCOPES.jobColor,
-      text(jobColor.id),
-      {
-        ...jobColor,
-        registeredColorId: body.colorId || jobColor.registeredColorId || null,
-        recipeId: body.recipeId || jobColor.recipeId || null,
-        paintType: body.paintType || jobColor.paintType,
-        status: "COMPLETED",
-        completedAt: nowIso(),
-        preparedKg: production.totalPreparedKg,
-      },
-      slug,
-    );
-
-    const expenseId = crypto.randomUUID();
-    await storePut(
-      c,
-      SCOPES.expense,
-      expenseId,
-      {
-        id: expenseId,
-        productionId,
-        jobId: job.id,
-        modelName: job.modelName,
-        companyName: body.companyName || job.companyName,
-        orderNo: body.orderNo || job.orderNo,
-        description: `${job.modelName || "Model"} Boyahane boya/kimyasal sarfı`,
-        amount: totalCost,
-        expenseDate: nowIso().slice(0, 10),
-        source: "BOYAHANE_PRODUCTION",
-        createdAt: nowIso(),
-      },
-      slug,
-    );
-
-    await logAction(
-      c,
-      slug,
-      "DYE_PRODUCTION",
-      productionId,
-      "PRODUCTION_CREATED",
-      `${job.modelName || "Model"} · ${jobColor.colorName || "Renk"} hazırlandı; stok düşümü ve gider kaydı oluşturuldu.`,
-    );
-
-    const colors = (await storeList(c, SCOPES.jobColor, slug)).filter(
-      (row) => text(row.jobId || row.dyehouseModelId) === text(job.id),
-    );
-    const nextColor = colors.find(
-      (row) => text(row.id) !== text(jobColor.id) && normalizedColorStatus(row.status) !== "COMPLETED",
-    );
-    return c.json({
-      ok: true,
-      success: true,
-      data: { ...production, nextColorId: nextColor?.id || null },
-    }, 201);
+    const colors=await storeList(c,SCOPES.jobColor,slug).catch(()=>[]);
+    const nextColor=colors.find(row=>text(row.jobId||row.dyehouseModelId)===jobKey&&text(row.id)!==colorKey&&!["COMPLETED","CANCELLED"].includes(normalizedColorStatus(row.status)));
+    return c.json({ok:true,success:true,data:{...production,nextColorId:nextColor?.id||null}},201);
   });
 
   app.get("/api/boyahane/productions", async (c) => {
