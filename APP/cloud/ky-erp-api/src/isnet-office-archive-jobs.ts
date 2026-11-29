@@ -142,6 +142,7 @@ export async function maybeQueueOfficeAutoArchive(db:DB,lease:OfficeFence,now=Da
  const candidate=await getOfficeAutoArchiveCandidate(db,lease.tenant,now);if(!candidate)return;
  const prior=await stored(db,lease.tenant);
  if(prior?.job.queryId===candidate.id){await settleOfficeAutoArchive(db,lease,candidate.id,"QUEUED","",now);return;}
+ if(prior?.job.state==="REVIEW_REQUIRED"&&prior.job.error==="ARCHIVE_RESULT_UNCERTAIN"){await settleOfficeAutoArchive(db,lease,candidate.id,"REVIEW","ARCHIVE_RESULT_UNCERTAIN",now);return;}
  if(candidate.expired){await settleOfficeAutoArchive(db,lease,candidate.id,"REVIEW","READ_MANIFEST_REQUIRED",now);return;}
  try{await queueOfficeArchiveJob(db,lease.tenant,candidate.id,now);await settleOfficeAutoArchive(db,lease,candidate.id,"QUEUED","",now)}catch(e){const code=String((e as Error).message||"");
   if(code==="NO_MISSING_DOCUMENTS"){await settleOfficeAutoArchive(db,lease,candidate.id,"NOTHING","",now);return;}

@@ -1,5 +1,5 @@
 import test from "node:test";import assert from "node:assert/strict";import {DatabaseSync} from "node:sqlite";
-import {queueOfficeReadJob,getOfficeReadJob,officeReadTick,validateOfficeReadRange,completedOfficeReadManifest,getOfficeAutoArchiveCandidate,settleOfficeAutoArchive} from "./isnet-office-read-jobs.ts";
+import {queueOfficeReadJob,getOfficeReadJob,officeReadTick,validateOfficeReadRange,completedOfficeReadManifest,getOfficeAutoArchiveCandidate,settleOfficeAutoArchive,getOfficeAutomation,saveOfficeAutomation,maybeQueueOfficeScheduledRead,officeAutomationRange} from "./isnet-office-read-jobs.ts";
 import {authorizeOfficeDevice,heartbeatOfficeDevice,officeRegistry} from "./isnet-office-coordinator.ts";
 class DB{sql=new DatabaseSync(":memory:");constructor(){this.sql.exec("CREATE TABLE json_store(id TEXT PRIMARY KEY,scope TEXT,main_company_slug TEXT,file_name TEXT,data TEXT,created_at TEXT,updated_at TEXT); CREATE TABLE main_companies(slug TEXT,tax_number TEXT,is_active INTEGER); INSERT INTO main_companies VALUES('firm-a','1234567890',1),('firm-b','2345678901',1); CREATE TABLE accounting_documents(main_company_slug TEXT,uuid TEXT,direction TEXT,document_type TEXT,deleted_at TEXT,xml_file_asset_id TEXT,pdf_file_asset_id TEXT,posted_at TEXT);");}prepare(q:string){return{bind:(...a:any[])=>({run:async()=>({meta:{changes:this.sql.prepare(q).run(...a).changes}}),first:async()=>this.sql.prepare(q).get(...a)||null,all:async()=>({results:this.sql.prepare(q).all(...a)})})}}}
 const sha=async(s:string)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(s))),n=>n.toString(16).padStart(2,"0")).join("");
@@ -26,4 +26,25 @@ test("expired automatic handoff is visible as review without an online agent; li
  assert.equal(expired.autoArchiveError,"READ_MANIFEST_REQUIRED");
  assert.equal((await getOfficeAutoArchiveCandidate(db,"firm-a",now+ttl+1))?.expired,true);
  assert.equal((await queueOfficeReadJob(db,"firm-a",req,now+ttl+1))?.state,"QUEUED");
+});
+
+test("background automation requires explicit tenant setting and uses Istanbul rolling 14 days",async()=>{
+ const {db,now}=await fixture();
+ assert.deepEqual(await getOfficeAutomation(db,"firm-a"),{enabled:false,autoArchive:false});
+ assert.equal(await maybeQueueOfficeScheduledRead(db,"firm-a",null,now),null);
+ assert.deepEqual(officeAutomationRange(Date.parse("2026-11-29T21:30:00Z")),{from:"2026-11-17",to:"2026-11-30"});
+ await saveOfficeAutomation(db,"firm-a",{enabled:true,autoArchive:true},now);
+ assert.equal(await maybeQueueOfficeScheduledRead(db,"firm-b",null,now),null);
+ assert.equal(await maybeQueueOfficeScheduledRead(db,"firm-a",{state:"RUNNING"},now),null);
+ const job=await maybeQueueOfficeScheduledRead(db,"firm-a",{state:"REVIEW_REQUIRED",error:"ARCHIVE_RESULT_UNCERTAIN"},now);
+ assert.ok(job);assert.equal(job.autoArchive,false);assert.equal(job.counts.length,5);
+ assert.equal(await maybeQueueOfficeScheduledRead(db,"firm-a",null,now+1000),null);
+ await saveOfficeAutomation(db,"firm-a",{enabled:false,autoArchive:false},now);
+ assert.equal(await maybeQueueOfficeScheduledRead(db,"firm-a",null,now+3600000),null);
+});
+test("enabled archive consent starts a single scheduled read, never an archive directly",async()=>{
+ const {db,now}=await fixture();await saveOfficeAutomation(db,"firm-a",{enabled:true,autoArchive:true},now);
+ const job=await maybeQueueOfficeScheduledRead(db,"firm-a",null,now);
+ assert.equal(job?.state,"QUEUED");assert.equal(job?.autoArchive,true);assert.equal(job?.companyVerified,false);
+ assert.equal(await maybeQueueOfficeScheduledRead(db,"firm-a",null,now),null);
 });

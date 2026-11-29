@@ -1187,9 +1187,10 @@ async function runGoogleSyncBatch(c: Context<AppEnv>, slug: string, connectionId
   ).bind(slug, connectionId).all<Row>();
   const preferredPaths = (selected.results || []).map((r:Row)=>text(r.root_path)).filter(Boolean);
   const designBound = await c.env.DB.prepare(
-    "SELECT root_path FROM file_hub_bindings WHERE main_company_slug=? AND storage_connection_id=? " +
+    "SELECT root_path,module_code,purpose_code FROM file_hub_bindings WHERE main_company_slug=? AND storage_connection_id=? " +
     "AND module_code IN ('DESEN','DTF','IMALAT') AND read_enabled=1 AND sync_enabled=1"
   ).bind(slug,connectionId).all<Row>();
+  const imagePaths=(designBound.results||[]).filter((r:Row)=>r.module_code==="DESEN"&&r.purpose_code==="MODEL_IMAGE").map((r:Row)=>text(r.root_path)).filter(Boolean);
   const designRoots=(designBound.results||[]).map((r:Row)=>text(r.root_path).replace(/\\/g,"/").replace(/^\/+|\/+$/g,"").toLocaleLowerCase("en-US"));
   const isDesignCandidate=(relativePath:string)=>{
     const path=relativePath.toLocaleLowerCase("en-US");
@@ -1232,7 +1233,7 @@ async function runGoogleSyncBatch(c: Context<AppEnv>, slug: string, connectionId
     catch { cursor.graphDeltaBaselineUrl=""; }
   }
   // Eski checkpoint korunur; yillar onceki klasorler 2026 islerini bloklamaz.
-  if (!cursor.pendingPage) prioritizeGoogleScanQueue(cursor.queue, preferredPaths);
+  if (!cursor.pendingPage) prioritizeGoogleScanQueue(cursor.queue, preferredPaths, imagePaths);
   let checkpoint = JSON.parse(JSON.stringify(cursor));
   let files = 0, folders = 0, modelSyncs = 0, linkedImages: number | null = null, linkedModels: number | null = null;
   let phase="PAGE_FETCH";
@@ -1321,7 +1322,7 @@ async function runGoogleSyncBatch(c: Context<AppEnv>, slug: string, connectionId
       else cursor.queue.shift();
       // Derinlik öncelikli: kökte binlerce klasör olsa bile bekleyen kuyruk büyümez.
       cursor.queue.unshift(...discoveredFolders);
-      prioritizeGoogleScanQueue(cursor.queue, preferredPaths);
+      prioritizeGoogleScanQueue(cursor.queue, preferredPaths, imagePaths);
       cursor.pages = Number(cursor.pages || 0) + 1;
       if (cursor.queue.length > 4000) throw Object.assign(new Error("Klasör kuyruğu sınırı aşıldı."), { code: "SYNC_QUEUE_TOO_LARGE" });
       await persist(cursor);

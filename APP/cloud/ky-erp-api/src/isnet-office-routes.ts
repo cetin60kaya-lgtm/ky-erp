@@ -6,7 +6,7 @@ import {selections} from "./e-belge-adapter-company-routes";
 import {accountingAccess,accountingTenantReadAllowed,accountingTenantCandidates} from "./accounting-access-policy";
 import {authorizeOfficeDevice,heartbeatOfficeDevice,officeRegistry,officeStatus,officeLeaseKey,OFFICE_LEASE_SCOPE,type OfficeFence} from "./isnet-office-coordinator.ts";
 import {getOfficeArchiveJob,queueOfficeArchiveJob,officeArchiveTick,maybeQueueOfficeAutoArchive,acceptOfficeArchiveDocument,OFFICE_ARCHIVE_MAX_BYTES} from "./isnet-office-archive-jobs.ts";
-import {getOfficeReadJob,queueOfficeReadJob,officeReadTick} from "./isnet-office-read-jobs.ts";
+import {getOfficeReadJob,queueOfficeReadJob,officeReadTick,getOfficeAutomation,saveOfficeAutomation,maybeQueueOfficeScheduledRead} from "./isnet-office-read-jobs.ts";
 import {LIVE_ENDPOINTS,LIVE_NOT_BEFORE,normalizeLiveProbe} from "./isnet-live-contract.ts";
 type Env={Bindings:Cloudflare.Env & {ISNET_OFFICE_REGISTRY_JSON?:string};Variables:{requestId:string}};
 export const OFFICE_HEARTBEAT_PATH="/api/isnet/office/heartbeat";
@@ -41,7 +41,7 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
     if(raw){try{const value=JSON.parse(raw);readReport=value.readReport??null;readProtocol=value.readProtocol===1?1:0;if(value.liveProbe!=null){probe=normalizeLiveProbe(value.liveProbe,Date.now());if(!probe)return c.json(error("OFFICE_PROBE_INVALID"),400)}}catch{return c.json(error("OFFICE_PROBE_INVALID"),400)}}
    }
    const result=await heartbeatOfficeDevice(c.env.DB,d,Date.now(),probe,readProtocol);
-   let readTask=null,archiveTask=null,archiveBusy=false;if(result.lease&&readProtocol===1){try{const a=await officeArchiveTick(c.env.DB,result.lease);archiveTask=a.task;archiveBusy=a.busy;if(!archiveBusy){readTask=await officeReadTick(c.env.DB,result.lease,readReport);if(!readTask)await maybeQueueOfficeAutoArchive(c.env.DB,result.lease)}}catch{/* Heartbeat remains independent of job storage. */}}
+   let readTask=null,archiveTask=null,archiveBusy=false;if(result.lease&&readProtocol===1){try{const a=await officeArchiveTick(c.env.DB,result.lease);archiveTask=a.task;archiveBusy=a.busy;if(!archiveBusy){readTask=await officeReadTick(c.env.DB,result.lease,readReport);if(!readTask){await maybeQueueOfficeAutoArchive(c.env.DB,result.lease);await maybeQueueOfficeScheduledRead(c.env.DB,d.tenant,await getOfficeArchiveJob(c.env.DB,d.tenant))}}}catch{/* Heartbeat remains independent of job storage. */}}
    // A heartbeat or lease is never proof that the live provider is authorized.
    return c.json({ok:true,data:{...result,readTask,archiveTask,providerAuthorized:false,sendEnabled:false,pollAfterMs:readTask||archiveTask?1000:30000}});
   }catch{return c.json({ok:false,error:{code:"OFFICE_STORAGE_UNAVAILABLE",message:"Ofis cihazı doğrulandı ancak KYERP bağlantı kaydı geçici olarak okunamadı veya güncellenemedi. Cihaz yetkisini değiştirmeyin."}},503)}
@@ -84,6 +84,23 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
    const job=await acceptOfficeArchiveDocument(c,lease,form);
    return c.json({ok:true,data:{job}});
   }catch{return c.json(error("ARCHIVE_REVIEW_REQUIRED"),409)}
+ });
+ app.get("/api/isnet/office/automation",async c=>{
+  c.header("Cache-Control","no-store");
+  const user=await getAuthenticatedUser(c),tenants=accountingTenantCandidates(c.req.query("mainCompanySlug")||"",c.req.header("X-KYERP-Tenant-Slug")||"",{});
+  if(tenants.length!==1||!user||!accountingTenantReadAllowed(user,tenants[0]!)||!accountingAccess(user,"GET",c.req.path))return c.json(error("FORBIDDEN"),403);
+  try{return c.json({ok:true,data:{mainCompanySlug:tenants[0],automation:await getOfficeAutomation(c.env.DB,tenants[0]!)}})}catch{return c.json(error("OFFICE_AUTOMATION_UNAVAILABLE"),503)}
+ });
+ app.put("/api/isnet/office/automation",async c=>{
+  c.header("Cache-Control","no-store");
+  const user=await getAuthenticatedUser(c);let body:any;try{body=await c.req.json()}catch{return c.json(error("BODY_INVALID"),400)}
+  const tenants=accountingTenantCandidates(c.req.query("mainCompanySlug")||"",c.req.header("X-KYERP-Tenant-Slug")||"",body||{});
+  if(tenants.length!==1||!user||!accountingTenantReadAllowed(user,tenants[0]!)||!accountingAccess(user,"PUT",c.req.path)||!accountingAccess(user,"POST","/api/isnet/office/read-job")||!accountingAccess(user,"POST","/api/isnet/office/archive-job"))return c.json(error("FORBIDDEN"),403);
+  if(typeof body?.enabled!=="boolean"||typeof body?.autoArchive!=="boolean"||(!body.enabled&&body.autoArchive))return c.json(error("AUTOMATION_INVALID"),400);
+  const tenant=tenants[0]!;
+  try{const selected=await selections(c,tenant);if(body.enabled&&(selected.selected.ISNET!==true||selected.enabled.ISNET!==true))return c.json(error("ISNET_ADAPTER_INACTIVE"),409);
+   return c.json({ok:true,data:{mainCompanySlug:tenant,automation:await saveOfficeAutomation(c.env.DB,tenant,{enabled:body.enabled,autoArchive:body.autoArchive})}})
+  }catch{return c.json(error("OFFICE_AUTOMATION_UNAVAILABLE"),503)}
  });
  app.get("/api/isnet/office/read-job",async c=>{
   c.header("Cache-Control","no-store");
