@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { productionDocumentLineDecision as decide } from "./production-document-line-policy.ts";
+import { productionDocumentLineDecision as decide, productionDocumentReadMode } from "./production-document-line-policy.ts";
 const line={documentKind:"RECEIVED",status:"APPROVED",recordScope:"OFFICIAL",lineId:"line-1",modelId:"model-1",companyId:"customer-1",modelCompanyId:"customer-1",quantity:100,unit:"ADET"};
 test("exact model/customer line accepted; quantities remain separate by direction",()=>{
  assert.deepEqual(decide(line),{ok:true,quantity:100});
@@ -17,4 +17,12 @@ test("ambiguous, header-only, unknown company or wrong unit never enter totals",
   [{invoiceType:"IADE"},"DOCUMENT_STATE_REVIEW"],[{status:"DRAFT",ublVerified:true},"DOCUMENT_STATE_REVIEW"],
   [{status:"INGESTED"},"DOCUMENT_UNVERIFIED"],
  ] as const) assert.deepEqual(decide({...line,...patch}),{ok:false,reason});
+});
+
+test("unresolved documents retain existing calculation without combining quantities",()=>{
+ assert.equal(productionDocumentReadMode(126),"LEGACY_TRANSITION");
+ assert.equal(productionDocumentReadMode(1),"LEGACY_TRANSITION");
+ assert.equal(productionDocumentReadMode(NaN),"LEGACY_TRANSITION");
+ assert.equal(productionDocumentReadMode(0),"CANONICAL_ACCOUNTING_LINES");
+ assert.deepEqual(decide({...line,duplicateOfId:"original"}),{ok:false,reason:"DOCUMENT_DUPLICATE_REVIEW"});
 });
