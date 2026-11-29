@@ -2,6 +2,8 @@ import type { Context, Hono } from "hono";
 import { ensureCanonicalModel } from "./canonical-model-identity.ts";
 import { isHistoricalProduction, matchesProductionPool, PRODUCTION_POOL_CONTRACT } from "./production-pool-classification.ts";
 import { productionIdentity, writeProductionEntryAtomic } from "./production-idempotency";
+import { model360Kind, model360Unit } from "./model-360-document-lines-core";
+import { productionDocumentLineDecision, productionDocumentReadMode } from "./production-document-line-policy";
 
 type AppEnv = {
   Bindings: Cloudflare.Env;
@@ -757,7 +759,7 @@ async function loadLinks(c: Context<AppEnv>, slug: string) {
   };
 }
 
-async function loadDocuments(c: Context<AppEnv>, slug: string, companyById: Map<string, Row>) {
+async function loadLegacyDocuments(c: Context<AppEnv>, slug: string, companyById: Map<string, Row>) {
   const [documents, itemRows] = await Promise.all([
     tableRows(c, "documents", slug),
     tableRows(c, "invoice_items", slug),
@@ -807,6 +809,57 @@ async function loadDocuments(c: Context<AppEnv>, slug: string, companyById: Map<
   });
 }
 
+/** Canonical accounting lines are the source of model document quantities.
+ * Legacy-only documents are visible as review evidence, never a second quantity source.
+ */
+async function loadDocuments(c: Context<AppEnv>, slug: string, companyById: Map<string, Row>) {
+  const schema=await tableColumns(c,"accounting_document_model_links");
+  const hasLinks=["main_company_slug","document_id","document_line_id","model_id"].every(key=>schema.has(key));
+  const linkFilter=hasLinks && schema.has("deleted_at") ? " AND x.deleted_at IS NULL" : "";
+  const linkCount=hasLinks ? `(SELECT COUNT(DISTINCT x.model_id) FROM accounting_document_model_links x WHERE x.main_company_slug=l.main_company_slug AND x.document_id=l.document_id AND x.document_line_id=l.id${linkFilter})` : "0";
+  const linkModel=hasLinks ? `(SELECT MIN(x.model_id) FROM accounting_document_model_links x WHERE x.main_company_slug=l.main_company_slug AND x.document_id=l.document_id AND x.document_line_id=l.id${linkFilter})` : "NULL";
+  const lineSchema=await tableColumns(c,"accounting_document_lines");
+  const lineFilter=lineSchema.has("deleted_at") ? " AND l.deleted_at IS NULL" : "";
+  const [headers,lineResult,legacy]=await Promise.all([
+    c.env.DB.prepare("SELECT * FROM accounting_documents WHERE main_company_slug=? AND deleted_at IS NULL ORDER BY issue_date DESC,id LIMIT 20001").bind(slug).all<Row>(),
+    c.env.DB.prepare(`SELECT l.*, ${linkCount} AS production_link_count,${linkModel} AS production_link_model
+      FROM accounting_document_lines l JOIN accounting_documents d ON d.id=l.document_id AND d.main_company_slug=l.main_company_slug AND d.deleted_at IS NULL
+      WHERE l.main_company_slug=?${lineFilter} ORDER BY l.document_id,l.id LIMIT 20001`).bind(slug).all<Row>(),
+    loadLegacyDocuments(c,slug,companyById),
+  ]);
+  const docs=headers.results||[],lineRows=lineResult.results||[];
+  if(docs.length>20000||lineRows.length>20000)throw new Error("PRODUCTION_DOCUMENT_SOURCE_TRUNCATED");
+  const byDoc=new Map<string,Row[]>();
+  for(const line of lineRows){
+    const raw=objectValue(line.raw_metadata);
+    const explicitIds=[raw.modelId,raw.model_id,raw.modelRecordId].map(text).filter(Boolean);
+    const ids=[...new Set(explicitIds)];
+    const linkId=text(line.production_link_model);
+    const count=Number(line.production_link_count||0);
+    const modelId=count===1?linkId:count===0&&ids.length===1?ids[0]:"";
+    const conflict=count>1||ids.length>1||(count===1&&ids.length===1&&ids[0]!==linkId);
+    const mapped={
+      id:text(line.id),modelId,modelName:"",quantity:line.quantity,unit:text(line.unit_code),
+      rawName:text(line.description),orderNo:text(raw.orderNo),dispatchNo:text(raw.dispatchNo),
+      conflict,source:"CANONICAL",
+    };
+    const list=byDoc.get(text(line.document_id))||[];list.push(mapped);byDoc.set(text(line.document_id),list);
+  }
+  const canonical=docs.map(row=>{
+    const raw=objectValue(row.raw_metadata);
+    return {id:text(row.id),documentNo:text(row.document_no),date:isoDate(row.issue_date),
+      kind:model360Kind(row.document_type,row.direction),direction:text(row.direction),
+      companyId:text(row.party_company_id),companyName:text(companyById.get(text(row.party_company_id))?.name||row.party_name),
+      status:text(row.status),sourceType:text(row.source_type),documentType:text(row.document_type),
+      recordScope:text(row.record_scope),duplicateOfId:text(row.duplicate_of_id),raw,source:"CANONICAL",lines:byDoc.get(text(row.id))||[]};
+  });
+  const key=(row:Row)=>{const kind=row.kind==="DISPATCH"?(row.direction==="OUTGOING"?"SHIPPED":"RECEIVED"):row.kind==="CUSTOMER_INVOICE"?"INVOICED":row.kind;
+    return row.documentNo&&row.companyId&&row.date?[kind,normalized(row.documentNo),row.companyId,row.date].join("|"):"";};
+  const ids=new Set(canonical.map(row=>row.id)),keys=new Set(canonical.map(key).filter(Boolean));
+  const legacyReview=legacy.filter(row=>!ids.has(row.id)&&(!key(row)||!keys.has(key(row)))&&["DISPATCH","CUSTOMER_INVOICE"].includes(row.kind));
+  return {canonical,legacyReview,legacy};
+}
+
 async function loadProductionRows(c: Context<AppEnv>, slug: string): Promise<Row[]> {
   const rows = (await tableRows(c, "production_records", slug))
     .filter((row) => !objectValue(row.raw).deletedAt)
@@ -840,7 +893,7 @@ async function loadMachines(c: Context<AppEnv>, slug: string): Promise<Row[]> {
   }).filter((row) => row.machineNo));
 }
 
-async function buildCenter(
+export async function buildCenter(
   c: Context<AppEnv>,
   forcedSlug = companySlug(c),
 ) {
@@ -863,7 +916,9 @@ async function buildCenter(
   }));
   const modelMap = new Map(models.map((model) => [model.id, model]));
   const dispatchesByModel = new Map<string, Row[]>();
+  const shipmentsByModel = new Map<string, Row[]>();
   const invoicesByModel = new Map<string, Row[]>();
+  const documentReview: Row[] = [];
   const productionByModel = new Map<string, Row[]>();
   let ambiguousMatchCount = 0;
   let unmatchedSourceCount = 0;
@@ -880,45 +935,94 @@ async function buildCenter(
     return virtual;
   }
 
-  for (const document of documents) {
-    if (document.kind === "SUPPLIER_INVOICE" || document.kind === "OTHER") continue;
-    if (document.kind === "DISPATCH" && document.direction === "OUTGOING") continue;
-    for (const line of document.lines || []) {
-      const model = ensureModel(
-        {
-          modelId: line.modelId,
-          modelName: line.modelName,
-          companyId: document.companyId,
-          companyName: document.companyName,
-          orderNo: line.orderNo || document.raw.orderNo || document.raw.siparisNo,
-          dispatchNo: line.dispatchNo || document.documentNo,
-          expectedQty: line.quantity,
-          createdAt: document.date,
-        },
-        document.id,
-        links.document,
-      );
-      const mapped = {
-        documentId: document.id,
-        lineId: line.id,
-        documentNo: document.documentNo,
-        date: document.date,
-        companyId: document.companyId,
-        companyName: document.companyName,
-        orderNo: line.orderNo || document.raw.orderNo || document.raw.siparisNo || "",
-        quantity: line.quantity,
-        unit: line.unit,
-        status: document.status,
-        sourceType: document.sourceType,
-        rawName: line.rawName,
-      };
-      const target = document.kind === "DISPATCH" ? dispatchesByModel : invoicesByModel;
-      const current = target.get(model.id) || [];
-      current.push(mapped);
-      target.set(model.id, current);
+  for (const legacy of documents.legacyReview) {
+    unmatchedSourceCount+=1;
+    documentReview.push({documentId:legacy.id,documentNo:legacy.documentNo,reason:"LEGACY_DOCUMENT_REVIEW"});
+  }
+  for (const document of documents.canonical) {
+    if(document.kind==="OTHER")continue;
+    const lines=document.lines||[];
+    if(!lines.length){
+      unmatchedSourceCount+=1;
+      documentReview.push({documentId:document.id,documentNo:document.documentNo,reason:"DOCUMENT_WITHOUT_LINES"});
+    }
+    for(const line of lines){
+      const model=modelMap.get(line.modelId);
+      const decision=productionDocumentLineDecision({
+        documentKind:document.kind,documentType:document.documentType,status:document.status,
+        recordScope:document.recordScope,duplicateOfId:document.duplicateOfId,invoiceType:document.raw.invoiceTypeCode||document.raw.invoiceType,
+        ublVerified:document.raw.ublVerified,
+        lineId:line.id,modelId:line.modelId,modelCompanyId:model?.companyId,companyId:document.companyId,
+        quantity:line.quantity,unit:model360Unit(line.unit),conflict:line.conflict,
+      });
+      if(!decision.ok || !model || model.isVirtual){
+        const reason=decision.ok?"MODEL_UNVERIFIED":decision.reason;
+        if(reason==="MODEL_LINK_CONFLICT"||reason==="COMPANY_CONFLICT")ambiguousMatchCount+=1;
+        else unmatchedSourceCount+=1;
+        documentReview.push({documentId:document.id,documentNo:document.documentNo,lineId:line.id,reason});
+        continue;
+      }
+      const mapped={documentId:document.id,lineId:line.id,documentNo:document.documentNo,
+        date:document.date,companyId:document.companyId,companyName:document.companyName,
+        orderNo:line.orderNo||"",quantity:decision.quantity,unit:"ADET",
+        status:document.status,sourceType:document.sourceType,rawName:line.rawName};
+      const target=document.kind==="RECEIVED"?dispatchesByModel:document.kind==="SHIPPED"?shipmentsByModel:invoicesByModel;
+      const current=target.get(model.id)||[];current.push(mapped);target.set(model.id,current);
     }
   }
 
+  // During reconciliation keep the already-live legacy calculation intact. Never
+  // add legacy and canonical quantities: only one source drives cards/status.
+  // Canonical verified totals remain separately auditable until every review is resolved.
+  const documentActivitySource=productionDocumentReadMode(documentReview.length);
+  const sumLines=(groups:Map<string,Row[]>)=>[...groups.values()].flat().reduce((sum,row)=>sum+numberValue(row.quantity),0);
+  const canonicalDocumentTotals={
+    received:sumLines(dispatchesByModel),shipped:sumLines(shipmentsByModel),invoiced:sumLines(invoicesByModel),
+  };
+  if(documentActivitySource==="LEGACY_TRANSITION"){
+    dispatchesByModel.clear();shipmentsByModel.clear();invoicesByModel.clear();
+    for (const document of documents.legacy) {
+      if (document.kind === "SUPPLIER_INVOICE" || document.kind === "OTHER") continue;
+      if (document.kind === "DISPATCH" && document.direction === "OUTGOING") continue;
+      for (const line of document.lines || []) {
+        const model = ensureModel(
+          {
+            modelId: line.modelId,
+            modelName: line.modelName,
+            companyId: document.companyId,
+            companyName: document.companyName,
+            orderNo: line.orderNo || document.raw.orderNo || document.raw.siparisNo,
+            dispatchNo: line.dispatchNo || document.documentNo,
+            expectedQty: line.quantity,
+            createdAt: document.date,
+          },
+          document.id,
+          links.document,
+        );
+        const mapped = {
+          documentId: document.id,
+          lineId: line.id,
+          documentNo: document.documentNo,
+          date: document.date,
+          companyId: document.companyId,
+          companyName: document.companyName,
+          orderNo: line.orderNo || document.raw.orderNo || document.raw.siparisNo || "",
+          quantity: line.quantity,
+          unit: line.unit,
+          status: document.status,
+          sourceType: document.sourceType,
+          rawName: line.rawName,
+        };
+        const target = document.kind === "DISPATCH" ? dispatchesByModel : invoicesByModel;
+        const current = target.get(model.id) || [];
+        current.push(mapped);
+        target.set(model.id, current);
+      }
+    }
+  
+  
+  }
+  
   for (const entry of productionEntries) {
     const model = ensureModel(
       {
@@ -939,6 +1043,7 @@ async function buildCenter(
   const cards = [...modelMap.values()].map((model) => {
     const dispatches = dispatchesByModel.get(model.id) || [];
     const invoices = invoicesByModel.get(model.id) || [];
+    const shipments = shipmentsByModel.get(model.id) || [];
     const entries = productionByModel.get(model.id) || [];
     const incomingFromDocuments = dispatches.reduce(
       (sum, row) => sum + numberValue(row.quantity),
@@ -957,7 +1062,11 @@ async function buildCenter(
     const card: Row = {
       ...model,
       incomingQty,
+      documentActivitySource,
       dispatchQty: incomingFromDocuments,
+      receivedQty: incomingFromDocuments,
+      shippedQty: shipments.reduce((sum,row)=>sum+numberValue(row.quantity),0),
+      shipments,
       dispatchCount: new Set(dispatches.map((row) => row.documentId)).size,
       grossOperationQty: metrics.totalGross,
       completedGrossQty: metrics.completedGrossQty,
@@ -1028,6 +1137,11 @@ async function buildCenter(
     totalInvoiceRemainingQty: cards.reduce((sum, row) => sum + numberValue(row.invoiceRemainingQty), 0),
     ambiguousMatchCount,
     unmatchedSourceCount,
+    documentReviewCount: documentReview.length,
+    documentActivitySource,
+    canonicalDocumentTotals,
+    documentTotalsVerified:documentActivitySource==="CANONICAL_ACCOUNTING_LINES",
+    documentReview: documentReview.slice(0,100),
   };
   return {
     slug,
@@ -1044,10 +1158,11 @@ async function buildCenter(
 }
 
 function listCard(card: Row): Row {
-  const { dispatches, productionEntries, invoices, timeline, raw, ...rest } = card;
+  const { dispatches, shipments, productionEntries, invoices, timeline, raw, ...rest } = card;
   return {
     ...rest,
     dispatchPreview: (dispatches || []).slice(0, 3),
+    shipmentPreview: (shipments || []).slice(0, 3),
     invoicePreview: (invoices || []).slice(0, 3),
     raw: undefined,
   };
@@ -1084,10 +1199,21 @@ async function saveProductionBatch(c: Context<AppEnv>, body: Row) {
   const success: Row[] = [];
   const failed: Row[] = [];
   const seenThisBatch = new Set<string>();
+  const seenRequestIds = new Set<string>();
+  const acceptedByRegion = new Map<string,number>();
+  const perRowRequestIds = body.perRowRequestIds === true;
 
   for (const [sourceIndex, source] of sourceEntries.entries()) {
     const entry = objectValue(source);
-    const clientId = sourceEntries.length === 1 ? "0" : text(entry.clientId || entry.id) || String(sourceIndex);
+    const clientId = perRowRequestIds ? text(entry.clientId || entry.id) : sourceEntries.length === 1 ? "0" : text(entry.clientId || entry.id) || String(sourceIndex);
+    const rowRequestId = perRowRequestIds ? text(entry.requestId) : requestId;
+    // Compatibility with the old single-row API: same requestId + "0" is the same permanent write identity.
+    const identityClientId = perRowRequestIds ? "0" : clientId;
+    if(perRowRequestIds && (!clientId || !/^[0-9a-f-]{36}$/i.test(rowRequestId) || seenRequestIds.has(rowRequestId) || seenThisBatch.has(clientId))){
+      failed.push({clientId,code:"PRODUCTION_REQUEST_ID_INVALID",error:"Satır işlem kimliği eksik, geçersiz veya mükerrer."});
+      continue;
+    }
+    if(perRowRequestIds)seenRequestIds.add(rowRequestId);
     const modelId = text(entry.modelId || entry.modelKaydiId);
     const card = cardsById.get(modelId);
     const grossQty = numberValue(first(entry.quantity, entry.adet, entry.uretimAdedi));
@@ -1100,6 +1226,7 @@ async function saveProductionBatch(c: Context<AppEnv>, body: Row) {
       normalized(entry.machineId || entry.machineName || entry.makineNo),
       normalized(entry.operatorName || entry.operatorId || entry.makinaci)].join("|");
     const errors: string[] = [];
+    const regionKey=JSON.stringify([modelId,normalized(printArea)]);
     if (seenThisBatch.has(clientId)) errors.push("Aynı toplu istekte aynı clientId ikinci kez kullanılamaz.");
     if (!card || card.isVirtual) errors.push("Kayıtlı tek merkez model seçilmelidir.");
     if (!(grossQty > 0)) errors.push("Brüt üretim adedi sıfırdan büyük olmalıdır.");
@@ -1111,7 +1238,7 @@ async function saveProductionBatch(c: Context<AppEnv>, body: Row) {
       const operation = (card.operationRows || []).find(
         (row: Row) => normalized(row.region) === normalized(printArea),
       );
-      if (numberValue(operation?.producedQty) + grossQty > numberValue(card.incomingQty)) {
+      if (numberValue(operation?.producedQty) + (acceptedByRegion.get(regionKey)||0) + grossQty > numberValue(card.incomingQty)) {
         errors.push("Bu kayıt baskı bölgesi üretimini gelen irsaliye adedinin üzerine çıkarır.");
       }
     }
@@ -1120,8 +1247,8 @@ async function saveProductionBatch(c: Context<AppEnv>, body: Row) {
     const now = new Date().toISOString();
 
     const raw = {
-      requestId,
-      clientId,
+      requestId:rowRequestId,
+      clientId:identityClientId,
       modelId,
       modelName: card?.modelName,
       companyId: card?.companyId,
@@ -1149,13 +1276,13 @@ async function saveProductionBatch(c: Context<AppEnv>, body: Row) {
       operatorName: raw.operatorName, shift: raw.shift, ground: raw.ground, batchNo: raw.batchNo,
       dispatchNo: raw.dispatchNo, orderNo: raw.orderNo, note: raw.note,
     };
-    const identity = await productionIdentity(slug, requestId, clientId, rawPayload);
+    const identity = await productionIdentity(slug, rowRequestId, identityClientId, rawPayload);
     const existingRow = await c.env.DB.prepare(
       "SELECT id FROM production_records WHERE id=? AND main_company_slug=? LIMIT 1",
     ).bind(identity.id, slug).first<Row>().catch(() => null);
     if (existingRow) {
       try {
-        success.push(await writeProductionEntryAtomic(c.env.DB,slug,requestId,clientId,rawPayload,{},{}));
+        success.push({...await writeProductionEntryAtomic(c.env.DB,slug,rowRequestId,identityClientId,rawPayload,{},{}),clientId});
       } catch (error: any) {
         failed.push({ clientId, code: text(error?.code) || "PRODUCTION_REQUEST_PAYLOAD_CONFLICT", error: text(error?.message) });
       }
@@ -1173,9 +1300,11 @@ async function saveProductionBatch(c: Context<AppEnv>, body: Row) {
       production_date: date + "T12:00:00.000Z", note: raw.note, raw, created_at: now, updated_at: now,
     };
     try {
-      success.push(await writeProductionEntryAtomic(
-        c.env.DB,slug,requestId,clientId,rawPayload,record,{model_id:modelId},
-      ));
+      const saved=await writeProductionEntryAtomic(
+        c.env.DB,slug,rowRequestId,identityClientId,rawPayload,record,{model_id:modelId},
+      );
+      success.push({...saved,clientId});
+      if(!saved.idempotent)acceptedByRegion.set(regionKey,(acceptedByRegion.get(regionKey)||0)+grossQty);
     } catch (error: any) {
       failed.push({clientId,code:text(error?.code)||"PRODUCTION_ATOMIC_WRITE_FAILED",
         error:text(error?.message)||"Üretim kaydı ve model bağlantısı birlikte kaydedilemedi."});
@@ -1685,8 +1814,18 @@ export function registerProductionCenterRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/production-center/entries/bulk", async (c) => {
     const body = await requestBody(c);
-    const result = await saveProductionBatch(c, body);
+    const result = await saveProductionBatch(c, {...body,perRowRequestIds:false});
     return c.json({ ok: result.failedCount===0, success: result.failedCount===0, data: result }, result.failedCount?207:201);
+  });
+
+  // A separate transport path, NOT another write engine: an older Worker must
+  // reject the new contract instead of interpreting stable row IDs as batch IDs.
+  app.post("/api/production-center/entries/serial", async (c) => {
+    const body = await requestBody(c);
+    if(!Array.isArray(body.entries)||body.entries.length<1||body.entries.length>20)
+      return c.json(jsonError("PRODUCTION_BATCH_SIZE_INVALID","Bir seri istekte 1–20 satır gönderilebilir."),400);
+    const result=await saveProductionBatch(c,{...body,perRowRequestIds:true,historicalImport:false});
+    return c.json({ok:result.failedCount===0,success:result.failedCount===0,data:result},result.failedCount?207:201);
   });
 
   app.post("/api/production-center/entries", async (c) => {

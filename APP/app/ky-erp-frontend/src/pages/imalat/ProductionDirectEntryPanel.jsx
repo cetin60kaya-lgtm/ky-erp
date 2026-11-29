@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, CheckCircle2, ClipboardList, Edit3, ImageIcon, Plus, RotateCcw, Save, Search, ShieldAlert, Trash2, X } from "lucide-react";
 import { createPortal } from "react-dom";
-import { createProductionCenterEntry, createProductionCenterModel, getProductionCenterRecent } from "../../services/productionCenterApi";
+import { createProductionSerialEntries, createProductionCenterModel, getProductionCenterRecent, reviewProductionDraft } from "../../services/productionCenterApi";
 import { validateDirectProduction, validCount } from "./productionDirectEntryValidation";
 import { availableProductionRegions, filterProductionModels, productionLineNet } from "./productionDirectEntryOptions";
 import { assetUrl } from "../desen/DesenWorkflowShared";
@@ -59,6 +59,10 @@ export default function ProductionDirectEntryPanel({
   const [recent, setRecent] = useState([]);
   const [recentError, setRecentError] = useState(false);
   const saveLock = useRef(false);
+  const [aiReview, setAiReview] = useState(null);
+  const [checkingAi,setCheckingAi]=useState(false);
+  const reviewKey = JSON.stringify(queue.map(row=>[row.requestId,row.modelId,row.machineId,row.printRegion,row.date,row.shift,row.quantity,row.printDefectQty,row.fabricDefectQty,row.pendingConfirmation===true]));
+  const confirmedReview = aiReview?.key===reviewKey ? aiReview : null;
   const appliedPreselect = useRef("");
   const allModels = useMemo(() => createdModel && !models.some((m) => modelKey(m) === modelKey(createdModel))
     ? [...models, createdModel] : models, [models, createdModel]);
@@ -72,6 +76,8 @@ export default function ProductionDirectEntryPanel({
   const queuedGross = queue.reduce((sum, line) => sum + Number(line.quantity), 0);
   const queuedNet = queue.reduce((sum, line) => sum + productionLineNet(line), 0);
   const activeTenant = activeMainCompany?.slug || activeMainCompany?.id;
+  const tenantRef=useRef(activeTenant);
+  tenantRef.current=activeTenant;
 
   const loadRecent = useCallback(async () => {
     if (!activeTenant) return;
@@ -88,6 +94,7 @@ export default function ProductionDirectEntryPanel({
   useEffect(() => {
     setEntry(blankEntry());
     setQueue([]);
+    setAiReview(null);
     setSelectedIds([]);
     setEditingId("");
     setQuery("");
@@ -241,6 +248,7 @@ export default function ProductionDirectEntryPanel({
     setError("");
   }
   function editLine(row) {
+    if(row.pendingConfirmation){setError("Bu satırın kayıt sonucu belirsiz. Önce aynı kimlikle Toplu Kaydet yapın.");return;}
     setEntry({ modelId: row.modelId, date: row.date, shift: row.shift,
       quantity: String(row.quantity), machineId: row.machineId, ground: row.ground,
       printRegion: row.printRegion, printDefectQty: String(row.printDefectQty),
@@ -252,12 +260,14 @@ export default function ProductionDirectEntryPanel({
   }
   function removeSelected() {
     if (!selectedIds.length || saving) return;
+    if(queue.some(row=>selectedIds.includes(row.id)&&row.pendingConfirmation)){setError("Belirsiz kayıtlar silinemez; önce aynı işlem kimliğiyle sonucu doğrulayın.");return;}
     setQueue((current) => current.filter((row) => !selectedIds.includes(row.id)));
     if (selectedIds.includes(editingId)) setEditingId("");
     setSelectedIds([]); clearFeedback();
   }
   function clearQueue() {
     if (saving || !queue.length) return;
+    if(queue.some(row=>row.pendingConfirmation)){setError("Belirsiz kayıtları önce doğrulayın.");return;}
     if (!window.confirm("Henüz kaydedilmemiş tüm üretim satırlarını temizlemek istiyor musunuz?")) return;
     setQueue([]); setSelectedIds([]); setEditingId(""); clearFeedback();
   }
@@ -266,41 +276,69 @@ export default function ProductionDirectEntryPanel({
     if (!activeTenant) { setError("Önce ana firma seçin."); return; }
     if (editingId) { setError("Düzenlediğiniz satır için önce Satırı Güncelle'ye basın."); return; }
     saveLock.current = true; setSaving(true); setProgress(0); clearFeedback();
+    // Retry of uncertain receipts keeps the original IDs. Do not send those rows
+    // to the AI again; its advisory decision cannot confirm a server receipt.
+    const newRows=queue.filter(row=>!row.pendingConfirmation);
+    if(newRows.length&&!confirmedReview){
+      setCheckingAi(true);
+      let review;
+      try{
+        const result=await reviewProductionDraft(activeMainCompany,newRows);
+        if(result?.reviewedRows!==newRows.length||result?.advisory!==true||!["CLEAR","REVIEW"].includes(result?.status)||!result.message)throw Error("AI kontrolü doğrulanamadı.");
+        review={key:reviewKey,status:result.status,message:result.message};
+      }catch{
+        review={key:reviewKey,status:"UNAVAILABLE",message:"Yapay zekâ kontrolü tamamlanamadı. Satırları elle kontrol edin."};
+      }finally{setCheckingAi(false);}
+      if(tenantRef.current!==activeTenant){saveLock.current=false;setSaving(false);return;}
+      setAiReview(review);
+      if(review.status!=="CLEAR"){saveLock.current=false;setSaving(false);return;}
+    }
     let saved = 0;
     let failure = "";
-    // Her satır kendi kalıcı requestId'sini kullanır. Ağ kesilirse kalan satırlar
-    // aynı kimlikle yeniden denenir; başarılı satırlar listeden anında çıkar.
-    for (const row of queue) {
-      try {
-        await createProductionCenterEntry(activeMainCompany, {
-          modelId: row.modelId, date: row.date, quantity: row.quantity,
-          shift: row.shift, machineId: row.machineId, machineName: row.machineName,
-          ground: row.ground, printRegion: row.printRegion,
-          printDefectQty: row.printDefectQty, fabricDefectQty: row.fabricDefectQty,
-          testQty: 0, operatorName: row.operatorName,
-          requestId: row.requestId,
-        });
-        saved += 1;
-        setProgress(saved);
-        setQueue((current) => current.filter((item) => item.id !== row.id));
-        setSelectedIds((current) => current.filter((id) => id !== row.id));
-      } catch (cause) {
-        failure = cause?.message || "Kayıt sırasında bağlantı veya doğrulama hatası oluştu.";
-        break; // Hatalı satır ve henüz gönderilmemiş satırlar korunur.
+    // One user action, bounded requests; each row keeps its old permanent ID.
+    // No auto-retry on a timeout, and never drop rows without an exact receipt.
+    for(let offset=0;offset<queue.length;offset+=15){
+      if(tenantRef.current!==activeTenant){failure="Ana firma değişti; kalan kayıtlar gönderilmedi.";break;}
+      const chunk=queue.slice(offset,offset+15);
+      try{
+        const result=await createProductionSerialEntries(activeMainCompany,chunk.map(row=>({
+          clientId:row.id,requestId:row.requestId,modelId:row.modelId,date:row.date,
+          quantity:row.quantity,shift:row.shift,machineId:row.machineId,machineName:row.machineName,
+          ground:row.ground,printRegion:row.printRegion,printDefectQty:row.printDefectQty,
+          fabricDefectQty:row.fabricDefectQty,testQty:0,operatorName:row.operatorName,
+        })));
+        if(tenantRef.current!==activeTenant){saveLock.current=false;setSaving(false);return;}
+        const ids=new Set(chunk.map(row=>row.id));
+        const ok=new Set((Array.isArray(result?.success)?result.success:[]).map(row=>String(row.clientId||"")).filter(id=>ids.has(id)));
+        const failed=new Map((Array.isArray(result?.failed)?result.failed:[]).filter(row=>ids.has(String(row.clientId||""))).map(row=>[String(row.clientId),row]));
+        if(ok.size+failed.size!==chunk.length||[...ok].some(id=>failed.has(id)))throw Error("Seri kayıt sonucu doğrulanamadı.");
+        saved+=ok.size;setProgress(saved);
+        setQueue(current=>current.filter(row=>!ok.has(row.id)).map(row=>failed.has(row.id)?{...row,pendingConfirmation:false}:row));
+        setSelectedIds(current=>current.filter(id=>!ok.has(id)));
+        if(failed.size)failure=[...failed.values()][0]?.error||"Bazı satırlar kontrol bekliyor.";
+      }catch(cause){
+        if(tenantRef.current!==activeTenant){saveLock.current=false;setSaving(false);return;}
+        const ids=new Set(chunk.map(row=>row.id));
+        setQueue(current=>current.map(row=>ids.has(row.id)?{...row,pendingConfirmation:true}:row));
+        failure=(cause?.message||"Bağlantı kesildi.")+" Sonucu belirsiz satırlar aynı işlem kimliğiyle korundu.";
+        break;
       }
     }
     saveLock.current = false; setSaving(false);
+    if(tenantRef.current!==activeTenant)return;
     if (saved) {
       await Promise.allSettled([loadRecent(), onSaved?.()]);
       window.dispatchEvent(new CustomEvent("kyerp:production-refresh", { detail: { source: "production-serial-entry" } }));
     }
     if (failure) setError(saved ? saved + " satır kaydedildi. Kalan satırlar korundu: " + failure : failure);
     else setMessage(saved + " üretim satırı başarıyla kaydedildi.");
+    setAiReview(null);
   }
 
   const selectAll = queue.length > 0 && selectedIds.length === queue.length;
   function requestClose() {
     if (saving || creatingModel) return;
+    if(queue.some(row=>row.pendingConfirmation)){setError("Sonucu belirsiz satırlar var; önce aynı işlem kimliğiyle doğrulayın.");return;}
     if (queue.length > 0 && !window.confirm(`${queue.length} üretim satırı henüz kaydedilmedi. Başka sayfaya geçerseniz hazırlanan satırlar kaybolabilir. Pencere kapatılsın mı?`)) return;
     setSuggestionsOpen(false);
     onClose?.();
@@ -463,7 +501,7 @@ export default function ProductionDirectEntryPanel({
             <button type="button" onClick={clearQueue} disabled={!queue.length || saving}>
               <RotateCcw size={14}/> Tümünü Temizle</button>
             <button type="button" className="pde-bulk-save" onClick={saveAll} disabled={!queue.length || saving || creatingModel}>
-              <Save size={15}/>{saving ? progress + " / " + queue.length + " Kaydediliyor" : "Toplu Kaydet (" + queue.length + ")"}</button>
+              <Save size={15}/>{checkingAi ? "AI kontrol ediyor…" : saving ? progress + " / " + queue.length + " Kaydediliyor" : confirmedReview && confirmedReview.status!=="CLEAR" ? "Kontrol ettim, kaydet" : "Toplu Kaydet (" + queue.length + ")"}</button>
           </div></div>
           {queue.length ? <div className="pde-queue-scroll"><table><thead><tr>
             <th><input aria-label="Tüm hazır satırları seç" type="checkbox" checked={selectAll}
@@ -482,9 +520,10 @@ export default function ProductionDirectEntryPanel({
               <Edit3 size={13}/> Düzenle</button></td>
           </tr>)}</tbody></table></div>
           : <div className="pde-queue-empty">Üstteki alanları doldurup <strong>Satır Ekle</strong> deyin; satırlar burada birikir. Kaydetmeden D1'e yazılmaz.</div>}
+          {confirmedReview && confirmedReview.status!=="CLEAR" && <div className="pde-error" role="alert"><ShieldAlert size={15}/> {confirmedReview.message} <span>Satırları düzeltebilir veya manuel kontrolünüzden sonra kaydedebilirsiniz. AI kesin onay vermez.</span></div>}
           {error && <div className="pde-error" role="alert"><ShieldAlert size={15}/>{error}</div>}
           {message && <div className="pde-success" role="status"><CheckCircle2 size={15}/>{message}</div>}
-          {saving && <p className="pde-progress" role="status">Kayıtlar sırayla ve güvenli biçimde işleniyor. İşlem sırasında sayfayı kapatmayın.</p>}
+          {saving && <p className="pde-progress" role="status">{checkingAi ? "Yapay zekâ taslak satırlarını kontrol ediyor. Henüz üretim kaydı yazılmadı." : "Kayıtlar güvenli biçimde işleniyor. İşlem sırasında sayfayı kapatmayın."}</p>}
         </div>
       <section className="pde-recent" aria-label="Son kaydedilen üretimler">
         <div className="pde-recent-head"><strong>Son Kaydedilen Üretimler</strong>
@@ -506,7 +545,7 @@ export default function ProductionDirectEntryPanel({
           <div><button type="button" onClick={requestClose} disabled={saving || creatingModel}>Kapat</button>
             <button type="button" className="pde-modal-save" onClick={saveAll}
               disabled={!queue.length || saving || creatingModel || Boolean(editingId)}>
-              <Save size={15}/> {saving ? "Kaydediliyor..." : "Toplu Kaydet (" + queue.length + ")"}
+              <Save size={15}/> {checkingAi ? "AI kontrol ediyor…" : saving ? "Kaydediliyor..." : confirmedReview && confirmedReview.status!=="CLEAR" ? "Kontrol ettim, kaydet" : "Toplu Kaydet (" + queue.length + ")"}
             </button></div>
         </footer>
       </section>

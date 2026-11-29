@@ -425,7 +425,7 @@ async function syncCloudDesignBinding(c:Context<AppEnv>,slug:string,connectionId
     const synced = await syncFileHubDesignModel(c,{
       slug,fileAssetId,modelName,purposeCode,isDtf:classified.isDtf,
       fileName:text(item.name),extension,mimeType:text(item.mimeType),sizeBytes:Number(item.size||0),
-      sha256:text(item.checksum),relativePath,providerType:provider,storageConnectionId:connectionId,
+      sha256:text(item.checksum),sourceModifiedAt:text(item.modifiedAt),relativePath,providerType:provider,storageConnectionId:connectionId,
     });
     if(!synced?.modelId)continue;
     await insertCloudDesignRelation(c,slug,fileAssetId,synced.modelId,classified.isDtf ? (extension==="PDF" ? "RIP_PDF" : "DTF_SOURCE") : purposeCode,
@@ -572,16 +572,16 @@ export async function streamComplianceFileHubAsset(c:Context<AppEnv>,slug:string
 }
 
 // Google Drive orijinalini R2'ye kopyalamadan, sağlayıcının küçük JPEG önizlemesini cache'le.
-export async function ensureCloudModelImagePreview(c: Context<AppEnv>, slug: string, assetId: string): Promise<boolean> {
+export async function ensureCloudModelImagePreview(c: Context<AppEnv>, slug: string, assetId: string, connectionId=""): Promise<boolean> {
   const row = await c.env.DB.prepare(
     `SELECT a.extension,a.mime_type,l.provider_file_id,x.oauth_account_id
        FROM file_hub_assets a
        JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1
        JOIN file_hub_connections sc ON sc.id=l.storage_connection_id AND sc.main_company_slug=l.main_company_slug
        JOIN file_hub_cloud_connection_accounts x ON x.connection_id=sc.id AND x.main_company_slug=sc.main_company_slug
-      WHERE a.id=? AND a.main_company_slug=? AND sc.provider_type='GOOGLE_DRIVE'
+      WHERE a.id=? AND a.main_company_slug=? AND sc.provider_type='GOOGLE_DRIVE' AND sc.is_active=1 AND (?='' OR sc.id=?)
       LIMIT 1`,
-  ).bind(assetId,slug).first<Row>();
+  ).bind(assetId,slug,connectionId,connectionId).first<Row>();
   const basicImageExtensions=["JPG","JPEG","PNG","WEBP"];
   const documentPreviewExtensions=["PSD","PSB","AI","PDF","TIF","TIFF"];
   if (!row || ![...basicImageExtensions,...documentPreviewExtensions].includes(upper(row.extension))) return false;

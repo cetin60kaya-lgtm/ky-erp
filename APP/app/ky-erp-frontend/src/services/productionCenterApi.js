@@ -115,6 +115,18 @@ export async function createProductionCenterEntries(
   );
 }
 
+// Same canonical writer; the distinct route protects old Worker deployments.
+export async function createProductionSerialEntries(activeMainCompany, entries) {
+  try {
+    return unwrap(await apiPost("/production-center/entries/serial",
+      companyPayload(activeMainCompany,{entries}),{timeoutMs:60000}));
+  } catch(error) {
+    if(error?.status===207 && Array.isArray(error?.payload?.data?.success) &&
+      Array.isArray(error?.payload?.data?.failed))return error.payload.data;
+    throw error;
+  }
+}
+
 export async function createProductionCenterEntry(
   activeMainCompany,
   payload = {},
@@ -222,4 +234,12 @@ export async function deleteProductionCenterMachine(activeMainCompany, machineId
       companyPayload(activeMainCompany),
     ),
   );
+}
+
+// Advisory check: only anonymous group numbers and numeric draft information.
+export async function reviewProductionDraft(activeMainCompany, rows) {
+  const models=new Map(), machines=new Map(), regions=new Map();
+  const group=(map,key)=>{if(!map.has(key))map.set(key,map.size+1);return map.get(key);};
+  const safeRows=rows.map(row=>({modelGroup:group(models,row.modelId),machineGroup:group(machines,row.machineId),regionGroup:group(regions,row.printRegion),date:row.date,shift:row.shift,quantity:Number(row.quantity),printDefectQty:Number(row.printDefectQty??0),fabricDefectQty:Number(row.fabricDefectQty??0)}));
+  return unwrap(await apiPost("/ai/production-review",companyPayload(activeMainCompany,{rows:safeRows}),{timeoutMs:30000}));
 }
