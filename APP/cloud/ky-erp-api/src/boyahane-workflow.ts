@@ -712,8 +712,8 @@ export function registerBoyahaneWorkflowRoutes(app: Hono<AppEnv>) {
     const body=await bodyOf(c),slug=slugOf(c,body),requestId=text(body.requestId);
     if(!requestId||requestId.length>160)return c.json(errorBody("REQUEST_ID_REQUIRED","Tek ve geçerli işlem kimliği zorunludur."),400);
     const multiplier=exactPositiveNumber(body.multiplier??1);
-    if(multiplier===null||!Array.isArray(body.lines)||!body.lines.length||body.lines.length>40)
-      return c.json(errorBody("PRODUCTION_LINES_REQUIRED","Geçerli çarpan ve 1–40 reçete satırı gerekli."),400);
+    if(multiplier===null||!Array.isArray(body.lines)||!body.lines.length||body.lines.length>30)
+      return c.json(errorBody("PRODUCTION_LINES_REQUIRED","Geçerli çarpan ve 1–30 reçete satırı gerekli."),400);
     const lines=recipeLines(body.lines);
     if(body.lines.some((row:Row)=>exactPositiveNumber(row.referenceGram??row.trialTotalGr??row.totalGr)===null))
       return c.json(errorBody("INVALID_QUANTITY","Reçete gramı sıfırdan büyük olmalı."),400);
