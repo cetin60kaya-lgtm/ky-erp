@@ -454,13 +454,35 @@ export function registerIkPdksModernRoutes(app: Hono<AppEnv>) {
           WHERE e.main_company_id=?
             AND UPPER(COALESCE(s.active_passive,'AKTIF')) NOT LIKE '%PAS%'
             AND UPPER(COALESCE(e.status,'AKTIF')) NOT LIKE '%PAS%'`,[auth.company]);
-    const events=await all(c,`SELECT t.id,t.employee_id AS employeeId,t.card_no AS cardNo,t.work_date AS workDate,t.event_time AS eventTime,t.direction,t.source,t.created_at AS createdAt,e.full_name AS fullName,e.department FROM ik_time_clock_events t LEFT JOIN hr_monthly_employees e ON e.id=t.employee_id WHERE t.main_company_id=? AND t.work_date=? ORDER BY t.event_time DESC`,[auth.company,date]);
-    const leaveMap=new Map<string,Row>();try{const leaveRows=await all(c,`SELECT d.employee_id AS employeeId,d.leave_type_code AS leaveTypeCode,d.leave_fraction AS leaveFraction,p.record_type AS recordType FROM ik_leave_plan_days d JOIN ik_leave_plans p ON p.id=d.leave_plan_id WHERE d.main_company_id=? AND d.work_date=? AND UPPER(COALESCE(p.status,''))<>'CANCELLED'`,[auth.company,date]);leaveRows.forEach((r)=>leaveMap.set(text(r.employeeId),r));}catch{}
+    const scopedIds=new Set(people.map((person)=>text(person.id)));
+    const events=(await all(c,`SELECT t.id,t.employee_id AS employeeId,t.card_no AS cardNo,t.work_date AS workDate,t.event_time AS eventTime,t.direction,t.source,t.created_at AS createdAt,e.full_name AS fullName,e.department FROM ik_time_clock_events t LEFT JOIN hr_monthly_employees e ON e.id=t.employee_id AND e.main_company_id=t.main_company_id WHERE t.main_company_id=? AND t.work_date=? ORDER BY t.event_time DESC`,[auth.company,date])).filter(e=>scopedIds.has(text(e.employeeId)));
+    const leaveMap=new Map<string,Row>();try{const leaveRows=await all(c,`SELECT d.employee_id AS employeeId,d.leave_type_code AS leaveTypeCode,d.leave_fraction AS leaveFraction,p.record_type AS recordType FROM ik_leave_plan_days d JOIN ik_leave_plans p ON p.id=d.leave_plan_id AND p.main_company_id=d.main_company_id WHERE d.main_company_id=? AND d.work_date=? AND UPPER(COALESCE(p.status,''))='APPROVED'`,[auth.company,date]);leaveRows.forEach((r)=>leaveMap.set(text(r.employeeId),r));}catch{}
     const eventMap=new Map<string,Row[]>();events.forEach((e)=>{const list=eventMap.get(text(e.employeeId))||[];list.push(e);eventMap.set(text(e.employeeId),list);});
-    let late=0,inside=0,absent=0,permitted=0,missing=0;const cards:Row[]=[];
-    for(const person of people){const rows=(eventMap.get(text(person.id))||[]).slice().sort((a,b)=>text(a.eventTime).localeCompare(text(b.eventTime))),leave=leaveMap.get(text(person.id));if(leave){permitted+=1;continue;}if(!rows.length){absent+=1;continue;}if(rows.length===1)missing+=1;const schedule=await resolveSchedule(c,auth.company,person);const firstMin=minutesOf(rows[0].eventTime),expected=minutesOf(schedule.entryTime);if(firstMin!==null&&expected!==null&&firstMin>expected+schedule.lateTolerance)late+=1;const last=rows[rows.length-1];const dir=upper(last.direction);const isInside=dir==="IN"||(dir==="AUTO"&&rows.length%2===1);if(isInside)inside+=1;cards.push({employeeId:person.id,fullName:person.full_name,department:person.department,cardNo:person.card_no,lastTime:last.eventTime,direction:dir||"AUTO",inside:isInside});}
+    const details:Record<string,Row[]>={activePersonnel:[],inside:[],absent:[],late:[],permitted:[],missingPunch:[],arrived:[],exited:[]};
+    const cards:Row[]=[];
+    for(const person of people){
+      const rows=(eventMap.get(text(person.id))||[]).slice().sort((a,b)=>text(a.eventTime).localeCompare(text(b.eventTime)));
+      const leave=leaveMap.get(text(person.id)),firstIn=rows.find(x=>upper(x.direction)==="IN"),last=rows.at(-1);
+      const dir=upper(last?.direction);
+      const conflicting=last&&rows.some(x=>text(x.eventTime)===text(last.eventTime)&&upper(x.direction)!==dir);
+      const isInside=Boolean(last&&!conflicting&&dir==="IN");
+      const summary={employeeId:person.id,fullName:person.full_name,department:person.department,cardNo:person.card_no,entryTime:firstIn?.eventTime||null,lastTime:last?.eventTime||null,direction:dir||null,inside:isInside};
+      details.activePersonnel.push(summary);
+      if(firstIn)details.arrived.push(summary);
+      if(last&&!conflicting&&dir==="OUT")details.exited.push(summary);
+      if(isInside)details.inside.push(summary);
+      if(leave){details.permitted.push(summary);}
+      if(!rows.length){if(!leave)details.absent.push(summary);continue;}
+      if(rows.length===1)details.missingPunch.push(summary);
+      const schedule=await resolveSchedule(c,auth.company,person);
+      const firstMin=minutesOf(firstIn?.eventTime),expected=minutesOf(schedule.entryTime);
+      if(firstMin!==null&&expected!==null&&firstMin>expected+schedule.lateTolerance)
+        details.late.push({...summary,lateMinutes:firstMin-expected-schedule.lateTolerance});
+      cards.push(summary);
+    }
+    cards.sort((a,b)=>text(b.lastTime).localeCompare(text(a.lastTime)));
     let devices:Row[]=[];try{devices=await all(c,`SELECT id,device_label AS deviceLabel,machine_name AS machineName,active,last_seen_at AS lastSeenAt,last_sync_at AS lastSyncAt,last_sync_count AS lastSyncCount FROM ik_pdks_devices WHERE main_company_id=? ORDER BY active DESC,device_label`,[auth.company]);}catch{}
     const onlineDevices=devices.filter((d)=>Number(d.active)!==0&&d.lastSeenAt&&Date.now()-new Date(d.lastSeenAt).getTime()<300000).length;
-    return ok(c,{date,metrics:{activePersonnel:people.length,inside,absent,late,permitted,missingPunch:missing,deviceCount:devices.length,onlineDevices},liveCards:cards.slice(-30).reverse(),events:events.slice(0,50),devices});
+    return ok(c,{date,metrics:{activePersonnel:details.activePersonnel.length,inside:details.inside.length,absent:details.absent.length,late:details.late.length,permitted:details.permitted.length,missingPunch:details.missingPunch.length,arrived:details.arrived.length,exited:details.exited.length,deviceCount:devices.length,onlineDevices},metricDetails:details,liveCards:cards.slice(0,30),events:events.slice(0,50),devices});
   });
 }
