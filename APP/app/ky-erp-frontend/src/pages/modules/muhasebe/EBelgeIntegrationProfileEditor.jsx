@@ -18,13 +18,13 @@ export default function EBelgeIntegrationProfileEditor({adapter,company,profile,
     displayName,serviceUrl,defaultDays:Number(defaultDays),workflow,output,fileNamePattern,description});
    const verified=await getCompanyEBelgeAdapterProfile(company,adapter.key);
    if(!verified||!result||["displayName","serviceUrl","defaultDays","workflow","output","fileNamePattern","description"].some(k=>verified[k]!==result[k]))throw Error("Kaydedilen profil yeniden doğrulanamadı; yenileyin.");
-   onSaved(verified);setMessage("Çalışma tercihleri bu firma için kaydedildi. API bağlantısının çalıştığı ayrıca Belge Test Merkezi'nde doğrulanır.");
+   onSaved(verified);setMessage("Çalışma tercihleri bu firma için kaydedildi. TEST bağlantısı Teknik Kabul / TEST bölümünde, canlı firma yetkisi Belge Aktarımı bölümündeki yalnız sorgu ile ayrıca kontrol edilir.");
   }catch(err){setMessage(err?.message||"Ayarlar kaydedilemedi.");}
   finally{setBusy(false)}
  };
  return <form className="eip" onSubmit={submit}>
   <div className="eip-head"><Settings2 size={20}/><div><h3>Entegrasyonu Düzenle</h3>
-   <p>Sağlayıcı ayarlarını ve çalışma tercihlerini kod değiştirmeden firma bazında düzenleyin.</p></div></div>
+   <p>Firma bazlı belge kontrolü ve çıktı tercihleri. Canlı bağlantı ve resmî gönderim yetkisi bu formdan açılmaz.</p></div></div>
   <fieldset className="eip-fields" disabled={!canManage||!profile||busy}>
    <label>Görünen ad<input maxLength={90} required minLength={2} value={form.displayName||""}
     onChange={e=>update("displayName",e.target.value)}/></label>
@@ -33,7 +33,7 @@ export default function EBelgeIntegrationProfileEditor({adapter,company,profile,
     disabled={adapter.key==="MANUAL"||adapter.key==="ISNET"||adapter.driver===null} onChange={e=>update("serviceUrl",e.target.value)}/></label>
    <label>Varsayılan test aralığı (gün)<input type="number" min={1} max={31} required value={form.defaultDays||7}
     onChange={e=>update("defaultDays",e.target.value)}/></label>
-   <label>Çalışma modu<select value={form.workflow||"READ_ONLY"} onChange={e=>update("workflow",e.target.value)}>
+   <label>Belge kontrol tercihi (TEST / kontrol)<select value={form.workflow||"READ_ONLY"} onChange={e=>update("workflow",e.target.value)}>
     <option value="READ_ONLY">Salt okunur belge kontrolü</option>
     <option value="MANUAL_REVIEW">Manuel kontrol / onay bekle</option>
     <option value="DISABLED">Test bağlantısını pasife al</option>
@@ -49,7 +49,7 @@ export default function EBelgeIntegrationProfileEditor({adapter,company,profile,
   <p className="eip-help"><ShieldAlert size={16}/>
    URL yalnız güvenli HTTPS sağlayıcı adresi olarak kaydedilir; bilinmeyen adrese API tokenı veya şifre gönderilmez.
    İşNet'in resmî servisi güvenlik nedeniyle doğrulanmış alan adına sınırlıdır. Logo/Mikro/Paraşüt bağlantı sürücüsü geliştirilmeden bu form onları canlıya almaz.
-   Çalışma modu program kodu değiştirmez, belge işlemleri için güvenli tercihtir.</p>
+   Bu tercihler canlı firma yetkisini, ofis bağlantısını veya resmî fatura gönderimini etkinleştirmez.</p>
   <button type="submit" disabled={!profile||busy||!canManage}><Save size={16}/>{busy?"Kaydediliyor...":"Firma Ayarlarını Kaydet"}</button>
   {message&&<p className="eip-message" role="status">{message}</p>}
  </form>;
