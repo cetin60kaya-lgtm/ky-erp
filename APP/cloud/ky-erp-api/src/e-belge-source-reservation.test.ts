@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
-import {sourceReservationGuard,sourceLookupSql} from "./e-belge-source-reservation.ts";
+import {sourceReservationGuard,sourceLookupSql,sourceBrowseSql} from "./e-belge-source-reservation.ts";
 import {normalizeDraft} from "./e-belge-draft-core.ts";
 function fixture(){
  const db=new DatabaseSync(":memory:");
@@ -55,3 +55,5 @@ test("update uses same guard and excludes its own reservation",()=>{
  }
  }finally{db.close();}
 });
+
+test("source browse is tenant and customer scoped; direct ID resolves only that dispatch",()=>{const db=fixture();try{db.exec("ALTER TABLE accounting_documents ADD COLUMN issue_date TEXT");const q=db.prepare(sourceBrowseSql);assert.equal(q.all("a","p","","","","",101,0).length,2);assert.equal(q.all("b","p","","","","",101,0).length,1);assert.equal(q.all("a","other","","","","",101,0).length,0);assert.equal(q.all("a","p","","","d2","d2",201,0).length,1);assert.equal(q.all("a","p","","","foreign","foreign",201,0).length,0);}finally{db.close()}});
