@@ -11,3 +11,19 @@ test("stale fence cannot advance job and duplicate provider page is review only"
 test("missing document, XML and PDF are distinguished; only new and PDF repair enter manifest",async()=>{const{db,sql,lease,now}=await fixture();await queueOfficeReadJob(db,"firm-a",{from:"2026-11-01",to:"2026-11-28",sources:["INVOICE_OUT"]},now);const first=(await officeReadTick(db,lease,null,now))!;const next=(await officeReadTick(db,lease,{jobId:first.jobId,source:first.source,page:1,fence:first.fence,ok:true,companyVerified:true},now))!;const ids=Array.from({length:4},()=>crypto.randomUUID());const insert=sql.prepare("INSERT INTO accounting_documents VALUES('firm-a',?,'OUTGOING','GIDEN_FATURA',NULL,?,?,?)");insert.run(ids[0]!,"xml",null,"posted");insert.run(ids[1]!,null,"pdf",null);insert.run(ids[2]!,"xml","pdf",null);await officeReadTick(db,lease,{jobId:next.jobId,source:next.source,page:1,fence:next.fence,ok:true,total:4,ids},now);const pub=(await getOfficeReadJob(db,"firm-a",now))!;assert.equal(pub.state,"COMPLETE");assert.equal(pub.counts[0]?.missing,1);assert.equal(pub.counts[0]?.missingXml,1);assert.equal(pub.counts[0]?.missingPdf,1);assert.equal(pub.counts[0]?.unposted,2);assert.equal(pub.counts[0]?.repairPdf,1);const manifest=await completedOfficeReadManifest(db,"firm-a",pub.id,now);assert.deepEqual(manifest.entries.map(x=>x.ettn).sort(),[ids[0]!,ids[3]!].sort());assert.doesNotMatch(JSON.stringify(pub),new RegExp(ids[0]!));});
 
 test("explicit auto handoff persists independently of browser, bounded wait and single consumption",async()=>{const{db,lease,now}=await fixture();await queueOfficeReadJob(db,"firm-a",{from:"2026-11-28",to:"2026-11-28",sources:["INVOICE_IN"],autoArchive:true},now);const first=(await officeReadTick(db,lease,null,now))!;const next=(await officeReadTick(db,lease,{jobId:first.jobId,source:"COMPANY",page:1,fence:first.fence,ok:true,companyVerified:true},now))!;await officeReadTick(db,lease,{jobId:next.jobId,source:next.source,page:1,fence:next.fence,ok:true,total:1,ids:[crypto.randomUUID()]},now);const c=(await getOfficeAutoArchiveCandidate(db,"firm-a",now))!;assert.equal(c.id,next.jobId);assert.equal(await getOfficeAutoArchiveCandidate(db,"firm-b",now),null);assert.equal(await settleOfficeAutoArchive(db,lease,c.id,"WAITING","DRIVE_INDEX_NOT_READY",now),true);assert.equal(await getOfficeAutoArchiveCandidate(db,"firm-a",now),null);assert.equal(await settleOfficeAutoArchive(db,lease,c.id,"QUEUED","",now),true);assert.equal(await getOfficeAutoArchiveCandidate(db,"firm-a",now),null);assert.equal((await getOfficeReadJob(db,"firm-a",now))?.autoArchiveState,"QUEUED");});
+
+test("expired automatic handoff is visible as review without an online agent; live handoff cannot be overwritten",async()=>{
+ const{db,lease,now}=await fixture(),req={from:"2026-11-28",to:"2026-11-28",sources:["INVOICE_IN"],autoArchive:true};
+ await queueOfficeReadJob(db,"firm-a",req,now);
+ const first=(await officeReadTick(db,lease,null,now))!;
+ const next=(await officeReadTick(db,lease,{jobId:first.jobId,source:"COMPANY",page:1,fence:first.fence,ok:true,companyVerified:true},now))!;
+ await officeReadTick(db,lease,{jobId:next.jobId,source:next.source,page:1,fence:next.fence,ok:true,total:1,ids:[crypto.randomUUID()]},now);
+ const ttl=30*60*1000;
+ assert.equal((await getOfficeReadJob(db,"firm-a",now+ttl))?.autoArchiveState,"WAITING");
+ await assert.rejects(()=>queueOfficeReadJob(db,"firm-a",req,now+ttl));
+ const expired=(await getOfficeReadJob(db,"firm-a",now+ttl+1))!;
+ assert.equal(expired.autoArchiveState,"REVIEW");
+ assert.equal(expired.autoArchiveError,"READ_MANIFEST_REQUIRED");
+ assert.equal((await getOfficeAutoArchiveCandidate(db,"firm-a",now+ttl+1))?.expired,true);
+ assert.equal((await queueOfficeReadJob(db,"firm-a",req,now+ttl+1))?.state,"QUEUED");
+});
