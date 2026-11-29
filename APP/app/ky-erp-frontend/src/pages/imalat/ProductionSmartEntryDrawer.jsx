@@ -19,6 +19,7 @@ import {
 } from "./smart/productionEntryParser";
 import {useProductionDraft} from "./useProductionDraft";
 import {markProductionPending,applyProductionReceipt} from "./productionDraftJournal";
+import {availableProductionRegions} from "./productionDirectEntryOptions";
 
 const today = () => new Date().toLocaleDateString("sv-SE", {timeZone:"Europe/Istanbul"});
 
@@ -88,9 +89,10 @@ export default function ProductionSmartEntryDrawer({
         models: Array.isArray(result?.models)
           ? result.models.filter((model) => !model.isVirtual)
           : [],
-        machines: Array.isArray(result?.machines) ? result.machines : [],
+        machines: Array.isArray(result?.machines) ? result.machines.filter(machine=>machine.isActive!==false&&machine.isActive!==0) : [],
         operators: Array.isArray(result?.operators) ? result.operators : [],
       };
+      if(tenantRef.current!==storageKey)return;
       setDictionaries(next);
       const firstMachine = next.machines[0];
       if (firstMachine) {
@@ -109,7 +111,7 @@ export default function ProductionSmartEntryDrawer({
     } finally {
       setLoading(false);
     }
-  }, [activeMainCompany, open]);
+  }, [activeMainCompany, open,storageKey]);
 
   useEffect(() => {
     load();
@@ -193,14 +195,11 @@ export default function ProductionSmartEntryDrawer({
     const model = dictionaries.models.find(
       (item) => String(item.id || item.modelId) === String(modelId),
     );
-    const regions = model?.printRegions || [];
-    patchRow(row.id, {
-      modelId,
-      modelName: model?.modelName || model?.modelAdi || "",
-      printRegion:
-        row.printRegion ||
-        (regions.length === 1 ? regions[0]?.regionName : ""),
-      warnings: [],
+    const regions=availableProductionRegions(model);
+    patchRow(row.id,{
+      modelId,modelName:model?.modelName||model?.modelAdi||"",
+      printRegion:regions.includes(row.printRegion)?row.printRegion:regions.length===1?regions[0]:"",
+      warnings:[],
     });
   }
 
@@ -457,7 +456,7 @@ export default function ProductionSmartEntryDrawer({
                           </td>
                           <td>
                             <input
-                              type="date"
+                              type="date" disabled={saving||pending}
                               value={row.date || ""}
                               onChange={(event) =>
                                 patchRow(row.id, { date: event.target.value })
@@ -466,7 +465,7 @@ export default function ProductionSmartEntryDrawer({
                           </td>
                           <td>
                             <select
-                              value={row.modelId || ""}
+                              disabled={saving||pending} value={row.modelId || ""}
                               onChange={(event) =>
                                 selectModel(row, event.target.value)
                               }
@@ -483,19 +482,16 @@ export default function ProductionSmartEntryDrawer({
                             </select>
                           </td>
                           <td>
-                            <input
-                              value={row.printRegion || ""}
-                              onChange={(event) =>
-                                patchRow(row.id, {
-                                  printRegion: event.target.value,
-                                })
-                              }
-                            />
+                            <select aria-label="Baskı bölgesi" disabled={saving||pending} value={row.printRegion||""}
+                              onChange={event=>patchRow(row.id,{printRegion:event.target.value})}>
+                              <option value="">Bölge seçin</option>
+                              {availableProductionRegions(dictionaries.models.find(model=>String(model.id||model.modelId)===String(row.modelId))).map(region=><option key={region}>{region}</option>)}
+                            </select>
                           </td>
                           <td>
                             <input
                               type="number"
-                              min="0"
+                              min="1" step="1" disabled={saving||pending}
                               value={row.quantity || ""}
                               onChange={(event) =>
                                 patchRow(row.id, {
@@ -504,9 +500,15 @@ export default function ProductionSmartEntryDrawer({
                               }
                             />
                           </td>
-                          <td>{row.machineName || row.machineId || "-"}</td>
-                          <td>{row.shift || "-"}</td>
-                          <td>{row.operatorName || "-"}</td>
+                          <td><select aria-label="Makine" disabled={saving||pending} value={row.machineId||""} onChange={event=>{
+                            const m=dictionaries.machines.find(item=>machineId(item)===event.target.value);
+                            patchRow(row.id,{machineId:machineId(m),machineName:machineName(m),operatorName:operatorForMachine(m,row.shift)});
+                          }}><option value="">Makine seçin</option>{dictionaries.machines.map(m=><option key={machineId(m)} value={machineId(m)}>{machineName(m)}</option>)}</select></td>
+                          <td><select aria-label="Vardiya" disabled={saving||pending} value={row.shift||""} onChange={event=>{
+                            const m=dictionaries.machines.find(item=>machineId(item)===row.machineId);
+                            patchRow(row.id,{shift:event.target.value,operatorName:operatorForMachine(m,event.target.value)||row.operatorName});
+                          }}><option value="">Vardiya seçin</option><option>Gündüz</option><option>Gece</option></select></td>
+                          <td><input aria-label="Makinacı" disabled={saving||pending} value={row.operatorName||""} onChange={event=>patchRow(row.id,{operatorName:event.target.value})}/></td>
                           <td className="pcc-warning-cell">
                             {row.pendingConfirmation ? "Kayıt sonucu belirsiz; aynı kimlikle doğrulayın." : (row.warnings || []).join(" · ") || "-"}
                           </td>
