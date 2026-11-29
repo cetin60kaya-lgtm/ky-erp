@@ -12,3 +12,5 @@
 @media(max-width:760px){.eb-catalog-table thead{display:none}.eb-catalog-table,.eb-catalog-table tbody{display:block;width:100%}.eb-catalog-table tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;padding:8px 0;border-bottom:1px solid #dbe4ee}.eb-catalog-table td{display:grid;gap:4px;padding:5px;border:0;min-width:0;white-space:normal!important}.eb-catalog-table td::before{content:attr(data-label);font-size:11px;color:#52677d}.eb-catalog-table td:first-child,.eb-catalog-table td:last-child{grid-column:1/-1;width:auto}.eb-catalog-table td:last-child button{justify-content:center}}
 
 .eb-catalog-party-id{font-size:12px;margin-top:4px;color:#334b63;font-variant-numeric:tabular-nums}.eb-catalog-drawer .eb-catalog-name-select{padding:0;border:0;background:transparent;font-weight:650;text-align:left;color:#1762a5;min-height:28px;overflow-wrap:anywhere;white-space:normal}.eb-catalog-drawer .eb-catalog-name-select:hover{text-decoration:underline}
+
+.eb-catalog-drawer .eb-catalog-price-action{margin-top:5px;font-size:12px;background:#edf5ff;color:#1762a5}.eb-catalog-drawer .eb-catalog-price-action:disabled{opacity:.45}
