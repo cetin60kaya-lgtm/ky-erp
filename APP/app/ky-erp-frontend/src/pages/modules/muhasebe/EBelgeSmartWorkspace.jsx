@@ -50,6 +50,18 @@ export default function EBelgeSmartWorkspace({activeMainCompany,openModule,compa
 }
 export function EBelgeCreateHub({openModule}){
  const nav=tabKey=>openModule?.("e-belge",{tabKey,...(["fatura-taslaklari","irsaliye-taslaklari"].includes(tabKey)?{actionContext:{createDraft:true}}:{})});
- const actions=[["Fatura Hazırla","Cari ve modeli seç, miktar ve fiyatı gir.","fatura-taslaklari"],["İrsaliyeden Fatura","Sevk ve kalan miktarı kontrol et.","is-akislari"],["İrsaliye Hazırla","Cari, sevk ve teslimat bilgileri.","irsaliye-taslaklari"],["Gelen İrsaliyeden Sevk","Gelen belge ve kalan miktarı incele.","gelen-irsaliyeler"],["Belgelerimi Al","İşNet veya mevcut belge kaynakları.","belgeleri-al"],["Akıllı İşlem","Tek komutla taslak hazırla.","ai-center"]];
- return <section className="ebo-workspace ebo-quick-hub"><div className="ebo-heading"><div><h3>Ne yapmak istiyorsunuz?</h3><small>Cari → Model / irsaliye → Miktar ve fiyat → Kontrol</small></div></div><div className="ebo-rev3-tiles">{actions.map(([title,desc,tab])=><button className="ebo-quick-tile" key={tab} type="button" onClick={()=>nav(tab)}><strong>{title}</strong><span>{desc}</span></button>)}</div><details><summary>Diğer belge türleri</summary><p>e-Arşiv, iade ve istisna için sağlayıcı ve vergi kabulü gerekir. Mevcut e-Arşiv kayıtlarını inceleyebilirsiniz.</p><button type="button" onClick={()=>nav("earchive-drafts")}>e-Arşiv Taslakları</button></details><p className="ebo-send-note">Resmî gönderim kapalı; şu anda taslak hazırlama ve belge kontrolü kullanılabilir.</p></section>
+ const actions=[
+  ["+ Yeni Fatura","Cari ve modeli seç, miktar ve fiyatı gir.","fatura-taslaklari",true],
+  ["+ Yeni İrsaliye","Cari, sevk ve teslimat bilgilerini gir.","irsaliye-taslaklari",true],
+  ["İrsaliyeden Fatura Kes","Sevk ve kalan miktarı kontrol et.","is-akislari",false],
+  ["Gelen İrsaliyeden Sevk","Gelen belge ve kalan miktarı incele.","gelen-irsaliyeler",false],
+  ["Belge Aktarımı","İşNet veya mevcut belge kaynakları.","belgeleri-al",false],
+  ["Akıllı İşlem","Tek komutla taslak hazırla.","ai-center",false]
+ ];
+ return <section className="ebo-workspace ebo-quick-hub">
+  <div className="ebo-heading"><div><h3>Belge oluştur</h3><small>Yeni fatura veya irsaliye hazırlayın; diğer işlemler aşağıda.</small></div></div>
+  <div className="ebo-create-actions">{actions.map(([title,desc,tab,primary])=><button className={primary?"ebo-create-tile ebo-create-primary":"ebo-create-tile"} key={tab} type="button" onClick={()=>nav(tab)}><strong className="ebo-create-title">{title}</strong><span className="ebo-create-description">{desc}</span></button>)}</div>
+  <details><summary>Diğer belge türleri</summary><p>e-Arşiv, iade ve istisna için sağlayıcı ve vergi kabulü gerekir. Mevcut e-Arşiv kayıtlarını inceleyebilirsiniz.</p><button type="button" onClick={()=>nav("earchive-drafts")}>e-Arşiv Taslakları</button></details>
+  <p className="ebo-send-note">Resmî gönderim kapalı; şu anda taslak hazırlama ve belge kontrolü kullanılabilir.</p>
+ </section>
 }
