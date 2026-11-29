@@ -149,7 +149,7 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
   });
   app.get("/api/e-belge/operator-companies",async c=>{
     const a=await operatorAccess(c,"GET");if(!a)return c.json(err("FORBIDDEN","Firma yetkisi doğrulanamadı."),403);
-    const q=clean(c.req.query("q")).slice(0,100);const items=q.length<2?[]:(await c.env.DB.prepare("SELECT id,name,tax_no FROM companies WHERE main_company_slug=? AND deleted_at IS NULL AND is_active=1 AND (instr(upper(name),upper(?))>0 OR instr(COALESCE(tax_no,''),?)>0) ORDER BY name LIMIT 30").bind(a.tenant,q,q).all<Row>()).results||[];
+    const q=clean(c.req.query("q")).slice(0,100);const items=q.length<1?[]:(await c.env.DB.prepare("SELECT id,name,tax_no FROM companies WHERE main_company_slug=? AND deleted_at IS NULL AND is_active=1 AND (instr(upper(name),upper(?))>0 OR instr(COALESCE(tax_no,''),?)>0) ORDER BY name LIMIT 30").bind(a.tenant,q,q).all<Row>()).results||[];
     c.header("Cache-Control","no-store");return c.json({ok:true,data:{mainCompanySlug:a.tenant,items}});
   });
   app.patch("/api/e-belge/documents/:id/read-state",async c=>{

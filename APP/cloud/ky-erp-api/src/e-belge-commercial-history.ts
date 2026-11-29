@@ -21,14 +21,19 @@ export function modelPricePredicate(hasLinks:boolean){
  OR (NOT EXISTS(SELECT 1 FROM accounting_document_model_links x WHERE x.main_company_slug=l.main_company_slug AND x.document_id=l.document_id AND x.document_line_id=l.id) AND ${rawModel}=?))`;
 }
 export const priceOrder=" ORDER BY date(d.issue_date) DESC,d.document_no DESC,l.line_no DESC,l.id LIMIT 101";
+export const catalogHistorySql=`SELECT l.id,l.description,l.unit_code AS unit,d.document_no AS documentNo,substr(d.issue_date,1,10) AS issueDate,d.currency,l.quantity,l.unit_price AS unitPrice,l.tax_rate AS taxRate,l.line_total AS lineTotal
+ FROM accounting_document_lines l JOIN accounting_documents d ON d.id=l.document_id AND d.main_company_slug=l.main_company_slug
+ WHERE l.main_company_slug=? AND d.party_company_id=? AND ${invoice}
+ AND (?='' OR instr(upper(COALESCE(l.description,'')||' '||COALESCE(l.product_code,'')||' '||COALESCE(d.document_no,'')),upper(?))>0)
+ ORDER BY date(d.issue_date) DESC,d.document_no DESC,l.line_no DESC,l.id LIMIT 30`;
 export async function searchOperatorItems(c:Context<Env>,tenant:string,partyId:string,q:string){
- q=clean(q).slice(0,100);if(q.length<2)return [];
+ q=clean(q).slice(0,100);if(!q&&!partyId)return [];
  const [m,p,h]=await Promise.all([
- c.env.DB.prepare(`SELECT m.id,m.model_name AS description,m.model_code AS modelCode,${customer} AS companyId,m.status,'ADET' AS unit FROM model_records m WHERE m.main_company_slug=? AND m.deleted_at IS NULL AND (${customer}='' OR ${customer}=?) AND (instr(upper(COALESCE(m.model_name,'')),upper(?))>0 OR instr(upper(COALESCE(m.model_code,'')),upper(?))>0) ORDER BY m.model_name,m.model_code,m.id LIMIT 30`).bind(tenant,partyId,q,q).all<Row>(),
- c.env.DB.prepare("SELECT id,name AS description,unit FROM products WHERE main_company_slug=? AND instr(upper(name),upper(?))>0 ORDER BY name,id LIMIT 20").bind(tenant,q).all<Row>(),
- partyId?c.env.DB.prepare(`SELECT l.id,l.description,l.unit_code AS unit,d.document_no AS documentNo FROM accounting_document_lines l JOIN accounting_documents d ON d.id=l.document_id AND d.main_company_slug=l.main_company_slug WHERE l.main_company_slug=? AND d.party_company_id=? AND ${invoice} AND instr(upper(COALESCE(l.description,'')||' '||COALESCE(l.product_code,'')),upper(?))>0 ORDER BY d.issue_date DESC,l.id LIMIT 20`).bind(tenant,partyId,q).all<Row>():Promise.resolve({results:[]})
+ q?c.env.DB.prepare(`SELECT m.id,m.model_name AS description,m.model_code AS modelCode,${customer} AS companyId,m.status,'ADET' AS unit FROM model_records m WHERE m.main_company_slug=? AND m.deleted_at IS NULL AND (${customer}='' OR ${customer}=?) AND (instr(upper(COALESCE(m.model_name,'')),upper(?))>0 OR instr(upper(COALESCE(m.model_code,'')),upper(?))>0) ORDER BY m.model_name,m.model_code,m.id LIMIT 30`).bind(tenant,partyId,q,q).all<Row>():Promise.resolve({results:[]}),
+ q?c.env.DB.prepare("SELECT id,name AS description,unit FROM products WHERE main_company_slug=? AND instr(upper(name),upper(?))>0 ORDER BY name,id LIMIT 20").bind(tenant,q).all<Row>():Promise.resolve({results:[]}),
+ partyId?c.env.DB.prepare(catalogHistorySql).bind(tenant,partyId,q,q).all<Row>():Promise.resolve({results:[]})
  ]);
- return ([["MODEL",m.results||[]],["PRODUCT",p.results||[]],["HISTORY",h.results||[]]] as [string,Row[]][]).flatMap(([origin,rows])=>rows.filter(row=>clean(row.description)).map(row=>({...row,id:origin+":"+row.id,origin,unit:clean(row.unit)||"ADET"})));
+ return ([["HISTORY",h.results||[]],["MODEL",m.results||[]],["PRODUCT",p.results||[]]] as [string,Row[]][]).flatMap(([origin,rows])=>rows.filter(row=>clean(row.description)).map(row=>({...row,id:origin+":"+row.id,origin,unit:clean(row.unit)||"ADET"})));
 }
 export async function getCommercialHistory(c:Context<Env>,tenant:string,partyId:string,catalogId:string,asOf:string,referenceModelId:string,candidateQuery=""){
  const colon=catalogId.indexOf(":"),origin=catalogId.slice(0,colon),id=catalogId.slice(colon+1);
