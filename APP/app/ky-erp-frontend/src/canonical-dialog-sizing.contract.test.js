@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 
 const runtime = readFileSync(new URL("./utils/installCanonicalDialogSizing.js", import.meta.url), "utf8");
 const service = readFileSync(new URL("./services/dialogLayoutApi.js", import.meta.url), "utf8");
@@ -32,4 +33,53 @@ test("every popup keeps an independent server-shared size across computers", () 
   assert.match(runtime, /dataset\.modalSizeKey/);
   assert.match(runtime, /muhasebe\.cari-hareket/);
   assert.doesNotMatch(runtime, /if \(\/gop-dialog\/\.test\(className\)\) return "gunluk-operasyon\.personel-karti"/);
+});
+
+test("desktop dialog sizes never override responsive mode or native inline sizes", () => {
+  const values = new Map([["width", ["75%", ""]]]);
+  const element = {
+    isConnected: true,
+    closest: () => null,
+    style: {
+      getPropertyValue: name => values.get(name)?.[0] || "",
+      getPropertyPriority: name => values.get(name)?.[1] || "",
+      setProperty: (name, value, priority) => values.set(name, [value, priority]),
+      removeProperty: name => values.delete(name),
+    },
+  };
+  const document = {
+    documentElement: { dataset: { kyLayoutMode: "pc" } },
+    querySelectorAll: () => [element],
+  };
+  const window = { innerWidth: 1200, innerHeight: 900, matchMedia: () => ({ matches: false }) };
+  const code = runtime.replace(/^import .*\n/, "").replace(/export function /g, "function ");
+  const { applySize, clampOpenDialogs } = runInNewContext(code + "\n({applySize, clampOpenDialogs})", { document, window });
+  applySize(element, { width: 900, height: 700 });
+  assert.equal(values.get("width")[0], "900px");
+  assert.equal(values.get("height")[0], "700px");
+  document.documentElement.dataset.kyLayoutMode = "phone";
+  clampOpenDialogs();
+  assert.equal(values.get("width")[0], "75%");
+  assert.equal(values.has("height"), false);
+  window.innerWidth = 390;
+  window.innerHeight = 420;
+  clampOpenDialogs();
+  assert.equal(values.get("width")[0], "75%");
+  document.documentElement.dataset.kyLayoutMode = "tablet";
+  applySize(element, { width: 900, height: 700 });
+  assert.equal(values.get("width")[0], "75%");
+  document.documentElement.dataset.kyLayoutMode = "pc";
+  window.innerWidth = 1200;
+  window.innerHeight = 900;
+  clampOpenDialogs();
+  assert.equal(values.get("width")[0], "900px");
+  assert.equal(values.get("height")[0], "700px");
+});
+
+test("responsive dialogs cannot persist accidental pointer cancellation or mobile sizing", () => {
+  assert.match(runtime, /event\.button !== 0 \|\| responsiveDialog\(element\)/);
+  assert.match(runtime, /endEvent\.type !== "pointerup" \|\| responsiveDialog\(element\)/);
+  assert.match(runtime, /attributeFilter: \["data-ky-layout-mode", "data-layout-mode"\]/);
+  assert.match(css, /html\[data-ky-layout-mode="phone"\] \[data-ky-resizable-dialog="true"\]/);
+  assert.match(css, /html\[data-ky-layout-mode="tablet"\] \.shell-v3 \.ky-modal-resize-handle/);
 });
