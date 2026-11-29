@@ -25,6 +25,9 @@ const BACKDROP_CLASS = /(backdrop|overlay|layer|scrim|modal-bg)/i;
 const PART_CLASS = /(body|head|header|footer|tabs?|actions?|wrap)$/i;
 const PANEL_CLASS = /(modal|dialog|drawer|panel|popup|transaction|content)/i;
 const cache = new Map();
+const preferredSizes = new WeakMap();
+const originalSizeStyles = new WeakMap();
+const MANAGED_PROPERTIES = ["width", "height", "max-width", "max-height"];
 let installed = false;
 let observer = null;
 
@@ -105,6 +108,24 @@ function keyOf(element) {
   return `${moduleKey}.${slug(descriptor || "dialog")}`;
 }
 
+// Mobile/tablet layout owns its geometry; a saved desktop size must never
+// replace responsive CSS or be overwritten by rotation/the virtual keyboard.
+function responsiveDialog(element) {
+  const mode = element.closest?.(".shell-v3[data-layout-mode]")?.getAttribute("data-layout-mode")
+    || document.documentElement.dataset.kyLayoutMode;
+  return mode ? mode !== "pc" : window.matchMedia("(max-width: 1024px)").matches;
+}
+
+function restoreSizeStyles(element) {
+  const original = originalSizeStyles.get(element);
+  if (!original) return;
+  for (const [name, value, priority] of original) {
+    if (value) element.style.setProperty(name, value, priority);
+    else element.style.removeProperty(name);
+  }
+  originalSizeStyles.delete(element);
+}
+
 function viewportBounds() {
   return {
     maxWidth: Math.max(280, window.innerWidth - GAP * 2),
@@ -124,6 +145,15 @@ function clampSize(width, height) {
 
 function applySize(element, size) {
   if (!size?.width || !size?.height || !element.isConnected) return;
+  preferredSizes.set(element, size);
+  if (responsiveDialog(element)) {
+    restoreSizeStyles(element);
+    return;
+  }
+  if (!originalSizeStyles.has(element)) {
+    originalSizeStyles.set(element, MANAGED_PROPERTIES.map(name =>
+      [name, element.style.getPropertyValue(name), element.style.getPropertyPriority(name)]));
+  }
   const next = clampSize(size.width, size.height);
   const bounds = viewportBounds();
   element.style.setProperty("width", `${next.width}px`, "important");
@@ -154,7 +184,7 @@ function addHandle(element, key) {
   handle.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8 16 16 8M11 8h5v5M8 11v5h5"/></svg>';
   handle.addEventListener("click", (event) => { event.preventDefault(); event.stopPropagation(); });
   handle.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || responsiveDialog(element)) return;
     event.preventDefault();
     event.stopPropagation();
     handle.setPointerCapture?.(event.pointerId);
@@ -166,16 +196,18 @@ function addHandle(element, key) {
     const startHeight = rect.height;
 
     const move = (moveEvent) => {
+      if (responsiveDialog(element)) return;
       const next = clampSize(
         startWidth + (moveEvent.clientX - startX),
         startHeight + (moveEvent.clientY - startY),
       );
       applySize(element, next);
     };
-    const finish = async () => {
+    const finish = async (endEvent) => {
       handle.removeEventListener("pointermove", move);
       handle.removeEventListener("pointerup", finish);
       handle.removeEventListener("pointercancel", finish);
+      if (endEvent.type !== "pointerup" || responsiveDialog(element)) return;
       const rectNow = element.getBoundingClientRect();
       const finalSize = clampSize(rectNow.width, rectNow.height);
       if (element.dataset.kyDialogCanPersist === "false") return;
@@ -214,8 +246,12 @@ function scan(root = document) {
 
 function clampOpenDialogs() {
   document.querySelectorAll("[data-ky-resizable-dialog='true']").forEach((element) => {
-    const rect = element.getBoundingClientRect();
-    if (rect.width && rect.height) applySize(element, { width: rect.width, height: rect.height });
+    if (responsiveDialog(element)) {
+      restoreSizeStyles(element);
+      return;
+    }
+    const preferred = preferredSizes.get(element);
+    if (preferred) applySize(element, preferred);
   });
 }
 
@@ -224,16 +260,23 @@ export function installCanonicalDialogSizing() {
   installed = true;
   scan(document);
   observer = new MutationObserver((records) => {
-    records.forEach((record) => record.addedNodes.forEach((node) => {
-      if (node instanceof HTMLElement) scan(node);
-    }));
+    records.forEach((record) => {
+      if (record.type === "attributes") {
+        clampOpenDialogs();
+        return;
+      }
+      record.addedNodes.forEach((node) => {
+        if (node instanceof HTMLElement) scan(node);
+      });
+    });
   });
-  observer.observe(document.documentElement, { childList: true, subtree: true });
+  observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-ky-layout-mode", "data-layout-mode"] });
   window.addEventListener("resize", clampOpenDialogs, { passive: true });
 }
 
 export function uninstallCanonicalDialogSizingForTests() {
   observer?.disconnect();
   observer = null;
+  window.removeEventListener("resize", clampOpenDialogs);
   installed = false;
 }
