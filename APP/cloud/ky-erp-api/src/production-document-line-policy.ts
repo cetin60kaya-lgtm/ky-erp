@@ -10,6 +10,7 @@ export function productionDocumentLineDecision(row:Row):Decision {
  if(/CANCEL|IPTAL|REJECT|REDDED|VOID|DRAFT|TASLAK|RETURN|IADE/.test(status+" "+upper(row.documentType)+" "+upper(row.invoiceType)))return review("DOCUMENT_STATE_REVIEW");
  if(scope&&scope!=="OFFICIAL")return review("DOCUMENT_SCOPE_REVIEW");
  if(row.ublVerified!==true&&row.ublVerified!==1&&!["APPROVED","POSTED","PROCESSED"].includes(status))return review("DOCUMENT_UNVERIFIED");
+ if(clean(row.duplicateOfId)||/DUPLICATE|MUKERRER/.test(status))return review("DOCUMENT_DUPLICATE_REVIEW");
  if(row.conflict)return review("MODEL_LINK_CONFLICT");
  if(!clean(row.lineId)||!clean(row.modelId))return review("MODEL_LINE_UNMATCHED");
  if(!clean(row.companyId)||!clean(row.modelCompanyId))return review("COMPANY_UNVERIFIED");
@@ -18,4 +19,10 @@ export function productionDocumentLineDecision(row:Row):Decision {
  const quantity=Number(row.quantity);
  if(row.quantity===null||row.quantity===undefined||typeof row.quantity==="boolean"||!clean(row.quantity)||!Number.isSafeInteger(quantity)||quantity<=0)return review("QUANTITY_REVIEW");
  return {ok:true,quantity};
+}
+
+// A review queue is a release gate, not a second quantity source. No automatic
+// promotion while any document or line remains unresolved; legacy read only.
+export function productionDocumentReadMode(reviewCount:number):"LEGACY_TRANSITION"|"CANONICAL_ACCOUNTING_LINES" {
+ return Number.isSafeInteger(reviewCount)&&reviewCount===0?"CANONICAL_ACCOUNTING_LINES":"LEGACY_TRANSITION";
 }
