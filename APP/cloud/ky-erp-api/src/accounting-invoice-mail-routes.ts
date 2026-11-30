@@ -189,7 +189,7 @@ export function registerAccountingInvoiceMailRoutes(app: Hono<AppEnv>) {
     const invoiceAssetId=txt(body.invoiceAssetId),accountId=txt(body.accountId),routeId=txt(body.routeId),modelId=txt(body.modelId);
     const raw=Array.isArray(body.deliveryAssets)?body.deliveryAssets:[{deliveryNo:body.deliveryNo,deliveryAssetId:body.deliveryAssetId}];
     const deliveries=raw.map((d:Row)=>({no:txt(d.deliveryNo).toUpperCase().replace(/[^A-Z0-9]/g,""),id:txt(d.deliveryAssetId)}));
-    if(!/^HKN[0-9]{8,18}$/.test(invoiceNo)||!invoiceAssetId||!accountId||!routeId||!deliveries.length||deliveries.length>9||
+    if(!/^HKN[0-9]{8,18}$/.test(invoiceNo)||!invoiceAssetId||!accountId||!deliveries.length||deliveries.length>9||
       deliveries.some(d=>!/^DDM[0-9]{8,18}$/.test(d.no)||!d.id)||new Set(deliveries.map(d=>d.no)).size!==deliveries.length||
       new Set([invoiceAssetId,...deliveries.map(d=>d.id)]).size!==deliveries.length+1)
       return error(c,"MAIL_PREFLIGHT_INVALID","Bir HKN ve en fazla dokuz farklı DDM PDF, hesap ve alıcı profili zorunludur.",422);
@@ -197,9 +197,13 @@ export function registerAccountingInvoiceMailRoutes(app: Hono<AppEnv>) {
       return error(c,"MAIL_RECIPIENT_INVALID","TO/CC/BCC adreslerini kontrol edin.",422);
     if(!txt(body.subject)||txt(body.subject).length>250||!txt(body.bodyText)||txt(body.bodyText).length>20000)
       return error(c,"MAIL_CONTENT_INVALID","Konu ve mesaj geçerli olmalıdır.",422);
-    const route=await c.env.DB.prepare("SELECT id FROM json_store WHERE scope=? AND main_company_slug=? AND file_name=? LIMIT 1")
-      .bind(SCOPE,a.tenant,routeId).first<Row>();
-    if(!route)return error(c,"MAIL_ROUTE_NOT_FOUND","Firma/grup alıcı profili bulunamadı.",409);
+    // Historical routing profiles may still be managed, but they are not the
+    // authority for the canonical package. No second profile is required.
+    if(routeId){
+      const route=await c.env.DB.prepare("SELECT id FROM json_store WHERE scope=? AND main_company_slug=? AND file_name=? LIMIT 1")
+        .bind(SCOPE,a.tenant,routeId).first<Row>();
+      if(!route)return error(c,"MAIL_ROUTE_NOT_FOUND","Eski alıcı profili bulunamadı.",409);
+    }
     const account=await c.env.DB.prepare("SELECT id,provider_type,status,approval_status,provider_connected FROM mail_accounts WHERE id=? AND main_company_slug=? LIMIT 1")
       .bind(accountId,a.tenant).first<Row>();
     if(!account||role(account.provider_type)!=="MICROSOFT_365"||role(account.status)!=="ACTIVE"||
