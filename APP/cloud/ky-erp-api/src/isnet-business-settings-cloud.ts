@@ -1,5 +1,6 @@
 // @ts-nocheck
 import { scopedIsnetTenant } from "./isnet-tenant-guard";
+import { resolveResponsibleMailRoute } from "./e-belge-responsible-mail-routing.ts";
 import type { Context, Hono } from "hono";
 
 type AppEnv = { Bindings: Cloudflare.Env; Variables: { requestId: string } };
@@ -394,6 +395,7 @@ export function registerIsnetBusinessSettingsCloudRoutes(app: Hono<AppEnv>) {
     const departments = (await storeList(c, DEPARTMENT_SCOPE, slug)).filter((row) => row.isActive !== false);
     const contacts = (await storeList(c, CONTACT_SCOPE, slug)).filter((row) => row.isActive !== false);
     const departmentCode = text(mapping?.departmentCode);
+    const recipientRouting = resolveResponsibleMailRoute({ companyId, modelId, mappings, departments, contacts });
     const responsibleContact = contacts.find((row) => text(row.id || row.fileName) === text(mapping?.responsibleContactId)) || null;
     return c.json({
       ok: true,
@@ -403,6 +405,7 @@ export function registerIsnetBusinessSettingsCloudRoutes(app: Hono<AppEnv>) {
         departmentCode,
         department: departments.find((row) => text(row.departmentCode) === departmentCode && (!companyId || !text(row.firmId) || text(row.firmId) === companyId)) || null,
         responsibleContact,
+        recipientRouting,
         contacts: contacts.filter((row) => (!companyId || !text(row.firmId) || text(row.firmId) === companyId) && (!departmentCode || text(row.departmentCode) === departmentCode)),
         settings,
       },
