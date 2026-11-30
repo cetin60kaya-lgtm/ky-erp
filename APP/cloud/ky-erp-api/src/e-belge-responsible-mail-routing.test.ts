@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { resolveResponsibleMailRoute, isResponsibleMailSent } from "./e-belge-responsible-mail-routing.ts";
+import { resolveResponsibleMailRoute, resolveResponsiblePackageRoute, isResponsibleMailSent } from "./e-belge-responsible-mail-routing.ts";
 const base = {
   companyId: "c1", modelId: "m1",
   mappings: [{ companyId: "c1", modelId: "m1", departmentCode: "165-2", responsibleContactId: "r1" }],
@@ -64,4 +64,16 @@ test("responsible override is explicit, empty override does not fall back", () =
 test("165 and 165-2 are independent exact department groups", () => {
   const departments = [{ firmId: "c1", departmentCode: "165", invoiceRecipientContactIds: ["p1"], dispatchRecipientContactIds: ["p1"] }];
   assert.equal(resolveResponsibleMailRoute({ ...base, departments }).ready, false);
+});
+
+test("one multi-model package requires exact same recipients and never unions departments",()=>{
+ const mappings=[...base.mappings,{...base.mappings[0],modelId:"m2"}];
+ const ok=resolveResponsiblePackageRoute({...base,mappings,modelIds:["m1","m2"]});
+ assert.equal(ok.ready,true);
+ assert.deepEqual(ok.recipients,["one@example.invalid"]);
+ assert.equal(resolveResponsiblePackageRoute({...base,mappings,modelIds:["m1","m3"]}).ready,false);
+ const other={...base.contacts[0],id:"r2",invoiceRecipientContactIds:["p2"],dispatchRecipientContactIds:["p2"]};
+ const conflict=resolveResponsiblePackageRoute({...base,modelIds:["m1","m2"],mappings:[base.mappings[0],{...base.mappings[0],modelId:"m2",responsibleContactId:"r2"}],contacts:[...base.contacts,other]});
+ assert.equal(conflict.ready,false);
+ assert.equal(conflict.reason,"PACKAGE_RECIPIENT_CONFLICT");
 });
