@@ -76,6 +76,12 @@ export function routeContactRecipients(contacts, route) {
   const active=all.filter((person)=>person.active !== false && /^\S+@\S+\.\S+$/.test(String(person.email || "")));
   const byKind=(kind)=>[...new Set(active.filter((p)=>
     String(p.recipientKind || "TO").toUpperCase() === kind).map((p)=>String(p.email).toLowerCase()))];
+  // Explicit saved selections override the legacy whole-active-roster behavior.
+  if(route?.recipientDefaultsExplicit===true){
+    const allowed=new Set(active.map(p=>String(p.email).trim().toLowerCase()));
+    const pick=v=>[...new Set((Array.isArray(v)?v:[]).map(x=>String(x).trim().toLowerCase()).filter(x=>allowed.has(x)))];
+    return {to:pick(route.to),cc:pick(route.cc),managed:true};
+  }
   // If a department has a managed roster, never silently fall back to old addresses
   // after every contact in that roster is made inactive.
   return all.length ? {to:byKind("TO"),cc:byKind("CC"),managed:true}
