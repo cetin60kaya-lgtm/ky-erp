@@ -393,6 +393,79 @@ async function scheduledIncomingMailIntake(c:any,tenant:string,account:AnyRow,to
  if(row)await processIncomingMailAttachment(c,tenant,account,token,row);
 }
 
+// Confirm one accepted HKN job per scheduled cycle, without sending or
+// moving anything. Use its immutable Graph message identity, independent of
+// the legacy delta sync's REST message ID representation.
+async function scheduledSentInvoiceEvidence(c:any,tenant:string,account:AnyRow,token:string){
+  const scope="MUHASEBE_INVOICE_SENT_EVIDENCE_V1",cutoff=new Date(Date.now()-15*60*1000).toISOString();
+  const job=await c.env.DB.prepare(`SELECT j.id,j.draft_id,j.provider_message_id,j.logical_event_id,j.updated_at,d.attachment_refs_json,d.recipients_json
+    FROM mail_send_jobs j JOIN mail_drafts d ON d.id=j.draft_id AND d.main_company_slug=j.main_company_slug AND d.account_id=j.account_id
+    LEFT JOIN json_store e ON e.scope=? AND e.main_company_slug=j.main_company_slug AND e.file_name=j.id
+    WHERE j.main_company_slug=? AND j.account_id=? AND j.status='ACCEPTED' AND j.logical_event_id LIKE 'MODEL_INVOICE_MAIL:%'
+    AND COALESCE(j.provider_message_id,'')<>'' AND (e.id IS NULL OR
+    (COALESCE(json_extract(e.data,'$.verified'),0)<>1 AND e.updated_at<?))
+    ORDER BY COALESCE(e.updated_at,''),j.updated_at LIMIT 1`).bind(scope,tenant,account.id,cutoff).first<AnyRow>();
+  if(!job)return;
+  const evidenceId=scope+":"+tenant+":"+job.id,ts=nowIso();
+  let verified=false,reason="SENT_EVIDENCE_PENDING",sentAt="";
+  // Fingerprint the persisted draft so edits cannot make an old receipt
+  // certify a different package. No recipient or PDF data are logged.
+  const fingerprint=await sha256Hex(JSON.stringify([job.draft_id,job.provider_message_id,job.logical_event_id,job.attachment_refs_json,job.recipients_json]));
+  try{
+    const refs=parseAttachments(job.attachment_refs_json),recipients=parseRecipients(job.recipients_json);
+    if(refs.length<2||refs.length>10)throw Error("PACKAGE_INVALID");
+    const expected:any[]=[],seen=new Set<string>();let hkn="",ddm=0,total=0;
+    for(const ref of refs){
+      const id=attachmentAssetId(ref);
+      if(!id||seen.has(id))throw Error("PACKAGE_INVALID");
+      seen.add(id);
+      const a=await c.env.DB.prepare("SELECT id,file_name,sha256,size_bytes FROM file_hub_assets WHERE id=? AND main_company_slug=? AND UPPER(status)='AVAILABLE'").bind(id,tenant).first<AnyRow>();
+      if(!a||! /^[0-9a-f]{64}$/i.test(text(a.sha256)))throw Error("ASSET_UNVERIFIED");
+      const inv=invoiceMailDocumentFromFile(a.file_name,"HKN"),dispatch=invoiceMailDocumentFromFile(a.file_name,"DDM");
+      if(inv){if(hkn)throw Error("PACKAGE_INVALID");hkn=inv;}
+      else if(dispatch)ddm++;else throw Error("PACKAGE_INVALID");
+      const size=Number(a.size_bytes||0);total+=size;
+      if(size<=0||size>15*1024*1024||total>25*1024*1024)throw Error("PACKAGE_LIMIT");
+      expected.push({name:text(a.file_name),size,hash:text(a.sha256).toLowerCase()});
+    }
+    if(!hkn||!ddm||job.logical_event_id!==invoiceMailDispatchKey(tenant,hkn))throw Error("PACKAGE_INVALID");
+    const base=mailboxBase(account),remote=base+"/messages/"+encodeURIComponent(job.provider_message_id),headers={Prefer:'IdType="ImmutableId"'};
+    const folder=(await graphJson(base+"/mailFolders/sentitems?$select=id",token)).payload;
+    const sent=(await graphJson(remote+"?$select=id,isDraft,parentFolderId,sentDateTime,toRecipients,ccRecipients,bccRecipients",token,{headers})).payload;
+    sentAt=text(sent.sentDateTime);
+    if(text(sent.id)!==text(job.provider_message_id)||sent.isDraft!==false||!text(folder.id)||text(sent.parentFolderId)!==text(folder.id)||
+      !Number.isFinite(Date.parse(sentAt)))throw Error("SENT_FOLDER_UNVERIFIED");
+    const normalize=(rows:any[])=>rows.map(row=>text(row?.emailAddress?.address).toLowerCase()).sort();
+    for(const kind of ["to","cc","bcc"]){
+      const want=normalize(localRecipients(recipients[kind])),got=normalize(Array.isArray(sent[kind+"Recipients"])?sent[kind+"Recipients"]:[]);
+      if((kind==="to"&&!want.length)||JSON.stringify(want)!==JSON.stringify(got))throw Error("RECIPIENT_MISMATCH");
+    }
+    const listed=(await graphJson(remote+"/attachments?$top=50&$select=id,name,size",token)).payload,rows=Array.isArray(listed.value)?listed.value:[];
+    if(listed["@odata.nextLink"]||rows.length!==expected.length)throw Error("ATTACHMENT_MISMATCH");
+    const used=new Set<string>();
+    for(const asset of expected){
+      const matches=rows.filter(row=>text(row.name)===asset.name&&Number(row.size)===asset.size);
+      if(matches.length!==1||!text(matches[0].id)||used.has(text(matches[0].id)))throw Error("ATTACHMENT_MISMATCH");
+      const id=text(matches[0].id);used.add(id);
+      const item=(await graphJson(remote+"/attachments/"+encodeURIComponent(id)+"?$select=id,name,size,contentBytes",token)).payload;
+      const encoded=text(item.contentBytes).replace(/\s+/g,"");
+      if(!encoded||encoded.length>22*1024*1024)throw Error("ATTACHMENT_LIMIT");
+      const bytes=Uint8Array.from(atob(encoded),ch=>ch.charCodeAt(0));
+      const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes))).map(v=>v.toString(16).padStart(2,"0")).join("");
+      if(bytes.byteLength!==asset.size||hash!==asset.hash)throw Error("ATTACHMENT_HASH_MISMATCH");
+    }
+    verified=true;reason="SENT_VERIFIED";
+  }catch(error:any){
+    const code=text(error?.message);
+    reason=["PACKAGE_INVALID","ASSET_UNVERIFIED","PACKAGE_LIMIT","SENT_FOLDER_UNVERIFIED","RECIPIENT_MISMATCH","ATTACHMENT_MISMATCH","ATTACHMENT_LIMIT","ATTACHMENT_HASH_MISMATCH"].includes(code)?code:"PROVIDER_CHECK_PENDING";
+  }
+  const data=JSON.stringify({verified,reason,fingerprint,sentAt:verified?sentAt:"",accountId:account.id,providerMessageId:job.provider_message_id,checkedAt:ts});
+  // Existing json_store only. A successful receipt is never replaced by a
+  // concurrent failed attempt. No production schema or document mutation.
+  await c.env.DB.prepare("INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE json_store.scope=excluded.scope AND json_store.main_company_slug=excluded.main_company_slug AND COALESCE(json_extract(json_store.data,'$.verified'),0)<>1")
+    .bind(evidenceId,scope,tenant,job.id,data,ts,ts).run();
+}
+
 export async function runMicrosoftMailScheduledSync(env:Cloudflare.Env){
   // Fair, bounded scheduling. An invalid token pauses only this account for 15 minutes.
   const cutoff=new Date(Date.now()-15*60*1000).toISOString();
@@ -410,6 +483,7 @@ export async function runMicrosoftMailScheduledSync(env:Cloudflare.Env){
     const c={env},token=(await usableToken(c,text(account.main_company_slug),account)).text,results=[];
     for(const folder of folders.results||[])results.push(await syncMicrosoftFolder(c,text(account.main_company_slug),account,token,folder,1));
     try{await scheduledIncomingMailIntake(c,text(account.main_company_slug),account,token)}catch{ /* Metadata queue remains visible; never advance a financial record. */ }
+    try{await scheduledSentInvoiceEvidence(c,text(account.main_company_slug),account,token)}catch{ /* No confirmed receipt: invoice remains pending. */ }
     return {processed:results.reduce((n,r)=>n+r.count,0),accountCount:1,folders:results.length,partial:results.some(r=>!r.completed)};
   }catch(error:any){
     const ts=nowIso(),code=["MAIL_REAUTH_REQUIRED","MICROSOFT_TOKEN_FAILED"].includes(text(error?.code))?text(error.code):"MAIL_SYNC_ACCOUNT_FAILED";
@@ -733,7 +807,7 @@ export function registerMicrosoftMailRoutes(app:any){
     const message={subject:text(draft.subject),body:{contentType:text(draft.body_html)?"HTML":"Text",content:text(draft.body_html||draft.body_text)},toRecipients:localRecipients(recipients.to),ccRecipients:localRecipients(recipients.cc),bccRecipients:localRecipients(recipients.bcc)};
     let invoiceAuthorityInput=null;
     if(hknDocs.length){
-      if(!accountingTenantReadAllowed(current,tenant)||!accountingAccess(current,"POST","/api/muhasebe/invoice-mail-preflight"))
+      if(!accountingTenantReadAllowed(current,tenant)||!accountingAccess(current,"POST","/api/muhasebe/invoice-mail/send"))
         return c.json(err("MAIL_INVOICE_FORBIDDEN","Fatura gönderimi için muhasebe yetkisi gerekli."),403);
       if(original||resolvedAttachments.length!==hknDocs.length+ddmDocs.length||upper(account?.approval_status)!=="APPROVED")
         return c.json(err("MAIL_INVOICE_PACKAGE_INVALID","Fatura paketi yalnız onaylı hesaptan, ilgili HKN/DDM PDF ekleriyle gönderilebilir."),409);
