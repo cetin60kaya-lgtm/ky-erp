@@ -4,7 +4,8 @@ import { parseSoapXml } from "./isnet-soap-read.ts";
 // This is read-only metadata; never alters the official XML/PDF.
 export function readCanonicalDocumentNotes(xml: string): string[] {
   try {
-    const root = parseSoapXml(xml);
+    type XmlNoteNode = {local:string;uri:string;text:string;children:XmlNoteNode[]};
+    const root = parseSoapXml(xml) as unknown as XmlNoteNode;
     const ns = "urn:oasis:names:specification:ubl:schema:xsd:";
     if (!["Invoice", "DespatchAdvice"].includes(root.local) || root.uri !== ns + root.local + "-2") return [];
     return root.children.filter((node: {local:string;uri:string;children:unknown[]}) =>
