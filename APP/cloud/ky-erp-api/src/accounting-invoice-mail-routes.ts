@@ -108,6 +108,39 @@ async function resolveInvoiceResponsiblePackage(c:Context<AppEnv>,tenant:string,
   return {...resolved,invoiceDocumentId:txt(doc.id),dispatchNos};
 }
 
+// Shared server-side guard: browser preflight AND actual provider send.
+export async function verifyInvoiceMailAuthority(c:Context<AppEnv>,tenant:string,input:{
+  invoiceNo:string;invoiceAssetId:string;modelId?:string;deliveries:{no:string;id:string}[];
+  to:unknown;cc:unknown;bcc:unknown;
+}){
+  const fail=(code:string,message:string)=>({ok:false as const,code,message});
+  const to=emails(input.to,true),cc=emails(input.cc||[],false),bcc=emails(input.bcc||[],false);
+  if(!to||!cc||!bcc||!/^HKN[0-9]{8,18}$/.test(input.invoiceNo)||!input.invoiceAssetId||
+     !input.deliveries.length||input.deliveries.length>9||
+     input.deliveries.some(d=>!/^DDM[0-9]{8,18}$/.test(d.no)||!d.id)||
+     new Set(input.deliveries.map(d=>d.no)).size!==input.deliveries.length||
+     new Set([input.invoiceAssetId,...input.deliveries.map(d=>d.id)]).size!==1+input.deliveries.length)
+    return fail("MAIL_INVOICE_PACKAGE_INVALID","Fatura, irsaliye ve alıcı paketi geçersiz.");
+  const authority=await resolveInvoiceResponsiblePackage(c,tenant,input.invoiceNo,input.invoiceAssetId);
+  if(!authority.ready)return fail("MAIL_RESPONSIBLE_ROUTE_REQUIRED","Model sorumlusu ve belge alıcıları kesin doğrulanamadı: "+authority.reason);
+  if(input.modelId&&!authority.modelIds.includes(input.modelId))return fail("MAIL_PDF_MODEL_MISMATCH","Seçili model fatura paketinde doğrulanamadı.");
+  const requested=[...to,...cc,...bcc];
+  if(requested.some(address=>!authority.allowedRecipients.includes(address))||new Set(requested).size!==requested.length)
+    return fail("MAIL_RECIPIENT_NOT_AUTHORIZED","Alıcılar gerçek firma/departman yetkileriyle uyuşmuyor.");
+  const exactNos=authority.dispatchNos;
+  if(exactNos.length!==input.deliveries.length||input.deliveries.some(d=>!exactNos.includes(d.no)))
+    return fail("MAIL_DISPATCH_REFERENCE_MISMATCH","Resmî irsaliye referansları PDF paketiyle birebir doğrulanamadı.");
+  for(const delivery of input.deliveries){
+    const doc=await c.env.DB.prepare(`SELECT d.id FROM accounting_documents d WHERE d.main_company_slug=? AND d.party_company_id=?
+      AND d.document_no=? AND d.direction='OUTGOING' AND d.document_type='GIDEN_IRSALIYE' AND d.deleted_at IS NULL
+      AND COALESCE(d.record_scope,'OFFICIAL')='OFFICIAL' AND (d.pdf_file_asset_id=? OR EXISTS
+      (SELECT 1 FROM file_hub_relations r WHERE r.main_company_slug=d.main_company_slug AND r.entity_type='DOCUMENT'
+      AND r.entity_id=d.id AND r.file_asset_id=? AND r.relation_type='PDF')) LIMIT 2`).bind(tenant,authority.companyId,delivery.no,delivery.id,delivery.id).all<Row>();
+    if((doc.results||[]).length!==1)return fail("MAIL_DISPATCH_PDF_IDENTITY","İrsaliye PDF'si fatura müşterisi ve resmî belge kaydıyla doğrulanamadı.");
+  }
+  return {ok:true as const};
+}
+
 export function registerAccountingInvoiceMailRoutes(app: Hono<AppEnv>) {
   registerInvoiceWeeklyReconciliationRoutes(app);
   app.get("/api/muhasebe/invoice-mail-responsible-route",async c=>{
@@ -229,24 +262,8 @@ export function registerAccountingInvoiceMailRoutes(app: Hono<AppEnv>) {
       if(!linked.has(invoiceAssetId)||!deliveries.some(d=>linked.has(d.id)))
         return error(c,"MAIL_PDF_MODEL_MISMATCH","Model için HKN ve en az bir ilgili DDM File Hub ilişkisi gerekir.",409);
     }
-    // Canonical model routing is mandatory for the invoice mail package.
-    const authority=await resolveInvoiceResponsiblePackage(c,a.tenant,invoiceNo,invoiceAssetId);
-    if(!authority.ready)return error(c,"MAIL_RESPONSIBLE_ROUTE_REQUIRED","Model sorumlusu ve belge alıcıları kesin doğrulanamadı: "+authority.reason,409);
-    if(modelId&&!authority.modelIds.includes(modelId))return error(c,"MAIL_PDF_MODEL_MISMATCH","Seçili model fatura paketinde doğrulanamadı.",409);
-    const requested=[...emails(body.to,true)!,...emails(body.cc||[],false)!,...emails(body.bcc||[],false)!];
-    if(requested.some(address=>!authority.allowedRecipients.includes(address))||new Set(requested).size!==requested.length)
-      return error(c,"MAIL_RECIPIENT_NOT_AUTHORIZED","Alıcılar fatura ve irsaliyenin gerçek firma/departman yetkileriyle uyuşmuyor.",409);
-    const exactNos=authority.dispatchNos;
-    if(exactNos.length!==deliveries.length||deliveries.some(d=>!exactNos.includes(d.no)))
-      return error(c,"MAIL_DISPATCH_REFERENCE_MISMATCH","Faturanın resmî irsaliye referansları PDF paketiyle birebir doğrulanamadı.",409);
-    for(const delivery of deliveries){
-      const doc=await c.env.DB.prepare(`SELECT d.id FROM accounting_documents d WHERE d.main_company_slug=? AND d.party_company_id=?
-        AND d.document_no=? AND d.direction='OUTGOING' AND d.document_type='GIDEN_IRSALIYE' AND d.deleted_at IS NULL
-        AND COALESCE(d.record_scope,'OFFICIAL')='OFFICIAL' AND (d.pdf_file_asset_id=? OR EXISTS
-          (SELECT 1 FROM file_hub_relations r WHERE r.main_company_slug=d.main_company_slug AND r.entity_type='DOCUMENT'
-          AND r.entity_id=d.id AND r.file_asset_id=? AND r.relation_type='PDF')) LIMIT 2`).bind(a.tenant,authority.companyId,delivery.no,delivery.id,delivery.id).all<Row>();
-      if((doc.results||[]).length!==1)return error(c,"MAIL_DISPATCH_PDF_IDENTITY","İrsaliye PDF'si fatura müşterisi ve resmî belge kaydıyla doğrulanamadı.",409);
-    }
+    const authority=await verifyInvoiceMailAuthority(c,a.tenant,{invoiceNo,invoiceAssetId,modelId,deliveries,to:body.to,cc:body.cc,bcc:body.bcc});
+    if(!authority.ok)return error(c,authority.code,authority.message,409);
     const key=invoiceMailDispatchKey(a.tenant,invoiceNo),legacy=invoiceMailLegacyKeyPrefix(a.tenant,invoiceNo);
     const old=await c.env.DB.prepare("SELECT id,status FROM mail_send_jobs WHERE main_company_slug=? AND (logical_event_id=? OR substr(logical_event_id,1,?)=?) LIMIT 1")
       .bind(a.tenant,key,legacy.length,legacy).first<Row>();
