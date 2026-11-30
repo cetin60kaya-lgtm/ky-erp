@@ -43,6 +43,30 @@ export function resolveDocumentResponsible(input: {
   return {fullName,employeeNo,businessCenter};
 }
 
+// Keep the already-issued outgoing dispatch's identity in a derived invoice.
+// Conflicting recipient notes are never silently combined into one document.
+export function mergeVerifiedDispatchNotes(sourceNotes:string[],currentNote:string) {
+  const normalizeLabel=(v:string)=>v.toLocaleUpperCase("tr-TR").normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/\s+/g," ").trim();
+  const identity=new Map<string,string>(), lines:string[]=[], seen=new Set<string>();
+  const fields=new Set(["TESLIM EDEN","SICIL NO","ISLETME MERKEZI"]);
+  for(const note of [...sourceNotes,currentNote]){
+    for(const raw of note.split(/\r?\n/)){
+      const line=raw.trim();if(!line)continue;
+      const m=line.match(/^([^:]+):\s*(.*)$/),key=m?normalizeLabel(m[1]):"";
+      if(m&&fields.has(key)){
+        const value=m[2].trim();
+        if(identity.has(key)&&identity.get(key)!==value)throw Error("İrsaliye ve fatura sorumlu notları uyuşmuyor; kaynak belgeyi kontrol edin.");
+        if(identity.has(key))continue;
+        identity.set(key,value);
+      }
+      if(!seen.has(line)){seen.add(line);lines.push(line);}
+    }
+  }
+  const note=lines.join("\n");
+  if(note.length>2000)throw Error("Kaynak irsaliye notları belge sınırını aşıyor; notlar kesilmedi.");
+  return note;
+}
+
 // Only the three explicit identity labels may be changed. Unknown or ambiguous
 // inline layouts are rejected instead of removing arbitrary commercial notes.
 export function replaceDocumentResponsibleNote(note:string, person:{fullName:string;employeeNo:string;businessCenter:string}){
