@@ -50,6 +50,7 @@ const messageOf = (error, fallback) => error?.message || error?.response?.data?.
 export default function SecurityCenterPanel() {
   const [tab, setTab] = useState("approvals");
   const [overview, setOverview] = useState(null);
+  const [sourcesReady, setSourcesReady] = useState({});
   const [sessions, setSessions] = useState([]);
   const [trustedDevices, setTrustedDevices] = useState([]);
   const [audit, setAudit] = useState([]);
@@ -97,6 +98,7 @@ export default function SecurityCenterPanel() {
 
   async function loadAll() {
     setBusy(true);
+    setSourcesReady({});
     try {
       const base = await getSecurityCenterOverview();
       setOverview(base || {});
@@ -112,6 +114,7 @@ export default function SecurityCenterPanel() {
         allowManage ? listSecurityGrantUsers() : Promise.resolve([]),
         allowManage ? listSecurityCapabilityGrants() : Promise.resolve([]),
       ]);
+      setSourcesReady({ sessions: sessionResult.status === "fulfilled", devices: trustedResult.status === "fulfilled", audit: auditResult.status === "fulfilled", approvals: approvalResult.status === "fulfilled", preferences: prefResult.status === "fulfilled", grants: userResult.status === "fulfilled" && grantResult.status === "fulfilled" });
       setSessions(sessionResult.status === "fulfilled" ? rows(sessionResult.value) : []);
       setTrustedDevices(trustedResult.status === "fulfilled" ? rows(trustedResult.value) : []);
       setAudit(auditResult.status === "fulfilled" ? rows(auditResult.value) : []);
@@ -153,11 +156,11 @@ export default function SecurityCenterPanel() {
     if (!row?.deviceId) return;
     if (scopeType === "SELF" && row.own) {
       setBusy(true);
-      try { await revokeOwnTrustedLoginDevice(row.deviceId); setMessage("Cihaz güveni kaldırıldı. Bu cihaz sonraki girişte yeniden onay isteyecek."); await loadAll(); }
+      try { await revokeOwnTrustedLoginDevice(row.deviceId); setMessage("Cihaz güveni kaldırıldı. Sonraki oturum güven incelemesine tabidir."); await loadAll(); }
       catch (error) { setMessage(`Hata: ${messageOf(error, "Cihaz güveni kaldırılamadı.")}`); } finally { setBusy(false); }
       return;
     }
-    return critical({ operation: "TRUSTED_DEVICE_REVOKE", targetUserId: row.userId, deviceId: row.deviceId }, "Cihaz güveni KY Güvenlik onayıyla kaldırıldı. Sonraki girişte yeniden onay gerekecek.");
+    return critical({ operation: "TRUSTED_DEVICE_REVOKE", targetUserId: row.userId, deviceId: row.deviceId }, "Cihaz güveni KY Güvenlik onayıyla kaldırıldı. Sonraki oturum güven incelemesine tabidir.");
   }
 
   async function savePreferences() {
@@ -182,15 +185,15 @@ export default function SecurityCenterPanel() {
 
   return <section className="sc-root">
     <div className="sc-head">
-      <div><small>KY GÜVENLİK / SECURITY CENTER v1</small><h2>Güvenlik Merkezi</h2><p>Giriş onayı, oturum onayı, güvenlik akışı, bildirimler ve firma güvenlik yetkilileri tek merkezde.</p></div>
+      <div><small>KY GÜVENLİK / SECURITY CENTER v1</small><h2>Güvenlik Merkezi</h2><p>Giriş onayı, oturum onayı, güvenlik akışı, bildirimler ve firma güvenlik yetkilileri tek merkezde. Cihaz güveni, giriş doğrulamasından ayrıdır.</p></div>
       <div className="sc-head-actions"><span className={`sc-scope ${scopeType.toLowerCase()}`}>{scopeLabel(scopeType)}</span><button disabled={busy} onClick={loadAll}>Yenile</button></div>
     </div>
     <div className={`sc-message ${String(message).startsWith("Hata:") ? "bad" : ""}`}>{message}</div>
 
     <div className="sc-summary">
-      <div><span>Aktif Oturum</span><strong>{overview?.activeSessionCount ?? 0}</strong></div>
-      <div><span>KY Güvenlik Cihazı</span><strong>{overview?.ownDevices?.length ?? 0}</strong></div>
-      <div><span>Bekleyen Giriş</span><strong>{approvals.length}</strong></div>
+      <div><span>Aktif Oturum</span><strong>{sourcesReady.sessions ? (overview?.activeSessionCount ?? "—") : "—"}</strong></div>
+      <div><span>Kendi KY Güvenlik Cihazım</span><strong>{overview?.ownDevices?.length ?? "—"}</strong></div>
+      <div><span>Bekleyen Giriş</span><strong>{sourcesReady.approvals ? approvals.length : "—"}</strong></div>
       <div><span>Kapsam</span><strong>{scopeLabel(scopeType)}</strong></div>
     </div>
 
@@ -208,11 +211,11 @@ export default function SecurityCenterPanel() {
       {approvals.length ? <div className="sc-list">{approvals.map((row) => <div className="sc-row" key={row.id}>
         <div className="sc-row-main"><strong>{row.fullName || row.username || "Kullanıcı"}</strong><span>{row.mainCompanySlug || "-"} · {row.deviceLabel || "Yeni cihaz"}</span><small>{row.ipAddress || "IP yok"} · {dateText(row.requestedAt)}</small></div>
         {canApproveLogin && <div className="sc-actions"><button className="ok" disabled={busy} onClick={() => approveLogin(row, "APPROVE")}>Onayla</button><button className="danger" disabled={busy} onClick={() => approveLogin(row, "DENY")}>Reddet</button></div>}
-      </div>)}</div> : <div className="sc-empty">Bekleyen giriş onayı yok.</div>}
+      </div>)}</div> : <div className="sc-empty">{sourcesReady.approvals ? "Bekleyen giriş onayı yok." : "Giriş onayları doğrulanamadı."}</div>}
     </div>}
 
     {tab === "devices" && canSessionView && <div className="sc-panel">
-      <div className="sc-panel-head"><div><h3>{scopeType === "SELF" ? "Onaylı Cihazlarım" : scopeType === "SYSTEM" ? "Tüm Kullanıcıların Onaylı Cihazları" : "Firma Kullanıcılarının Onaylı Cihazları"}</h3><p>{scopeType === "SYSTEM" ? "Uygulama Sahibi tüm firmalardaki kullanıcı cihazlarını yönetir; bu hesap hiçbir firmaya bağlı değildir." : "Bir cihaz bir kez onaylandıktan sonra aynı kullanıcı ve aynı cihaz kimliğiyle açılan yeni oturumlar tekrar oturum onayı istemez. Cihaz güveni kaldırılırsa sonraki giriş yeniden onaya düşer."}</p></div></div>
+      <div className="sc-panel-head"><div><h3>{scopeType === "SELF" ? "Onaylı Cihazlarım" : scopeType === "SYSTEM" ? "Tüm Kullanıcıların Onaylı Cihazları" : "Firma Kullanıcılarının Onaylı Cihazları"}</h3><p>{scopeType === "SYSTEM" ? "Uygulama Sahibi tüm firmalardaki kullanıcı cihazlarını yönetir; bu hesap hiçbir firmaya bağlı değildir." : "Cihaz güveni oturum incelemesini kolaylaştırır; giriş doğrulaması ve MFA kendi politikasına göre devam eder."}</p></div></div>
       <div className="sc-table"><div className="sc-table-head"><span>Kullanıcı</span><span>Cihaz</span><span>{scopeType === "SYSTEM" ? "Kapsam / IP" : "Firma / IP"}</span><span>Onay</span><span>İşlem</span></div>
         {trustedDevices.map((row) => <div className="sc-table-row" key={`${row.userId}:${row.deviceId}`}>
           <span><strong>{row.fullName || row.username}</strong><small>{row.username || "-"} · {row.role || "-"}</small></span>
@@ -222,11 +225,11 @@ export default function SecurityCenterPanel() {
           <span className="sc-actions compact"><button className="danger" disabled={busy} onClick={() => revokeTrustedDevice(row)}>Güveni Kaldır</button></span>
         </div>)}
       </div>
-      {!trustedDevices.length && <div className="sc-empty">Henüz onaylı cihaz yok. Bir oturum “Güven” ile onaylandığında cihaz burada kalıcı olarak görünür.</div>}
+      {!trustedDevices.length && <div className="sc-empty">{sourcesReady.devices ? "Henüz onaylı cihaz yok. Bir oturum “Güven” ile onaylandığında cihaz burada kalıcı olarak görünür." : "Cihaz listesi doğrulanamadı."}</div>}
     </div>}
 
     {tab === "sessions" && canSessionView && <div className="sc-panel">
-      <div className="sc-panel-head"><div><h3>Gerçek ERP Oturumları</h3><p>Login onayı ile cihaz güveni ayrıdır. Onaylı cihazdan gelen yeni oturumlar otomatik “Güvenilir” görünür; yalnız yeni veya güveni kaldırılmış cihazlar onay bekler.</p></div>{scopeType === "SYSTEM" && <button className="danger strong" disabled={busy} onClick={() => critical({ operation: "ONLY_ME" }, "Standart Kullanıcı Oturumlarını Kapat tamamlandı; Süper Admin dışındaki aktif oturumlar kapatıldı.")}>Standart Kullanıcı Oturumlarını Kapat</button>}</div>
+      <div className="sc-panel-head"><div><h3>Gerçek ERP Oturumları</h3><p>Giriş onayı ile cihaz güveni ayrıdır. Güven etiketi inceleme durumudur; tek başına giriş izni sağlamaz.</p></div>{scopeType === "SYSTEM" && <button className="danger strong" disabled={busy} onClick={() => critical({ operation: "ONLY_ME" }, "Standart Kullanıcı Oturumlarını Kapat tamamlandı; Süper Admin dışındaki aktif oturumlar kapatıldı.")}>Standart Kullanıcı Oturumlarını Kapat</button>}</div>
       <div className="sc-table"><div className="sc-table-head"><span>Kullanıcı / Cihaz</span><span>{scopeType === "SYSTEM" ? "Kapsam / IP" : "Firma / IP"}</span><span>Güven</span><span>Durum</span><span>İşlem</span></div>
         {visibleSessions.map((row) => <div className="sc-table-row" key={row.id}>
           <span><strong>{row.fullName || row.username}</strong><small>{row.deviceLabel || "Tarayıcı"}<br/>{dateText(row.createdAt)}</small></span>
@@ -234,24 +237,24 @@ export default function SecurityCenterPanel() {
           <span><em className={`trust ${String(row.trustStatus || "").toLowerCase()}`}>{trustLabel(row.trustStatus)}</em></span>
           <span><em className={row.active ? "active-session" : "closed-session"}>{row.active ? "Aktif" : "Kapalı"}</em><small>{dateText(row.lastSeenAt)}</small></span>
           <span className="sc-actions compact">
-            {row.active && canSessionApprove && row.trustStatus !== "TRUSTED" && <button className="ok" disabled={busy} onClick={() => critical({ operation: "SESSION_TRUST_APPROVE", sessionId: row.id }, "Cihaz güvenilir olarak onaylandı; aynı kullanıcı bu cihazda tekrar oturum onayı istemeyecek.")}>Güven</button>}
+            {row.active && canSessionApprove && row.trustStatus !== "TRUSTED" && <button className="ok" disabled={busy} onClick={() => critical({ operation: "SESSION_TRUST_APPROVE", sessionId: row.id }, "Cihaz güvenilir olarak onaylandı; giriş doğrulama politikası değişmedi.")}>Güven</button>}
             {row.active && canSessionApprove && row.trustStatus !== "TRUSTED" && <button className="danger" disabled={busy} onClick={() => critical({ operation: "SESSION_TRUST_REJECT", sessionId: row.id }, "Oturum güven isteği reddedildi ve oturum kapatıldı.")}>Reddet</button>}
             {row.active && canSessionApprove && <button disabled={busy} onClick={() => critical({ operation: "SESSION_SUSPICIOUS", sessionId: row.id }, "Şüpheli oturum kapatıldı ve loglandı.")}>Şüpheli</button>}
             {row.active && (row.own || canSessionClose) && <button className="danger" disabled={busy} onClick={() => critical({ operation: "SESSION_CLOSE", sessionId: row.id }, "Oturum KY Güvenlik onayıyla kapatıldı.")}>Kapat</button>}
           </span>
         </div>)}
       </div>
-      {!visibleSessions.length && <div className="sc-empty">Aktif oturum yok. Kapatılan oturumlar Güvenlik Akışı bölümünde kayıtlı kalır.</div>}
+      {!visibleSessions.length && <div className="sc-empty">{sourcesReady.sessions ? "Aktif oturum yok. Kapatılan oturumlar Güvenlik Akışı bölümünde kayıtlı kalır." : "Oturum listesi doğrulanamadı."}</div>}
     </div>}
 
     {tab === "audit" && canAudit && <div className="sc-panel">
       <div className="sc-panel-head"><div><h3>Güvenlik Akışı</h3><p>Kim, ne zaman, hangi firma/oturum/IP üzerinde ne yaptı.</p></div><div className="sc-filter-row"><select value={auditMode} onChange={(event) => setAuditMode(event.target.value)}>{AUDIT_MODES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select><input className="sc-search" placeholder="Kullanıcı, firma, cihaz, IP, oturum ara" value={filter} onChange={(event) => setFilter(event.target.value)}/></div></div>
       <div className="sc-timeline">{filteredAudit.map((row) => <div className="sc-event" key={row.id}><span className="sc-event-icon">{row.icon || "•"}</span><div><strong>{row.label || row.action}</strong><p>{[row.actorName, row.targetName && row.targetName !== row.actorName ? `→ ${row.targetName}` : "", row.mainCompanySlug].filter(Boolean).join(" · ")}</p><small>{dateText(row.createdAt)} · {row.ipAddress || "IP yok"}{row.deviceLabel ? ` · ${row.deviceLabel}` : ""}{row.sessionId ? ` · Oturum ${String(row.sessionId).slice(0, 8)}` : ""}</small></div></div>)}</div>
-      {!filteredAudit.length && <div className="sc-empty">Filtreye uygun güvenlik olayı yok.</div>}
+      {!filteredAudit.length && <div className="sc-empty">{sourcesReady.audit ? "Filtreye uygun güvenlik olayı yok." : "Güvenlik akışı doğrulanamadı."}</div>}
     </div>}
 
     {tab === "notifications" && <div className="sc-panel">
-      <div className="sc-panel-head"><div><h3>Bildirim Tercihleri</h3><p>Bildirimler rol adına değil, gerçek güvenlik kapsamınıza göre yönetilir.</p></div><button className="primary" disabled={busy} onClick={savePreferences}>Kaydet</button></div>
+      <div className="sc-panel-head"><div><h3>Bildirim Tercihleri</h3><p>Bildirimler rol adına değil, gerçek güvenlik kapsamınıza göre yönetilir.</p></div><button className="primary" disabled={busy || !sourcesReady.preferences} onClick={savePreferences}>Kaydet</button></div>
       <div className="sc-pref-grid">{PREFS.map(([key, label]) => <label key={key}><input type="checkbox" checked={Boolean(preferences[key])} onChange={(event) => setPreferences((current) => ({ ...current, [key]: event.target.checked }))}/><span>{label}</span></label>)}</div>
     </div>}
 
@@ -260,7 +263,7 @@ export default function SecurityCenterPanel() {
       <div className="sc-grant-editor">
         <label>Kullanıcı<select value={selectedUserId} onChange={(event) => chooseUser(event.target.value)}><option value="">Kullanıcı seçin</option>{grantableUsers.map((row) => <option value={row.id} key={row.id}>{row.fullName || row.username} · {row.role} · {row.mainCompanySlug || "-"}</option>)}</select></label>
         <div className="sc-cap-grid">{CAPABILITIES.map(([key, label]) => <label key={key}><input type="checkbox" disabled={!selectedUserId} checked={selectedCaps.includes(key)} onChange={() => toggleCap(key)}/><span>{label}</span></label>)}</div>
-        <div className="sc-actions"><button className="primary" disabled={busy || !selectedUserId} onClick={saveGrant}>Telefondan Onayla ve Yetkiyi Kaydet</button></div>
+        <div className="sc-actions"><button className="primary" disabled={busy || !sourcesReady.grants || !selectedUserId} onClick={saveGrant}>Telefondan Onayla ve Yetkiyi Kaydet</button></div>
       </div>
       {scopeType === "SYSTEM" && <div className="sc-owner-scope-note"><strong>Uygulama Sahibi ayrı sistem kapsamındadır.</strong><span>Süper Yönetici hesapları firma yetkilisi listesine girmez; firma güvenlik yetkileri yalnız firma kullanıcılarına atanır.</span></div>}
       <div className="sc-list grants">{grants.map((row) => <div className="sc-row" key={row.id}><div className="sc-row-main"><strong>{row.fullName || row.username}</strong><span>{row.mainCompanySlug} · {row.role}</span><small>{(row.capabilities || []).join(" · ")}</small></div></div>)}</div>

@@ -68,3 +68,14 @@ test("security app version request header is allowed by worker CORS",async()=>{
   assert.match(entry,/X-KYERP-Security-App-Version/);
   assert.match(mailEntry,/X-KYERP-Security-App-Version/);
 });
+
+
+test("company mobile timeline and counters enforce separate login and session permissions",async()=>{
+  const mobile=await readFile(mobileUrl,"utf8");
+  assert.match(mobile,/hasCap\(actor,"LOGIN_APPROVE"\) \? await c\.env\.DB\.prepare/);
+  assert.match(mobile,/hasCap\(actor,"SESSION_VIEW"\) \? await c\.env\.DB\.prepare/);
+  assert.match(mobile,/NOT IN \('SUPER_ADMIN','ADMIN','COMPANY_ADMIN'\) OR/);
+  assert.match(mobile,/s\.user_id=\?\)\) ORDER BY s\.created_at DESC LIMIT/);
+  assert.match(mobile,/buildTodaySummary\(c,companySlug,actor\)/);
+  assert.match(mobile,/const closedSessionsToday=hasCap\(actor,"SESSION_VIEW"\)/);
+});
