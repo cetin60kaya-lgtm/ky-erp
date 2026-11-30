@@ -6,6 +6,23 @@ const email = (v: unknown) => txt(v).toLowerCase();
 const validEmail = (v: string) => /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(v);
 const ids = (v: unknown): string[] => Array.isArray(v) ? [...new Set(v.map(txt).filter(Boolean))] : [];
 
+// Used by both read-time routing and write-time validation. No implicit all-contact default.
+export function validateRecipientContactIds(value: unknown, contacts: Row[], kind: "invoice" | "dispatch") {
+  if (!Array.isArray(value) || value.some(v => typeof v !== "string" || !txt(v))) return null;
+  const selected = ids(value);
+  if (!selected.length || selected.length > 100) return null;
+  const flag = kind === "invoice" ? "canReceiveInvoiceMail" : "canReceiveDispatchMail";
+  const addresses: string[] = [];
+  for (const id of selected) {
+    const rows = contacts.filter(r => r.isActive !== false && txt(r.id || r.fileName) === id);
+    if (rows.length !== 1 || rows[0][flag] !== true) return null;
+    const address = email(rows[0].email);
+    if (!validEmail(address)) return null;
+    addresses.push(address);
+  }
+  return { contactIds: selected, addresses: [...new Set(addresses)].sort() };
+}
+
 export function resolveResponsibleMailRoute(input: {
   companyId: string; modelId: string; mappings: Row[]; departments: Row[]; contacts: Row[];
 }) {
@@ -17,7 +34,9 @@ export function resolveResponsibleMailRoute(input: {
   const dept = txt(mappings[0].departmentCode), responsibleId = txt(mappings[0].responsibleContactId);
   if (!dept || !responsibleId) return fail("RESPONSIBLE_REQUIRED");
   const scope = (r: Row) => r.isActive !== false && txt(r.firmId) === company && txt(r.departmentCode) === dept;
-  if (input.departments.filter(scope).length !== 1) return fail("DEPARTMENT_REQUIRED_OR_AMBIGUOUS");
+  const departments = input.departments.filter(scope);
+  if (departments.length !== 1) return fail("DEPARTMENT_REQUIRED_OR_AMBIGUOUS");
+  const department = departments[0];
   const contacts = input.contacts.filter(scope);
   const contactId = (r: Row) => txt(r.id || r.fileName);
   const people = contacts.filter(r => contactId(r) === responsibleId);
@@ -25,20 +44,10 @@ export function resolveResponsibleMailRoute(input: {
   const responsible = people[0];
   function recipients(kind: "invoice" | "dispatch"): string[] | null {
     const key = kind === "invoice" ? "invoiceRecipientContactIds" : "dispatchRecipientContactIds";
-    const flag = kind === "invoice" ? "canReceiveInvoiceMail" : "canReceiveDispatchMail";
-    // Explicit routes belong to the responsible person, not each individual model.
-    // Do not silently use all department contacts for migrated/unconfigured records.
-    const selected = ids(responsible[key]);
-    if (!selected.length) return null;
-    const result: string[] = [];
-    for (const id of selected) {
-      const candidates = contacts.filter(r => contactId(r) === id);
-      if (candidates.length !== 1 || candidates[0][flag] !== true) return null;
-      const address = email(candidates[0].email);
-      if (!validEmail(address)) return null;
-      result.push(address);
-    }
-    return [...new Set(result)].sort();
+    // Explicit responsible lists override the exact department default; an empty
+    // or invalid override is not permission to silently widen the recipient set.
+    const selected = Object.prototype.hasOwnProperty.call(responsible, key) ? responsible[key] : department[key];
+    return validateRecipientContactIds(selected, contacts, kind)?.addresses ?? null;
   }
   const invoiceRecipients = recipients("invoice"), dispatchRecipients = recipients("dispatch");
   if (!invoiceRecipients || !dispatchRecipients) return fail("RECIPIENT_ROUTE_REQUIRED");
