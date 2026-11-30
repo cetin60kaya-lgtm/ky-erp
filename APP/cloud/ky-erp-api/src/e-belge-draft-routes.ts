@@ -4,7 +4,8 @@ import {accountingAccess,accountingTenantReadAllowed} from "./accounting-access-
 import {selections} from "./e-belge-adapter-company-routes";
 import {resolveRegisteredItemIds} from "./isnet-registered-items";
 import {createEBelgeCatalogProduct} from "./e-belge-product-store";
-import {readSettings} from "./isnet-business-settings-cloud";
+import {readSettings,readBusinessContacts} from "./isnet-business-settings-cloud";
+import {resolveDocumentResponsible,replaceDocumentResponsibleNote} from "./e-belge-document-notes.ts";
 import {dispatchDefaultsFromRecords} from "./e-belge-dispatch-defaults";
 import {searchOperatorItems,getCommercialHistory,recentPartySql} from "./e-belge-commercial-history";
 import {parseDirectCommand,resolveDirectFields,storedWorkflowFields} from "./e-belge-command-core";
@@ -51,6 +52,22 @@ async function verifiedDraft(c:Context<Env>,tenant:string,value:unknown,kind:Dra
     if(id.startsWith("HISTORY:")){
       const h=await c.env.DB.prepare("SELECT d.party_company_id FROM accounting_document_lines l JOIN accounting_documents d ON d.main_company_slug=l.main_company_slug AND d.id=l.document_id AND d.deleted_at IS NULL WHERE l.main_company_slug=? AND l.id=?").bind(tenant,id.slice(8)).first<Row>();
       if(!h||h.party_company_id!==data.partyId)throw Error("Geçmiş fatura kalemi seçili cariye ait değil.");
+    }
+  }
+  // On mapped outgoing dispatch drafts, use the customer/model's exact
+  // responsibility, not the delivery person copied from an incoming note.
+  if(kind==="DISPATCH"){
+    const modelIds=ids.filter(id=>id.startsWith("MODEL:")).map(id=>id.slice(6));
+    if(modelIds.length){
+      const settings=await readSettings(c,tenant);
+      const hasMapping=settings.modelDepartmentMappings.some((m:Row)=>m.active!==false&&m.companyId===data.partyId&&modelIds.includes(m.modelId));
+      const hasIdentityNote=/(?:teslim\s+eden|sicil\s+no|işletme\s+merkezi|isletme\s+merkezi)\s*:/iu.test(data.note);
+      if(hasMapping||hasIdentityNote){
+        const contacts=await readBusinessContacts(c,tenant);
+        const person=resolveDocumentResponsible({companyId:data.partyId,modelIds,mappings:settings.modelDepartmentMappings,contacts});
+        if(!person)data.warnings.push("Modelin gerçek sorumlusu, Sicil No ve İşletme Merkezi doğrulanmalıdır.");
+        else data.note=replaceDocumentResponsibleNote(data.note,person);
+      }
     }
   }
   return data;
