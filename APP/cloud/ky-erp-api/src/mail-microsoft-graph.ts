@@ -7,6 +7,7 @@ import {microsoftDeltaPageState,microsoftDeltaSafeUrl,microsoftDeltaComplete} fr
 import {invoiceMailDocumentFromFile,invoiceMailDispatchKey,invoiceMailLegacyKeyPrefix} from "./invoice-mail-model-evidence.ts";
 import {ingestIncomingMailDispatch} from "./e-belge-center-cloud";
 import {accountingAccess,accountingTenantReadAllowed} from "./accounting-access-policy";
+import {verifyInvoiceMailAuthority} from "./accounting-invoice-mail-routes.ts";
 
 type AnyRow = Record<string, any>;
 
@@ -730,6 +731,18 @@ export function registerMicrosoftMailRoutes(app:any){
     }
     const account=await c.env.DB.prepare("SELECT * FROM mail_accounts WHERE id=? AND main_company_slug=? LIMIT 1").bind(draft.account_id,tenant).first<AnyRow>(),token=(await usableToken(c,tenant,account)).text,base=mailboxBase(account),recipients=parseRecipients(draft.recipients_json);
     const message={subject:text(draft.subject),body:{contentType:text(draft.body_html)?"HTML":"Text",content:text(draft.body_html||draft.body_text)},toRecipients:localRecipients(recipients.to),ccRecipients:localRecipients(recipients.cc),bccRecipients:localRecipients(recipients.bcc)};
+    let invoiceAuthorityInput=null;
+    if(hknDocs.length){
+      if(!accountingTenantReadAllowed(current,tenant)||!accountingAccess(current,"POST","/api/muhasebe/invoice-mail-preflight"))
+        return c.json(err("MAIL_INVOICE_FORBIDDEN","Fatura gönderimi için muhasebe yetkisi gerekli."),403);
+      if(original||resolvedAttachments.length!==hknDocs.length+ddmDocs.length||upper(account?.approval_status)!=="APPROVED")
+        return c.json(err("MAIL_INVOICE_PACKAGE_INVALID","Fatura paketi yalnız onaylı hesaptan, ilgili HKN/DDM PDF ekleriyle gönderilebilir."),409);
+      const refs=resolvedAttachments.map((asset,index)=>({id:attachmentAssetId(attachments[index]),hkn:invoiceMailDocumentFromFile(asset.fileName,"HKN"),ddm:invoiceMailDocumentFromFile(asset.fileName,"DDM")}));
+      invoiceAuthorityInput={invoiceNo:hknDocs[0],invoiceAssetId:refs.find(row=>row.hkn)?.id||"",deliveries:refs.filter(row=>row.ddm).map(row=>({no:row.ddm,id:row.id})),
+        to:message.toRecipients.map(row=>row.emailAddress.address),cc:message.ccRecipients.map(row=>row.emailAddress.address),bcc:message.bccRecipients.map(row=>row.emailAddress.address)};
+      const authority=await verifyInvoiceMailAuthority(c,tenant,invoiceAuthorityInput);
+      if(!authority.ok)return c.json(err(authority.code,authority.message),409);
+    }
     let providerDraftId=text(draft.provider_draft_id);
     if(!providerDraftId){
       const endpoint=original?base+"/messages/"+encodeURIComponent(original.provider_message_id)+"/createReply":base+"/messages";
@@ -739,6 +752,37 @@ export function registerMicrosoftMailRoutes(app:any){
     }
     try{await syncMicrosoftDraftAttachments(base,providerDraftId,token,resolvedAttachments);}
     catch(error:any){return c.json(err(text(error?.code)||"MICROSOFT_ATTACHMENT_SYNC_FAILED",text(error?.message)||"File Hub ekleri Microsoft taslağına aktarılamadı."),Number(error?.status)||502);}
+    if(invoiceAuthorityInput){
+      // Outlook drafts can be edited outside ERP. Never trust name/size-only
+      // attachment sync or assume the saved local recipient list is unchanged.
+      try{
+        const remoteBase=base+"/messages/"+encodeURIComponent(providerDraftId);
+        const remote=(await graphJson(remoteBase+"?$select=id,isDraft,subject,toRecipients,ccRecipients,bccRecipients",token)).payload;
+        const addresses=(rows:any[])=>Array.isArray(rows)?rows.map(row=>text(row?.emailAddress?.address).toLowerCase()).sort():[];
+        const same=(a:any[],b:any[])=>JSON.stringify(addresses(a))===JSON.stringify(addresses(b));
+        if(remote.isDraft!==true||text(remote.subject)!==text(message.subject)||
+          !same(remote.toRecipients,message.toRecipients)||!same(remote.ccRecipients,message.ccRecipients)||!same(remote.bccRecipients,message.bccRecipients))
+          throw Error("Outlook taslağının alıcıları veya konusu ERP kaydından farklı.");
+        const listed=(await graphJson(remoteBase+"/attachments?$top=50&$select=id,name,size",token)).payload;
+        const rows=Array.isArray(listed.value)?listed.value:[];
+        if(listed["@odata.nextLink"]||rows.length!==resolvedAttachments.length)throw Error("Outlook PDF eklerinin sayısı değişmiş.");
+        const hash=async(bytes:Uint8Array)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes))).map(v=>v.toString(16).padStart(2,"0")).join("");
+        for(const asset of resolvedAttachments){
+          const matches=rows.filter(row=>text(row.name)===text(asset.fileName)&&Number(row.size)===Number(asset.sizeBytes||asset.bytes?.byteLength||0));
+          if(matches.length!==1)throw Error("Outlook PDF eki tekil olarak doğrulanamadı.");
+          const item=(await graphJson(remoteBase+"/attachments/"+encodeURIComponent(text(matches[0].id))+"?$select=id,name,size,contentBytes",token)).payload;
+          const raw=text(item.contentBytes).replace(/\s+/g,"");
+          if(!raw||raw.length>36*1024*1024)throw Error("Outlook PDF içeriği okunamadı.");
+          const bytes=Uint8Array.from(atob(raw),ch=>ch.charCodeAt(0));
+          if(bytes.byteLength!==asset.bytes.byteLength||await hash(bytes)!==await hash(asset.bytes))throw Error("Outlook PDF içeriği File Hub ile aynı değil.");
+        }
+        // Re-read the active authority immediately before claiming the send job.
+        const authority=await verifyInvoiceMailAuthority(c,tenant,invoiceAuthorityInput);
+        if(!authority.ok)return c.json(err(authority.code,authority.message),409);
+      }catch(error:any){
+        return c.json(err("MAIL_PROVIDER_PACKAGE_REVIEW_REQUIRED",text(error?.message)||"Outlook fatura paketi yeniden doğrulanamadı."),409);
+      }
+    }
     const jobId=text(existingJob?.id)||crypto.randomUUID(),ts=nowIso();
     if(existingJob){const claim=await c.env.DB.prepare("UPDATE mail_send_jobs SET status='SENDING',attempt_count=attempt_count+1,last_error=NULL,updated_at=? WHERE id=? AND main_company_slug=? AND status='FAILED'").bind(ts,jobId,tenant).run();if(!claim.meta?.changes)return c.json(err("SEND_IN_PROGRESS","Gönderim zaten işleniyor; tekrar gönderilmedi."),409);}
     else {
