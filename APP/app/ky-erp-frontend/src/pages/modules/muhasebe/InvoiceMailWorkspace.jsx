@@ -600,7 +600,7 @@ export default function InvoiceMailWorkspace({ activeMainCompany, selectedInvoic
     {modelId ? <p className="imw-foot">Model kartı bağlantısı: {modelName || "Seçili model"}. Yalnız bu modele File Hub üzerinden gerçekten bağlı HKN/DDM PDF dosyaları seçilebilir.</p> : null}
     {possibleRoute.length > 1 ? <p className="imw-error">Aynı grupta birden çok kişi var; doğru planlamacı ve fatura alıcısını ayrıca kontrol edin.</p> : null}
     <div className="imw-preview">
-      <strong>{phase === "ACCEPTED" ? "Microsoft gönderim isteğini kabul etti" : phase === "DRAFT_SAVED" ? "Taslak kaydedildi — gönderilmedi" : "Gönderim önizlemesi"}</strong>
+      <strong>{remoteAttempt?.sentVerified === true ? "Outlook Gönderilenler doğrulandı" : phase === "ACCEPTED" ? "Microsoft kabul etti — Gönderilenler doğrulaması bekleniyor" : phase === "DRAFT_SAVED" ? "Taslak kaydedildi — gönderilmedi" : "Gönderim önizlemesi"}</strong>
       <p>Hesap: {account?.email_address || "Henüz seçilmedi"} · Konu: {subject || "Eksik"}</p>
       <p>TO: {toText || "Eksik"}{ccText ? " · CC: " + ccText : ""}{bccText ? " · BCC: " + bccText : ""}</p>
       <p>Ekler: {invoiceFiles.find(file=>file.id===invoiceAssetId)?.file_name||"HKN PDF seçilmedi"} / {deliveryNos.map(no=>deliveryFiles.find(file=>file.id===deliveryAssetIds[no])?.file_name||no+" PDF seçilmedi").join(" / ")}</p>
@@ -615,12 +615,13 @@ export default function InvoiceMailWorkspace({ activeMainCompany, selectedInvoic
     <div className="imw-actions">
       <button type="button" disabled={!accountId || !canonicalRoute?.ready || canonicalLoading || working || dispatchLocked || sent} onClick={() => void processMail(false)}>Outlook Taslaklarına Kaydet</button>
       <button type="button" disabled={!accountId || !canonicalRoute?.ready || canonicalLoading || !sendAcknowledged || working || dispatchLocked || sent} className="imw-send" onClick={() => void processMail(true)}>
-        {phase === "PREPARING" ? "Hazırlanıyor..." : phase === "SENDING" ? "Gönderiliyor..." : phase === "ACCEPTED" ? "İstek kabul edildi" : "Gönder"}
+        {phase === "PREPARING" ? "Hazırlanıyor..." : phase === "SENDING" ? "Gönderiliyor..." : phase === "ACCEPTED" ? (remoteAttempt?.sentVerified === true ? "Gönderildi" : "Gönderilenler bekleniyor") : "Gönder"}
       </button>
     </div>
     {linkNeedsRepair && acceptedDraft?.id ? <div className="imw-actions">
       <button type="button" disabled={working} onClick={() => void repairLink()}>ERP Gönderim Kaydını Onar (mail göndermez)</button>
     </div> : null}
+    {remoteAttempt?.status === "ACCEPTED" && remoteAttempt?.sentVerified !== true ? <p className="imw-foot">Microsoft isteği kabul etti. Gönderilenler kaydında aynı alıcılar ve PDF içerikleri doğrulanmadan mail tamamlandı sayılmaz.</p> : null}
     {remoteAttempt?.status === "ACCEPTED" && !remoteAttempt?.linked && !remoteAttempt?.draftId ?
       <p className="imw-foot">Önceki gönderim kabul edilmiş ancak ilişki kaydı eksik. Bu gönderimi başlatan kullanıcı veya yönetici ilişkiyi doğrulamalıdır.</p> : null}
     {phase === "UNKNOWN_REVIEW_REQUIRED" ? <p className="imw-error" role="alert">Gönderim sonucu belirsiz. Bu ekranda yeniden gönderme kapalıdır; önce kayıtları uzlaştırın.</p> : null}
