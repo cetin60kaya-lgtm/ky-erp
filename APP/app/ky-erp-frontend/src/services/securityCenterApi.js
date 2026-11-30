@@ -44,3 +44,6 @@ export async function runPhoneApprovedSecurityAction(payload = {}, options = {})
   }
   throw new Error("KY Güvenlik telefon onayı tamamlanmadı.");
 }
+
+export async function getSecurityReview(companySlug = "") { return unwrap(await apiGet("/security-center/review", { ...(companySlug ? {companySlug}:{}), _ts:Date.now() })); }
+export async function requestSecurityAiReview(companySlug) { return unwrap(await apiPost("/security-center/review/ai", { companySlug })); }

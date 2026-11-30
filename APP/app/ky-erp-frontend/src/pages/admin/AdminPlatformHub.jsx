@@ -27,7 +27,7 @@ function PanelContent({route,company,owner,openModule}){
     case "ana-firma-ayarlar":return <AdminCompanySettings activeMainCompany={company}/>;
     case "firma-yetkilileri":return <AdminCompanyAuthority activeMainCompany={company}/>;
     case "firma-ucretlendirme":return <AdminCompanyBilling activeMainCompany={company}/>;
-    case "admin-guvenlik":return <SecurityCenterPanel/>;
+    case "admin-guvenlik":return <SecurityCenterPanel activeMainCompany={company}/>;
     case "uygulama-sahibi":return <AdminOwnerSecurity/>;
     case "admin-sistem":return <AdminApplicationSettings/>;
     case "dosya-klasor-yonetimi":return <section className="aph-link-card"><h3>Bağlantılar · Dosya Servisleri</h3><p>Firma dosya servisleri ve bölüm atamaları tek merkezden yönetilir.</p><button type="button" onClick={()=>openModule?.("depolama",{tabKey:"depolama-kaynaklar"})}>Dosya Servislerini Aç</button></section>;

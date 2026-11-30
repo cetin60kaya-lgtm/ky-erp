@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import {
   decideSecurityCenterLoginApproval,
   getSecurityCenterOverview,
+  getSecurityReview,
+  requestSecurityAiReview,
   getSecurityNotificationPreferences,
   listSecurityCapabilityGrants,
   listSecurityCenterAudit,
@@ -47,8 +49,13 @@ const scopeLabel = (value) => value === "SYSTEM" ? "Tüm Sistem" : value === "CO
 const trustLabel = (value) => ({ TRUSTED: "Güvenilir", VERIFIED: "Telefonla Doğrulandı", PENDING: "Onay Bekliyor", REJECTED: "Reddedildi", SUSPICIOUS: "Şüpheli", UNREVIEWED: "İncelenmedi" }[String(value || "").toUpperCase()] || value || "-");
 const messageOf = (error, fallback) => error?.message || error?.response?.data?.error?.message || fallback;
 
-export default function SecurityCenterPanel() {
+export default function SecurityCenterPanel({activeMainCompany} = {}) {
   const [tab, setTab] = useState("approvals");
+  const [review, setReview] = useState(null);
+  const [reviewError, setReviewError] = useState("");
+  const [reviewBusy, setReviewBusy] = useState(false);
+  const [reviewCompany, setReviewCompany] = useState("");
+  const [aiReview, setAiReview] = useState(null);
   const [overview, setOverview] = useState(null);
   const [sourcesReady, setSourcesReady] = useState({});
   const [sessions, setSessions] = useState([]);
@@ -178,6 +185,20 @@ export default function SecurityCenterPanel() {
   function toggleCap(capability) {
     setSelectedCaps((current) => current.includes(capability) ? current.filter((item) => item !== capability) : [...current, capability]);
   }
+  async function loadReview(companySlug = reviewCompany) {
+    setReviewBusy(true); setReview(null); setAiReview(null); setReviewError("");
+    try { setReview(await getSecurityReview(companySlug)); }
+    catch(error) { setReviewError(messageOf(error,"Güvenlik denetimi doğrulanamadı.")); }
+    finally { setReviewBusy(false); }
+  }
+  async function analyzeReview() {
+    const companySlug=scopeType==="SYSTEM"?reviewCompany:overview?.companySlug;
+    if(!companySlug)return;
+    setReviewBusy(true); setAiReview(null); setReviewError("");
+    try { setAiReview(await requestSecurityAiReview(companySlug)); }
+    catch(error) { setReviewError(messageOf(error,"AI değerlendirmesi tamamlanamadı.")); }
+    finally { setReviewBusy(false); }
+  }
   async function saveGrant() {
     if (!selectedUser) return setMessage("Hata: Yetki verilecek kullanıcıyı seçin.");
     return critical({ operation: "SECURITY_CAPABILITY_SET", targetUserId: selectedUser.id, companySlug: selectedUser.mainCompanySlug || overview?.companySlug, capabilities: selectedCaps }, selectedCaps.length ? "Firma güvenlik yetkileri telefondan doğrulanarak kaydedildi." : "Kullanıcının firma güvenlik yetkileri kaldırıldı.");
@@ -202,6 +223,7 @@ export default function SecurityCenterPanel() {
       {canSessionView && <button className={tab === "devices" ? "active" : ""} onClick={() => setTab("devices")}>{scopeType === "SELF" ? "Onaylı Cihazlarım" : "Onaylı Cihazlar"}{trustedDevices.length ? <b>{trustedDevices.length}</b> : null}</button>}
       {canSessionView && <button className={tab === "sessions" ? "active" : ""} onClick={() => setTab("sessions")}>Oturumlar</button>}
       {canAudit && <button className={tab === "audit" ? "active" : ""} onClick={() => setTab("audit")}>Güvenlik Akışı</button>}
+      {canAudit && <button className={tab === "review" ? "active" : ""} onClick={() => {setTab("review");if(!review&&!reviewBusy)loadReview();}}>Güvenlik Denetimi</button>}
       <button className={tab === "notifications" ? "active" : ""} onClick={() => setTab("notifications")}>Bildirimler</button>
       {canManage && <button className={tab === "grants" ? "active" : ""} onClick={() => setTab("grants")}>Firma Yetkilileri</button>}
     </div>
@@ -251,6 +273,19 @@ export default function SecurityCenterPanel() {
       <div className="sc-panel-head"><div><h3>Güvenlik Akışı</h3><p>Kim, ne zaman, hangi firma/oturum/IP üzerinde ne yaptı.</p></div><div className="sc-filter-row"><select value={auditMode} onChange={(event) => setAuditMode(event.target.value)}>{AUDIT_MODES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select><input className="sc-search" placeholder="Kullanıcı, firma, cihaz, IP, oturum ara" value={filter} onChange={(event) => setFilter(event.target.value)}/></div></div>
       <div className="sc-timeline">{filteredAudit.map((row) => <div className="sc-event" key={row.id}><span className="sc-event-icon">{row.icon || "•"}</span><div><strong>{row.label || row.action}</strong><p>{[row.actorName, row.targetName && row.targetName !== row.actorName ? `→ ${row.targetName}` : "", row.mainCompanySlug].filter(Boolean).join(" · ")}</p><small>{dateText(row.createdAt)} · {row.ipAddress || "IP yok"}{row.deviceLabel ? ` · ${row.deviceLabel}` : ""}{row.sessionId ? ` · Oturum ${String(row.sessionId).slice(0, 8)}` : ""}</small></div></div>)}</div>
       {!filteredAudit.length && <div className="sc-empty">{sourcesReady.audit ? "Filtreye uygun güvenlik olayı yok." : "Güvenlik akışı doğrulanamadı."}</div>}
+    </div>}
+
+    {tab === "review" && canAudit && <div className="sc-panel">
+      <div className="sc-panel-head"><div><h3>Güvenlik Denetimi · Son 24 Saat</h3><p>Kayıtlı güvenlik olayları üzerinden kural kontrolü. Sıfır olay, güvenlik garantisi değildir.</p></div><button disabled={reviewBusy} onClick={()=>loadReview()}>Denetimi Yenile</button></div>
+      {scopeType==="SYSTEM" && activeMainCompany?.slug && <label>Denetim kapsamı <select value={reviewCompany} disabled={reviewBusy} onChange={event=>{setReviewCompany(event.target.value);loadReview(event.target.value);}}><option value="">Tüm sistem</option><option value={activeMainCompany.slug}>{activeMainCompany.name||activeMainCompany.slug}</option></select></label>}
+      {reviewError && <p role="alert">{reviewError}</p>}
+      {reviewBusy && <p role="status">Denetim sorgulanıyor…</p>}
+      {review && <><div className="sc-summary">
+        {[["Kayıtlı olay",review.counts?.total],["Başarısız giriş",review.counts?.failed],["Ret",review.counts?.denied],["Şüpheli oturum",review.counts?.suspicious],["Yetki / politika",review.counts?.privileged],["Erişim iptali",review.counts?.revoked]].map(([label,value])=><div key={label}><span>{label}</span><strong>{value??"—"}</strong></div>)}
+      </div><small>{dateText(review.from)} – {dateText(review.to)}</small>
+      {review.findings?.length?review.findings.map(row=><p key={row.code}><strong>{row.severity==="REVIEW"?"İncele":"Bilgi"}:</strong> {row.message}</p>):<p>Bu olay kategorilerinde eşik aşımı kaydedilmedi. Diğer güvenlik kontrolleri ayrıca gereklidir.</p>}
+      {canManage && <div className="sc-actions"><button type="button" disabled={reviewBusy||!(scopeType==="SYSTEM"?reviewCompany:overview?.companySlug)} onClick={analyzeReview}>AI ile değerlendir</button><small>Yalnız sayısal firma özeti gönderilir; AI hiçbir yetkiyi değiştirmez. Mevcut firma AI kullanımına kaydedilir.</small></div>}
+      {aiReview && <div><strong>AI görüşü (tavsiye)</strong><p>{aiReview.message}</p><small>{aiReview.model} · {aiReview.metered?"Kullanım kaydedildi":"Kullanım ölçümü doğrulanamadı"}</small></div>}</>}
     </div>}
 
     {tab === "notifications" && <div className="sc-panel">
