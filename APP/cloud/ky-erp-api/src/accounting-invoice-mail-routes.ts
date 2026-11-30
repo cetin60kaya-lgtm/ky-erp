@@ -98,10 +98,10 @@ export function registerAccountingInvoiceMailRoutes(app: Hono<AppEnv>) {
     const ts=now();
     if (id) {
       const existing=await c.env.DB.prepare(
-        "SELECT id,created_at FROM json_store WHERE scope=? AND main_company_slug=? AND file_name=? LIMIT 1"
+        "SELECT id,created_at,data FROM json_store WHERE scope=? AND main_company_slug=? AND file_name=? LIMIT 1"
       ).bind(SCOPE,a.tenant,id).first<Row>();
       if (!existing) return error(c,"ROUTE_NOT_FOUND","Bu alıcı eşleştirmesi bulunamadı.",404);
-      const data={...normalized.value,id,updatedBy:txt(a.user?.id)};
+      const data={...JSON.parse(txt(existing.data)),...normalized.value,id,updatedBy:txt(a.user?.id)};
       await c.env.DB.prepare("UPDATE json_store SET data=?,updated_at=? WHERE id=?")
         .bind(JSON.stringify(data),ts,existing.id).run();
       return c.json({ok:true,data:{...data,createdAt:existing.created_at,updatedAt:ts}});
@@ -112,6 +112,26 @@ export function registerAccountingInvoiceMailRoutes(app: Hono<AppEnv>) {
       "INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) VALUES(?,?,?,?,?,?,?)"
     ).bind(crypto.randomUUID(),SCOPE,a.tenant,newId,JSON.stringify(data),ts,ts).run();
     return c.json({ok:true,data:{...data,createdAt:ts,updatedAt:ts}},201);
+  });
+
+  // Explicitly save the last selected recipients for this exact customer/group/planner.
+  app.post("/api/muhasebe/invoice-mail-routes/:id/recipient-defaults",async c=>{
+    const body=await jsonBody(c),a=await access(c,body,true);if(a.failure)return a.failure;
+    const id=txt(c.req.param("id")),to=emails(body.to,true),cc=emails(body.cc||[],false);
+    if(!to||!cc||to.length+cc.length>16||to.some(x=>cc.includes(x)))return error(c,"MAIL_RECIPIENT_INVALID","Kime ve bilgi alıcılarını kontrol edin.",422);
+    const previous=await c.env.DB.prepare("SELECT id,data,updated_at FROM json_store WHERE scope=? AND main_company_slug=? AND file_name=? LIMIT 1").bind(SCOPE,a.tenant,id).first<Row>();
+    if(!previous)return error(c,"MAIL_ROUTE_NOT_FOUND","Alıcı profili bulunamadı.",404);
+    if(!txt(body.expectedUpdatedAt)||txt(body.expectedUpdatedAt)!==txt(previous.updated_at))return error(c,"MAIL_ROUTE_CHANGED","Profil değişti, listeyi yenileyin.",409);
+    const profile=JSON.parse(txt(previous.data)),customerKey=txt(profile.customerName).toLocaleUpperCase("tr-TR").replace(/\s+/g," "),groupCode=role(profile.groupCode).replace(/\s+/g,"");
+    const contacts=(await c.env.DB.prepare("SELECT data FROM json_store WHERE scope=? AND main_company_slug=? AND json_extract(data,'$.customerKey')=? AND json_extract(data,'$.groupCode')=?").bind(CONTACT_SCOPE,a.tenant,customerKey,groupCode).all<Row>()).results||[];
+    const available=new Set(contacts.map(x=>JSON.parse(txt(x.data))).filter(x=>x.active!==false).map(x=>txt(x.email).toLowerCase()));
+    if([...to,...cc].some(x=>!available.has(x)))return error(c,"MAIL_RECIPIENT_NOT_IN_GROUP","Varsayılan alıcılar bu firma ve grubun aktif kişi kartlarından seçilmelidir.",422);
+    const ts=now(),data={...profile,to,cc,recipientDefaultsExplicit:true,updatedBy:txt(a.user?.id)};
+    const result=await c.env.DB.prepare("UPDATE json_store SET data=?,updated_at=? WHERE id=? AND main_company_slug=? AND scope=? AND updated_at=? AND data=?").bind(JSON.stringify(data),ts,previous.id,a.tenant,SCOPE,previous.updated_at,previous.data).run();
+    if(Number(result.meta?.changes)!==1)return error(c,"MAIL_ROUTE_CHANGED","Profil değişti, listeyi yenileyin.",409);
+    const saved=await c.env.DB.prepare("SELECT data,updated_at FROM json_store WHERE id=? AND main_company_slug=? AND scope=?").bind(previous.id,a.tenant,SCOPE).first<Row>();
+    if(saved?.data!==JSON.stringify(data))return error(c,"MAIL_ROUTE_CHANGED","Son kayıt doğrulanamadı.",409);
+    return c.json({ok:true,data:{...data,id,updatedAt:saved.updated_at}});
   });
 
   // One canonical HKN send identity; the file package can contain multiple DDMs.
