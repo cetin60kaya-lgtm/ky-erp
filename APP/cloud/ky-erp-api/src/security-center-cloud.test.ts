@@ -82,3 +82,11 @@ test("delegated session security cannot control the company owner's session", as
   assert.ok(source.includes("NOT IN ('SUPER_ADMIN','ADMIN','COMPANY_ADMIN')"));
   assert.match(source, /companyOwner \? 1 : 0/);
 });
+
+
+test("security grants require the target user's actual company even for system admins",async()=>{
+  const source=await readFile(sourceUrl,"utf8");
+  assert.match(source,/if \(!companySlug \|\| text\(target\.main_company_slug\) !== companySlug\)/);
+  assert.match(source,/text\(user\.main_company_slug\) !== text\(row\.mainCompanySlug\)/);
+  assert.match(source,/scope\.type === "COMPANY" && !hasCap\(scope, "SESSION_VIEW"\).*Cihaz görüntüleme yetkiniz yok/);
+});

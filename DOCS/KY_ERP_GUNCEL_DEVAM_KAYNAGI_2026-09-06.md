@@ -1,5 +1,9 @@
 # KY ERP — GÜNCEL DEVAM + YAPILAN İŞLER ANA KAYNAĞI
 
+## 30.11.2026 — Güvenlik final aşama 1: web / PRO kapsam eşitliği
+
+Firma güvenlik devrinde hedefin gerçek firma eşleşmesi sistem yöneticisinde de zorunlu; geçersiz/eski firma devri görünmez. Mobil firma oturum/aktivite sorguları korunan yönetici rollerini dışlar, giriş ve oturum sayaçları ayrı izinleri kullanır. Web aktif firma ile sistem kapsamını ayırır, başarısız kaynak sıfır kabul edilmez; cihaz güveni MFA yerine geçmez. Mevcut kullanıcı, MFA, telefon, oturum ve D1 kayıtları değiştirilmedi. CI, merge, Pages/Worker yayını ve gerçek telefon/firma kabulü ayrı; uzun ömürlü oturum, tüm modüllerde kayıt yetkisi ve WAF sonraki doğrulama kapsamıdır.
+
 ## 29.11.2026 — Zorunlu merkez modal kuralı / e-Belge katalog düzeltmesi
 
 Kullanıcı kararı: seçim, arama, kayıt ve düzenleme pencereleri sağ/sol drawer olarak açılmaz; ekran ortasında açılan, viewport sınırları içinde kaydırılabilir modal kullanılır. e-Belge katalog penceresinde mevcut liste, filtre, cari/kalem bağlamı ve kimlik seçimi korunarak yalnız CSS konumu/boyutu ve regresyon sözleşmesi düzeltildi. Kalıcı ürün kaydı, arşiv ve resmî gönderim kabulü ayrı açık; canlı yayın ve görsel kabul ayrıca doğrulanacaktır.

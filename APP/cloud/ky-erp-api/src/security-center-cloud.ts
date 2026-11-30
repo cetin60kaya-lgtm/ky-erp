@@ -145,7 +145,7 @@ async function authorizeOperation(c: any, current: AnyRow, scope: AnyRow, operat
     if (!target || !target.is_active) return { error: jsonError("TARGET_USER_NOT_FOUND", "Yetki verilecek aktif kullanıcı bulunamadı."), status: 404 };
     if (!scope.canDelegateSecurity) return { error: jsonError("FORBIDDEN", "Güvenlik yetkisi devretme yetkiniz yok."), status: 403 };
     if (scope.type !== "SYSTEM" && companySlug !== text(scope.companySlug)) return { error: jsonError("CROSS_TENANT_FORBIDDEN", "Başka firmanın güvenlik yetkilerini değiştiremezsiniz."), status: 403 };
-    if (scope.type !== "SYSTEM" && text(target.main_company_slug) !== companySlug) return { error: jsonError("CROSS_TENANT_FORBIDDEN", "Başka firmadaki kullanıcıya güvenlik yetkisi verilemez."), status: 403 };
+    if (!companySlug || text(target.main_company_slug) !== companySlug) return { error: jsonError("CROSS_TENANT_FORBIDDEN", "Başka firmadaki kullanıcıya güvenlik yetkisi verilemez."), status: 403 };
     if (isSuper(effectiveRole(target))) return { error: jsonError("OWNER_GRANT_NOT_ALLOWED", "Süper Yönetici hesabına delege güvenlik yetkisi yazılmaz."), status: 409 };
     return { payload: { companySlug, targetUserId: text(target.id), capabilities: sanitizeCapabilities(payload.capabilities) } };
   }
@@ -302,6 +302,7 @@ export function registerSecurityCenterRoutes(app: any) {
 
   app.get("/api/security-center/trusted-devices", async (c: any) => {
     const auth = await currentAuth(c); if (auth.error) return auth.error; const current = auth.current; const scope = await scopeFor(c, current);
+    if (scope.type === "COMPANY" && !hasCap(scope, "SESSION_VIEW")) return c.json(jsonError("FORBIDDEN", "Cihaz görüntüleme yetkiniz yok."), 403);
     const trusted = (await storeList(c, TRUSTED_DEVICE_SCOPE)).filter(activeTrustedDevice); const data: AnyRow[] = [];
     for (const row of trusted) {
       const user = await userById(c, text(row.userId)); if (!user || !user.is_active) continue; const role = effectiveRole(user);
@@ -360,7 +361,7 @@ export function registerSecurityCenterRoutes(app: any) {
     if (!scope.canDelegateSecurity) return c.json(jsonError("FORBIDDEN", "Yetki listesi yalnız güvenlik yetkisi devredebilen yöneticilere açıktır."), 403);
     const rows = await storeList(c, GRANT_SCOPE, scope.type === "SYSTEM" ? "" : scope.companySlug);
     const data = [];
-    for (const row of rows) { if (row.isActive === false) continue; const user = await userById(c, text(row.userId)); if (!user || isSuper(effectiveRole(user))) continue; data.push({ id: row.id, userId: row.userId, fullName: user.full_name, username: user.username, role: effectiveRole(user), mainCompanySlug: row.mainCompanySlug, capabilities: sanitizeCapabilities(row.capabilities), grantedByUserId: row.grantedByUserId, grantedAt: row.grantedAt, updatedAt: row.updatedAt }); }
+    for (const row of rows) { if (row.isActive === false) continue; const user = await userById(c, text(row.userId)); if (!user || !user.is_active || text(user.main_company_slug) !== text(row.mainCompanySlug) || isSuper(effectiveRole(user))) continue; data.push({ id: row.id, userId: row.userId, fullName: user.full_name, username: user.username, role: effectiveRole(user), mainCompanySlug: row.mainCompanySlug, capabilities: sanitizeCapabilities(row.capabilities), grantedByUserId: row.grantedByUserId, grantedAt: row.grantedAt, updatedAt: row.updatedAt }); }
     return c.json({ ok: true, data });
   });
 

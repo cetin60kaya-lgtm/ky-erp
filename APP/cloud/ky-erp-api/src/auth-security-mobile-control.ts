@@ -122,7 +122,7 @@ async function sessionRows(c: any, actor: AnyRow, companySlug: string, limit: nu
       : c.env.DB.prepare(`${select} ORDER BY s.created_at DESC LIMIT ?`).bind(limit).all();
   }
   if (isCompanyAdmin(actor.role) && actor.companyApprover === true && hasCap(actor, "SESSION_VIEW")) {
-    return c.env.DB.prepare(`${select} WHERE s.main_company_slug=? ORDER BY s.created_at DESC LIMIT ?`).bind(text(actor.companySlug), limit).all();
+    return c.env.DB.prepare(`${select} WHERE s.main_company_slug=? AND (UPPER(COALESCE(NULLIF(TRIM(us.role_override),''),NULLIF(TRIM(u.platform_role),''),NULLIF(TRIM(u.role),''),'VIEWER')) NOT IN ('SUPER_ADMIN','ADMIN','COMPANY_ADMIN') OR (UPPER(COALESCE(NULLIF(TRIM(us.role_override),''),NULLIF(TRIM(u.platform_role),''),NULLIF(TRIM(u.role),''),'VIEWER'))='COMPANY_ADMIN' AND s.user_id=?)) ORDER BY s.created_at DESC LIMIT ?`).bind(text(actor.companySlug), text(actor.userId), limit).all();
   }
   return c.env.DB.prepare(`${select} WHERE s.user_id=? ORDER BY s.created_at DESC LIMIT ?`).bind(text(actor.userId), limit).all();
 }
@@ -180,18 +180,22 @@ async function buildActivity(c:any, actor:AnyRow, companySlug:string, limit:numb
                               u.username,u.full_name,d.full_name AS decided_by_name
                          FROM auth_login_approvals a
                          JOIN auth_users u ON u.id=a.user_id
-                         LEFT JOIN auth_users d ON d.id=a.decided_by`;
+                         LEFT JOIN auth_users d ON d.id=a.decided_by
+                         LEFT JOIN auth_user_security us ON us.user_id=u.id`;
   const sessionSql = `SELECT s.id,s.user_id,s.main_company_slug,s.device_label,s.user_agent,s.ip_address,s.created_at,s.last_seen_at,s.revoked_at,s.expires_at,
                              u.username,u.full_name,u.role,u.platform_role,us.role_override
                         FROM auth_sessions s
                         JOIN auth_users u ON u.id=s.user_id
                         LEFT JOIN auth_user_security us ON us.user_id=u.id`;
-  const approvals = companySlug
+  const owner = hasOwnerControl(actor);
+  const approvals = owner ? (companySlug
     ? await c.env.DB.prepare(`${approvalSql} WHERE a.main_company_slug=? ORDER BY a.requested_at DESC LIMIT ?`).bind(companySlug,limit).all()
-    : await c.env.DB.prepare(`${approvalSql} ORDER BY a.requested_at DESC LIMIT ?`).bind(limit).all();
-  const sessions = companySlug
+    : await c.env.DB.prepare(`${approvalSql} ORDER BY a.requested_at DESC LIMIT ?`).bind(limit).all())
+    : hasCap(actor,"LOGIN_APPROVE") ? await c.env.DB.prepare(`${approvalSql} WHERE a.main_company_slug=? AND UPPER(COALESCE(NULLIF(TRIM(us.role_override),''),NULLIF(TRIM(u.platform_role),''),NULLIF(TRIM(u.role),''),'VIEWER')) NOT IN ('SUPER_ADMIN','ADMIN','COMPANY_ADMIN') ORDER BY a.requested_at DESC LIMIT ?`).bind(text(actor.companySlug),limit).all() : {results:[]};
+  const sessions = owner ? (companySlug
     ? await c.env.DB.prepare(`${sessionSql} WHERE s.main_company_slug=? ORDER BY s.created_at DESC LIMIT ?`).bind(companySlug,limit).all()
-    : await c.env.DB.prepare(`${sessionSql} ORDER BY s.created_at DESC LIMIT ?`).bind(limit).all();
+    : await c.env.DB.prepare(`${sessionSql} ORDER BY s.created_at DESC LIMIT ?`).bind(limit).all())
+    : hasCap(actor,"SESSION_VIEW") ? await c.env.DB.prepare(`${sessionSql} WHERE s.main_company_slug=? AND (UPPER(COALESCE(NULLIF(TRIM(us.role_override),''),NULLIF(TRIM(u.platform_role),''),NULLIF(TRIM(u.role),''),'VIEWER')) NOT IN ('SUPER_ADMIN','ADMIN','COMPANY_ADMIN') OR (UPPER(COALESCE(NULLIF(TRIM(us.role_override),''),NULLIF(TRIM(u.platform_role),''),NULLIF(TRIM(u.role),''),'VIEWER'))='COMPANY_ADMIN' AND s.user_id=?)) ORDER BY s.created_at DESC LIMIT ?`).bind(text(actor.companySlug),text(actor.userId),limit).all() : {results:[]};
 
   const items:AnyRow[]=[];
   for(const row of approvals.results||[]) {
@@ -238,13 +242,23 @@ async function buildActivity(c:any, actor:AnyRow, companySlug:string, limit:numb
   return {items:limited,companies:Array.from(stats.values()).sort((a,b)=>String(b.lastActivityAt||"").localeCompare(String(a.lastActivityAt||"")))};
 }
 
-async function buildTodaySummary(c:any, companySlug:string) {
+async function buildTodaySummary(c:any, companySlug:string, actor:AnyRow) {
   const start=new Date(); start.setUTCHours(0,0,0,0);
   const end=new Date(start.getTime()+24*60*60*1000);
   const from=start.toISOString(), to=end.toISOString();
   async function count(sql:string, binds:unknown[]) {
     const row=await c.env.DB.prepare(sql).bind(...binds).first();
     return Number(row?.total||0);
+  }
+  if (!hasOwnerControl(actor)) {
+    const slug=text(actor.companySlug), own=text(actor.userId);
+    if (!slug || !own) return {loginRequestsToday:0,successfulLoginsToday:0,closedSessionsToday:0};
+    const sessionFrom=" FROM auth_sessions s JOIN auth_users u ON u.id=s.user_id LEFT JOIN auth_user_security us ON us.user_id=u.id ";
+    const sessionScope=" AND s.main_company_slug=? AND (UPPER(COALESCE(NULLIF(TRIM(us.role_override),''),NULLIF(TRIM(u.platform_role),''),NULLIF(TRIM(u.role),''),'VIEWER')) NOT IN ('SUPER_ADMIN','ADMIN','COMPANY_ADMIN') OR (UPPER(COALESCE(NULLIF(TRIM(us.role_override),''),NULLIF(TRIM(u.platform_role),''),NULLIF(TRIM(u.role),''),'VIEWER'))='COMPANY_ADMIN' AND s.user_id=?))";
+    const loginRequestsToday=hasCap(actor,"LOGIN_APPROVE") ? await count("SELECT COUNT(*) AS total FROM auth_login_approvals a JOIN auth_users u ON u.id=a.user_id LEFT JOIN auth_user_security us ON us.user_id=u.id WHERE a.requested_at>=? AND a.requested_at<? AND a.main_company_slug=? AND UPPER(COALESCE(NULLIF(TRIM(us.role_override),''),NULLIF(TRIM(u.platform_role),''),NULLIF(TRIM(u.role),''),'VIEWER')) NOT IN ('SUPER_ADMIN','ADMIN','COMPANY_ADMIN')",[from,to,slug]) : 0;
+    const successfulLoginsToday=hasCap(actor,"SESSION_VIEW") ? await count("SELECT COUNT(*) AS total"+sessionFrom+"WHERE s.created_at>=? AND s.created_at<?"+sessionScope,[from,to,slug,own]) : 0;
+    const closedSessionsToday=hasCap(actor,"SESSION_VIEW") ? await count("SELECT COUNT(*) AS total"+sessionFrom+"WHERE s.revoked_at IS NOT NULL AND s.revoked_at>=? AND s.revoked_at<?"+sessionScope,[from,to,slug,own]) : 0;
+    return {loginRequestsToday,successfulLoginsToday,closedSessionsToday};
   }
   const companyClause=companySlug?" AND main_company_slug=?":"";
   const companyBind=companySlug?[companySlug]:[];
@@ -303,7 +317,7 @@ export function registerSecurityMobileControlRoutes(app:any, resolveActor:ActorR
     if(!hasOwnerControl(actor)&&!companyControl) return c.json(jsonError("SECURITY_SCOPE_FORBIDDEN","Bu hesapta firma güvenlik merkezi yetkisi bulunmuyor."),403);
     const companies=await listCompanies(c,actor); const companySlug=normalizeCompanyFilter(actor,c.req.query("companySlug"),companies);
     const limit=Math.max(25,Math.min(300,Number(c.req.query("limit")||150)));
-    const sessions=await buildSessions(c,actor,companySlug,limit); const devices=await buildTrustedDevices(c,actor,companySlug); const audit=await buildAudit(c,actor,companySlug,limit); const activity=await buildActivity(c,actor,companySlug,limit); const todaySummary=await buildTodaySummary(c,companySlug);
+    const sessions=await buildSessions(c,actor,companySlug,limit); const devices=await buildTrustedDevices(c,actor,companySlug); const audit=await buildAudit(c,actor,companySlug,limit); const activity=await buildActivity(c,actor,companySlug,limit); const todaySummary=await buildTodaySummary(c,companySlug,actor);
     const activeSessions=sessions.filter((row:AnyRow)=>row.active); const activeComputers=new Set(activeSessions.map((row:AnyRow)=>row.deviceId||`${row.deviceLabel}|${row.ipAddress}`).filter(Boolean));
     return c.json({ok:true,data:{serverVersion,scopeType:scopeType(actor),ownerControlAuthorized:hasOwnerControl(actor),companyApprover:companyControl,role:upper(actor.role),companySlug,companies,capabilities:actor.securityCapabilities||[],summary:{activeSessions:activeSessions.length,connectedComputers:activeComputers.size,trustedDevices:devices.length,recentEvents:audit.length,...todaySummary},sessions,devices,audit,activity:activity.items,companyStats:activity.companies,checkedAt:nowIso()}});
   });

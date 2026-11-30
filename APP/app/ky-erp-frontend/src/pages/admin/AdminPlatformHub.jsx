@@ -46,7 +46,7 @@ export default function AdminPlatformHub({activeTab,activeMainCompany,openModule
   const companyName=activeMainCompany?.name||activeMainCompany?.slug||user?.mainCompanySlug||"Firma seçilmedi";
   const navigate=(route)=>openModule?.("admin",{tabKey:route});
   return <div className="aph-page">
-    <ManagementWorkspaceHeader area="Platform Yönetimi" title={owner?panel.label:"Firma Yönetimi"} description={owner?panel.description:"Firma bilgileri ve yetkili yönetim işlemleri"} company={companyName} openModule={openModule}/>
+    <ManagementWorkspaceHeader area="Platform Yönetimi" title={owner?panel.label:"Firma Yönetimi"} description={owner?(section.key==="security"?`${panel.description} · Güvenlik kapsamı: Tüm Sistem; aktif firma yalnız iş işlemleri içindir.`:panel.description):"Firma bilgileri ve yetkili yönetim işlemleri"} company={companyName} openModule={openModule}/>
     {owner?<><nav className="aph-main-tabs" aria-label="Yönetim bölümleri">
       {ADMIN_SECTIONS.map((entry)=><button type="button" key={entry.key} aria-pressed={section.key===entry.key} className={section.key===entry.key?"active":""}
         onClick={()=>navigate(entry.panels[0].route)}><strong>{entry.label}</strong></button>)}
