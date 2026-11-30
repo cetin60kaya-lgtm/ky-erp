@@ -46,3 +46,22 @@ test("sent requires matching account, recipients and verified PDFs", () => {
   assert.equal(isResponsibleMailSent(expected, { ...sent, removed: true }), false);
   assert.equal(isResponsibleMailSent(expected, { ...sent, sentAt: "" }), false);
 });
+
+test("department defaults apply to every assigned model without copying contacts", () => {
+  const responsible = { id: "r1", firmId: "c1", departmentCode: "165-2" };
+  const departments = [{ ...base.departments[0], invoiceRecipientContactIds: ["p1"], dispatchRecipientContactIds: ["p1"] }];
+  const input = { ...base, departments, contacts: [responsible, ...base.contacts.slice(1)] };
+  assert.deepEqual(resolveResponsibleMailRoute(input).combinedRecipients, ["one@example.invalid"]);
+  const updated = { ...input, modelId: "m2", mappings: [{ ...base.mappings[0], modelId: "m2" }],
+    departments: [{ ...departments[0], invoiceRecipientContactIds: ["p2"], dispatchRecipientContactIds: ["p2"] }] };
+  assert.deepEqual(resolveResponsibleMailRoute(updated).combinedRecipients, ["two@example.invalid"]);
+});
+test("responsible override is explicit, empty override does not fall back", () => {
+  const departments = [{ ...base.departments[0], invoiceRecipientContactIds: ["p2"], dispatchRecipientContactIds: ["p2"] }];
+  assert.deepEqual(resolveResponsibleMailRoute({ ...base, departments }).combinedRecipients, ["one@example.invalid"]);
+  assert.equal(resolveResponsibleMailRoute({ ...base, departments, contacts: [{ ...base.contacts[0], invoiceRecipientContactIds: [] }, ...base.contacts.slice(1)] }).ready, false);
+});
+test("165 and 165-2 are independent exact department groups", () => {
+  const departments = [{ firmId: "c1", departmentCode: "165", invoiceRecipientContactIds: ["p1"], dispatchRecipientContactIds: ["p1"] }];
+  assert.equal(resolveResponsibleMailRoute({ ...base, departments }).ready, false);
+});
