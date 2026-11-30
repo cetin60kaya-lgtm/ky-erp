@@ -1,5 +1,9 @@
 # KY ERP — PROJE KONTROL MERKEZİ
 
+## 30.11.2026 — Güvenlik PRO aşama 2: ortak kural denetimi ve AI görüşü
+
+#735 Pages/API başarılı (8629f90). Yeni paket: son 24 saat kayıtlı güvenlik olayları için ortak firma/kişisel/sistem kapsamlı sayısal denetim; web ve yetkili mobil kontrol aynı kural motoru. AI yalnız firma bazlı sayısal özet, mevcut Workers AI/Gateway (cache ve log kapalı), açık kullanıcı tıklaması, mevcut AI kullanım ölçümü. Otomatik yetki veya hesap değişimi yok. Mobil onay kaynağı hatası boş liste olarak sunulmaz. CI/merge/Pages/API/ayrı PRO host ve gerçek kullanıcı kabulü ayrı. Uzun ömürlü oturum, tüm iş modülleri kayıt yetkisi, WAF ve fiziksel cihazlar açık.
+
 ## 30.11.2026 — Güvenlik final aşama 1: web / PRO kapsam eşitliği
 
 Firma güvenlik devrinde hedefin gerçek firma eşleşmesi sistem yöneticisinde de zorunlu; geçersiz/eski firma devri görünmez. Mobil firma oturum/aktivite sorguları korunan yönetici rollerini dışlar, giriş ve oturum sayaçları ayrı izinleri kullanır. Web aktif firma ile sistem kapsamını ayırır, başarısız kaynak sıfır kabul edilmez; cihaz güveni MFA yerine geçmez. Mevcut kullanıcı, MFA, telefon, oturum ve D1 kayıtları değiştirilmedi. CI, merge, Pages/Worker yayını ve gerçek telefon/firma kabulü ayrı; uzun ömürlü oturum, tüm modüllerde kayıt yetkisi ve WAF sonraki doğrulama kapsamıdır.

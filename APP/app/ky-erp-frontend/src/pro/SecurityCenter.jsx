@@ -7,6 +7,7 @@ export default function SecurityCenter(){
  const [section,setSection]=useState("approvals");
  const [pending,setPending]=useState([]),[critical,setCritical]=useState([]),[criticalError,setCriticalError]=useState(""),[control,setControl]=useState(null),[device,setDevice]=useState(null);
  const [status,setStatus]=useState(""),[busy,setBusy]=useState(false);
+ const [pendingReady,setPendingReady]=useState(false),[controlError,setControlError]=useState("");
  const [matchById,setMatchById]=useState({}),[code,setCode]=useState(null);
  const [notes,setNotes]=useState([]),[noteText,setNoteText]=useState("");
  const [peers,setPeers]=useState([]),[selectedPeer,setSelectedPeer]=useState(null);
@@ -15,20 +16,21 @@ export default function SecurityCenter(){
    try{
      const stored=await getTrustedDevice();
      setDevice(stored);
-     if(!stored?.deviceId||!stored?.signingPrivateKey){setPending([]);setCritical([]);setStatus("Bu telefon henüz güvenilir cihaz olarak kayıtlı değil.");return}
+     if(!stored?.deviceId||!stored?.signingPrivateKey){setPending([]);setCritical([]);setPendingReady(false);setControl(null);setStatus("Bu telefon henüz güvenilir cihaz olarak kayıtlı değil.");return}
      const [loginResult,criticalResult]=await Promise.allSettled([
        getSignedSecurityResponse("/auth/push/device/pending"),
        getSignedSecurityResponse("/auth/security-actions/device/pending")
      ]);
-     if(loginResult.status==="rejected")throw loginResult.reason;
+     if(loginResult.status==="rejected"){setPending([]);setCritical([]);setPendingReady(false);setControl(null);throw loginResult.reason;}
+     setPendingReady(criticalResult.status==="fulfilled");
      setPending(Array.isArray(loginResult.value.items)?loginResult.value.items:[]);
      setCritical(criticalResult.status==="fulfilled"&&Array.isArray(criticalResult.value.items)?criticalResult.value.items:[]);
      setCriticalError(criticalResult.status==="rejected"?(criticalResult.reason?.message||"Kritik işlem kuyruğu kontrol edilemedi."):"");
-     try{setControl(await getSignedSecurityResponse("/auth/push/device/control-center"))}catch{setControl(null)}
+     try{setControl(await getSignedSecurityResponse("/auth/push/device/control-center"));setControlError("")}catch(error){setControl(null);setControlError(error?.message||"Güvenlik kapsamı doğrulanamadı.")}
      try{const data=await getSignedSecurityResponse("/auth/push/device/workspace/notes");setNotes(Array.isArray(data.items)?data.items:[])}catch{setNotes([])}
      try{const data=await getSignedSecurityResponse("/auth/push/device/workspace/chat/users");setPeers(Array.isArray(data.items)?data.items:[])}catch{setPeers([])}
      setStatus("");
-   }catch(error){setStatus(error?.message||"Güvenlik bilgisi alınamadı.")}
+   }catch(error){setPending([]);setCritical([]);setPendingReady(false);setControl(null);setStatus(error?.message||"Güvenlik bilgisi alınamadı.")}
  },[]);
  useEffect(()=>{
    refresh();
@@ -96,7 +98,7 @@ export default function SecurityCenter(){
    setBusy(true);try{await getSignedSecurityResponse("/auth/push/device/workspace/chat/messages",{method:"POST",body:{toUserId:selectedPeer.id,message:messageText.trim()}});setMessageText("");await openMessages(selectedPeer)}
    catch(e){setStatus(e?.message||"Mesaj gönderilemedi.")}finally{setBusy(false)}
  };
- const sections=[["approvals","Onaylar",ShieldCheck],["code","Giriş Kodu",KeyRound],["sessions","Oturumlar",MonitorSmartphone],["devices","Cihazlar",MonitorSmartphone],["activity","Hareketler",Activity],["logs","Loglar",History],["notes","Notlar",NotebookPen],["chat","Mesajlar",MessageCircle]];
+ const sections=[["approvals","Onaylar",ShieldCheck],["code","Giriş Kodu",KeyRound],["sessions","Oturumlar",MonitorSmartphone],["devices","Cihazlar",MonitorSmartphone],["activity","Hareketler",Activity],["logs","Loglar",History],["review","Denetim",ShieldCheck],["notes","Notlar",NotebookPen],["chat","Mesajlar",MessageCircle]];
  const rows=section==="sessions"?control?.sessions:section==="devices"?control?.devices:section==="activity"?control?.activity:control?.audit;
  return <main className="ky-pro-security" aria-label="Tek uygulama güvenlik kontrol merkezi">
   <header className="ky-pro-security-hero"><span>KY ERP PRO · GÜVENLİK MERKEZİ</span><h1>Güvenlik & Onaylar</h1>
@@ -117,7 +119,8 @@ export default function SecurityCenter(){
       <div className="ky-pro-security-actions"><button type="button" disabled={busy} onClick={()=>criticalDecision(item,"APPROVED")}><LockKeyhole size={17}/>PIN ile Onayla</button>
       <button type="button" disabled={busy} onClick={()=>criticalDecision(item,"DENIED")}>Reddet</button></div>
     </article>)}
-    {!pending.length&&!critical.length?<div className="ky-pro-security-card"><ShieldCheck size={28}/><h2>Bekleyen giriş onayı yok</h2><p>Yeni istekler otomatik denetleniyor.</p></div>:null}
+    {pendingReady&&!pending.length&&!critical.length?<div className="ky-pro-security-card"><ShieldCheck size={28}/><h2>Bekleyen giriş onayı yok</h2><p>Son başarılı kontrolde bekleyen istek bulunmadı.</p></div>:null}
+    {!pendingReady&&!pending.length&&!critical.length?<p role="status">Onay kuyruğu henüz tam doğrulanmadı.</p>:null}
     {pending.map(item=><article className="ky-pro-security-card" key={item.id}>
       <h2>{item.title||"Giriş Onayı"}</h2><p>{item.body||"Güvenilir telefon onayı bekleniyor."}</p>
       {/^\d{2}$/.test(String(item.matchNumber||""))?<label>Ekrandaki iki haneli numara
@@ -141,8 +144,9 @@ export default function SecurityCenter(){
        <strong>{row.fullName||row.username||row.title||row.action||row.type||"Güvenlik İşlemi"}</strong>
        <small>{row.deviceLabel||row.status||row.mainCompanySlug||row.description||"-"}</small>
        {section==="sessions"&&row.canClose===true?<button type="button" disabled={busy} onClick={()=>closeSession(row)}>Oturumu Kapat</button>:null}
-     </div>):<p>Bu kapsamda görüntülenebilen kayıt bulunmuyor.</p>}
+     </div>):<p>{control?"Bu kapsamda görüntülenebilen kayıt bulunmuyor.":controlError||"Güvenlik verisi doğrulanamadı."}</p>}
    </section>:null}
+  {section==="review"?<section className="ky-pro-security-card"><h2>Güvenlik Denetimi · Son 24 Saat</h2>{control?.review?<><p>{control.scopeType==="SYSTEM"?"Tüm sistem":"Firma kapsamı"} · Kayıtlı olaylar: {control.review.counts.total}</p>{control.review.findings.length?control.review.findings.map(row=><p key={row.code}>{row.severity==="REVIEW"?"İncele":"Bilgi"}: {row.message}</p>):<p>Bu olay kategorilerinde eşik aşımı kaydedilmedi.</p>}<small>Bu kontrol güvenlik garantisi değildir. AI görüşü ERP Güvenlik Merkezi üzerinden firma seçilerek alınabilir.</small></>:<p>{controlError||"Denetim sonucu doğrulanamadı veya denetim yetkiniz yok."}</p>}</section>:null}
   {section==="notes"?<section className="ky-pro-security-card">
     <h2>Kişisel Notlar</h2>
     <form onSubmit={saveNote} className="ky-pro-security-note-form"><input value={noteText} onChange={e=>setNoteText(e.target.value)} placeholder="Yeni not..." aria-label="Yeni not"/><button type="submit" disabled={busy}>Not Ekle</button></form>

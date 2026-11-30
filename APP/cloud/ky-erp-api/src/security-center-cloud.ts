@@ -1,5 +1,7 @@
 // @ts-nocheck
 import { getAuthenticatedUser } from "./auth-cloud";
+import { buildSecurityReview, securityAiPrompt, SECURITY_REVIEW_MODEL } from "./security-review-core";
+import { checkCompanyAiAllowance, recordCompanyAiUsage } from "./company-billing-cloud";
 import {
   AUTH_SECURITY_SCOPES, securityStoreGet as storeGet, securityStoreList as storeList, securityStorePut as storePut,
   securityDevicesForUser, sendSecurityWakeMany as sendWakeMany, tableExists, randomToken,
@@ -269,7 +271,52 @@ function friendlyEvent(action: string) {
   return { icon: value[0], label: value[1] };
 }
 
+async function reviewScope(c:any,current:AnyRow,scope:AnyRow,requested:string) {
+  if (scope.type !== "SYSTEM" && requested && requested !== text(scope.companySlug)) return null;
+  if (scope.type === "SYSTEM") {
+    if (requested && !(await c.env.DB.prepare("SELECT slug FROM main_companies WHERE slug=? LIMIT 1").bind(requested).first())) return null;
+    return {type:"SYSTEM",companySlug:requested};
+  }
+  if (scope.type === "COMPANY" && hasCap(scope,"AUDIT_VIEW") && text(scope.companySlug)) return {type:"COMPANY",companySlug:text(scope.companySlug)};
+  if (scope.type === "SELF") return {type:"SELF",userId:text(current.id)};
+  return null;
+}
 export function registerSecurityCenterRoutes(app: any) {
+  app.get("/api/security-center/review",async(c:any)=>{
+    const auth=await currentAuth(c); if(auth.error)return auth.error;
+    const current=auth.current, scope=await scopeFor(c,current);
+    const selected=await reviewScope(c,current,scope,text(c.req.query("companySlug")));
+    if(!selected)return c.json(jsonError("SECURITY_REVIEW_FORBIDDEN","Bu güvenlik denetimi kapsamına erişemezsiniz."),403);
+    c.header("Cache-Control","private, no-store");
+    return c.json({ok:true,data:await buildSecurityReview(c.env.DB,selected)});
+  });
+  app.post("/api/security-center/review/ai",async(c:any)=>{
+    const auth=await currentAuth(c); if(auth.error)return auth.error;
+    const current=auth.current, scope=await scopeFor(c,current);
+    if(!scope.canDelegateSecurity)return c.json(jsonError("FORBIDDEN","AI güvenlik değerlendirmesi firma veya platform yöneticisine açıktır."),403);
+    const body=await bodyOf(c);
+    const slug=text(body.companySlug)||text(scope.companySlug);
+    if(!slug)return c.json(jsonError("COMPANY_REQUIRED","AI değerlendirmesi için firma seçin."),400);
+    const selected=await reviewScope(c,current,scope,slug);
+    if(!selected)return c.json(jsonError("SECURITY_REVIEW_FORBIDDEN","Bu firmayı denetleme yetkiniz yok."),403);
+    if(!c.env.AI)return c.json(jsonError("AI_UNAVAILABLE","Yapay zekâ bağlantısı hazır değil."),503);
+    const allowance=await checkCompanyAiAllowance(c.env.DB,slug);
+    if(!allowance.allowed||!allowance.metered)return c.json(jsonError("AI_USAGE_BLOCKED","Firma AI kullanım veya ölçüm altyapısı hazır değil."),403);
+    const review=await buildSecurityReview(c.env.DB,selected);
+    let result:any;
+    try{
+      result=await c.env.AI.run(SECURITY_REVIEW_MODEL,{messages:[
+        {role:"system",content:"KYERP güvenlik kayıtlarının yalnız verilen sayısal özetini Türkçe yorumla. Olay sayıları kanıtlanmış saldırı anlamına gelmez. Sıfır olay güvenli sistem kanıtı değildir. Sadece en fazla 350 karakterlik ihtiyatlı değerlendirme ve manuel inceleme önerisi yaz. Hiçbir hesap, cihaz veya yetki değişikliği yapma; başka veri veya araç erişimin yok."},
+        {role:"user",content:securityAiPrompt(review)}
+      ],temperature:0.1,max_tokens:180},{gateway:{id:text(c.env.AI_GATEWAY_ID)||"default",skipCache:true,collectLog:false}});
+    }catch{return c.json(jsonError("AI_PROVIDER_ERROR","AI değerlendirmesi tamamlanamadı; kural denetimi bağımsızdır."),502);}
+    let metered=false;
+    try{metered=Boolean((await recordCompanyAiUsage(c.env.DB,{mainCompanySlug:slug,usage:result?.usage,sourceRef:crypto.randomUUID(),actorUserId:text(current.id),model:SECURITY_REVIEW_MODEL,note:"Güvenlik olayları sayısal değerlendirmesi"})).recorded)}catch{}
+    const message=text(typeof result==="string"?result:result?.response||result?.result?.response).slice(0,350);
+    if(!message)return c.json(jsonError("AI_REVIEW_INVALID","AI sonucu doğrulanamadı."),502);
+    c.header("Cache-Control","private, no-store");
+    return c.json({ok:true,data:{message,model:SECURITY_REVIEW_MODEL,metered,advisory:true,from:review.from,to:review.to}});
+  });
   app.get("/api/security-center/overview", async (c: any) => {
     if (!(await requireStorage(c))) return c.json(jsonError("SECURITY_SCHEMA_UNAVAILABLE", "Güvenlik veri katmanı hazır değil."), 503);
     const auth = await currentAuth(c); if (auth.error) return auth.error; const current = auth.current; const scope = await scopeFor(c, current);
