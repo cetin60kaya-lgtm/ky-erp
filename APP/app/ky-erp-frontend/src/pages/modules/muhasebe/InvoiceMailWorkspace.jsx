@@ -23,6 +23,8 @@ export default function InvoiceMailWorkspace({ activeMainCompany, selectedInvoic
   const [accounts, setAccounts] = useState([]);
   const [accountId, setAccountId] = useState("");
   const [routeId, setRouteId] = useState("");
+  const [canonicalRoute,setCanonicalRoute]=useState(null);
+  const [canonicalLoading,setCanonicalLoading]=useState(false);
   const [routeForm, setRouteForm] = useState(emptyRoute);
   const [manage, setManage] = useState(false);
   const [savingRoute, setSavingRoute] = useState(false);
@@ -172,9 +174,7 @@ export default function InvoiceMailWorkspace({ activeMainCompany, selectedInvoic
     setRouteId(id);
     const row = routes.find((item) => item.id === id);
     const recipients = routeContactRecipients(contacts, row);
-    setToText(stringifyEmails(recipients.to));
-    setCcText(stringifyEmails(recipients.cc));
-    setBccText("");
+    if(!canonicalRoute?.ready){setToText(stringifyEmails(recipients.to));setCcText(stringifyEmails(recipients.cc));setBccText("");}
     setContactForm(emptyContact());
     invalidate();
   }
@@ -253,6 +253,29 @@ export default function InvoiceMailWorkspace({ activeMainCompany, selectedInvoic
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [invoiceNo, companySlug, modelId, modelFiles]);
 
+  // Actual selected HKN and File Hub identity determine recipient defaults.
+  useEffect(()=>{
+    let cancelled=false;
+    setCanonicalRoute(null);setCanonicalLoading(false);
+    setToText("");setCcText("");setBccText("");setDraft(null);setSendAcknowledged(false);
+    const no=documentKey(invoiceNo);
+    if(!companySlug||!invoiceAssetId||!/^HKN[0-9]{8,18}$/.test(no))return undefined;
+    setCanonicalLoading(true);
+    apiGet("/muhasebe/invoice-mail-responsible-route",{mainCompanySlug:companySlug,invoiceNo:no,invoiceAssetId})
+      .then(result=>{
+        if(cancelled)return;
+        const data=unwrap(result);
+        setCanonicalRoute(data);
+        if(data?.ready){
+          setToText(stringifyEmails(data.recipients));
+          if(Array.isArray(data.dispatchNos)&&data.dispatchNos.length)setDeliveryNo(data.dispatchNos.join("; "));
+        }
+      })
+      .catch(e=>{if(!cancelled)setCanonicalRoute({ready:false,reason:e?.message||"Alıcı doğrulaması başarısız."});})
+      .finally(()=>{if(!cancelled)setCanonicalLoading(false);});
+    return()=>{cancelled=true;};
+  },[companySlug,invoiceNo,invoiceAssetId]);
+
   useEffect(()=>{
     let cancelled=false;setDeliveryFiles([]);setDeliveryAssetIds({});
     if(!deliveryNos.length||!companySlug)return undefined;
@@ -311,7 +334,7 @@ export default function InvoiceMailWorkspace({ activeMainCompany, selectedInvoic
   };
 
   const createVerifiedDraft = async () => {
-    if (!chosenRoute) throw new Error("Önce doğrulanmış grup ve fatura alıcısı profilini seçin.");
+    if (!canonicalRoute?.ready) throw new Error("Faturanın gerçek model sorumlusu ve alıcıları kesin doğrulanmalıdır.");
     if (!account || !isOutlookActive(account)) throw new Error("Aktif Microsoft Outlook gönderim hesabı seçin.");
     const content = makeInvoiceMailContent(modelName, invoiceNo, deliveryNos, templateId);
     const deliveryAssets=deliveryNos.map(no=>({deliveryNo:no,deliveryAssetId:deliveryAssetIds[no]||""}));
@@ -327,7 +350,7 @@ export default function InvoiceMailWorkspace({ activeMainCompany, selectedInvoic
       throw new Error("Mail konusu ve mesajı zorunludur.");
     const logicalEventId = invoiceMailEventId(companySlug, invoiceNo, deliveryNos);
     const verified = unwrap(await apiPost("/muhasebe/invoice-mail-preflight", {
-      mainCompanySlug: companySlug, accountId, routeId, modelId,
+      mainCompanySlug: companySlug, accountId, routeId: "", modelId,
       invoiceNo: documentKey(invoiceNo), deliveryAssets,
       invoiceAssetId, subject: finalSubject, bodyText: finalBody,
       to, cc, bcc,
@@ -342,7 +365,7 @@ export default function InvoiceMailWorkspace({ activeMainCompany, selectedInvoic
     }));
     if (!created?.id) throw new Error("Posta taslağı KY ERP'de doğrulanamadı.");
     const prepared = { ...created, to, cc, bcc, subject: finalSubject, bodyText: finalBody, invoiceAssetId, deliveryAssets,
-      invoiceNo: documentKey(invoiceNo), deliveryNo: deliveryNos[0], deliveryNos, modelId, modelName, routeId };
+      invoiceNo: documentKey(invoiceNo), deliveryNo: deliveryNos[0], deliveryNos, modelId, modelName, routeId:"" };
     setDraft(prepared);
     return prepared;
   };
@@ -396,7 +419,7 @@ export default function InvoiceMailWorkspace({ activeMainCompany, selectedInvoic
       // account/route/model/PDF ownership and duplicate lock immediately
       // before Graph, without creating a second draft or changing screens.
       const verified = unwrap(await apiPost("/muhasebe/invoice-mail-preflight", {
-        mainCompanySlug: companySlug, accountId, routeId, modelId,
+        mainCompanySlug: companySlug, accountId, routeId: "", modelId,
         invoiceNo: prepared.invoiceNo, deliveryAssets: prepared.deliveryAssets,
         invoiceAssetId: prepared.invoiceAssetId,
         subject: prepared.subject, bodyText: prepared.bodyText,
@@ -499,9 +522,12 @@ export default function InvoiceMailWorkspace({ activeMainCompany, selectedInvoic
       <label>Gönderici posta hesabı<select disabled={working || dispatchLocked} value={accountId} onChange={(e) => { setAccountId(e.target.value); invalidate(); }}>
         <option value="">Hesap seçin</option>{accounts.filter(isOutlookActive).map((item) => <option key={item.id} value={item.id}>{item.email_address || item.display_name}</option>)}
       </select></label>
-      <label>Grup / planlamacı ve fatura alıcısı<select disabled={working || dispatchLocked || savingDefaults} value={routeId} onChange={(e) => chooseRoute(e.target.value)}>
-        <option value="">Alıcı profili seçin</option>{routes.map((row) => <option key={row.id} value={row.id}>{displayName(row)}</option>)}
-      </select></label>
+      <div className="imw-wide"><strong>Model sorumlusu / otomatik alıcılar</strong>
+        <p>{canonicalLoading?"Gerçek fatura ve model ilişkileri doğrulanıyor...":canonicalRoute?.ready?"Departman: "+canonicalRoute.departmentCode+" · "+canonicalRoute.modelIds.length+" model":canonicalRoute?"Alıcılar doğrulanamadı: "+canonicalRoute.reason:"Önce gerçek HKN PDF dosyası seçin."}</p>
+        {canonicalRoute?.ready ? <div className="imw-directory-list">{canonicalRoute.allowedRecipients.map(address=><label key={address}>
+          <input type="checkbox" disabled={working||dispatchLocked} checked={selectedAddresses.has(address)} onChange={e=>toggleContact({email:address,recipientKind:"TO",active:true},e.target.checked)} /> {address}
+        </label>)}</div>:null}
+      </div>
       <label>Model adı<input disabled={working || dispatchLocked} value={modelName} onChange={(e) => {setModelName(e.target.value);invalidateDocument();}} placeholder="Model kartındaki ad" /></label>
       <label>HKN fatura no<input disabled={working || dispatchLocked} value={invoiceNo} onChange={(e) => {setInvoiceNo(e.target.value);invalidateDocument();}} placeholder="HKN2026..." /></label>
       <label>DDM irsaliye noları (; ile ayır)<input disabled={working || dispatchLocked} value={deliveryNo} onChange={(e) => {setDeliveryNo(e.target.value);invalidateDocument();}} placeholder="DDM2026...; DDM2026..." /></label>
@@ -519,7 +545,7 @@ export default function InvoiceMailWorkspace({ activeMainCompany, selectedInvoic
       <label>Faturayı alanlar (TO)<textarea disabled={working || dispatchLocked} value={toText} onChange={(e) => {setToText(e.target.value);invalidate();}} rows={2} placeholder="Alıcı profili seçildiğinde doldurulur, değiştirilebilir" /></label>
       <label>Bilgi alıcıları (CC)<textarea disabled={working || dispatchLocked} value={ccText} onChange={(e) => {setCcText(e.target.value);invalidate();}} rows={2} placeholder="Gerekli diğer alıcılar" /></label>
       <label>Gizli bilgi (BCC)<textarea disabled={working || dispatchLocked} value={bccText} onChange={(e) => {setBccText(e.target.value);invalidate();}} rows={2} placeholder="İsteğe bağlı" /></label>
-      {chosenRoute && roster.length ? <div className="imw-wide">
+      {!canonicalRoute?.ready && chosenRoute && roster.length ? <div className="imw-wide">
         <strong>Departman alıcıları — tek tıkla seç / çıkar</strong>
         <div className="imw-actions"><button type="button" disabled={savingDefaults||working||dispatchLocked} onClick={()=>void saveRecipientDefaults()}>{savingDefaults?"Kaydediliyor...":"Seçili alıcıları varsayılan kaydet"}</button></div>
         <small>Son kaydedilen Kime ve Bilgi alıcıları sonraki taslağa gelir. Yeni kişi önce kişi kartından eklenir.</small>
@@ -556,8 +582,8 @@ export default function InvoiceMailWorkspace({ activeMainCompany, selectedInvoic
       <small>Önizleme ve taslak aynı ekranda kalır. "Outlook Taslaklarına Kaydet" mail göndermez; "Gönder" Microsoft Graph'a açık gönderim isteğidir.</small>
     </div>
     <div className="imw-actions">
-      <button type="button" disabled={!accountId || !routeId || working || dispatchLocked || sent} onClick={() => void processMail(false)}>Outlook Taslaklarına Kaydet</button>
-      <button type="button" disabled={!accountId || !routeId || !sendAcknowledged || working || dispatchLocked || sent} className="imw-send" onClick={() => void processMail(true)}>
+      <button type="button" disabled={!accountId || !canonicalRoute?.ready || canonicalLoading || working || dispatchLocked || sent} onClick={() => void processMail(false)}>Outlook Taslaklarına Kaydet</button>
+      <button type="button" disabled={!accountId || !canonicalRoute?.ready || canonicalLoading || !sendAcknowledged || working || dispatchLocked || sent} className="imw-send" onClick={() => void processMail(true)}>
         {phase === "PREPARING" ? "Hazırlanıyor..." : phase === "SENDING" ? "Gönderiliyor..." : phase === "ACCEPTED" ? "İstek kabul edildi" : "Gönder"}
       </button>
     </div>
