@@ -201,6 +201,11 @@ export async function readSettings(c: Context<AppEnv>, slug: string) {
   return mergeSettings(row || {});
 }
 
+// Internal, tenant-scoped read for the shared draft motor.
+export async function readBusinessContacts(c: Context<AppEnv>, slug: string) {
+  return storeList(c, CONTACT_SCOPE, slug);
+}
+
 async function writeSettings(c: Context<AppEnv>, slug: string, value: Row) {
   const next = mergeSettings({ ...value, updatedAt: nowIso(), updatedBy: text(value.updatedBy) || "USER" });
   return storePut(c, SETTINGS_SCOPE, slug, next, slug);
