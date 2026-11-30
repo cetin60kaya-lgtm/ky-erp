@@ -68,5 +68,19 @@ test("e-Belge 30 rotanın tamamını korur, günlük işler önde ve servis kabu
   assert.equal(new Set(keys).size, 30);
   const technical = sections.find(s => s.label === "Servis Kabulü & Ayarlar");
   assert.equal(technical.direct, false);
-  assert.deepEqual(technical.tabs.map(t => t[0]), ["entegrasyonlar","gorsel-sablonlar","other-docs","responses","send-queue","earchive-cancel"]);
+  assert.deepEqual(technical.tabs.map(t => t[0]), ["entegrasyonlar","gorsel-sablonlar","other-docs","responses","earchive-cancel"]);
+  const controls=sections.find(s=>s.tabs.some(t=>t[0]==="send-queue"));
+  assert.notEqual(controls,technical);
+  assert.ok(controls.tabs.some(t=>t[0]==="muhasebe-onayi"));
+  assert.equal(controls.tabs.find(t=>t[0]==="send-queue")[1],"Resmî Gönderim Takibi");
+});
+
+test("Muhasebe mail ve mutabakat işlemleri tek ayrı menü grubunda",()=>{
+ const module=MODULES.find(m=>m.key==="muhasebe");
+ const sections=buildShellMenuSections(module,getModuleGroups(module));
+ const group=sections.find(s=>s.label==="Mail & Mutabakat");
+ assert.deepEqual(group.tabs.map(t=>t[0]),["fatura-mail-mutabakat","mail-ekstre"]);
+ const all=sections.flatMap(s=>s.tabs.map(t=>t[0]));
+ assert.equal(all.length,8);
+ assert.equal(new Set(all).size,8);
 });
