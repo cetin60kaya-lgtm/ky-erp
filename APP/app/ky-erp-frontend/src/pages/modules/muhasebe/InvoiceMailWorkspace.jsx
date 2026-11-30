@@ -6,7 +6,7 @@ import "./invoiceMailWorkspace.css";
 
 const unwrap = (value) => value?.data?.data ?? value?.data ?? value ?? [];
 const emptyRoute = () => ({ id: "", customerName: "", groupCode: "", department: "", plannerName: "", plannerEmail: "", to: "", cc: "" });
-const emptyContact = () => ({ id:"", firstName:"", lastName:"", email:"", phone:"", recipientKind:"TO", active:true });
+const emptyContact = () => ({ id:"", firstName:"", lastName:"", email:"", phone:"", employeeNo:"", businessCenter:"", department:"", jobTitle:"", mobilePhone:"", phoneExtension:"", recipientKind:"TO", active:true });
 const displayName = (row) => [row.customerName, row.groupCode, row.department, row.plannerName].filter(Boolean).join(" / ");
 const isMailActive = (row) => String(row?.status || "").toUpperCase() === "ACTIVE" && Number(row?.provider_connected ?? row?.providerConnected ?? 0) === 1;
 const stringifyEmails = (value) => (Array.isArray(value) ? value : []).join("; ");
@@ -215,7 +215,7 @@ export default function InvoiceMailWorkspace({ activeMainCompany, selectedInvoic
   }
   function editContact(person){
     setContactForm({id:person.id,firstName:person.firstName,lastName:person.lastName,
-      email:person.email,phone:person.phone||"",recipientKind:person.recipientKind||"TO",active:person.active!==false});
+      email:person.email,phone:person.phone||"",employeeNo:person.employeeNo||"",businessCenter:person.businessCenter||"",department:person.department||"",jobTitle:person.jobTitle||"",mobilePhone:person.mobilePhone||"",phoneExtension:person.phoneExtension||"",recipientKind:person.recipientKind||"TO",active:person.active!==false});
   }
 
   useEffect(() => {
@@ -455,6 +455,12 @@ export default function InvoiceMailWorkspace({ activeMainCompany, selectedInvoic
           <label>Soyad<input value={contactForm.lastName} onChange={(e)=>setContactForm({...contactForm,lastName:e.target.value})} /></label>
           <label>E-posta<input type="email" value={contactForm.email} onChange={(e)=>setContactForm({...contactForm,email:e.target.value})} /></label>
           <label>Telefon / iletişim<input value={contactForm.phone} onChange={(e)=>setContactForm({...contactForm,phone:e.target.value})} /></label>
+          <label>Sicil No<input value={contactForm.employeeNo||""} onChange={(e)=>setContactForm({...contactForm,employeeNo:e.target.value})} /></label>
+          <label>İşletme Merkezi<input value={contactForm.businessCenter||""} onChange={(e)=>setContactForm({...contactForm,businessCenter:e.target.value})} /></label>
+          <label>Departman adı<input value={contactForm.department||""} onChange={(e)=>setContactForm({...contactForm,department:e.target.value})} /></label>
+          <label>Görevi<input value={contactForm.jobTitle||""} onChange={(e)=>setContactForm({...contactForm,jobTitle:e.target.value})} /></label>
+          <label>Cep telefonu<input value={contactForm.mobilePhone||""} onChange={(e)=>setContactForm({...contactForm,mobilePhone:e.target.value})} /></label>
+          <label>Dahili numara<input value={contactForm.phoneExtension||""} onChange={(e)=>setContactForm({...contactForm,phoneExtension:e.target.value})} /></label>
           <label>Alıcı türü<select value={contactForm.recipientKind} onChange={(e)=>setContactForm({...contactForm,recipientKind:e.target.value})}><option value="TO">Kime (TO)</option><option value="CC">Bilgi (CC)</option></select></label>
           <label><input type="checkbox" checked={contactForm.active} onChange={(e)=>setContactForm({...contactForm,active:e.target.checked})} /> Aktif alıcı</label>
         </div>
@@ -464,7 +470,7 @@ export default function InvoiceMailWorkspace({ activeMainCompany, selectedInvoic
         </div>
         <div className="imw-directory-list">{roster.map((person)=><div key={person.id}>
           <strong>{person.firstName} {person.lastName} · {person.recipientKind==="CC"?"CC":"TO"} {person.active===false?"(Pasif)":""}</strong>
-          <small>{person.email}{person.phone?" · "+person.phone:""}</small>
+          <small>{person.email}{person.phone?" · "+person.phone:""}{person.employeeNo?" · Sicil No: "+person.employeeNo:""}{person.businessCenter?" · "+person.businessCenter:""}</small>
           <span><button type="button" onClick={()=>editContact(person)}>Düzenle</button></span>
         </div>)}{!roster.length?<p>Bu departmanda henüz kişi yok.</p>:null}</div>
       </>:null}
