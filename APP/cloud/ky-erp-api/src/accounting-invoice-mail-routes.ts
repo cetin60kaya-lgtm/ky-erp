@@ -394,15 +394,27 @@ export function registerAccountingInvoiceMailRoutes(app: Hono<AppEnv>) {
       if(txt(item.file_name)!==id)
         return error(c,"MAIL_CONTACT_EXISTS","Bu kişi firmada zaten kayıtlı. Departmanı mevcut kişi kartından değiştirin.",409);
     }
-    const data={customerName,customerKey,groupCode,firstName,lastName,email,phone,recipientKind,active};
+    // Existing UI edits may omit newer card fields; never erase them implicitly.
+    const priorCard=id?await c.env.DB.prepare("SELECT data FROM json_store WHERE scope=? AND main_company_slug=? AND file_name=? LIMIT 1").bind(CONTACT_SCOPE,a.tenant,id).first<Row>():null;
+    const previousData=priorCard?JSON.parse(txt(priorCard.data)):{};
+    const field=(key:string)=>Object.prototype.hasOwnProperty.call(body,key)?txt(body[key]):txt(previousData[key]);
+    const employeeNo=field("employeeNo"),businessCenter=field("businessCenter"),department=field("department"),jobTitle=field("jobTitle"),mobilePhone=field("mobilePhone"),phoneExtension=field("phoneExtension");
+    if(employeeNo.length>80||businessCenter.length>160||department.length>160||jobTitle.length>120||mobilePhone.length>60||phoneExtension.length>20)
+      return error(c,"MAIL_CONTACT_CARD_INVALID","Sicil no, işletme merkezi ve iletişim alanlarını kontrol edin.",422);
+    if(employeeNo){
+      const duplicate=await c.env.DB.prepare("SELECT file_name FROM json_store WHERE scope=? AND main_company_slug=? AND json_extract(data,'$.customerKey')=? AND json_extract(data,'$.employeeNo')=? AND file_name<>? LIMIT 1").bind(CONTACT_SCOPE,a.tenant,customerKey,employeeNo,id).first<Row>();
+      if(duplicate)return error(c,"MAIL_CONTACT_EMPLOYEE_EXISTS","Bu firmada aynı sicil numarasıyla kişi kayıtlı.",409);
+    }
+    const data={...previousData,customerName,customerKey,groupCode,firstName,lastName,email,phone,recipientKind,active,employeeNo,businessCenter,department,jobTitle,mobilePhone,phoneExtension};
     const ts=now();
     if(id){
       const previous=await c.env.DB.prepare(
         "SELECT id,created_at FROM json_store WHERE scope=? AND main_company_slug=? AND file_name=? LIMIT 1"
       ).bind(CONTACT_SCOPE,a.tenant,id).first<Row>();
       if(!previous)return error(c,"MAIL_CONTACT_NOT_FOUND","Kişi kartı bulunamadı.",404);
-      await c.env.DB.prepare("UPDATE json_store SET data=?,updated_at=? WHERE id=? AND scope=? AND main_company_slug=?")
-        .bind(JSON.stringify(data),ts,previous.id,CONTACT_SCOPE,a.tenant).run();
+      const changed=await c.env.DB.prepare("UPDATE json_store SET data=?,updated_at=? WHERE id=? AND scope=? AND main_company_slug=? AND data=? AND NOT EXISTS (SELECT 1 FROM json_store x WHERE x.scope=? AND x.main_company_slug=? AND x.id<>? AND json_extract(x.data,'$.customerKey')=? AND (json_extract(x.data,'$.email')=? OR (?<>'' AND json_extract(x.data,'$.employeeNo')=?)))")
+        .bind(JSON.stringify(data),ts,previous.id,CONTACT_SCOPE,a.tenant,txt(priorCard?.data),CONTACT_SCOPE,a.tenant,previous.id,customerKey,email,employeeNo,employeeNo).run();
+      if(Number(changed.meta?.changes)!==1)return error(c,"MAIL_CONTACT_CHANGED","Kişi kartı veya sicil kaydı değişti, listeyi yenileyin.",409);
       return c.json({ok:true,data:{...data,id,createdAt:previous.created_at,updatedAt:ts}});
     }
     const newId=crypto.randomUUID();
@@ -410,9 +422,9 @@ export function registerAccountingInvoiceMailRoutes(app: Hono<AppEnv>) {
     // this customer's directory even if both requests passed the initial SELECT.
     const result=await c.env.DB.prepare(
       "INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) "+
-      "SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM json_store WHERE scope=? AND main_company_slug=? AND json_extract(data,'$.email')=? AND json_extract(data,'$.customerKey')=?)"
+      "SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM json_store WHERE scope=? AND main_company_slug=? AND json_extract(data,'$.customerKey')=? AND (json_extract(data,'$.email')=? OR (?<>'' AND json_extract(data,'$.employeeNo')=?)))"
     ).bind(crypto.randomUUID(),CONTACT_SCOPE,a.tenant,newId,JSON.stringify(data),ts,ts,
-      CONTACT_SCOPE,a.tenant,email,customerKey).run();
+      CONTACT_SCOPE,a.tenant,customerKey,email,employeeNo,employeeNo).run();
     if(!Number(result.meta?.changes||0))
       return error(c,"MAIL_CONTACT_EXISTS","Kişi başka bir işlemde kaydedildi; listeyi yenileyin.",409);
     return c.json({ok:true,data:{...data,id:newId,createdAt:ts,updatedAt:ts}},201);
