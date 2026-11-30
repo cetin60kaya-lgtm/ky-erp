@@ -3,9 +3,9 @@
 import type { Context, Hono } from "hono";
 import { getAuthenticatedUser } from "./auth-cloud";
 import {readSettings} from "./isnet-business-settings-cloud";
-import {resolveResponsiblePackageRoute} from "./e-belge-responsible-mail-routing.ts";
+import {resolveResponsiblePackageRoute,isResponsibleMailSent} from "./e-belge-responsible-mail-routing.ts";
 import { registerInvoiceWeeklyReconciliationRoutes } from "./accounting-invoice-weekly-reconciliation";
-import {invoiceMailCommonModelIds,invoiceMailDocumentFromFile,invoiceMailOutlookFileEvidence,invoiceMailDispatchKey,invoiceMailLegacyKeyPrefix,invoiceMailIsLegacyOrCanonicalKey,invoiceMailPackageVerified} from "./invoice-mail-model-evidence";
+import {invoiceMailCommonModelIds,invoiceMailDocumentFromFile,invoiceMailOutlookFileEvidence,invoiceMailDispatchKey,invoiceMailLegacyKeyPrefix,invoiceMailIsLegacyOrCanonicalKey,invoiceMailPackageVerified,invoiceMailAttachmentProved} from "./invoice-mail-model-evidence";
 
 type AppEnv = { Bindings: Cloudflare.Env; Variables: { requestId: string } };
 type Row = Record<string, any>;
@@ -139,6 +139,55 @@ export async function verifyInvoiceMailAuthority(c:Context<AppEnv>,tenant:string
     if((doc.results||[]).length!==1)return fail("MAIL_DISPATCH_PDF_IDENTITY","İrsaliye PDF'si fatura müşterisi ve resmî belge kaydıyla doğrulanamadı.");
   }
   return {ok:true as const};
+}
+
+// Read-only confirmation of the exact provider message, not a client sent flag.
+// A Graph acceptance alone does not remove a document from the pending list.
+async function confirmedOutlookSend(c:Context<AppEnv>,tenant:string,job:Row){
+  if(!txt(job.account_id)||!txt(job.provider_message_id)||role(job.status)!=="ACCEPTED")return false;
+  const draft=await c.env.DB.prepare("SELECT attachment_refs_json,recipients_json FROM mail_drafts WHERE main_company_slug=? AND id=? AND account_id=? LIMIT 1").bind(tenant,job.draft_id,job.account_id).first<Row>();
+  if(!draft)return false;
+  let refs:unknown[],recipients:Row;
+  try{refs=JSON.parse(txt(draft.attachment_refs_json));recipients=JSON.parse(txt(draft.recipients_json));}catch{return false;}
+  if(!Array.isArray(refs)||refs.length<2||refs.length>10||!recipients)return false;
+  const expected=[...["to","cc","bcc"].flatMap(key=>Array.isArray(recipients[key])?recipients[key]:[])].map(v=>txt(typeof v==="string"?v:v?.email||v?.address).toLowerCase());
+  if(!expected.length||new Set(expected).size!==expected.length)return false;
+  const assets=new Map<string,{id:string;fileName:string;sha256:string}>();
+  for(const ref of refs){
+    const row=ref as Row;
+    const id=txt(typeof ref==="string"?ref:row?.fileAssetId||row?.file_asset_id||row?.assetId||row?.id);
+    if(!id||assets.has(id))return false;
+    const asset=await c.env.DB.prepare("SELECT id,file_name,sha256 FROM file_hub_assets WHERE main_company_slug=? AND id=? AND UPPER(status)='AVAILABLE'").bind(tenant,id).first<Row>();
+    if(!asset||(!invoiceMailDocumentFromFile(asset.file_name,"HKN")&&!invoiceMailDocumentFromFile(asset.file_name,"DDM")))return false;
+    assets.set(id,{id,fileName:txt(asset.file_name),sha256:txt(asset.sha256)});
+  }
+  const found=await c.env.DB.prepare(`SELECT m.id,m.account_id,m.provider_message_id,m.sent_at,m.provider_metadata,f.folder_type
+    FROM mail_messages m JOIN mail_folders f ON f.id=m.folder_id AND f.main_company_slug=m.main_company_slug AND f.account_id=m.account_id
+    WHERE m.main_company_slug=? AND m.account_id=? AND m.provider_message_id=? AND m.direction='OUTGOING' AND UPPER(f.folder_type)='SENT' LIMIT 2`).bind(tenant,job.account_id,job.provider_message_id).all<Row>();
+  if(found.results.length!==1)return false;
+  const mail=found.results[0];
+  let meta:Row;try{meta=JSON.parse(txt(mail.provider_metadata)||"{}");}catch{return false;}
+  if(meta.removed)return false;
+  const [addresses,files]=await Promise.all([
+    c.env.DB.prepare("SELECT recipient_type,email_address FROM mail_recipients WHERE main_company_slug=? AND message_id=? AND recipient_type IN ('TO','CC','BCC')").bind(tenant,mail.id).all<Row>(),
+    c.env.DB.prepare("SELECT file_asset_id,file_name,provider_metadata FROM mail_attachments WHERE main_company_slug=? AND message_id=?").bind(tenant,mail.id).all<Row>()
+  ]);
+  // Require the exact attachment set and the exact TO/CC/BCC allocation.
+  if(files.results.length!==assets.size||addresses.results.length!==expected.length)return false;
+  for(const kind of ["to","cc","bcc"]){
+    const list=(Array.isArray(recipients[kind])?recipients[kind]:[]).map((v:any)=>txt(typeof v==="string"?v:v?.email||v?.address).toLowerCase()).sort();
+    const actual=addresses.results.filter(row=>role(row.recipient_type)===kind.toUpperCase()).map(row=>txt(row.email_address).toLowerCase()).sort();
+    if(JSON.stringify(list)!==JSON.stringify(actual))return false;
+  }
+  const verified:string[]=[],seen=new Set<string>();
+  for(const row of files.results){
+    const id=txt(row.file_asset_id),asset=assets.get(id);
+    let data:Row;try{data=JSON.parse(txt(row.provider_metadata)||"{}");}catch{return false;}
+    if(data.removed||seen.has(id)||!asset||!invoiceMailAttachmentProved({fileAssetId:id,fileName:txt(row.file_name),sha256:txt(data.sha256)},asset))return false;
+    seen.add(id);verified.push(txt(data.sha256));
+  }
+  return isResponsibleMailSent({accountId:txt(job.account_id),recipients:expected,pdfHashes:[...assets.values()].map(a=>a.sha256)},
+    {accountId:txt(mail.account_id),folderType:txt(mail.folder_type),providerMessageId:txt(mail.provider_message_id),sentAt:txt(mail.sent_at),recipients:addresses.results.map(row=>txt(row.email_address)),verifiedPdfHashes:verified});
 }
 
 export function registerAccountingInvoiceMailRoutes(app: Hono<AppEnv>) {
@@ -277,10 +326,10 @@ export function registerAccountingInvoiceMailRoutes(app: Hono<AppEnv>) {
     const invoiceNo=txt(c.req.query("invoiceNo")).toUpperCase().replace(/[^A-Z0-9]/g,"");
     if(!/^HKN[0-9]{8,18}$/.test(invoiceNo))return error(c,"MAIL_STATUS_DOCUMENT_INVALID","Tam HKN numarası gerekir.",422);
     const key=invoiceMailDispatchKey(a.tenant,invoiceNo),legacy=invoiceMailLegacyKeyPrefix(a.tenant,invoiceNo);
-    const jobs=await c.env.DB.prepare("SELECT id,draft_id,status,logical_event_id,requested_by,updated_at FROM mail_send_jobs WHERE main_company_slug=? AND (logical_event_id=? OR substr(logical_event_id,1,?)=?) ORDER BY created_at DESC LIMIT 2")
+    const jobs=await c.env.DB.prepare("SELECT id,draft_id,status,logical_event_id,requested_by,updated_at,account_id,provider_message_id FROM mail_send_jobs WHERE main_company_slug=? AND (logical_event_id=? OR substr(logical_event_id,1,?)=?) ORDER BY created_at DESC LIMIT 2")
       .bind(a.tenant,key,legacy.length,legacy).all<Row>();
-    if((jobs.results||[]).length>1)return c.json({ok:true,data:{status:"REVIEW_REQUIRED",linked:false,delivered:false}});
-    const job=(jobs.results||[])[0];if(!job)return c.json({ok:true,data:{status:"NOT_STARTED",linked:false}});
+    if((jobs.results||[]).length>1)return c.json({ok:true,data:{status:"REVIEW_REQUIRED",sentVerified:false,mailPending:true,linked:false,delivered:false}});
+    const job=(jobs.results||[])[0];if(!job)return c.json({ok:true,data:{status:"NOT_STARTED",sentVerified:false,mailPending:true,linked:false}});
     const linked=await c.env.DB.prepare("SELECT data FROM json_store WHERE scope=? AND main_company_slug=? AND file_name=? LIMIT 1")
       .bind("MUHASEBE_INVOICE_MAIL_LINK",a.tenant,txt(job.draft_id)).first<Row>();
     const stored=(()=>{try{return JSON.parse(txt(linked?.data)||"{}");}catch{return{};}})();
@@ -299,7 +348,8 @@ export function registerAccountingInvoiceMailRoutes(app: Hono<AppEnv>) {
         if(no&&!deliveries.includes(no))deliveries.push(no);
       }
     }
-    return c.json({ok:true,data:{status:role(job.status),linked:Boolean(linked),deliveryNos:deliveries,
+    const sentVerified=await confirmedOutlookSend(c,a.tenant,job);
+    return c.json({ok:true,data:{status:role(job.status),sentVerified,mailPending:!sentVerified,linked:Boolean(linked),deliveryNos:deliveries,
       draftId:canReconcile?txt(job.draft_id):null,sendJobId:canReconcile?txt(job.id):null,
       updatedAt:txt(job.updated_at),providerAccepted:role(job.status)==="ACCEPTED",delivered:false}});
   });
