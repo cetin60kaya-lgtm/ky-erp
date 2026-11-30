@@ -51,6 +51,12 @@ export default function InvoiceMailWorkspace({ activeMainCompany, selectedInvoic
   const [linkNeedsRepair, setLinkNeedsRepair] = useState(false);
   const [linkRevision, setLinkRevision] = useState(0);
   const [remoteAttempt, setRemoteAttempt] = useState(null);
+  const [pendingOpen,setPendingOpen]=useState(false);
+  const [pendingCursor,setPendingCursor]=useState(null);
+  const [pendingPage,setPendingPage]=useState(null);
+  const [pendingError,setPendingError]=useState("");
+  const [pendingRefresh,setPendingRefresh]=useState(0);
+  const pendingIdentity=useRef(0);
   const [phase, setPhase] = useState("IDLE");
   const actionGuard = useRef(false);
   const [notice, setNotice] = useState("");
@@ -163,6 +169,46 @@ export default function InvoiceMailWorkspace({ activeMainCompany, selectedInvoic
     }, 350);
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [companySlug, invoiceNo, deliveryNos, modelId, modelName, routeId, sent, linkRevision]);
+
+  // Refresh a provider-accepted job without creating another draft or send.
+  useEffect(()=>{
+    if(remoteAttempt?.status!=="ACCEPTED"||remoteAttempt?.sentVerified===true||!companySlug)return undefined;
+    const no=documentKey(invoiceNo);
+    if(!/^HKN[0-9]{8,18}$/.test(no))return undefined;
+    let cancelled=false,inFlight=false;
+    const timer=window.setInterval(async()=>{
+      if(inFlight)return;
+      inFlight=true;
+      try{
+        const result=unwrap(await apiGet("/muhasebe/invoice-mail-dispatch-status",{mainCompanySlug:companySlug,invoiceNo:no}));
+        if(!cancelled&&result?.sentVerified===true){setRemoteAttempt(result);setPendingRefresh(v=>v+1);}
+      }catch{/* Remain unconfirmed. */}finally{inFlight=false;}
+    },30000);
+    return()=>{cancelled=true;window.clearInterval(timer);};
+  },[companySlug,invoiceNo,remoteAttempt?.status,remoteAttempt?.sentVerified]);
+  useEffect(()=>{
+    setPendingCursor(null);setPendingPage(null);setPendingError("");
+  },[companySlug]);
+  useEffect(()=>{
+    if(!pendingOpen||!companySlug)return undefined;
+    const identity=++pendingIdentity.current;
+    let cancelled=false,inFlight=false;
+    const load=async()=>{
+      if(inFlight)return;
+      inFlight=true;
+      try{
+        const result=unwrap(await apiGet("/muhasebe/invoice-mail-pending",{mainCompanySlug:companySlug,...(pendingCursor||{})}));
+        if(!cancelled&&identity===pendingIdentity.current){
+          if(!Array.isArray(result?.items))throw Error("Bekleyen fatura listesi doğrulanamadı.");
+          setPendingPage(result);setPendingError("");
+        }
+      }catch(e){if(!cancelled&&identity===pendingIdentity.current)setPendingError(e?.message||"Bekleyen faturalar okunamadı.");}
+      finally{inFlight=false;}
+    };
+    void load();
+    const timer=window.setInterval(load,60000);
+    return()=>{cancelled=true;window.clearInterval(timer);};
+  },[pendingOpen,companySlug,pendingCursor,pendingRefresh]);
 
   const chosenRoute = routes.find((row) => row.id === routeId);
   const account = accounts.find((row) => row.id === accountId);
@@ -493,6 +539,22 @@ export default function InvoiceMailWorkspace({ activeMainCompany, selectedInvoic
 
     {error ? <p role="alert" className="imw-error">{error}</p> : null}
     {notice ? <p role="status" className="imw-notice">{notice}</p> : null}
+    <section className="imw-directory">
+      <button type="button" onClick={()=>{setPendingOpen(v=>!v);setPendingCursor(null);setPendingPage(null);}}>{pendingOpen?"Bekleyen faturaları kapat":"Mail gönderimi doğrulanmamış faturalar"}</button>
+      {pendingOpen?<div>
+        <p>Yalnız doğrulanmış Outlook gönderimleri listeden düşer. Eski manuel gönderimler henüz eşleşmemiş olabilir.</p>
+        {pendingError?<p role="alert" className="imw-error">{pendingError}</p>:null}
+        {!pendingPage&&!pendingError?<p>Faturalar okunuyor...</p>:null}
+        {pendingPage&&!pendingError?<div className="imw-directory-list">
+          {pendingPage.items.map(row=><div key={row.id}><strong>{row.invoiceNo}</strong><small>{row.partyName} · {row.date} · {row.status==="ACCEPTED"?"Gönderilenler doğrulaması bekleniyor":row.status==="NOT_STARTED"?"KYERP gönderim kanıtı yok":"Gönderim kontrolü gerekli"}</small></div>)}
+          {!pendingPage.items.length?<p>Bu sayfada doğrulama bekleyen fatura yok.{pendingPage.hasMore?" Sonraki kayıtları kontrol edebilirsiniz.":""}</p>:null}
+        </div>:null}
+        <div className="imw-actions">
+          <button type="button" onClick={()=>{setPendingPage(null);setPendingCursor(null);setPendingRefresh(v=>v+1);}}>İlk sayfayı yenile</button>
+          {pendingPage?.hasMore&&pendingPage?.nextCursor?<button type="button" onClick={()=>{setPendingCursor(pendingPage.nextCursor);setPendingPage(null);}}>Sonraki faturalar</button>:null}
+        </div>
+      </div>:null}
+    </section>
 
     {manage ? <section className="imw-directory">
       <h4>Grup ve fatura alıcıları</h4>
