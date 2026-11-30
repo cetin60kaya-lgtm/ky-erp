@@ -2,6 +2,8 @@
 // This module never sends email, changes an invoice, or posts an accounting entry.
 import type { Context, Hono } from "hono";
 import { getAuthenticatedUser } from "./auth-cloud";
+import {readSettings} from "./isnet-business-settings-cloud";
+import {resolveResponsiblePackageRoute} from "./e-belge-responsible-mail-routing.ts";
 import { registerInvoiceWeeklyReconciliationRoutes } from "./accounting-invoice-weekly-reconciliation";
 import {invoiceMailCommonModelIds,invoiceMailDocumentFromFile,invoiceMailOutlookFileEvidence,invoiceMailDispatchKey,invoiceMailLegacyKeyPrefix,invoiceMailIsLegacyOrCanonicalKey,invoiceMailPackageVerified} from "./invoice-mail-model-evidence";
 
@@ -71,8 +73,53 @@ function validRow(input: Row) {
   return {value:{customerName,groupCode,department,plannerName,plannerEmail,to,cc}};
 }
 
+// Resolve recipient authority from the actual accounting invoice and its
+// tenant-scoped File Hub model links, not an editable customer-name string.
+async function resolveInvoiceResponsiblePackage(c:Context<AppEnv>,tenant:string,invoiceNo:string,invoiceAssetId:string){
+  const fail=(reason:string)=>({ready:false as const,reason,recipients:[] as string[]});
+  const docs=await c.env.DB.prepare(`SELECT d.id,d.party_company_id,d.raw_metadata FROM accounting_documents d
+    WHERE d.main_company_slug=? AND d.document_no=? AND d.direction='OUTGOING'
+    AND d.document_type='GIDEN_FATURA' AND d.deleted_at IS NULL AND COALESCE(d.record_scope,'OFFICIAL')='OFFICIAL'
+    AND (d.pdf_file_asset_id=? OR EXISTS (SELECT 1 FROM file_hub_relations r
+      WHERE r.main_company_slug=d.main_company_slug AND r.entity_type='DOCUMENT' AND r.entity_id=d.id
+        AND r.file_asset_id=? AND r.relation_type='PDF')) LIMIT 2`).bind(tenant,invoiceNo,invoiceAssetId,invoiceAssetId).all<Row>();
+  const rows=docs.results||[];
+  if(rows.length!==1||!txt(rows[0].party_company_id))return fail("PACKAGE_INVOICE_IDENTITY_REQUIRED");
+  const doc=rows[0],companyId=txt(doc.party_company_id);
+  const models=await c.env.DB.prepare(`SELECT DISTINCT m.id FROM file_hub_relations r JOIN model_records m
+    ON m.main_company_slug=r.main_company_slug AND m.id=r.entity_id AND m.deleted_at IS NULL
+    WHERE r.main_company_slug=? AND r.file_asset_id=? AND r.entity_type='MODEL'
+      AND COALESCE(NULLIF(m.company_id,''),NULLIF(m.customer_id,''),'')=?`).bind(tenant,invoiceAssetId,companyId).all<Row>();
+  const modelIds=(models.results||[]).map(m=>txt(m.id)).filter(Boolean);
+  if(!modelIds.length)return fail("PACKAGE_MODEL_REQUIRED");
+  let meta:Row={};try{meta=JSON.parse(txt(doc.raw_metadata)||"{}");}catch{return fail("PACKAGE_METADATA_INVALID");}
+  const recordedIds=[...new Set([...(Array.isArray(meta.modelIds)?meta.modelIds:[]),meta.modelId].map(txt).filter(Boolean))];
+  if(recordedIds.some(id=>!modelIds.includes(id)))return fail("PACKAGE_MODEL_RELATION_INCOMPLETE");
+  const [settings,store]=await Promise.all([readSettings(c,tenant),
+    c.env.DB.prepare("SELECT scope,file_name,data FROM json_store WHERE main_company_slug=? AND scope IN ('ISNET_BUSINESS_DEPARTMENT','ISNET_BUSINESS_CONTACT')").bind(tenant).all<Row>()]);
+  const departments:Row[]=[],contacts:Row[]=[];
+  for(const entry of store.results||[]){
+    let data:Row;try{data=JSON.parse(txt(entry.data));}catch{continue;}
+    (entry.scope==="ISNET_BUSINESS_CONTACT"?contacts:departments).push({...data,fileName:entry.file_name});
+  }
+  const resolved=resolveResponsiblePackageRoute({companyId,modelIds,mappings:settings.modelDepartmentMappings,departments,contacts});
+  if(!resolved.ready)return resolved;
+  const dispatchNos=[...new Set((Array.isArray(meta.dispatchReferences)?meta.dispatchReferences:[]).map((v:unknown)=>txt(v).toUpperCase()).filter(Boolean))] as string[];
+  return {...resolved,invoiceDocumentId:txt(doc.id),dispatchNos};
+}
+
 export function registerAccountingInvoiceMailRoutes(app: Hono<AppEnv>) {
   registerInvoiceWeeklyReconciliationRoutes(app);
+  app.get("/api/muhasebe/invoice-mail-responsible-route",async c=>{
+    const a=await access(c);if(a.failure)return a.failure;
+    const invoiceNo=txt(c.req.query("invoiceNo")).toUpperCase(),assetId=txt(c.req.query("invoiceAssetId"));
+    if(!/^HKN[0-9]{8,18}$/.test(invoiceNo)||!assetId)return error(c,"MAIL_PACKAGE_IDENTITY_REQUIRED","Tam HKN ve doğrulanmış PDF seçin.",422);
+    const asset=await c.env.DB.prepare("SELECT file_name,status FROM file_hub_assets WHERE id=? AND main_company_slug=?").bind(assetId,a.tenant).first<Row>();
+    if(!asset||role(asset.status)!=="AVAILABLE"||invoiceMailDocumentFromFile(asset.file_name,"HKN")!==invoiceNo)
+      return error(c,"MAIL_PDF_MISMATCH","HKN PDF kimliği doğrulanamadı.",409);
+    c.header("Cache-Control","private, no-store");
+    return c.json({ok:true,data:await resolveInvoiceResponsiblePackage(c,a.tenant,invoiceNo,assetId)});
+  });
   app.get("/api/muhasebe/invoice-mail-routes", async (c) => {
     const a = await access(c);
     if (a.failure) return a.failure;
@@ -177,6 +224,24 @@ export function registerAccountingInvoiceMailRoutes(app: Hono<AppEnv>) {
       const linked=new Set((relations.results||[]).map(r=>txt(r.file_asset_id)));
       if(!linked.has(invoiceAssetId)||!deliveries.some(d=>linked.has(d.id)))
         return error(c,"MAIL_PDF_MODEL_MISMATCH","Model için HKN ve en az bir ilgili DDM File Hub ilişkisi gerekir.",409);
+    }
+    // Canonical model routing is mandatory for the invoice mail package.
+    const authority=await resolveInvoiceResponsiblePackage(c,a.tenant,invoiceNo,invoiceAssetId);
+    if(!authority.ready)return error(c,"MAIL_RESPONSIBLE_ROUTE_REQUIRED","Model sorumlusu ve belge alıcıları kesin doğrulanamadı: "+authority.reason,409);
+    if(modelId&&!authority.modelIds.includes(modelId))return error(c,"MAIL_PDF_MODEL_MISMATCH","Seçili model fatura paketinde doğrulanamadı.",409);
+    const requested=[...emails(body.to,true)!,...emails(body.cc||[],false)!,...emails(body.bcc||[],false)!];
+    if(requested.some(address=>!authority.allowedRecipients.includes(address))||new Set(requested).size!==requested.length)
+      return error(c,"MAIL_RECIPIENT_NOT_AUTHORIZED","Alıcılar fatura ve irsaliyenin gerçek firma/departman yetkileriyle uyuşmuyor.",409);
+    const exactNos=authority.dispatchNos;
+    if(exactNos.length!==deliveries.length||deliveries.some(d=>!exactNos.includes(d.no)))
+      return error(c,"MAIL_DISPATCH_REFERENCE_MISMATCH","Faturanın resmî irsaliye referansları PDF paketiyle birebir doğrulanamadı.",409);
+    for(const delivery of deliveries){
+      const doc=await c.env.DB.prepare(`SELECT d.id FROM accounting_documents d WHERE d.main_company_slug=? AND d.party_company_id=?
+        AND d.document_no=? AND d.direction='OUTGOING' AND d.document_type='GIDEN_IRSALIYE' AND d.deleted_at IS NULL
+        AND COALESCE(d.record_scope,'OFFICIAL')='OFFICIAL' AND (d.pdf_file_asset_id=? OR EXISTS
+          (SELECT 1 FROM file_hub_relations r WHERE r.main_company_slug=d.main_company_slug AND r.entity_type='DOCUMENT'
+          AND r.entity_id=d.id AND r.file_asset_id=? AND r.relation_type='PDF')) LIMIT 2`).bind(a.tenant,authority.companyId,delivery.no,delivery.id,delivery.id).all<Row>();
+      if((doc.results||[]).length!==1)return error(c,"MAIL_DISPATCH_PDF_IDENTITY","İrsaliye PDF'si fatura müşterisi ve resmî belge kaydıyla doğrulanamadı.",409);
     }
     const key=invoiceMailDispatchKey(a.tenant,invoiceNo),legacy=invoiceMailLegacyKeyPrefix(a.tenant,invoiceNo);
     const old=await c.env.DB.prepare("SELECT id,status FROM mail_send_jobs WHERE main_company_slug=? AND (logical_event_id=? OR substr(logical_event_id,1,?)=?) LIMIT 1")
