@@ -12,7 +12,7 @@ const isMailActive = (row) => String(row?.status || "").toUpperCase() === "ACTIV
 const stringifyEmails = (value) => (Array.isArray(value) ? value : []).join("; ");
 const isOutlookActive = (row) => isMailActive(row) && String(row?.provider_type || row?.providerType || "").toUpperCase() === "MICROSOFT_365";
 
-export default function InvoiceMailWorkspace({ activeMainCompany, selectedInvoice = null }) {
+export default function InvoiceMailWorkspace({ activeMainCompany, selectedInvoice = null, hidePendingList = false }) {
   const companySlug = activeMainCompany?.slug || "";
   const modelId = selectedInvoice?.model_id || selectedInvoice?.modelId || "";
   const [routes, setRoutes] = useState([]);
@@ -180,7 +180,7 @@ export default function InvoiceMailWorkspace({ activeMainCompany, selectedInvoic
       if(inFlight)return;
       inFlight=true;
       try{
-        const result=unwrap(await apiGet("/muhasebe/invoice-mail-dispatch-status",{mainCompanySlug:companySlug,invoiceNo:no}));
+        const result=unwrap(await apiGet("/muhasebe/invoice-mail-dispatch-status",{mainCompanySlug:companySlug,invoiceNo:no},{forceFresh:true}));
         if(!cancelled&&result?.sentVerified===true){setRemoteAttempt(result);setPendingRefresh(v=>v+1);}
       }catch{/* Remain unconfirmed. */}finally{inFlight=false;}
     },30000);
@@ -190,7 +190,7 @@ export default function InvoiceMailWorkspace({ activeMainCompany, selectedInvoic
     setPendingCursor(null);setPendingPage(null);setPendingError("");
   },[companySlug]);
   useEffect(()=>{
-    if(!pendingOpen||!companySlug)return undefined;
+    if(hidePendingList||!pendingOpen||!companySlug)return undefined;
     const identity=++pendingIdentity.current;
     let cancelled=false,inFlight=false;
     const load=async()=>{
@@ -208,7 +208,7 @@ export default function InvoiceMailWorkspace({ activeMainCompany, selectedInvoic
     void load();
     const timer=window.setInterval(load,60000);
     return()=>{cancelled=true;window.clearInterval(timer);};
-  },[pendingOpen,companySlug,pendingCursor,pendingRefresh]);
+  },[hidePendingList,pendingOpen,companySlug,pendingCursor,pendingRefresh]);
 
   const chosenRoute = routes.find((row) => row.id === routeId);
   const account = accounts.find((row) => row.id === accountId);
@@ -539,7 +539,7 @@ export default function InvoiceMailWorkspace({ activeMainCompany, selectedInvoic
 
     {error ? <p role="alert" className="imw-error">{error}</p> : null}
     {notice ? <p role="status" className="imw-notice">{notice}</p> : null}
-    <section className="imw-directory">
+    {!hidePendingList?<section className="imw-directory">
       <button type="button" onClick={()=>{setPendingOpen(v=>!v);setPendingCursor(null);setPendingPage(null);}}>{pendingOpen?"Bekleyen faturaları kapat":"Mail gönderimi doğrulanmamış faturalar"}</button>
       {pendingOpen?<div>
         <p>Yalnız doğrulanmış Outlook gönderimleri listeden düşer. Eski manuel gönderimler henüz eşleşmemiş olabilir.</p>
@@ -554,7 +554,7 @@ export default function InvoiceMailWorkspace({ activeMainCompany, selectedInvoic
           {pendingPage?.hasMore&&pendingPage?.nextCursor?<button type="button" onClick={()=>{setPendingCursor(pendingPage.nextCursor);setPendingPage(null);}}>Sonraki faturalar</button>:null}
         </div>
       </div>:null}
-    </section>
+    </section>:null}
 
     {manage ? <section className="imw-directory">
       <h4>Grup ve fatura alıcıları</h4>
