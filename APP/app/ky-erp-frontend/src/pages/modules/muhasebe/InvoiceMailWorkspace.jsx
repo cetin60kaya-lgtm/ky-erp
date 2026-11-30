@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { apiDelete, apiGet, apiPost } from "../../../utils/api";
+import { apiDelete, apiGet, apiPost, apiPut } from "../../../utils/api";
 import { createMailDraft, listCommunicationFiles, listMailAccounts, sendMailDraft, saveMicrosoftOutlookDraft } from "../../../services/mailApi";
 import { documentKey, matchingPdfFiles, matchingRecipientRoutes, makeInvoiceMailContent, parseRecipientEmails, invoiceMailEventId, parseDeliveryNumbers, INVOICE_MAIL_TEMPLATES, contactsForInvoiceRoute, routeContactRecipients } from "./invoiceMailRouting";
 import "./invoiceMailWorkspace.css";
@@ -211,6 +211,34 @@ export default function InvoiceMailWorkspace({ activeMainCompany, selectedInvoic
     }catch(e){setError(e?.message||"Varsayılan alıcılar kaydedilemedi.");}
     finally{setSavingDefaults(false);}
   }
+  async function saveCanonicalDefaults(){
+    if(savingDefaults||working||dispatchLocked||!canonicalRoute?.ready||!canonicalRoute.responsibleContactId)return;
+    const target={companyId:canonicalRoute.companyId,departmentCode:canonicalRoute.departmentCode,
+      responsibleContactId:canonicalRoute.responsibleContactId,scope:"RESPONSIBLE",mainCompanySlug:companySlug};
+    setSavingDefaults(true);setError("");setNotice("");
+    try{
+      const chosen=[...parseRecipientEmails(toText),...(ccText.trim()?parseRecipientEmails(ccText):[])];
+      if(bccText.trim())throw new Error("Gizli alıcılar varsayılan kişi listesine kaydedilemez.");
+      const config=unwrap(await apiGet("/isnet/business-settings/recipient-defaults",target));
+      if(!config?.revision||!Array.isArray(config.contacts))throw new Error("Gerçek kişi kartı listesi doğrulanamadı.");
+      const contactIds=chosen.map(address=>{
+        const matches=config.contacts.filter(p=>String(p.email||"").trim().toLowerCase()===address&&p.canReceiveInvoiceMail===true&&p.canReceiveDispatchMail===true);
+        if(matches.length!==1)throw new Error("Alıcı bu sorumlunun aktif ve yetkili kişi kartlarından seçilmeli.");
+        return matches[0].id;
+      });
+      if(new Set(contactIds).size!==contactIds.length)throw new Error("Aynı alıcı iki kez seçilemez.");
+      const result=unwrap(await apiPut("/isnet/business-settings/recipient-defaults",{
+        ...target,expectedRevision:config.revision,invoiceRecipientContactIds:contactIds,dispatchRecipientContactIds:contactIds
+      }));
+      if(!result?.revision||!Array.isArray(result.invoiceRecipientContactIds)||contactIds.some(id=>!result.invoiceRecipientContactIds.includes(id))||
+        !Array.isArray(result.dispatchRecipientContactIds)||contactIds.some(id=>!result.dispatchRecipientContactIds.includes(id)))throw new Error("Varsayılan kişi kaydı doğrulanamadı.");
+      const fresh=unwrap(await apiGet("/muhasebe/invoice-mail-responsible-route",{mainCompanySlug:companySlug,invoiceNo:documentKey(invoiceNo),invoiceAssetId}));
+      if(!fresh?.ready)throw new Error("Kaydedilen alıcılar tekrar çözümlenemedi.");
+      setCanonicalRoute(fresh);invalidate();
+      setNotice("Seçili kişiler gerçek model sorumlusu için varsayılan kaydedildi. Sonraki taslakta Kime listesine gelir.");
+    }catch(e){setError(e?.message||"Varsayılan kişiler kaydedilemedi.");}
+    finally{setSavingDefaults(false);}
+  }
   async function saveContact() {
     if(savingContact || !chosenRoute)return;
     setSavingContact(true);setError("");setNotice("");
@@ -223,8 +251,7 @@ export default function InvoiceMailWorkspace({ activeMainCompany, selectedInvoic
       const next=Array.isArray(fresh)?fresh:[];
       setContacts(next);
       const recipients=routeContactRecipients(next,chosenRoute);
-      setToText(stringifyEmails(recipients.to));
-      setCcText(stringifyEmails(recipients.cc));
+      if(!canonicalRoute?.ready){setToText(stringifyEmails(recipients.to));setCcText(stringifyEmails(recipients.cc));}
       setContactForm(emptyContact());
       invalidate();
       setNotice("Kişi kaydedildi; departmanın aktif alıcı listesi yenilendi.");
@@ -316,7 +343,7 @@ export default function InvoiceMailWorkspace({ activeMainCompany, selectedInvoic
       setRouteForm(emptyRoute());
       setNotice("Grup ve alıcı profili KY ERP'ye kaydedildi.");
       await refresh();
-      if (saved?.id) { setRouteId(saved.id); setToText(stringifyEmails(saved.to)); setCcText(stringifyEmails(saved.cc)); invalidate(); }
+      if (saved?.id) { setRouteId(saved.id); if(!canonicalRoute?.ready){setToText(stringifyEmails(saved.to));setCcText(stringifyEmails(saved.cc));} invalidate(); }
     } catch (e) {
       setError(e?.message || "Alıcı profili kaydedilemedi.");
     } finally { setSavingRoute(false); }
@@ -527,6 +554,10 @@ export default function InvoiceMailWorkspace({ activeMainCompany, selectedInvoic
         {canonicalRoute?.ready ? <div className="imw-directory-list">{canonicalRoute.allowedRecipients.map(address=><label key={address}>
           <input type="checkbox" disabled={working||dispatchLocked} checked={selectedAddresses.has(address)} onChange={e=>toggleContact({email:address,recipientKind:"TO",active:true},e.target.checked)} /> {address}
         </label>)}</div>:null}
+        {canonicalRoute?.ready&&canonicalRoute.responsibleContactId?<div className="imw-actions">
+          <button type="button" disabled={savingDefaults||working||dispatchLocked} onClick={()=>void saveCanonicalDefaults()}>{savingDefaults?"Kaydediliyor...":"Seçili kişileri varsayılan kaydet"}</button>
+          <small>Sonraki taslakta seçili kişiler Kime alanına gelir; CC/BCC dağılımı bu kayıtla kalıcılaştırılmaz.</small>
+        </div>:null}
       </div>
       <label>Model adı<input disabled={working || dispatchLocked} value={modelName} onChange={(e) => {setModelName(e.target.value);invalidateDocument();}} placeholder="Model kartındaki ad" /></label>
       <label>HKN fatura no<input disabled={working || dispatchLocked} value={invoiceNo} onChange={(e) => {setInvoiceNo(e.target.value);invalidateDocument();}} placeholder="HKN2026..." /></label>
