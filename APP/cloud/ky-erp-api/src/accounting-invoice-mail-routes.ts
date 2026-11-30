@@ -161,6 +161,15 @@ async function confirmedOutlookSend(c:Context<AppEnv>,tenant:string,job:Row){
     if(!asset||(!invoiceMailDocumentFromFile(asset.file_name,"HKN")&&!invoiceMailDocumentFromFile(asset.file_name,"DDM")))return false;
     assets.set(id,{id,fileName:txt(asset.file_name),sha256:txt(asset.sha256)});
   }
+  const receipt=await c.env.DB.prepare("SELECT data FROM json_store WHERE main_company_slug=? AND scope=? AND file_name=? LIMIT 1").bind(tenant,"MUHASEBE_INVOICE_SENT_EVIDENCE_V1",job.id).first<Row>();
+  if(receipt){
+    try{
+      const proof=JSON.parse(txt(receipt.data));
+      const bytes=new TextEncoder().encode(JSON.stringify([job.draft_id,job.provider_message_id,job.logical_event_id,draft.attachment_refs_json,draft.recipients_json]));
+      const fingerprint=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes))).map(v=>v.toString(16).padStart(2,"0")).join("");
+      if(proof.verified===true&&proof.fingerprint===fingerprint&&proof.accountId===job.account_id&&proof.providerMessageId===job.provider_message_id&&Number.isFinite(Date.parse(proof.sentAt)))return true;
+    }catch{/* Fall back to exact synchronized provider evidence. */}
+  }
   const found=await c.env.DB.prepare(`SELECT m.id,m.account_id,m.provider_message_id,m.sent_at,m.provider_metadata,f.folder_type
     FROM mail_messages m JOIN mail_folders f ON f.id=m.folder_id AND f.main_company_slug=m.main_company_slug AND f.account_id=m.account_id
     WHERE m.main_company_slug=? AND m.account_id=? AND m.provider_message_id=? AND m.direction='OUTGOING' AND UPPER(f.folder_type)='SENT' LIMIT 2`).bind(tenant,job.account_id,job.provider_message_id).all<Row>();
@@ -192,6 +201,34 @@ async function confirmedOutlookSend(c:Context<AppEnv>,tenant:string,job:Row){
 
 export function registerAccountingInvoiceMailRoutes(app: Hono<AppEnv>) {
   registerInvoiceWeeklyReconciliationRoutes(app);
+  // Bounded invoice list; a provider acceptance alone never clears pending.
+  // Pagination uses the official document number and id, not a mutable offset.
+  app.get("/api/muhasebe/invoice-mail-pending",async c=>{
+    const a=await access(c);if(a.failure)return a.failure;
+    const before=txt(c.req.query("before")),beforeId=txt(c.req.query("beforeId")),companyId=txt(c.req.query("companyId"));
+    if((before&&(!/^HKN[0-9]{8,18}$/.test(before)||!beforeId||beforeId.length>100))||(!before&&beforeId)||companyId.length>100)
+      return error(c,"MAIL_PENDING_CURSOR_INVALID","Geçersiz liste devam bilgisi.",422);
+    const params:unknown[]=[a.tenant],party=companyId?" AND d.party_company_id=?":"";
+    if(companyId)params.push(companyId);
+    const cursor=before?" AND (d.document_no<? OR (d.document_no=? AND d.id<?))":"";
+    if(before)params.push(before,before,beforeId);
+    const docs=await c.env.DB.prepare(`SELECT d.id,d.document_no,d.issue_date,d.party_name FROM accounting_documents d
+      WHERE d.main_company_slug=? AND d.direction='OUTGOING' AND d.document_type='GIDEN_FATURA' AND d.deleted_at IS NULL
+      AND COALESCE(d.record_scope,'OFFICIAL')='OFFICIAL' AND d.document_no LIKE 'HKN%' ${party} ${cursor}
+      ORDER BY d.document_no DESC,d.id DESC LIMIT 11`).bind(...params).all<Row>();
+    const page=docs.results.slice(0,10),items:Row[]=[];
+    for(const doc of page){
+      const no=txt(doc.document_no);
+      if(!/^HKN[0-9]{8,18}$/.test(no))continue;
+      const key=invoiceMailDispatchKey(a.tenant,no),legacy=invoiceMailLegacyKeyPrefix(a.tenant,no);
+      const jobs=await c.env.DB.prepare("SELECT id,draft_id,status,logical_event_id,account_id,provider_message_id FROM mail_send_jobs WHERE main_company_slug=? AND (logical_event_id=? OR substr(logical_event_id,1,?)=?) LIMIT 2").bind(a.tenant,key,legacy.length,legacy).all<Row>();
+      if(jobs.results.length===1&&await confirmedOutlookSend(c,a.tenant,jobs.results[0]))continue;
+      items.push({id:doc.id,invoiceNo:no,date:doc.issue_date,partyName:doc.party_name,status:jobs.results.length>1?"REVIEW_REQUIRED":jobs.results[0]?.status||"NOT_STARTED"});
+    }
+    const last=page[page.length-1],hasMore=docs.results.length>10;
+    c.header("Cache-Control","private, no-store");
+    return c.json({ok:true,data:{items,scanned:page.length,hasMore,nextCursor:hasMore&&last?{before:last.document_no,beforeId:last.id}:null}});
+  });
   app.get("/api/muhasebe/invoice-mail-responsible-route",async c=>{
     const a=await access(c);if(a.failure)return a.failure;
     const invoiceNo=txt(c.req.query("invoiceNo")).toUpperCase(),assetId=txt(c.req.query("invoiceAssetId"));
