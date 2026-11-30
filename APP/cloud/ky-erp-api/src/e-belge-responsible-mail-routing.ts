@@ -60,6 +60,34 @@ export function resolveResponsibleMailRoute(input: {
     invoiceRecipients, dispatchRecipients, combinedRecipients: combined ? invoiceRecipients : [] };
 }
 
+// A single HKN may contain multiple models. No union of different recipient
+// lists: every person must be authorized for every PDF in the entire package.
+export function resolveResponsiblePackageRoute(input: {
+  companyId:string;modelIds:string[];mappings:Row[];departments:Row[];contacts:Row[];
+}){
+  const fail=(reason:string)=>({ready:false as const,reason,recipients:[] as string[]});
+  const modelIds=[...new Set(input.modelIds.map(txt).filter(Boolean))].sort();
+  if(!modelIds.length)return fail("PACKAGE_MODEL_REQUIRED");
+  const routes=modelIds.map(modelId=>resolveResponsibleMailRoute({...input,modelId}));
+  const first=routes[0];
+  if(!first.ready||first.reason!=="READY")return fail(first.reason);
+  for(const route of routes){
+    if(!route.ready||route.reason!=="READY")return fail(route.reason);
+    if(route.combinedRecipients.length!==first.combinedRecipients.length||
+      route.combinedRecipients.some((address,i)=>address!==first.combinedRecipients[i]))
+      return fail("PACKAGE_RECIPIENT_CONFLICT");
+  }
+  // Temporary selections must be authorized for both document types and every
+  // model department. Defaults are not widened automatically.
+  const allowed=input.contacts.filter(c=>c.isActive!==false && txt(c.firmId)===input.companyId &&
+    c.canReceiveInvoiceMail===true && c.canReceiveDispatchMail===true && validEmail(email(c.email)));
+  const common=allowed.filter(c=>routes.every(route=>route.ready && txt(c.departmentCode)===route.departmentCode));
+  return {ready:true as const,reason:"READY",recipients:first.combinedRecipients,
+    allowedRecipients:[...new Set([...first.combinedRecipients,...common.map(c=>email(c.email))])].sort(),
+    modelIds,companyId:input.companyId,departmentCode:first.departmentCode,
+    responsibleContactId:routes.every(route=>route.ready&&route.responsibleContactId===first.responsibleContactId)?first.responsibleContactId:""};
+}
+
 // Pure evidence guard: inputs must be built from provider Sent Items and
 // canonical attachment verification, never from a browser's sent flag.
 export function isResponsibleMailSent(expected: {
