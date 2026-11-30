@@ -1,9 +1,8 @@
-deploy: kyerp-ebelge-early-source-outlook-ai-20261126
-pr: 683
-merge: 3fa14a7f9fc248c743d750f2aaa4c111fe71d5a2
-ci: 45890692497 SUCCESS
-scope: incoming dispatch source reconciliation, Outlook opt-in attachment queue, mandatory draft AI review, UI
+deploy: kyerp-security-pro-final-20261130
+pr: 735, 736
+merge: c0966fca9130274df68ed5243f6a06a281f6acfd
+ci: 46388609410 SUCCESS
+scope: canonical PRO security host and shared API security review
 release: Existing KY Security Canonical Final Deploy
 migration: NONE
 production_data_mutation: NONE
-provider_submission: DISABLED
