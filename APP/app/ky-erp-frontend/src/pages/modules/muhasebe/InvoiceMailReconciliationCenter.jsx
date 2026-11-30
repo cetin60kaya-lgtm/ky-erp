@@ -9,7 +9,7 @@ import "./invoiceMailReconciliationCenter.css";
 const unpack=payload=>payload?.data?.data??payload?.data??payload??{};
 const listOf=value=>Array.isArray(value)?value:Array.isArray(value?.items)?value.items:Array.isArray(value?.rows)?value.rows:[];
 const money=(amount,currency)=>Number(amount||0).toLocaleString("tr-TR",{style:"currency",currency:currency||"TRY"});
-const tabs=[["send","PDF Mail Gönderimi"],["import","Haftalık Excel & Kontrol"],["listed","Ödemeye Alınanlar"],["missing","Ödemeye Alınmayanlar"],["differences","Eksik / Fazla & İtiraz"]];
+const tabs=[["pending","Maili Bekleyen Faturalar"],["send","Fatura / İrsaliye Maili"],["import","Haftalık Excel Kontrolü"],["listed","Ödeme Listesinde"],["missing","Ödeme Listesinde Yok"],["differences","Eksik / Fazla & İtiraz"]];
 const outcomeLabel={
   AWAITING_EXCEL:"Haftalık Excel bekleniyor",
   CUSTOMER_LISTED:"Müşterinin haftalık listesinde",
@@ -22,9 +22,46 @@ const outcomeLabel={
 const isListed=row=>["CUSTOMER_LISTED","MANUAL_INCLUDED"].includes(row.outcome);
 const isMissing=row=>["NOT_LISTED","MANUAL_EXCLUDED"].includes(row.outcome);
 const today=()=>new Date().toLocaleDateString("en-CA");
+function PendingInvoiceList({tenant,refreshKey,onOpenInvoice}){
+ const [cursor,setCursor]=useState(null),[page,setPage]=useState(null),[error,setError]=useState("");
+ const [revision,setRevision]=useState(0);
+ useEffect(()=>{
+  if(!tenant)return undefined;
+  let canceled=false,inFlight=false;
+  const load=async()=>{
+   if(inFlight)return;
+   inFlight=true;
+   try{
+    const result=unpack(await apiGet("/muhasebe/invoice-mail-pending",{mainCompanySlug:tenant,...(cursor||{})},{forceFresh:true}));
+    if(!Array.isArray(result?.items))throw Error("Bekleyen fatura listesi doğrulanamadı.");
+    if(!canceled){setPage(result);setError("");}
+   }catch(e){if(!canceled){setPage(null);setError(e?.message||"Bekleyen faturalar okunamadı.");}}
+   finally{inFlight=false;}
+  };
+  void load();const timer=window.setInterval(load,60000);
+  return()=>{canceled=true;window.clearInterval(timer);};
+ },[tenant,cursor,refreshKey,revision]);
+ return <section className="imrc-panel">
+  <div className="imrc-toolbar"><div><strong>Mail gönderimi doğrulanmamış faturalar</strong><p>Outlook Gönderilenler kaydı, alıcılar ve PDF içerikleri doğrulanınca fatura bu listeden çıkar. Eski elle gönderilen faturaların kanıt eşlemesi ayrıca kontrol edilir.</p></div>
+   <button type="button" onClick={()=>{setPage(null);setCursor(null);setRevision(v=>v+1);}}><RefreshCw size={16}/> Yenile</button>
+  </div>
+  {error?<p className="imrc-error" role="alert">{error}</p>:!page?<p className="imrc-empty">Faturalar okunuyor...</p>:<>
+   <div className="imrc-table-wrap"><table>
+    <thead><tr><th>Fatura No</th><th>Müşteri</th><th>Tarih</th><th>Mail Durumu</th><th>İşlem</th></tr></thead>
+    <tbody>{page.items.map(row=><tr key={row.id}><td><strong>{row.invoiceNo}</strong></td><td>{row.partyName||"—"}</td><td>{row.date||"—"}</td>
+     <td>{row.status==="ACCEPTED"?"Outlook doğrulaması bekleniyor":row.status==="NOT_STARTED"?"KYERP gönderim kanıtı yok":"Gönderim kontrolü gerekli"}</td>
+     <td><div className="imrc-row-actions"><button type="button" onClick={()=>onOpenInvoice(row)}>{row.status==="NOT_STARTED"?"Mail Hazırla":"Gönderimi Kontrol Et"} <ArrowRight size={13}/></button></div></td></tr>)}</tbody>
+   </table>{!page.items.length?<div className="imrc-empty">{page.hasMore?"Bu sayfada bekleyen kayıt yok; sonraki sayfaya geçebilirsiniz.":cursor?"Bu sayfada bekleyen kayıt yok.":"Bu taranan sayfada bekleyen kayıt bulunamadı."}</div>:null}</div>
+   <div className="imrc-toolbar">
+    {cursor?<button type="button" onClick={()=>{setPage(null);setCursor(null);}}>İlk Sayfa</button>:null}
+    {page.hasMore&&page.nextCursor?<button type="button" onClick={()=>{setPage(null);setCursor(page.nextCursor);}}>Sonraki Faturalar <ArrowRight size={14}/></button>:null}
+   </div>
+  </>}
+ </section>;
+}
 export default function InvoiceMailReconciliationCenter({activeMainCompany,refreshKey=0,moduleActionContext,openModule}){
  const tenant=activeMainCompany?.slug||"";
- const [tab,setTab]=useState(moduleActionContext?.document_no||moduleActionContext?.delivery_no?"send":"import");
+ const [tab,setTab]=useState(moduleActionContext?.document_no||moduleActionContext?.delivery_no||moduleActionContext?.model_id?"send":"pending");
  const [customerId,setCustomerId]=useState("");
  const [companies,setCompanies]=useState([]);
  const [rows,setRows]=useState([]);
@@ -45,7 +82,7 @@ export default function InvoiceMailReconciliationCenter({activeMainCompany,refre
  const [reloadToken,setReloadToken]=useState(0);
  const fetchSeq=useRef(0);
  useEffect(()=>{
-  setTab(handoffDocument||handoffDelivery?"send":"import");
+  setTab(handoffDocument||handoffDelivery||handoffModelId?"send":"pending");
   setSelectedMail(handoffDocument||handoffDelivery||handoffModelId||handoffModelName||handoffParty
    ?{document_no:handoffDocument,delivery_no:handoffDelivery,model_id:handoffModelId,model_name:handoffModelName,party_name:handoffParty}:null);
  },[handoffDocument,handoffDelivery,handoffModelId,handoffModelName,handoffParty]);
@@ -108,19 +145,20 @@ export default function InvoiceMailReconciliationCenter({activeMainCompany,refre
   setSelectedMail({document_no:row.documentNo,party_name:row.customer||customerName,model_name:row.modelName||""});
   setTab("send");
  };
+ const openPendingMail=row=>{setSelectedMail({document_no:row.invoiceNo,party_name:row.partyName||""});setTab("send");};
  return <section className="imrc-root">
   <div className="imrc-top">
-   <div><strong>Fatura Mail & Haftalık Mutabakat</strong>
+   <div><strong>Fatura Mail ve Ödeme Mutabakatı</strong>
     <p>HKN fatura + DDM irsaliye PDF gönderimi, müşteri Excel kontrolü ve ödeme listesi takibi. Resmî İşNet gönderiminden ve gerçek banka tahsilatından ayrıdır.</p></div>
    <button type="button" onClick={()=>openModule?.("iletisim",{tabKey:"mail-gelen"})}><Mail size={16}/> Gelen Maili Aç</button>
   </div>
   <nav className="imrc-tabs" aria-label="Fatura mail ve haftalık mutabakat bölümleri">
-   {tabs.map(([id,label])=><button type="button" key={id} className={tab===id?"active":""} onClick={()=>setTab(id)}>{label}</button>)}
+   {tabs.map(([id,label])=><button type="button" key={id} className={tab===id?"active":""} aria-current={tab===id?"page":undefined} onClick={()=>setTab(id)}>{label}</button>)}
   </nav>
-  {tab==="send"?<section className="imrc-panel">
-   <p className="imrc-info">Gönderim yalnız açık onayla gerçekleşir. PDF kaynakları File Hub'dan doğrulanır. Gönderim geçmişi Microsoft sağlayıcı kabulünü gösterir; teslim veya banka ödemesi anlamına gelmez.</p>
+  {tab==="pending"?<PendingInvoiceList key={tenant} tenant={tenant} refreshKey={refreshKey} onOpenInvoice={openPendingMail}/>:tab==="send"?<section className="imrc-panel">
+   <p className="imrc-info">Gönderim yalnız açık onayla gerçekleşir. PDF kaynakları File Hub'dan doğrulanır. Gönderilenler doğrulaması sağlayıcı kabulünden ayrıdır; müşterinin teslim alması veya banka ödemesi anlamına gelmez.</p>
    {selectedMail?.model_id?<button type="button" className="imrc-model360-btn" onClick={()=>openModel360Card({modelId:selectedMail.model_id,tab:"mail",source:"mail"})}>Model 360° · İmalat / Mail Geçmişi</button>:null}
-    <InvoiceMailWorkspace key={tenant+"|"+String(selectedMail?.document_no||"")+"|"+String(selectedMail?.delivery_no||"")} activeMainCompany={activeMainCompany} selectedInvoice={selectedMail}/>
+    <InvoiceMailWorkspace key={tenant+"|"+String(selectedMail?.document_no||"")+"|"+String(selectedMail?.delivery_no||"")+"|"+String(selectedMail?.model_id||"")} activeMainCompany={activeMainCompany} selectedInvoice={selectedMail} hidePendingList/>
   </section>:<>
    <div className="imrc-toolbar">
     <label>Müşteri firma
