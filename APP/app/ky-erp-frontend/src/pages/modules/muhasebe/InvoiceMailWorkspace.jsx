@@ -26,6 +26,7 @@ export default function InvoiceMailWorkspace({ activeMainCompany, selectedInvoic
   const [routeForm, setRouteForm] = useState(emptyRoute);
   const [manage, setManage] = useState(false);
   const [savingRoute, setSavingRoute] = useState(false);
+  const [savingDefaults,setSavingDefaults]=useState(false);
   const [modelName, setModelName] = useState("");
   const [invoiceNo, setInvoiceNo] = useState("");
   const [deliveryNo, setDeliveryNo] = useState("");
@@ -192,6 +193,23 @@ export default function InvoiceMailWorkspace({ activeMainCompany, selectedInvoic
     setToText([...new Set(to)].join("; "));
     setCcText([...new Set(cc)].join("; "));
     invalidate();
+  }
+  async function saveRecipientDefaults(){
+    if(savingDefaults||working||dispatchLocked||!chosenRoute?.id)return;
+    const targetId=chosenRoute.id;
+    setSavingDefaults(true);setError("");setNotice("");
+    try{
+      const to=parseRecipientEmails(toText);
+      const cc=String(ccText||"").trim()?parseRecipientEmails(ccText):[];
+      const saved=unwrap(await apiPost("/muhasebe/invoice-mail-routes/"+encodeURIComponent(targetId)+"/recipient-defaults",{
+        mainCompanySlug:companySlug,expectedUpdatedAt:chosenRoute.updatedAt,to,cc
+      }));
+      if(saved?.id!==targetId||saved.recipientDefaultsExplicit!==true)throw new Error("Varsayılan kayıt doğrulanamadı.");
+      setRoutes(current=>current.map(row=>row.id===targetId?{...row,...saved}:row));
+      setNotice("Son seçilen alıcılar bu grup ve sorumlu için varsayılan olarak kaydedildi.");
+      invalidate();
+    }catch(e){setError(e?.message||"Varsayılan alıcılar kaydedilemedi.");}
+    finally{setSavingDefaults(false);}
   }
   async function saveContact() {
     if(savingContact || !chosenRoute)return;
@@ -481,7 +499,7 @@ export default function InvoiceMailWorkspace({ activeMainCompany, selectedInvoic
       <label>Gönderici posta hesabı<select disabled={working || dispatchLocked} value={accountId} onChange={(e) => { setAccountId(e.target.value); invalidate(); }}>
         <option value="">Hesap seçin</option>{accounts.filter(isOutlookActive).map((item) => <option key={item.id} value={item.id}>{item.email_address || item.display_name}</option>)}
       </select></label>
-      <label>Grup / planlamacı ve fatura alıcısı<select disabled={working || dispatchLocked} value={routeId} onChange={(e) => chooseRoute(e.target.value)}>
+      <label>Grup / planlamacı ve fatura alıcısı<select disabled={working || dispatchLocked || savingDefaults} value={routeId} onChange={(e) => chooseRoute(e.target.value)}>
         <option value="">Alıcı profili seçin</option>{routes.map((row) => <option key={row.id} value={row.id}>{displayName(row)}</option>)}
       </select></label>
       <label>Model adı<input disabled={working || dispatchLocked} value={modelName} onChange={(e) => {setModelName(e.target.value);invalidateDocument();}} placeholder="Model kartındaki ad" /></label>
@@ -503,6 +521,8 @@ export default function InvoiceMailWorkspace({ activeMainCompany, selectedInvoic
       <label>Gizli bilgi (BCC)<textarea disabled={working || dispatchLocked} value={bccText} onChange={(e) => {setBccText(e.target.value);invalidate();}} rows={2} placeholder="İsteğe bağlı" /></label>
       {chosenRoute && roster.length ? <div className="imw-wide">
         <strong>Departman alıcıları — tek tıkla seç / çıkar</strong>
+        <div className="imw-actions"><button type="button" disabled={savingDefaults||working||dispatchLocked} onClick={()=>void saveRecipientDefaults()}>{savingDefaults?"Kaydediliyor...":"Seçili alıcıları varsayılan kaydet"}</button></div>
+        <small>Son kaydedilen Kime ve Bilgi alıcıları sonraki taslağa gelir. Yeni kişi önce kişi kartından eklenir.</small>
         <div className="imw-directory-list">{roster.map((person)=>
           <label key={person.id}>
             <input type="checkbox" disabled={working || dispatchLocked || person.active===false}
