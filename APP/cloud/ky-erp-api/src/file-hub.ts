@@ -140,6 +140,7 @@ export function registerFileHubRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/file-hub/files/:id/relations", async c => {
     const b=await bodyOf(c),u=await requireUser(c,b); if(!u) return c.json(err("TENANT_FORBIDDEN","Bu firmaya ait dosya ilişkisi yetkiniz yok."),403); const slug=slugOf(c,b),fileId=c.req.param("id"),entityType=upper(b.entityType),entityId=text(b.entityId),relationType=upper(b.relationType)||"ATTACHMENT",ts=now(); if(!entityType||!entityId) return c.json(err("REQUIRED","entityType ve entityId zorunludur."),422);
+    if(Object.keys(b.metadata||{}).some(key=>/^viewer/i.test(key)))return c.json(err("RESERVED_METADATA","Desen yayın kanıtı yalnız doğrulanmış STD-02 hattından yazılır."),403);
     const a=await c.env.DB.prepare(`SELECT id FROM file_hub_assets WHERE id=? AND main_company_slug=?`).bind(fileId,slug).first<Row>(); if(!a) return c.json(err("NOT_FOUND","Dosya bulunamadı."),404);
     await c.env.DB.prepare(`INSERT OR IGNORE INTO file_hub_relations(id,main_company_slug,file_asset_id,entity_type,entity_id,relation_type,is_primary,confidence,source,metadata,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).bind(crypto.randomUUID(),slug,fileId,entityType,entityId,relationType,bool(b.isPrimary,false)?1:0,b.confidence==null?null:Number(b.confidence),upper(b.source)||"MANUAL",JSON.stringify(b.metadata||{}),ts,ts).run(); await event(c,slug,"LINKED",{actorType:"USER",actorId:u.id,fileAssetId:fileId,details:{entityType,entityId,relationType}}); return c.json({ok:true});
   });
