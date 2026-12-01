@@ -19,6 +19,7 @@ export function std02Match(rows:Row[],companyId:string,modelName:string,requeste
   const own=candidates.filter(row=>firm(row)===companyId);
   if(own.length>1||candidates.some(row=>!firm(row)))return {row:null,error:"MODEL_DUPLICATE_REVIEW"};
   if(own.length===1){
+    if(canonicalModelKey(own[0].model_name)!==key)return {row:null,error:"MODEL_CODE_CONFLICT"};
     if(text(own[0].status).toUpperCase()==="ARCHIVE")return {row:null,error:"MODEL_ARCHIVED_REVIEW"};
     return {row:own[0],error:""};
   }
