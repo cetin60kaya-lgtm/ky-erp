@@ -145,12 +145,12 @@ async function renderCanonicalHost() {
     const { isAuthenticated, user } = useAuth();
     const [loginOpen, setLoginOpen] = useState(() => {
       const initialPath = String(window.location.pathname || "/").toLowerCase();
-      return directLoginPaths.has(initialPath) || initialPath !== "/";
+      return directLoginPaths.has(initialPath) || initialPath !== "/" || new URLSearchParams(window.location.search).has("modelId");
     });
 
     useEffect(() => {
       const openLogin = () => {
-        if (window.location.pathname === "/") window.history.pushState({}, "", "/giris");
+        if (window.location.pathname === "/") window.history.pushState({}, "", "/giris" + window.location.search);
         setLoginOpen(true);
       };
       const syncLoginRoute = () => setLoginOpen(window.location.pathname !== "/");
@@ -163,12 +163,12 @@ async function renderCanonicalHost() {
     }, []);
 
     const showLogin = () => {
-      if (window.location.pathname === "/") window.history.pushState({}, "", "/giris");
+      if (window.location.pathname === "/") window.history.pushState({}, "", "/giris" + window.location.search);
       setLoginOpen(true);
     };
     const closeLogin = () => {
       setLoginOpen(false);
-      if (window.location.pathname !== "/") window.history.replaceState({}, "", "/");
+      if (window.location.pathname !== "/") window.history.replaceState({}, "", "/" + window.location.search);
     };
 
     if (isAuthenticated) return <AuthenticatedWorkspace user={user} />;
