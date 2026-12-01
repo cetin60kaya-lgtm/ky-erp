@@ -165,7 +165,7 @@ async function viewerContext(c:any){
   return {ctx,slug,model};
 }
 async function publishedViewerRows(c:any,scope:any,assetId=""){
-  const sql=`SELECT DISTINCT a.id asset_id,a.file_name,a.extension,a.size_bytes,r.relation_type,l.provider_modified_at,l.provider_file_id,l.storage_connection_id,
+  const sql=`SELECT DISTINCT a.id asset_id,a.file_name,a.extension,a.size_bytes,r.relation_type,l.provider_modified_at,l.provider_file_id,l.storage_connection_id,l.relative_path,
     json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerProviderModifiedAt') publication_modified_at,
     json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerSha256') publication_sha256
     FROM file_hub_relations r JOIN file_hub_assets a ON a.id=r.file_asset_id AND a.main_company_slug=r.main_company_slug
@@ -178,13 +178,15 @@ async function publishedViewerRows(c:any,scope:any,assetId=""){
       AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerProviderModifiedAt')=l.provider_modified_at
       AND (?='' OR a.id=?) ORDER BY a.file_name LIMIT 201`;
   const result=await c.env.DB.prepare(sql).bind(scope.slug,scope.model.id,assetId,assetId).all();
-  return (result.results||[]).map((row:any)=>({row,file:viewerFileView(row,scope.model.image_url)})).filter((item:any)=>item.file);
+  const rows=result.results||[];
+  if(rows.length>200)throw Error("VIEWER_FILE_LIMIT");
+  return rows.map((row:any)=>({row,file:viewerFileView(row,scope.model.image_url)})).filter((item:any)=>item.file);
 }
 function registerDesignViewerRoutes(app:any){
   app.get("/api/employee-portal/design-viewer/:modelId",async(c:any)=>{
     const scope=await viewerContext(c);if(scope.response)return scope.response;
-    const items=await publishedViewerRows(c,scope);
-    if(items.length>200)return err(c,409,"VIEWER_FILE_LIMIT","Dosya listesi kontrol bekliyor.");
+    let items;
+    try{items=await publishedViewerRows(c,scope);}catch{return err(c,409,"VIEWER_FILE_LIST_UNVERIFIED","Dosya listesi kontrol bekliyor.");}
     const files=[...new Map(items.map((x:any)=>[x.file.id,x.file])).values()];
     return ok(c,{modelId:scope.model.id,modelName:text(scope.model.model_name),modelCode:text(scope.model.model_code),companyName:text(scope.model.customer_name),files});
   });
