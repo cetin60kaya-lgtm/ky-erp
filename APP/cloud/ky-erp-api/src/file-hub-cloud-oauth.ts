@@ -512,6 +512,13 @@ export async function indexStd02DriveFile(c:Context<AppEnv>,slug:string,input:Ro
     await insertCloudDesignRelation(c,slug,indexed.assetId,modelId,relationType,{source:"STD02",modelFolderId:folderId,providerFileId:fileId,sha256:verifiedHash||null});
     const proof=await c.env.DB.prepare("SELECT a.id,l.provider_file_id,r.relation_type FROM file_hub_assets a JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1 JOIN file_hub_relations r ON r.file_asset_id=a.id AND r.main_company_slug=a.main_company_slug WHERE a.id=? AND a.main_company_slug=? AND a.status='AVAILABLE' AND l.storage_connection_id=? AND l.provider_file_id=? AND r.entity_type='MODEL' AND r.entity_id=? AND r.relation_type=? LIMIT 1").bind(indexed.assetId,slug,connectionId,fileId,modelId,relationType).first<Row>();
     if(!proof)throw fail("FILE_RELATION_READBACK_FAILED");
+    const workflow=await c.env.DB.prepare("SELECT data FROM json_store WHERE scope='DESEN_WORKFLOW_MODEL' AND main_company_slug=? AND file_name=? LIMIT 1").bind(slug,modelId).first<Row>();
+    const savedFiles=json(workflow?.data).files;
+    if(!Array.isArray(savedFiles)||!savedFiles.some((file:Row)=>text(file.fileHubAssetId||file.id)===indexed.assetId&&text(file.role)===synced.role))throw fail("MODEL_FILE_WRITE_UNVERIFIED");
+    if(relationType==="MODEL_IMAGE"){
+      const actual=await c.env.DB.prepare("SELECT image_url FROM model_records WHERE id=? AND main_company_slug=? AND deleted_at IS NULL LIMIT 1").bind(modelId,slug).first<Row>();
+      if(text(actual?.image_url)!=="/api/file-hub/files/"+encodeURIComponent(indexed.assetId)+"/preview")throw fail("MODEL_IMAGE_READBACK_FAILED");
+    }
     return {modelFolderId:folderId,providerFileId:fileId,assetId:indexed.assetId,relationType,role:synced.role,sha256:verifiedHash||null};
   }finally{
     await c.env.DB.prepare("UPDATE file_hub_connections SET metadata=json_set(metadata,'$.cloudSyncLeaseId',NULL,'$.cloudSyncLeaseUntil',NULL) WHERE id=? AND main_company_slug=? AND json_extract(metadata,'$.cloudSyncLeaseId')=?").bind(connectionId,slug,leaseId).run();
