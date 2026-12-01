@@ -14,7 +14,7 @@ export function viewerFileGroup(role:unknown,extension:unknown){
 export function viewerFileView(row:Row,canonicalImageUrl:unknown){
   const id=text(row.asset_id),group=viewerFileGroup(row.relation_type,row.extension);
   if(!viewerId(id)||!group||!row.provider_modified_at||!row.publication_modified_at||
-     text(row.publication_modified_at)!==text(row.provider_modified_at))return null;
+     text(row.publication_modified_at)!==text(row.provider_modified_at)||!/^([0-9a-f]{64})$/.test(text(row.publication_sha256)))return null;
   if(group==="IMAGE"&&text(canonicalImageUrl)!=="/api/file-hub/files/"+encodeURIComponent(id)+"/preview")return null;
   const extension=upper(row.extension);
   // Source JPG duplicate is kept in Drive, not shown twice in the staff view.
