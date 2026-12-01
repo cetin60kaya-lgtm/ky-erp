@@ -522,8 +522,9 @@ export async function indexStd02DriveFile(c:Context<AppEnv>,slug:string,input:Ro
     // Only a production-checked DESEN caller can explicitly publish this exact revision.
     // Provider modifications revoke the old publication until verified again.
     if(input.publishForViewer===true && relationType!=="REVISION_IMAGE"){
-      await c.env.DB.prepare("UPDATE file_hub_relations SET metadata=json_set(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,'$.viewerPublished',1,'$.viewerProviderModifiedAt',?,'$.viewerProviderFileId',?,'$.viewerStorageConnectionId',?),updated_at=? WHERE main_company_slug=? AND file_asset_id=? AND entity_type='MODEL' AND entity_id=? AND relation_type=?").bind(item.modifiedAt,fileId,connectionId,now(),slug,indexed.assetId,modelId,relationType).run();
-      const published=await c.env.DB.prepare("SELECT 1 AS verified FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='MODEL' AND entity_id=? AND relation_type=? AND json_extract(metadata,'$.viewerPublished')=1 AND json_extract(metadata,'$.viewerProviderModifiedAt')=? AND json_extract(metadata,'$.viewerProviderFileId')=? AND json_extract(metadata,'$.viewerStorageConnectionId')=? LIMIT 1").bind(slug,indexed.assetId,modelId,relationType,item.modifiedAt,fileId,connectionId).first<Row>();
+      if(!/^[0-9a-f]{64}$/.test(verifiedHash))throw fail("VIEWER_SHA256_REQUIRED");
+      await c.env.DB.prepare("UPDATE file_hub_relations SET metadata=json_set(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,'$.viewerPublished',1,'$.viewerProviderModifiedAt',?,'$.viewerProviderFileId',?,'$.viewerStorageConnectionId',?,'$.viewerSha256',?),updated_at=? WHERE main_company_slug=? AND file_asset_id=? AND entity_type='MODEL' AND entity_id=? AND relation_type=?").bind(item.modifiedAt,fileId,connectionId,verifiedHash,now(),slug,indexed.assetId,modelId,relationType).run();
+      const published=await c.env.DB.prepare("SELECT 1 AS verified FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='MODEL' AND entity_id=? AND relation_type=? AND json_extract(metadata,'$.viewerPublished')=1 AND json_extract(metadata,'$.viewerProviderModifiedAt')=? AND json_extract(metadata,'$.viewerProviderFileId')=? AND json_extract(metadata,'$.viewerStorageConnectionId')=? AND json_extract(metadata,'$.viewerSha256')=? LIMIT 1").bind(slug,indexed.assetId,modelId,relationType,item.modifiedAt,fileId,connectionId,verifiedHash).first<Row>();
       if(!published)throw fail("VIEWER_PUBLICATION_UNVERIFIED");
     }
     return {modelFolderId:folderId,providerFileId:fileId,assetId:indexed.assetId,relationType,role:synced.role,sha256:verifiedHash||null,viewerPublished:input.publishForViewer===true&&relationType!=="REVISION_IMAGE"};
@@ -671,13 +672,21 @@ export async function streamPublishedDesignViewerFile(c:Context<AppEnv>,slug:str
   const connectionId=text(row.storage_connection_id),fileId=text(row.provider_file_id);
   const {link,accessToken}=await connectionAccount(c,slug,connectionId);
   if(upper(link.provider_type)!=="GOOGLE_DRIVE"||Number(link.is_active)!==1)throw Error("VIEWER_PROVIDER_UNAVAILABLE");
-  const meta=await providerJson("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(fileId)+"?fields=id,trashed,modifiedTime,version,headRevisionId,size,mimeType&supportsAllDrives=true",accessToken);
-  if(text(meta.id)!==fileId||meta.trashed||text(meta.modifiedTime)!==text(row.provider_modified_at)||Number(meta.size)!==Number(row.size_bytes)||!text(meta.headRevisionId))throw Error("VIEWER_REVISION_CHANGED");
-  // Request the exact Drive revision rather than the mutable current file.
-  const url="https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(fileId)+"/revisions/"+encodeURIComponent(text(meta.headRevisionId))+"?alt=media";
-  const response=await fetch(url,{headers:{Authorization:"Bearer "+accessToken},redirect:"follow"});
+  const limit=25*1024*1024,expected=text(row.publication_sha256).toLowerCase();
+  if(!/^[0-9a-f]{64}$/.test(expected)||Number(row.size_bytes)>limit)throw Error("VIEWER_FILE_UNVERIFIED");
+  const meta=await providerJson("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(fileId)+"?fields=id,trashed,modifiedTime,sha256Checksum,size&supportsAllDrives=true",accessToken);
+  if(text(meta.id)!==fileId||meta.trashed||text(meta.modifiedTime)!==text(row.provider_modified_at)||Number(meta.size)!==Number(row.size_bytes)||text(meta.sha256Checksum).toLowerCase()!==expected)throw Error("VIEWER_REVISION_CHANGED");
+  const response=await fetch("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(fileId)+"?alt=media&supportsAllDrives=true",{headers:{Authorization:"Bearer "+accessToken},redirect:"follow"});
   if(!response.ok||!response.body)throw Error("VIEWER_FILE_UNAVAILABLE");
-  return response.body;
+  const reader=response.body.getReader(),chunks:Uint8Array[]=[];let total=0;
+  try{
+    while(true){const {done,value}=await reader.read();if(done)break;total+=value.byteLength;if(total>limit||total>Number(row.size_bytes))throw Error("VIEWER_FILE_SIZE_CHANGED");chunks.push(value);}
+  }finally{await reader.cancel().catch(()=>{});}
+  if(total!==Number(row.size_bytes))throw Error("VIEWER_FILE_SIZE_CHANGED");
+  const bytes=new Uint8Array(total);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
+  const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),byte=>byte.toString(16).padStart(2,"0")).join("");
+  if(hash!==expected)throw Error("VIEWER_FILE_HASH_CHANGED");
+  return bytes;
 }
 
 // Google Drive orijinalini R2'ye kopyalamadan, sağlayıcının küçük JPEG önizlemesini cache'le.
