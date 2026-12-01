@@ -396,6 +396,8 @@ async function knownDesignModelNames(c:Context<AppEnv>,slug:string){
   })());
   return await cache.get(slug)!;
 }
+function isGenericStd02CardName(name:unknown){ return /^MODEL\\.(?:JPE?G|PNG|WEBP)$/i.test(text(name)); }
+
 async function syncCloudDesignBinding(c:Context<AppEnv>,slug:string,connectionId:string,fileAssetId:string,item:Row,relativePath:string,provider:string,freshDriveDelta=false){
   const result=await c.env.DB.prepare(`SELECT module_code,purpose_code,root_path
       FROM file_hub_bindings
@@ -409,6 +411,9 @@ async function syncCloudDesignBinding(c:Context<AppEnv>,slug:string,connectionId
   const purposeCode=classified.isDtf && extension!=="PDF" ? "MODEL_SOURCE" : classified.purposeCode;
   const names=await knownDesignModelNames(c,slug);
   const sourceStem=designModelIdentity(item.name);
+  // STD-02 uses a fixed MODEL.jpg name. Never infer a global model named MODEL.
+  // Explicit canonical-ID file intake will attach these after identity validation.
+  if (isGenericStd02CardName(item.name)) return null;
   const folderMatches=classified.folderModelName
     ? matchExistingDesignModelNames(names,classified.folderModelName).filter((name:string)=>normalizeDesignModelKey(name)===normalizeDesignModelKey(classified.folderModelName))
     : [];
