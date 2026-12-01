@@ -31,7 +31,7 @@ async function saveTrustedDevice(record){
   })}finally{db.close()}
 }
 export async function getSignedSecurityResponse(path,{method="GET",body}={}){
-  const pushRoute=/^\/auth\/push\/device\/[a-z0-9/%-]+(?:\?[a-z0-9&=%._-]+)?$/;
+  const pushRoute=/^\/auth\/push\/device\/[a-z0-9/%-]+(?:\?[a-zA-Z0-9&=%._-]+)?$/;
   const criticalRoute=/^\/auth\/security-actions\/device\/(?:pending|decision)$/;
   if(!pushRoute.test(path)&&!criticalRoute.test(path))throw new Error("Güvenlik API yolu geçersiz.");
   const device=await getTrustedDevice();
