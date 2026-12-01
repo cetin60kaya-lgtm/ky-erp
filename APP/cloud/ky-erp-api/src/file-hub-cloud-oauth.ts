@@ -506,7 +506,7 @@ export async function indexStd02DriveFile(c:Context<AppEnv>,slug:string,input:Ro
     const existingRelations=await c.env.DB.prepare("SELECT entity_id,relation_type FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='MODEL'").bind(slug,indexed.assetId).all<Row>();
     if((existingRelations.results||[]).some(row=>text(row.entity_id)!==modelId))throw fail("FILE_ALREADY_LINKED_OTHER_MODEL");
     const synced=await syncFileHubDesignModel(c,{slug,fileAssetId:indexed.assetId,canonicalModelId:modelId,companyId,modelName:model.model_name,purposeCode,extension,
-      fileName:item.name,mimeType:item.mimeType,sizeBytes:item.size,sha256:verifiedHash,sourceModifiedAt:item.modifiedAt,relativePath,providerType:"GOOGLE_DRIVE",storageConnectionId:connectionId,freshDriveDelta:indexed.changed&&purposeCode==="MODEL_IMAGE"});
+      fileName:item.name,mimeType:item.mimeType,sizeBytes:item.size,sha256:verifiedHash,sourceModifiedAt:item.modifiedAt,relativePath,providerType:"GOOGLE_DRIVE",storageConnectionId:connectionId,freshDriveDelta:(indexed.changed||!(existingRelations.results||[]).length)&&purposeCode==="MODEL_IMAGE"});
     if(!synced||synced.modelId!==modelId)throw fail("MODEL_FILE_WRITE_UNVERIFIED");
     const relationType=synced.role==="REVISION_IMAGE"?"REVISION_IMAGE":purposeCode;
     await insertCloudDesignRelation(c,slug,indexed.assetId,modelId,relationType,{source:"STD02",modelFolderId:folderId,providerFileId:fileId,sha256:verifiedHash||null});
