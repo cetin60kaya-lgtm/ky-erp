@@ -358,6 +358,7 @@ function registerStd02BridgeRoutes(app:Hono<AppEnv>){
     const expected=text(c.req.query("imageFileId"));
     const exact=expected?found.filter(f=>text(f.provider_file_id)===expected&&f.relation_type==="MODEL_IMAGE"):[];
     const verified=exact.length===1&&found.length<=100&&text(row.image_url)==="/api/file-hub/files/"+encodeURIComponent(text(exact[0].asset_id))+"/preview";
+    // File publication proof remains separate from model identity and index status.
     const folderIds=[...new Set(found.map(f=>text(objectOf(f.relation_metadata).modelFolderId)).filter(Boolean))];
     const data=std02Result({requestId,companyId:row.company_id||row.customer_id,companyName:row.customer_name,modelId:id,modelName:row.model_name,
       modelFolderId:folderIds.length===1?folderIds[0]:null,imageFileId:verified?expected:null,imageIndexStatus:verified?"INDEX_RELATION_VERIFIED":"PENDING",status:verified?"INDEX_RELATION_VERIFIED":"MODEL_VERIFIED",
