@@ -231,10 +231,10 @@ const isMobileRoute = /^\/mobile(?:\/|$)/i.test(window.location.pathname);
 async function renderMobileHost() {
   const path = String(window.location.pathname || "").toLowerCase();
 
-  if(/^\/mobile\/desen\/[A-Za-z0-9_-]{8,80}\/?$/i.test(window.location.pathname)){
+  if(/^\/mobile\/desen(?:\/[A-Za-z0-9_-]{8,80})?\/?$/i.test(window.location.pathname)){
     await import("./mobile/mobile.css");
     const {default:DesignViewer}=await import("./mobile/DesignViewer.jsx");
-    const modelId=window.location.pathname.split("/")[3];
+    const modelId=window.location.pathname.split("/")[3]||"";
     ReactDOM.createRoot(rootElement).render(<React.StrictMode><DesignViewer modelId={modelId}/></React.StrictMode>);
     return;
   }
