@@ -317,7 +317,8 @@ export function registerSecurityMobileControlRoutes(app:any, resolveActor:ActorR
     const actor=await resolveActor(c); if(!actor) return c.json(jsonError("PUSH_DEVICE_UNAUTHORIZED","KY Güvenlik cihazı doğrulanamadı."),401);
     const companyControl=isCompanyAdmin(actor.role)&&actor.companyApprover===true&&(hasCap(actor,"LOGIN_APPROVE")||hasCap(actor,"SESSION_VIEW")||hasCap(actor,"AUDIT_VIEW"));
     if(!hasOwnerControl(actor)&&!companyControl) return c.json(jsonError("SECURITY_SCOPE_FORBIDDEN","Bu hesapta firma güvenlik merkezi yetkisi bulunmuyor."),403);
-    const companies=await listCompanies(c,actor); const companySlug=normalizeCompanyFilter(actor,c.req.query("companySlug"),companies);
+    const companies=await listCompanies(c,actor); const requestedCompany=text(c.req.query("companySlug")); const companySlug=normalizeCompanyFilter(actor,requestedCompany,companies);
+    if(requestedCompany && requestedCompany!==companySlug) return c.json(jsonError("SECURITY_COMPANY_FORBIDDEN","Seçilen firma bu cihazın yetki kapsamında değil."),403);
     const limit=Math.max(25,Math.min(300,Number(c.req.query("limit")||150)));
     const sessions=await buildSessions(c,actor,companySlug,limit); const devices=await buildTrustedDevices(c,actor,companySlug); const audit=await buildAudit(c,actor,companySlug,limit); const activity=await buildActivity(c,actor,companySlug,limit); const todaySummary=await buildTodaySummary(c,companySlug,actor);
     const review=hasCap(actor,"AUDIT_VIEW") ? await buildSecurityReview(c.env.DB,{type:hasOwnerControl(actor)?"SYSTEM":"COMPANY",companySlug}).catch(()=>null) : null;
@@ -376,7 +377,9 @@ export function registerSecurityMobileControlRoutes(app:any, resolveActor:ActorR
 
   app.get("/api/auth/push/device/workspace/chat/users", async (c:any) => {
     const actor=await resolveActor(c); if(!actor) return c.json(jsonError("PUSH_DEVICE_UNAUTHORIZED","KY Güvenlik cihazı doğrulanamadı."),401);
-    const result=await c.env.DB.prepare(`SELECT u.id,u.username,u.full_name,u.role,u.platform_role,s.role_override,s.main_company_slug FROM auth_users u LEFT JOIN auth_user_security s ON s.user_id=u.id WHERE u.is_active=1 AND u.id<>? ORDER BY u.full_name COLLATE NOCASE,u.username COLLATE NOCASE LIMIT 500`).bind(text(actor.userId)).all();
+    const chatCompany=text(actor.companySlug); const chatGlobal=hasOwnerControl(actor);
+    if(!chatGlobal&&!chatCompany)return c.json(jsonError("CHAT_COMPANY_REQUIRED","Mesajlaşma için firma kapsamı gerekli."),403);
+    const result=await c.env.DB.prepare(`SELECT u.id,u.username,u.full_name,u.role,u.platform_role,s.role_override,s.main_company_slug FROM auth_users u LEFT JOIN auth_user_security s ON s.user_id=u.id WHERE u.is_active=1 AND u.id<>?${chatGlobal?"":" AND s.main_company_slug=?"} ORDER BY u.full_name COLLATE NOCASE,u.username COLLATE NOCASE LIMIT 500`).bind(text(actor.userId),...(chatGlobal?[]:[chatCompany])).all();
     const recent=await c.env.DB.prepare(`SELECT data,created_at FROM json_store WHERE scope=? AND (json_extract(data,'$.senderUserId')=? OR json_extract(data,'$.recipientUserId')=?) ORDER BY created_at DESC LIMIT 500`).bind(CHAT_SCOPE,text(actor.userId),text(actor.userId)).all();
     const meta=new Map<string,AnyRow>();
     for(const row of recent.results||[]){
@@ -393,7 +396,7 @@ export function registerSecurityMobileControlRoutes(app:any, resolveActor:ActorR
   app.get("/api/auth/push/device/workspace/chat/messages", async (c:any) => {
     const actor=await resolveActor(c); if(!actor) return c.json(jsonError("PUSH_DEVICE_UNAUTHORIZED","KY Güvenlik cihazı doğrulanamadı."),401);
     const peerId=text(c.req.query("with")); if(!peerId) return c.json(jsonError("CHAT_PEER_REQUIRED","Sohbet kullanıcısı seçilmelidir."),400);
-    const peer=await c.env.DB.prepare("SELECT id FROM auth_users WHERE id=? AND is_active=1 LIMIT 1").bind(peerId).first(); if(!peer) return c.json(jsonError("CHAT_PEER_NOT_FOUND","Kullanıcı bulunamadı."),404);
+    const peer=await c.env.DB.prepare("SELECT u.id,s.main_company_slug FROM auth_users u LEFT JOIN auth_user_security s ON s.user_id=u.id WHERE u.id=? AND u.is_active=1 LIMIT 1").bind(peerId).first(); if(!peer||(!hasOwnerControl(actor)&&(!text(actor.companySlug)||text(peer.main_company_slug)!==text(actor.companySlug)))) return c.json(jsonError("CHAT_PEER_NOT_FOUND","Kullanıcı bulunamadı."),404);
     const limit=Math.max(20,Math.min(CHAT_MESSAGE_LIMIT,Number(c.req.query("limit")||80)));
     const result=await c.env.DB.prepare(`SELECT id,data,created_at,updated_at FROM json_store WHERE scope=? AND ((json_extract(data,'$.senderUserId')=? AND json_extract(data,'$.recipientUserId')=?) OR (json_extract(data,'$.senderUserId')=? AND json_extract(data,'$.recipientUserId')=?)) ORDER BY created_at DESC LIMIT ?`).bind(CHAT_SCOPE,text(actor.userId),peerId,peerId,text(actor.userId),limit).all();
     const timestamp=nowIso();
@@ -408,7 +411,7 @@ export function registerSecurityMobileControlRoutes(app:any, resolveActor:ActorR
     if(!recipientUserId||!message) return c.json(jsonError("CHAT_MESSAGE_REQUIRED","Alıcı ve mesaj zorunludur."),400);
     if(recipientUserId===text(actor.userId)) return c.json(jsonError("CHAT_SELF_NOT_ALLOWED","Kendinize mesaj gönderemezsiniz."),400);
     const recipient=await c.env.DB.prepare(`SELECT u.id,u.username,u.full_name,s.main_company_slug FROM auth_users u LEFT JOIN auth_user_security s ON s.user_id=u.id WHERE u.id=? AND u.is_active=1 LIMIT 1`).bind(recipientUserId).first();
-    if(!recipient) return c.json(jsonError("CHAT_PEER_NOT_FOUND","Alıcı kullanıcı bulunamadı."),404);
+    if(!recipient||(!hasOwnerControl(actor)&&(!text(actor.companySlug)||text(recipient.main_company_slug)!==text(actor.companySlug)))) return c.json(jsonError("CHAT_PEER_NOT_FOUND","Alıcı kullanıcı bulunamadı veya yetki kapsamı dışında."),404);
     const id=crypto.randomUUID(); const createdAt=nowIso();
     const saved=await storePut(c,CHAT_SCOPE,id,text(actor.companySlug),{id,senderUserId:text(actor.userId),senderName:text(actor.fullName||actor.username),senderUsername:text(actor.username),senderCompanySlug:text(actor.companySlug),recipientUserId,recipientName:text(recipient.full_name||recipient.username),recipientCompanySlug:text(recipient.main_company_slug),message,readAt:"",createdAt});
     const devices=await securityDevicesForUser(c,recipientUserId,"CONTROL"); if(devices.length){const wake=sendSecurityWakeMany(c,devices);if(c.executionCtx?.waitUntil)c.executionCtx.waitUntil(wake);else await wake;}
