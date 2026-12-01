@@ -215,7 +215,7 @@ async function listGoogleChildren(token: string, parentId: string, includeFiles 
   do {
     const params = new URLSearchParams({
       q: `'${String(parentId || "root").replace(/'/g, "\\'")}' in parents and trashed=false`,
-      fields: "nextPageToken,files(id,name,mimeType,parents,modifiedTime,size,webViewLink,md5Checksum)",
+      fields: "nextPageToken,files(id,name,mimeType,parents,createdTime,modifiedTime,size,webViewLink,md5Checksum,sha256Checksum)",
       orderBy: "folder,name",
       pageSize: "1000",
       spaces: "drive",
@@ -226,7 +226,7 @@ async function listGoogleChildren(token: string, parentId: string, includeFiles 
     pageToken = text(payload.nextPageToken);
   } while (pageToken && rows.length < 5000);
   return rows.filter((row) => includeFiles || row.mimeType === "application/vnd.google-apps.folder").map((row) => ({
-    id: text(row.id), name: text(row.name), isFolder: row.mimeType === "application/vnd.google-apps.folder", mimeType: text(row.mimeType), size: Number(row.size || 0), modifiedAt: text(row.modifiedTime), webUrl: text(row.webViewLink), checksum: text(row.md5Checksum), raw: row,
+    id: text(row.id), name: text(row.name), isFolder: row.mimeType === "application/vnd.google-apps.folder", mimeType: text(row.mimeType), size: Number(row.size || 0), modifiedAt: text(row.modifiedTime), createdAt:text(row.createdTime), sha256:text(row.sha256Checksum), webUrl: text(row.webViewLink), checksum: text(row.md5Checksum), raw: row,
   }));
 }
 
@@ -334,12 +334,15 @@ async function upsertCloudFile(c: Context<AppEnv>, slug: string, connectionId: s
   const extension = fileName.includes(".") ? fileName.split(".").pop()!.toUpperCase() : "";
   if (location) {
     const oldMeta=json(location.asset_metadata);
+    const sourceMetadata={...oldMeta,provider,providerFileId:item.id,webUrl:item.webUrl||null,checksum:item.checksum||null,providerCreatedAt:text(item.createdAt)||text(oldMeta.providerCreatedAt)||null,providerSha256:/^[0-9a-f]{64}$/i.test(text(item.sha256))?text(item.sha256).toLowerCase():text(location.provider_modified_at)===text(item.modifiedAt)?text(oldMeta.providerSha256)||null:null};
     const changed =
       text(location.asset_file_name)!==fileName ||
       text(location.asset_mime_type)!==text(item.mimeType) ||
       Number(location.asset_size_bytes||0)!==Number(item.size||0) ||
       text(location.provider_modified_at)!==text(item.modifiedAt) ||
       text(oldMeta.checksum)!==text(item.checksum) ||
+      text(oldMeta.providerCreatedAt)!==text(sourceMetadata.providerCreatedAt) ||
+      text(oldMeta.providerSha256)!==text(sourceMetadata.providerSha256) ||
       text(location.relative_path)!==relativePath ||
       upper(location.asset_status)!=="AVAILABLE" ||
       Number(location.is_available||0)!==1;
@@ -353,7 +356,7 @@ async function upsertCloudFile(c: Context<AppEnv>, slug: string, connectionId: s
               preview_status=CASE WHEN ?=1 THEN 'NONE' ELSE preview_status END,
               preview_storage_key=CASE WHEN ?=1 THEN NULL ELSE preview_storage_key END
           WHERE id=? AND main_company_slug=?`)
-        .bind(fileName, extension || null, text(item.mimeType) || null, Number(item.size || 0), seenAt, seenAt, JSON.stringify({ provider, providerFileId: item.id, webUrl: item.webUrl || null, checksum: item.checksum || null }), previewChanged ? 1 : 0, previewChanged ? 1 : 0, location.asset_id, slug),
+        .bind(fileName, extension || null, text(item.mimeType) || null, Number(item.size || 0), seenAt, seenAt, JSON.stringify(sourceMetadata), previewChanged ? 1 : 0, previewChanged ? 1 : 0, location.asset_id, slug),
       c.env.DB.prepare(`UPDATE file_hub_locations SET provider_file_id=?,relative_path=?,is_available=1,provider_modified_at=?,last_seen_at=?,updated_at=? WHERE id=?`)
         // Six SQL placeholders: provider id, path, modification time, last seen, updated, location id.
         .bind(text(item.id), relativePath, text(item.modifiedAt) || null, seenAt, seenAt, location.id)]);
@@ -363,7 +366,7 @@ async function upsertCloudFile(c: Context<AppEnv>, slug: string, connectionId: s
   const assetId = crypto.randomUUID(), locationId = crypto.randomUUID();
   // Asset and provider location are one atomic D1 batch. A failed insert cannot strand a new asset without its location.
   await c.env.DB.batch([c.env.DB.prepare(`INSERT INTO file_hub_assets(id,main_company_slug,logical_key,file_name,extension,mime_type,size_bytes,status,source_type,preview_status,metadata,first_seen_at,last_seen_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'AVAILABLE','CLOUD_API','NONE',?,?,?,?,?)`)
-    .bind(assetId, slug, `${provider}:${connectionId}:${text(item.id)}`, fileName, extension || null, text(item.mimeType) || null, Number(item.size || 0), JSON.stringify({ provider, providerFileId: item.id, webUrl: item.webUrl || null, checksum: item.checksum || null }), seenAt, seenAt, seenAt, seenAt),
+    .bind(assetId, slug, `${provider}:${connectionId}:${text(item.id)}`, fileName, extension || null, text(item.mimeType) || null, Number(item.size || 0), JSON.stringify({ provider, providerFileId: item.id, webUrl: item.webUrl || null, checksum: item.checksum || null,providerCreatedAt:text(item.createdAt)||null,providerSha256:/^[0-9a-f]{64}$/i.test(text(item.sha256))?text(item.sha256).toLowerCase():null }), seenAt, seenAt, seenAt, seenAt),
   c.env.DB.prepare(`INSERT INTO file_hub_locations(id,main_company_slug,file_asset_id,storage_connection_id,provider_file_id,relative_path,location_role,is_available,provider_modified_at,last_seen_at,created_at,updated_at) VALUES(?,?,?,?,?,?,'PRIMARY',1,?,?,?,?)`)
     .bind(locationId, slug, assetId, connectionId, text(item.id), relativePath, text(item.modifiedAt) || null, seenAt, seenAt, seenAt)]);
   return { assetId, changed:true, needsModelSync:true };
@@ -422,7 +425,7 @@ async function syncCloudDesignBinding(c:Context<AppEnv>,slug:string,connectionId
     const link=rows[0];
     if(![purposeCode,"REVISION_IMAGE"].includes(text(link.relation_type)))return null;
     return syncFileHubDesignModel(c,{slug,fileAssetId,modelName:link.model_name,canonicalModelId:link.id,companyId:link.company_id||link.customer_id,
-      purposeCode,extension,fileName:text(item.name),mimeType:text(item.mimeType),sizeBytes:Number(item.size||0),sourceModifiedAt:text(item.modifiedAt),
+      purposeCode,extension,fileName:text(item.name),mimeType:text(item.mimeType),sizeBytes:Number(item.size||0),sha256:text(item.sha256),sourceModifiedAt:text(item.modifiedAt),
       relativePath,providerType:provider,storageConnectionId:connectionId,freshDriveDelta:freshDriveDelta&&purposeCode==="MODEL_IMAGE"});
   }
   const folderMatches=classified.folderModelName
@@ -449,7 +452,7 @@ async function syncCloudDesignBinding(c:Context<AppEnv>,slug:string,connectionId
     const synced = await syncFileHubDesignModel(c,{
       slug,fileAssetId,modelName,purposeCode,isDtf:classified.isDtf,
       fileName:text(item.name),extension,mimeType:text(item.mimeType),sizeBytes:Number(item.size||0),
-      sha256:text(item.checksum),sourceModifiedAt:text(item.modifiedAt),relativePath,providerType:provider,storageConnectionId:connectionId,
+      sha256:text(item.sha256||item.checksum),sourceModifiedAt:text(item.modifiedAt),relativePath,providerType:provider,storageConnectionId:connectionId,
       freshDriveDelta: freshDriveDelta && provider === "GOOGLE_DRIVE" && isRgb,
     });
     if(!synced?.modelId)continue;
@@ -477,7 +480,7 @@ export async function indexStd02DriveFile(c:Context<AppEnv>,slug:string,input:Ro
   const requestedRoot=text(connection.remote_root_id)||"root";
   const rootId=requestedRoot==="root"?text((await providerJson("https://www.googleapis.com/drive/v3/files/root?fields=id",accessToken)).id):requestedRoot;
   if(!rootId)throw fail("STORAGE_ROOT_UNVERIFIED");
-  const meta=await providerJson("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(fileId)+"?fields=id,name,mimeType,size,modifiedTime,md5Checksum,sha256Checksum,parents,trashed,webViewLink&supportsAllDrives=true",accessToken);
+  const meta=await providerJson("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(fileId)+"?fields=id,name,mimeType,size,createdTime,modifiedTime,md5Checksum,sha256Checksum,parents,trashed,webViewLink&supportsAllDrives=true",accessToken);
   if(text(meta.id)!==fileId||meta.trashed||!text(meta.modifiedTime)||!Number(meta.size)||!Array.isArray(meta.parents)||meta.parents.length!==1)throw fail("PROVIDER_FILE_UNVERIFIED");
   const verifiedHash=text(meta.sha256Checksum).toLowerCase(),expectedHash=text(input.sha256).toLowerCase();
   if(expectedHash&&(!/^[0-9a-f]{64}$/.test(expectedHash)||verifiedHash!==expectedHash))throw fail("HASH_UNVERIFIED_OR_MISMATCH");
@@ -502,7 +505,7 @@ export async function indexStd02DriveFile(c:Context<AppEnv>,slug:string,input:Ro
   const claimed=await c.env.DB.prepare("UPDATE file_hub_connections SET metadata=? WHERE id=? AND main_company_slug=? AND COALESCE(metadata,'')=? AND is_active=1").bind(JSON.stringify({...metadata,cloudSyncLeaseId:leaseId,cloudSyncLeaseUntil:new Date(Date.now()+180000).toISOString()}),connectionId,slug,raw).run();
   if(Number(claimed.meta?.changes||0)!==1)throw fail("FILE_HUB_BUSY");
   try{
-    const item={id:fileId,name:text(meta.name),mimeType:text(meta.mimeType),size:Number(meta.size),modifiedAt:text(meta.modifiedTime),checksum:text(meta.md5Checksum),webUrl:text(meta.webViewLink)};
+    const item={id:fileId,name:text(meta.name),mimeType:text(meta.mimeType),size:Number(meta.size),modifiedAt:text(meta.modifiedTime),createdAt:text(meta.createdTime),sha256:verifiedHash,checksum:text(meta.md5Checksum),webUrl:text(meta.webViewLink)};
     const indexed=await upsertCloudFile(c,slug,connectionId,"GOOGLE_DRIVE",item,relativePath,now());
     const existingRelations=await c.env.DB.prepare("SELECT entity_id,relation_type FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='MODEL'").bind(slug,indexed.assetId).all<Row>();
     if((existingRelations.results||[]).some(row=>text(row.entity_id)!==modelId))throw fail("FILE_ALREADY_LINKED_OTHER_MODEL");
@@ -821,14 +824,14 @@ export async function readFileHubAssetForMail(c:any,slug:string,assetId:string,m
 async function googleChildrenPage(token: string, parentId: string, pageToken = "") {
   const params = new URLSearchParams({
     q: "'" + String(parentId || "root").replace(/'/g, "\\'") + "' in parents and trashed=false",
-    fields: "nextPageToken,files(id,name,mimeType,modifiedTime,size,webViewLink,md5Checksum)",
+    fields: "nextPageToken,files(id,name,mimeType,createdTime,modifiedTime,size,webViewLink,md5Checksum,sha256Checksum)",
     pageSize: "30", spaces: "drive",
   });
   if (pageToken) params.set("pageToken", pageToken);
   const response = await providerJson("https://www.googleapis.com/drive/v3/files?" + params, token);
   const children = (Array.isArray(response.files) ? response.files : []).map((row: Row) => ({
     id: text(row.id), name: text(row.name), isFolder: row.mimeType === "application/vnd.google-apps.folder",
-    mimeType: text(row.mimeType), size: Number(row.size || 0), modifiedAt: text(row.modifiedTime),
+    mimeType: text(row.mimeType), size: Number(row.size || 0), modifiedAt: text(row.modifiedTime), createdAt:text(row.createdTime), sha256:text(row.sha256Checksum),
     webUrl: text(row.webViewLink), checksum: text(row.md5Checksum),
   })).filter((row: Row) => row.id && row.name);
   return { children, nextPageToken: text(response.nextPageToken) };
@@ -1085,7 +1088,7 @@ async function runGoogleDeltaBatch(
       : rootId;
     const params=new URLSearchParams({
       pageToken:firstToken,pageSize:"25",spaces:"drive",
-      fields:"nextPageToken,newStartPageToken,changes(fileId,removed,file(id,name,mimeType,modifiedTime,size,webViewLink,md5Checksum,parents,trashed))"
+      fields:"nextPageToken,newStartPageToken,changes(fileId,removed,file(id,name,mimeType,createdTime,modifiedTime,size,webViewLink,md5Checksum,sha256Checksum,parents,trashed))"
     });
     const response=await providerJson("https://www.googleapis.com/drive/v3/changes?"+params,accessToken);
     const folderCache=new Map<string,Row|null>();
@@ -1124,7 +1127,7 @@ async function runGoogleDeltaBatch(
       }
       const relativePath=base?base+"/"+text(file.name):text(file.name);
       const item={id:fileId,name:text(file.name),mimeType:text(file.mimeType),
-        size:Number(file.size||0),modifiedAt:text(file.modifiedTime),
+        size:Number(file.size||0),modifiedAt:text(file.modifiedTime),createdAt:text(file.createdTime),sha256:text(file.sha256Checksum),
         webUrl:text(file.webViewLink),checksum:text(file.md5Checksum)};
       const indexed=await upsertCloudFile(c,slug,connectionId,"GOOGLE_DRIVE",item,relativePath,now());
       if(indexed.changed)changed++;
