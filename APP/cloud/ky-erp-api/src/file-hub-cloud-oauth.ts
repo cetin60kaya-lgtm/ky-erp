@@ -396,7 +396,7 @@ async function knownDesignModelNames(c:Context<AppEnv>,slug:string){
   })());
   return await cache.get(slug)!;
 }
-function isGenericStd02CardName(name:unknown){ return /^MODEL\\.(?:JPE?G|PNG|WEBP)$/i.test(text(name)); }
+function isGenericStd02CardName(name:unknown){ return /^MODEL\.(?:JPE?G|PNG|WEBP)$/i.test(text(name)); }
 
 async function syncCloudDesignBinding(c:Context<AppEnv>,slug:string,connectionId:string,fileAssetId:string,item:Row,relativePath:string,provider:string,freshDriveDelta=false){
   const result=await c.env.DB.prepare(`SELECT module_code,purpose_code,root_path
@@ -413,7 +413,17 @@ async function syncCloudDesignBinding(c:Context<AppEnv>,slug:string,connectionId
   const sourceStem=designModelIdentity(item.name);
   // STD-02 uses a fixed MODEL.jpg name. Never infer a global model named MODEL.
   // Explicit canonical-ID file intake will attach these after identity validation.
-  if (isGenericStd02CardName(item.name)) return null;
+  if (isGenericStd02CardName(item.name)) {
+    // A previously explicit provider-ID relation wins over the generic filename.
+    const links=await c.env.DB.prepare("SELECT DISTINCT m.id,m.model_name,m.company_id,m.customer_id,r.relation_type FROM file_hub_relations r JOIN model_records m ON m.id=r.entity_id AND m.main_company_slug=r.main_company_slug AND m.deleted_at IS NULL WHERE r.main_company_slug=? AND r.file_asset_id=? AND r.entity_type='MODEL'").bind(slug,fileAssetId).all<Row>();
+    const rows=links.results||[];
+    if(rows.length!==1 || !text(rows[0].company_id||rows[0].customer_id))return null;
+    const link=rows[0];
+    if(![purposeCode,"REVISION_IMAGE"].includes(text(link.relation_type)))return null;
+    return syncFileHubDesignModel(c,{slug,fileAssetId,modelName:link.model_name,canonicalModelId:link.id,companyId:link.company_id||link.customer_id,
+      purposeCode,extension,fileName:text(item.name),mimeType:text(item.mimeType),sizeBytes:Number(item.size||0),sourceModifiedAt:text(item.modifiedAt),
+      relativePath,providerType:provider,storageConnectionId:connectionId,freshDriveDelta:freshDriveDelta&&isRgb});
+  }
   const folderMatches=classified.folderModelName
     ? matchExistingDesignModelNames(names,classified.folderModelName).filter((name:string)=>normalizeDesignModelKey(name)===normalizeDesignModelKey(classified.folderModelName))
     : [];
@@ -450,6 +460,63 @@ async function syncCloudDesignBinding(c:Context<AppEnv>,slug:string,connectionId
   return first ? {...first,matchedCount} : null;
 }
 
+
+
+/** STD-02: read exactly one provider file and its real ancestors, then reuse the
+ * shared index/relationship engine. No archive walk and no filename-created model. */
+export async function indexStd02DriveFile(c:Context<AppEnv>,slug:string,input:Row){
+  const connectionId=text(input.storageConnectionId),fileId=text(input.providerFileId),modelId=text(input.modelId),companyId=text(input.companyId),folderId=text(input.modelFolderId),purposeCode=upper(input.purposeCode);
+  const fail=(code:string)=>Object.assign(Error(code),{code});
+  if(!connectionId||!fileId||!modelId||!companyId||!folderId||![ "MODEL_IMAGE","MODEL_SOURCE","PLACEMENT","OUTGOING_DESIGN"].includes(purposeCode))throw fail("STD02_FILE_FIELDS_INVALID");
+  const model=await c.env.DB.prepare("SELECT id,model_name,company_id,customer_id,status FROM model_records WHERE id=? AND main_company_slug=? AND deleted_at IS NULL LIMIT 1").bind(modelId,slug).first<Row>();
+  if(!model||text(model.company_id||model.customer_id)!==companyId||upper(model.status)==="ARCHIVE")throw fail("MODEL_ID_CONFLICT");
+  const connection=await c.env.DB.prepare("SELECT metadata,remote_root_id,provider_type,is_active,sync_mode FROM file_hub_connections WHERE id=? AND main_company_slug=? LIMIT 1").bind(connectionId,slug).first<Row>();
+  if(!connection||Number(connection.is_active)!==1||upper(connection.provider_type)!=="GOOGLE_DRIVE"||upper(connection.sync_mode)!=="CLOUD_API")throw fail("STORAGE_CONNECTION_INVALID");
+  const {accessToken}=await connectionAccount(c,slug,connectionId);
+  const requestedRoot=text(connection.remote_root_id)||"root";
+  const rootId=requestedRoot==="root"?text((await providerJson("https://www.googleapis.com/drive/v3/files/root?fields=id",accessToken)).id):requestedRoot;
+  if(!rootId)throw fail("STORAGE_ROOT_UNVERIFIED");
+  const meta=await providerJson("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(fileId)+"?fields=id,name,mimeType,size,modifiedTime,md5Checksum,sha256Checksum,parents,trashed,webViewLink&supportsAllDrives=true",accessToken);
+  if(text(meta.id)!==fileId||meta.trashed||!text(meta.modifiedTime)||!Number(meta.size)||!Array.isArray(meta.parents)||meta.parents.length!==1)throw fail("PROVIDER_FILE_UNVERIFIED");
+  const verifiedHash=text(meta.sha256Checksum).toLowerCase(),expectedHash=text(input.sha256).toLowerCase();
+  if(expectedHash&&(!/^[0-9a-f]{64}$/.test(expectedHash)||verifiedHash!==expectedHash))throw fail("HASH_UNVERIFIED_OR_MISMATCH");
+  const parent=text(meta.parents[0]),cache=new Map<string,Row|null>();
+  const base=await googleRelativeFolderPath(accessToken,parent,rootId,cache);
+  const modelFolder=await googleRelativeFolderPath(accessToken,folderId,rootId,cache);
+  if(base===null||!modelFolder)throw fail("FILE_OUTSIDE_STORAGE_ROOT");
+  const relativePath=base?base+"/"+text(meta.name):text(meta.name);
+  const bindings=await c.env.DB.prepare("SELECT module_code,purpose_code,root_path FROM file_hub_bindings WHERE main_company_slug=? AND storage_connection_id=? AND module_code='DESEN' AND read_enabled=1 AND sync_enabled=1").bind(slug,connectionId).all<Row>();
+  const binding=selectCloudModelBinding(bindings.results||[],relativePath,text(meta.name));
+  const sourceBinding=selectCloudModelBinding(bindings.results||[],modelFolder+"/check.psd","check.psd");
+  if(!binding||upper(binding.purpose_code)!==purposeCode||!sourceBinding||upper(sourceBinding.purpose_code)!=="MODEL_SOURCE")throw fail("DESEN_BINDING_MISMATCH");
+  const extension=upper(text(meta.name).split(".").pop());
+  if(purposeCode==="MODEL_IMAGE"){
+    if(!["JPG","JPEG","PNG","WEBP"].includes(extension)||!["image/jpeg","image/png","image/webp"].includes(text(meta.mimeType)))throw fail("CARD_IMAGE_INVALID");
+  }else if(purposeCode==="MODEL_SOURCE" && !(base===modelFolder||base.startsWith(modelFolder+"/")))throw fail("MODEL_FOLDER_FILE_MISMATCH");
+  const oldLinks=await c.env.DB.prepare("SELECT DISTINCT r.entity_id FROM file_hub_locations l JOIN file_hub_relations r ON r.file_asset_id=l.file_asset_id AND r.main_company_slug=l.main_company_slug WHERE l.main_company_slug=? AND l.storage_connection_id=? AND l.provider_file_id=? AND r.entity_type='MODEL'").bind(slug,connectionId,fileId).all<Row>();
+  if((oldLinks.results||[]).some(row=>text(row.entity_id)!==modelId))throw fail("FILE_ALREADY_LINKED_OTHER_MODEL");
+  const raw=text(connection.metadata),metadata=json(connection.metadata);
+  if((Date.parse(text(metadata.cloudSyncLeaseUntil))||0)>Date.now())throw fail("FILE_HUB_BUSY");
+  const leaseId=crypto.randomUUID();
+  const claimed=await c.env.DB.prepare("UPDATE file_hub_connections SET metadata=? WHERE id=? AND main_company_slug=? AND COALESCE(metadata,'')=? AND is_active=1").bind(JSON.stringify({...metadata,cloudSyncLeaseId:leaseId,cloudSyncLeaseUntil:new Date(Date.now()+180000).toISOString()}),connectionId,slug,raw).run();
+  if(Number(claimed.meta?.changes||0)!==1)throw fail("FILE_HUB_BUSY");
+  try{
+    const item={id:fileId,name:text(meta.name),mimeType:text(meta.mimeType),size:Number(meta.size),modifiedAt:text(meta.modifiedTime),checksum:text(meta.md5Checksum),webUrl:text(meta.webViewLink)};
+    const indexed=await upsertCloudFile(c,slug,connectionId,"GOOGLE_DRIVE",item,relativePath,now());
+    const existingRelations=await c.env.DB.prepare("SELECT entity_id,relation_type FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='MODEL'").bind(slug,indexed.assetId).all<Row>();
+    if((existingRelations.results||[]).some(row=>text(row.entity_id)!==modelId))throw fail("FILE_ALREADY_LINKED_OTHER_MODEL");
+    const synced=await syncFileHubDesignModel(c,{slug,fileAssetId:indexed.assetId,canonicalModelId:modelId,companyId,modelName:model.model_name,purposeCode,extension,
+      fileName:item.name,mimeType:item.mimeType,sizeBytes:item.size,sha256:verifiedHash,sourceModifiedAt:item.modifiedAt,relativePath,providerType:"GOOGLE_DRIVE",storageConnectionId:connectionId,freshDriveDelta:indexed.changed&&purposeCode==="MODEL_IMAGE"});
+    if(!synced||synced.modelId!==modelId)throw fail("MODEL_FILE_WRITE_UNVERIFIED");
+    const relationType=synced.role==="REVISION_IMAGE"?"REVISION_IMAGE":purposeCode;
+    await insertCloudDesignRelation(c,slug,indexed.assetId,modelId,relationType,{source:"STD02",modelFolderId:folderId,providerFileId:fileId,sha256:verifiedHash||null});
+    const proof=await c.env.DB.prepare("SELECT a.id,l.provider_file_id,r.relation_type FROM file_hub_assets a JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1 JOIN file_hub_relations r ON r.file_asset_id=a.id AND r.main_company_slug=a.main_company_slug WHERE a.id=? AND a.main_company_slug=? AND a.status='AVAILABLE' AND l.storage_connection_id=? AND l.provider_file_id=? AND r.entity_type='MODEL' AND r.entity_id=? AND r.relation_type=? LIMIT 1").bind(indexed.assetId,slug,connectionId,fileId,modelId,relationType).first<Row>();
+    if(!proof)throw fail("FILE_RELATION_READBACK_FAILED");
+    return {modelFolderId:folderId,providerFileId:fileId,assetId:indexed.assetId,relationType,role:synced.role,sha256:verifiedHash||null};
+  }finally{
+    await c.env.DB.prepare("UPDATE file_hub_connections SET metadata=json_set(metadata,'$.cloudSyncLeaseId',NULL,'$.cloudSyncLeaseUntil',NULL) WHERE id=? AND main_company_slug=? AND json_extract(metadata,'$.cloudSyncLeaseId')=?").bind(connectionId,slug,leaseId).run();
+  }
+}
 
 function archiveParts(relativePath: unknown, fallbackName: unknown) {
   const parts=text(relativePath).replace(/\\/g,"/").split("/").map(text).filter(Boolean);
