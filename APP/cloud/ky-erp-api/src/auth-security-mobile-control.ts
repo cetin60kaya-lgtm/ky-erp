@@ -8,7 +8,7 @@ import {
   tableExists,
 } from "./auth-security-core";
 
-import { buildSecurityReview } from "./security-review-core";
+import { buildSecurityReview, runSecurityAiReview } from "./security-review-core";
 
 type AnyRow = Record<string, any>;
 type ActorResolver = (c: any) => Promise<AnyRow | null>;
@@ -324,6 +324,18 @@ export function registerSecurityMobileControlRoutes(app:any, resolveActor:ActorR
     const review=hasCap(actor,"AUDIT_VIEW") ? await buildSecurityReview(c.env.DB,{type:hasOwnerControl(actor)?"SYSTEM":"COMPANY",companySlug}).catch(()=>null) : null;
     const activeSessions=sessions.filter((row:AnyRow)=>row.active); const activeComputers=new Set(activeSessions.map((row:AnyRow)=>row.deviceId||`${row.deviceLabel}|${row.ipAddress}`).filter(Boolean));
     return c.json({ok:true,data:{serverVersion,scopeType:scopeType(actor),ownerControlAuthorized:hasOwnerControl(actor),companyApprover:companyControl,role:upper(actor.role),companySlug,companies,capabilities:actor.securityCapabilities||[],review,summary:{activeSessions:activeSessions.length,connectedComputers:activeComputers.size,trustedDevices:devices.length,recentEvents:audit.length,...todaySummary},sessions,devices,audit,activity:activity.items,companyStats:activity.companies,checkedAt:nowIso()}});
+  });
+
+  app.post("/api/auth/push/device/control-center/review/ai", async (c:any) => {
+    const actor=await resolveActor(c); if(!actor) return c.json(jsonError("PUSH_DEVICE_UNAUTHORIZED","KY Güvenlik cihazı doğrulanamadı."),401);
+    const owner=hasOwnerControl(actor);
+    const manager=isCompanyAdmin(actor.role)&&actor.companyApprover===true&&hasCap(actor,"AUDIT_VIEW");
+    if(!owner&&!manager)return c.json(jsonError("SECURITY_REVIEW_FORBIDDEN","AI değerlendirme yetkiniz yok."),403);
+    const body=await c.req.json().catch(()=>({}));
+    const slug=text(body.companySlug);
+    const companies=await listCompanies(c,actor);
+    if(!slug||!companies.some(row=>row.slug===slug)||(!owner&&slug!==text(actor.companySlug)))return c.json(jsonError("SECURITY_COMPANY_FORBIDDEN","Yetkili firma seçin."),403);
+    return runSecurityAiReview(c,{type:owner?"SYSTEM":"COMPANY",companySlug:slug},slug,text(actor.userId));
   });
 
   app.post("/api/auth/push/device/control-center/session/close", async (c:any) => {
