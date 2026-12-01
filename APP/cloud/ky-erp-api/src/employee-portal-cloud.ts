@@ -212,7 +212,7 @@ function registerDesignViewerRoutes(app:any){
     // No private metadata, Drive paths or raw AI descriptions leave the server.
     const base=`WITH images AS (
       SELECT m.id,m.model_name,m.model_code,m.customer_name,COALESCE(NULLIF(m.company_id,''),m.customer_id,'') company_id,
-        a.id image_id,MIN(a.first_seen_at) first_seen_at,MAX(l.provider_modified_at) modified_at,
+        a.id image_id,MIN(a.first_seen_at) first_seen_at,MAX(json_extract(CASE WHEN json_valid(a.metadata) THEN a.metadata ELSE '{}' END,'$.providerCreatedAt')) created_at,MAX(l.provider_modified_at) modified_at,
         MAX(CASE WHEN json_extract(CASE WHEN json_valid(j.data) THEN j.data ELSE '{}' END,'$.metadata.analysis.visionStatus')='COMPLETED'
           AND json_extract(CASE WHEN json_valid(j.data) THEN j.data ELSE '{}' END,'$.metadata.analysis.sourceFingerprint') =
             a.id||':'||json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerSha256')
@@ -245,10 +245,10 @@ function registerDesignViewerRoutes(app:any){
     const score=photoTerms.length?photoTerms.map(()=>"(CASE WHEN instr("+fold("COALESCE(analysis_text,'')")+",?)>0 THEN 1 ELSE 0 END)").join("+"):"0";
     const order=(photoTerms.length?"photo_score DESC,":"")+(sort==="recent"?"modified_at DESC,first_seen_at DESC,id":"model_name COLLATE NOCASE,id");
     try{
-      const result=await c.env.DB.prepare(base+", ranked AS (SELECT *,("+score+") photo_score FROM images"+where+") SELECT id,model_name,model_code,customer_name,company_id,image_id,first_seen_at,modified_at FROM ranked"+(photoTerms.length?" WHERE photo_score>0":"")+" ORDER BY "+order+" LIMIT ? OFFSET ?").bind(scope.slug,...photoTerms,companyId,companyId,...terms,size+1,page*size).all();
+      const result=await c.env.DB.prepare(base+", ranked AS (SELECT *,("+score+") photo_score FROM images"+where+") SELECT id,model_name,model_code,customer_name,company_id,image_id,first_seen_at,created_at,modified_at FROM ranked"+(photoTerms.length?" WHERE photo_score>0":"")+" ORDER BY "+order+" LIMIT ? OFFSET ?").bind(scope.slug,...photoTerms,companyId,companyId,...terms,size+1,page*size).all();
       const firms=await c.env.DB.prepare(base+" SELECT company_id,MAX(customer_name) company_name FROM images WHERE company_id<>'' GROUP BY company_id ORDER BY company_name COLLATE NOCASE,company_id").bind(scope.slug).all();
       const rows=result.results||[];
-      return ok(c,{models:rows.slice(0,size).map((r:any)=>({modelId:text(r.id),modelName:text(r.model_name),modelCode:text(r.model_code),companyId:text(r.company_id),companyName:text(r.customer_name),imageId:text(r.image_id),imageIndexedAt:text(r.first_seen_at),imageModifiedAt:text(r.modified_at)})),companies:(firms.results||[]).map((r:any)=>({id:text(r.company_id),name:text(r.company_name)})),hasMore:rows.length>size});
+      return ok(c,{models:rows.slice(0,size).map((r:any)=>({modelId:text(r.id),modelName:text(r.model_name),modelCode:text(r.model_code),companyId:text(r.company_id),companyName:text(r.customer_name),imageId:text(r.image_id),imageCreatedAt:text(r.created_at),imageIndexedAt:text(r.first_seen_at),imageModifiedAt:text(r.modified_at)})),companies:(firms.results||[]).map((r:any)=>({id:text(r.company_id),name:text(r.company_name)})),hasMore:rows.length>size});
     }catch{return err(c,409,"VIEWER_CATALOG_UNVERIFIED","Model listesi doğrulanamadı.");}
   });
 
