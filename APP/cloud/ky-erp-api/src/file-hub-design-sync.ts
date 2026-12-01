@@ -242,6 +242,8 @@ export async function syncFileHubDesignModel(c: Context<AppEnv>, input: Row) {
     size:Number(input.sizeBytes || 0),
     sourceSha256:text(input.sha256),
     sourceModifiedAt:text(input.sourceModifiedAt),
+    // Prioritize actual Drive delta events, not a historical archive crawl.
+    ...(role === "MODEL_IMAGE" && input.freshDriveDelta === true ? { autoAnalysisPriorityAt: now() } : {}),
     sourceRelativePath:text(input.relativePath),
     sourceProvider:upper(input.providerType),
     storageConnectionId:text(input.storageConnectionId),
