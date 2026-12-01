@@ -61,3 +61,17 @@ test("Desen search remains visible and detailed filters keep canonical query fie
  assert.match(css,/\.dsg-filter-disclosure:not\(\[open\]\) \.dsg-filter-extra\{display:none!important\}/);
  assert.match(css,/\.ky-pro-app \.dsg-model-grid/);
 });
+
+test("R02 gives the canonical workspace a real flex height and explicit navigation works on the same route",()=>{
+ const app=read("./main.jsx"),css=read("./pro-mobile-workspace.css");
+ assert.ok(app.includes('if(location.pathname!==url)history.pushState({},"",url);'));
+ assert.ok(app.includes('window.dispatchEvent(new PopStateEvent("popstate"));'));
+ assert.ok(app.includes('data-view={securityOpen?"security":companyOpen?"companies":home?"home":"workspace"}'));
+ assert.ok(app.includes('hidden={workspaceActive}'));
+ assert.ok(css.includes('.shell-v3>.shell-v3-main{grid-column:1!important;grid-row:1!important;display:flex!important'));
+ assert.ok(css.includes('.shell-v3-main>.shell-v3-workspace{flex:1 1 0%;'));
+ assert.ok(css.includes('position:relative;inset:auto;flex:0 0 auto;order:99'));
+ assert.ok(css.includes('max-height:calc(var(--ky-visual-height,100dvh) - 16px)!important'));
+ assert.ok(css.includes('.gop-quick-dialog>.quick-groups{flex:1 1 auto'));
+ assert.ok(app.includes('aria-label="Aktif çalışma firması"'));
+});

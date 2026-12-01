@@ -39,7 +39,9 @@ const LazyWorkspace=React.lazy(async()=>{
 
 function goModule(module,tab){
   const url=`${PRO_PREFIX}/${encodeURIComponent(module)}/${encodeURIComponent(tab)}`;
-  if(location.pathname!==url){history.pushState({},"",url);window.dispatchEvent(new PopStateEvent("popstate"));}
+  if(location.pathname!==url)history.pushState({},"",url);
+  // Explicit navigation must also close an overlay when the current route is selected again.
+  window.dispatchEvent(new PopStateEvent("popstate"));
 }
 
 function ModuleChooser({opened,onClose,allowed}){
@@ -117,6 +119,7 @@ function ProHome({onSecurity,onCompanies}){
 
 function ProWorkspaceToolbar(){
  const {user,hasModule}=useAuth();
+ const {companies,activeCompany,activeCompanySlug,setActiveCompanySlug}=useActiveCompany();
  const [currentPath,setCurrentPath]=useState(location.pathname);
  const selectRef=useRef(null);
  const isOwner=OWNER_ROLES.has(String(user?.role||"").toUpperCase());
@@ -136,7 +139,7 @@ function ProWorkspaceToolbar(){
  const currentTab=tabs.find(tab=>tab[0]===tabKey)||tabs[0];
  if(!module||!currentTab)return null;
  return <nav className="ky-pro-module-context" data-module={module.key} aria-label="Mobil modül sekmeleri">
-   <div><small>ÇALIŞMA ALANI</small><strong>{module.label}</strong></div>
+   <div><small>ÇALIŞMA ALANI · {PRO_REVISION}</small><strong>{module.label}</strong>{isOwner?<select aria-label="Aktif çalışma firması" className="ky-pro-workspace-company" value={activeCompanySlug||""} onChange={event=>setActiveCompanySlug(event.target.value)}>{!activeCompanySlug?<option value="" disabled>Firma seç</option>:null}{companies.filter(item=>item.isActive!==false).map(item=><option key={item.slug} value={item.slug}>{item.name}</option>)}</select>:<small className="ky-pro-workspace-company-name">{activeCompany?.name||"Firma doğrulanıyor"}</small>}</div>
    <details className="ky-pro-module-select" ref={selectRef}>
      <summary><span>{currentTab[1]}</span><ChevronRight size={18}/></summary>
      <div className="ky-pro-module-options" role="group" aria-label={module.label+" sekmeleri"}>
@@ -146,7 +149,7 @@ function ProWorkspaceToolbar(){
  </nav>;
 }
 
-function ProDock({onSecurity,securityActive,securityPending,onCompanies,companiesActive,onHomeSelected}){
+function ProDock({onSecurity,securityActive,securityPending,onCompanies,companiesActive,onHomeSelected,workspaceActive}){
  const {user,hasModule}=useAuth();
  const [menuOpen,setMenuOpen]=useState(false);
  const [currentPath,setCurrentPath]=useState(location.pathname);
@@ -164,13 +167,14 @@ function ProDock({onSecurity,securityActive,securityPending,onCompanies,companie
  },[onHomeSelected]);
  const onAnalysis=useCallback(()=>{
    const module=allowed.find(m=>m.key==="muhasebe")||allowed[0];
-   const first=module&&getModuleTabs(module).find(tab=>/ozet|analiz|rapor|dashboard/i.test(tab[0]))||module&&getModuleTabs(module)[0];
+   const visible=module?getVisibleModuleTabs(module):[];
+   const first=module&&getModuleTabs(module).find(tab=>visible.some(item=>item[0]===tab[0])&&/ozet|analiz|rapor|dashboard/i.test(tab[0]))||visible[0];
    if(module&&first)goModule(module.key,first[0]);
  },[allowed]);
  const security=onSecurity;
  const isAnalytic=/ozet|dashboard|rapor|analiz/i.test(currentPath);
  return <>
-   <header className="ky-pro-header"><div className="ky-pro-brand"><span className="ky-pro-mark">KY</span><div><strong>KY ERP <em>PRO</em></strong><small>{owner?"Sistem Sahibi · Tam Yönetim":String(user?.role||"").toUpperCase()==="COMPANY_ADMIN"?"Firma Sahibi · Kendi Firması":"Yetkili ERP Kullanıcısı"} · {PRO_REVISION}</small></div></div>
+   <header className="ky-pro-header" hidden={workspaceActive}><div className="ky-pro-brand"><span className="ky-pro-mark">KY</span><div><strong>KY ERP <em>PRO</em></strong><small>{owner?"Sistem Sahibi · Tam Yönetim":String(user?.role||"").toUpperCase()==="COMPANY_ADMIN"?"Firma Sahibi · Kendi Firması":"Yetkili ERP Kullanıcısı"} · {PRO_REVISION}</small></div></div>
     <button type="button" className="ky-pro-header-action" onClick={security}><ShieldCheck size={18}/>Güvenlik</button></header>
    <nav className="ky-pro-dock" aria-label="KY ERP PRO telefon gezinmesi">
      <button type="button" onClick={onHome}><House size={23}/><span>Ana Sayfa</span></button>
@@ -228,13 +232,13 @@ function ProApplicationContent(){
     <button type="button" className={loginRequested?"is-active":""} onClick={()=>setLoginRequested(true)}><House size={24}/><span>ERP'ye Giriş</span></button>
    </nav>
   </div>;
- return <div className="ky-pro-app" data-role={String(user?.role||"")}>
+ return <div className="ky-pro-app" data-view={securityOpen?"security":companyOpen?"companies":home?"home":"workspace"} data-role={String(user?.role||"")}>
   <div className="ky-pro-content" hidden={!securityOpen}>{securityOpen?<SecurityCenter/>:null}</div>
   <div className="ky-pro-content" hidden={!companyOpen}>{companyOpen&&owner?<ProCompanyCenter onOpenModule={openCompanyModule} onClose={()=>setCompanyOpen(false)}/>:null}</div>
   <div className="ky-pro-content" hidden={securityOpen||companyOpen||!home}><ProHome onSecurity={openSecurity} onCompanies={openCompanies}/></div>
   {workspaceMounted?<div className="ky-pro-workspace-toolbar" hidden={securityOpen||companyOpen||home}><ProWorkspaceToolbar/></div>:null}
   {workspaceMounted?<div className="ky-pro-workspace-content" hidden={securityOpen||companyOpen||home}><Suspense fallback={<div className="ky-pro-loading"><strong>ERP modülleri yükleniyor...</strong></div>}><LazyWorkspace/></Suspense></div>:null}
-  <ProDock onSecurity={openSecurity} securityActive={securityOpen} securityPending={securityWakePending} onCompanies={openCompanies} companiesActive={companyOpen} onHomeSelected={()=>{setSecurityOpen(false);setCompanyOpen(false)}}/>
+  <ProDock workspaceActive={!securityOpen&&!companyOpen&&!home} onSecurity={openSecurity} securityActive={securityOpen} securityPending={securityWakePending} onCompanies={openCompanies} companiesActive={companyOpen} onHomeSelected={()=>{setSecurityOpen(false);setCompanyOpen(false)}}/>
  </div>;
 }
 installAndroidRuntimeBridge();

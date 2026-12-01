@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useActiveCompany } from "../context/ActiveCompanyContext";
 import { useAuth } from "../context/AuthContext";
 import { activateUser, deactivateUser, getMainCompanies, getUserPermissions, listUsers, revokeAllUserSessions, listSecurityAuditLog } from "../services/adminApi";
@@ -49,6 +49,7 @@ export default function ProCompanyCenter({ onOpenModule, onClose }) {
   const [permissions, setPermissions] = useState(null);
   const [permissionError, setPermissionError] = useState("");
   const [permissionLoading, setPermissionLoading] = useState(false);
+  const permissionRequest = useRef(0);
   const [actionBusy, setActionBusy] = useState(false);
   const [actionMessage, setActionMessage] = useState("");
   const [auditVersion, setAuditVersion] = useState(0);
@@ -107,6 +108,8 @@ export default function ProCompanyCenter({ onOpenModule, onClose }) {
   }, [selectedSlug, isOwner, auditVersion]);
 
   const choose = (row) => {
+    permissionRequest.current++;
+    setPermissionLoading(false);
     setSelectedSlug(row.slug);
     setPermissionUser(null);
     setPermissions(null);
@@ -117,14 +120,15 @@ export default function ProCompanyCenter({ onOpenModule, onClose }) {
   };
 
   const showPermissions = async (row) => {
-    if (permissionUser?.id === row.id) { setPermissionUser(null); return; }
+    const request = ++permissionRequest.current;
+    if (permissionUser?.id === row.id) { setPermissionUser(null); setPermissionLoading(false); return; }
     setPermissionUser(row);
     setPermissions(null);
     setPermissionError("");
     setPermissionLoading(true);
-    try { setPermissions(rows(await getUserPermissions(row.id))); }
-    catch (error) { setPermissionError(error?.message || "Kullanıcı yetkileri okunamadı."); }
-    finally { setPermissionLoading(false); }
+    try { const result = await getUserPermissions(row.id); if (request === permissionRequest.current) setPermissions(rows(result)); }
+    catch (error) { if (request === permissionRequest.current) setPermissionError(error?.message || "Kullanıcı yetkileri okunamadı."); }
+    finally { if (request === permissionRequest.current) setPermissionLoading(false); }
   };
 
   const changeAccount = async (row, action) => {
