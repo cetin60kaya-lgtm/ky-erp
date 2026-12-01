@@ -396,7 +396,7 @@ async function knownDesignModelNames(c:Context<AppEnv>,slug:string){
   })());
   return await cache.get(slug)!;
 }
-async function syncCloudDesignBinding(c:Context<AppEnv>,slug:string,connectionId:string,fileAssetId:string,item:Row,relativePath:string,provider:string){
+async function syncCloudDesignBinding(c:Context<AppEnv>,slug:string,connectionId:string,fileAssetId:string,item:Row,relativePath:string,provider:string,freshDriveDelta=false){
   const result=await c.env.DB.prepare(`SELECT module_code,purpose_code,root_path
       FROM file_hub_bindings
      WHERE main_company_slug=? AND storage_connection_id=? AND sync_enabled=1
@@ -434,6 +434,7 @@ async function syncCloudDesignBinding(c:Context<AppEnv>,slug:string,connectionId
       slug,fileAssetId,modelName,purposeCode,isDtf:classified.isDtf,
       fileName:text(item.name),extension,mimeType:text(item.mimeType),sizeBytes:Number(item.size||0),
       sha256:text(item.checksum),sourceModifiedAt:text(item.modifiedAt),relativePath,providerType:provider,storageConnectionId:connectionId,
+      freshDriveDelta: freshDriveDelta && provider === "GOOGLE_DRIVE" && isRgb,
     });
     if(!synced?.modelId)continue;
     await insertCloudDesignRelation(c,slug,fileAssetId,synced.modelId,classified.isDtf ? (extension==="PDF" ? "RIP_PDF" : "DTF_SOURCE") : purposeCode,
@@ -1008,7 +1009,7 @@ async function runGoogleDeltaBatch(
         webUrl:text(file.webViewLink),checksum:text(file.md5Checksum)};
       const indexed=await upsertCloudFile(c,slug,connectionId,"GOOGLE_DRIVE",item,relativePath,now());
       if(indexed.changed)changed++;
-      if(indexed.needsModelSync)await syncCloudDesignBinding(c,slug,connectionId,indexed.assetId,item,relativePath,"GOOGLE_DRIVE");
+      if(indexed.needsModelSync)await syncCloudDesignBinding(c,slug,connectionId,indexed.assetId,item,relativePath,"GOOGLE_DRIVE",true);
     }
     const nextPage=text(response.nextPageToken),newToken=text(response.newStartPageToken);
     if(!nextPage&&!newToken)throw Object.assign(new Error("Google delta sayfasında sonraki token alınamadı."),{code:"GOOGLE_DELTA_CURSOR_MISSING"});
