@@ -35,19 +35,57 @@ function CatalogImage({item,device}){
   },[item.modelId,item.imageId,item.imageModifiedAt,device]);
   return <span ref={target} className="kd-catalog-image">{url?<img src={url} alt={item.modelName+" model görseli"}/>:<span>{failed?"Görsel doğrulanamadı":"Görsel yükleniyor…"}</span>}</span>;
 }
+async function searchPhotoJpeg(file){
+  if(!file?.type?.startsWith("image/")||file.size>30*1024*1024)throw Error("30 MB altında bir görsel seçin.");
+  const url=URL.createObjectURL(file);
+  try{
+    const image=new Image();
+    await new Promise((resolve,reject)=>{image.onload=resolve;image.onerror=()=>reject(Error("Fotoğraf açılamadı."));image.src=url;});
+    if(!image.naturalWidth||!image.naturalHeight)throw Error("Fotoğraf boş.");
+    const canvas=document.createElement("canvas"),ctx=canvas.getContext("2d");
+    if(!ctx)throw Error("Fotoğraf hazırlanamadı.");
+    for(const side of [720,560,440,320]){
+      const ratio=Math.min(1,side/Math.max(image.naturalWidth,image.naturalHeight));
+      canvas.width=Math.max(1,Math.round(image.naturalWidth*ratio));canvas.height=Math.max(1,Math.round(image.naturalHeight*ratio));
+      ctx.fillStyle="#fff";ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(image,0,0,canvas.width,canvas.height);
+      for(const quality of [.86,.72,.58]){
+        const base64=canvas.toDataURL("image/jpeg",quality).split(",")[1]||"";
+        if(base64&&base64.length<=88000)return base64;
+      }
+    }
+    throw Error("Fotoğraf arama boyutuna indirilemedi.");
+  }finally{URL.revokeObjectURL(url);}
+}
 function DesignCatalog({device}){
   const initial=new URLSearchParams(window.location.search);
   const [q,setQ]=useState(()=>initial.get("q")||""),[companyId,setCompanyId]=useState(()=>initial.get("firma")||"");
   const [sort,setSort]=useState(()=>initial.get("sirala")==="name"?"name":"recent");
   const [page,setPage]=useState(0),[data,setData]=useState(null),[companies,setCompanies]=useState([]);
   const [loading,setLoading]=useState(true),[error,setError]=useState(""),[retry,setRetry]=useState(0);
+  const [photoTerms,setPhotoTerms]=useState([]),[photoBusy,setPhotoBusy]=useState(false),[photoError,setPhotoError]=useState("");
+  const photoRequest=useRef(null),camera=useRef(null),gallery=useRef(null);
+  useEffect(()=>()=>photoRequest.current?.abort(),[device]);
+  async function choosePhoto(event){
+    const file=event.target.files?.[0];event.target.value="";if(!file)return;
+    photoRequest.current?.abort();const controller=new AbortController();photoRequest.current=controller;
+    setPhotoBusy(true);setPhotoError("");
+    try{
+      const jpegBase64=await searchPhotoJpeg(file);if(controller.signal.aborted)return;
+      const result=await personnelRequest("employee-portal/design-viewer/photo-query",{method:"POST",body:{jpegBase64},device,signal:controller.signal});
+      if(controller.signal.aborted)return;
+      if(!Array.isArray(result?.terms)||!result.terms.length)throw Error("Fotoğraftan aranabilir özellik çıkarılamadı.");
+      setPhotoTerms(result.terms);setQ("");setPage(0);
+    }catch(e){if(!controller.signal.aborted)setPhotoError(e?.message||"Fotoğraf analizi tamamlanamadı.");}
+    finally{if(!controller.signal.aborted)setPhotoBusy(false);}
+  }
+  function clearPhoto(){photoRequest.current?.abort();setPhotoTerms([]);setPhotoBusy(false);setPhotoError("");setPage(0);}
   useEffect(()=>{
     const controller=new AbortController();setLoading(true);setError("");setData(null);
     const params=new URLSearchParams();if(q.trim())params.set("q",q.trim());if(companyId)params.set("firma",companyId);if(sort==="name")params.set("sirala","name");
     window.history.replaceState(window.history.state,"",catalogPath+(params.size?"?"+params.toString():""));
     const timer=setTimeout(async()=>{
       try{
-        const next=await personnelRequest("employee-portal/design-viewer/catalog",{method:"POST",body:{q,companyId,sort,page},device,signal:controller.signal});
+        const next=await personnelRequest("employee-portal/design-viewer/catalog",{method:"POST",body:{q,companyId,sort,page,photoTerms},device,signal:controller.signal});
         if(controller.signal.aborted)return;
         if(!Array.isArray(next?.models)||!Array.isArray(next?.companies))throw Error("Liste doğrulanamadı.");
         setData(next);setCompanies(next.companies);
@@ -55,10 +93,19 @@ function DesignCatalog({device}){
       finally{if(!controller.signal.aborted)setLoading(false);}
     },220);
     return()=>{clearTimeout(timer);controller.abort();};
-  },[q,companyId,sort,page,device,retry]);
+  },[q,companyId,sort,page,device,retry,photoTerms]);
   return <section className="kd-catalog">
     <h1>Modeller</h1>
     <label className="kd-search-label">Model adı, kod, Pantone veya desen özelliği<input type="search" value={q} maxLength={160} placeholder="Model veya Pantone ara" onChange={e=>{setQ(e.target.value);setPage(0);}}/></label>
+    <div className="kd-catalog-sort">
+      <button type="button" disabled={photoBusy} onClick={()=>camera.current?.click()}>📷 Fotoğrafla ara</button>
+      <button type="button" disabled={photoBusy} onClick={()=>gallery.current?.click()}>Galeriden seç</button>
+      <input ref={camera} type="file" accept="image/*" capture="environment" hidden onChange={choosePhoto}/>
+      <input ref={gallery} type="file" accept="image/*" hidden onChange={choosePhoto}/>
+    </div>
+    {photoBusy?<p role="status">Fotoğrafın desen özellikleri analiz ediliyor…</p>:null}
+    {photoError?<p role="alert" className="kd-notice">{photoError}</p>:null}
+    {photoTerms.length>0?<div className="kd-card"><strong>Fotoğrafa benzer adaylar</strong><p className="kd-sub">AI tarafından okunan ortak özelliklere göre sıralanır; kesin eşleşme değildir.</p><button type="button" onClick={clearPhoto}>Fotoğraf aramasını temizle</button></div>:null}
     <label className="kd-search-label">Müşteri firma<select value={companyId} onChange={e=>{setCompanyId(e.target.value);setPage(0);}}><option value="">Tüm firmalar</option>{companyId&&!companies.some(x=>x.id===companyId)?<option value={companyId}>Seçili firma</option>:null}{companies.map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
     <div className="kd-catalog-sort"><button type="button" aria-pressed={sort==="recent"} onClick={()=>{setSort("recent");setPage(0);}}>Son eklenen / güncellenen</button><button type="button" aria-pressed={sort==="name"} onClick={()=>{setSort("name");setPage(0);}}>Model adına göre</button></div>
     {loading?<p role="status">Modeller aranıyor…</p>:null}
