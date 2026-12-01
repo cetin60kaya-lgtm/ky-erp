@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {viewerFileView,viewerFileGroup,viewerId,viewerOccupations,viewerContentType} from "./desen-viewer-core.ts";
+import {viewerFileView,viewerFileGroup,viewerId,viewerOccupations,viewerContentType,viewerSizeAllowed,VIEWER_MAX_BYTES} from "./desen-viewer-core.ts";
 const row={asset_id:"asset-0001",file_name:"MODEL.jpg",extension:"JPG",relation_type:"MODEL_IMAGE",provider_modified_at:"2026-12-01T00:00:00Z",publication_modified_at:"2026-12-01T00:00:00Z",publication_sha256:"a".repeat(64),size_bytes:1000};
 const canonical="/api/file-hub/files/asset-0001/preview";
 test("canonical image, placement and design only",()=>{
@@ -33,4 +33,10 @@ test("staff allowlist is narrow and returned payload has no provider credentials
  assert.equal(viewerOccupations.has("PERSONEL"),false);
  const v=viewerFileView({...row,provider_file_id:"hidden",storage_connection_id:"hidden",access_token:"hidden"},canonical);
  assert.deepEqual(Object.keys(v||{}).sort(),["extension","group","id","name","previewable","sizeBytes"].sort());
+});
+
+test("50 MB ortak sınır ve geçersiz boyutlar",()=>{
+ assert.equal(VIEWER_MAX_BYTES,50_000_000);
+ for(const v of [1,25_000_001,50_000_000])assert.equal(viewerSizeAllowed(v),true);
+ for(const v of [0,-1,50_000_001,Infinity,NaN,1.1])assert.equal(viewerSizeAllowed(v),false);
 });
