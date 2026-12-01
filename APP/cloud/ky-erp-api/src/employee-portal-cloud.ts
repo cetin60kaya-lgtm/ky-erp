@@ -5,7 +5,7 @@ import { hash } from "bcryptjs";
 import { getAuthenticatedUser } from "./auth-cloud";
 import { calculateStatutoryAnnualLeave, calculateAnnualLeaveBalance } from "./ik-relational-cloud";
 import { savePersonnelProductionEntry } from "./production-runtime-v2";
-import { viewerId, viewerOccupations, viewerFileView, viewerContentType } from "./desen-viewer-core.ts";
+import { viewerId, viewerOccupations, viewerFileView, viewerContentType, viewerSizeAllowed } from "./desen-viewer-core.ts";
 import { streamPublishedDesignViewerFile } from "./file-hub-cloud-oauth";
 import { designPhotoSearchTerms } from "./desen-ai";
 
@@ -211,7 +211,7 @@ function registerDesignViewerRoutes(app:any){
     // Reuse the existing Desen Workflow AI index only for the exact published image revision.
     // No private metadata, Drive paths or raw AI descriptions leave the server.
     const base=`WITH images AS (
-      SELECT m.id,m.model_name,m.model_code,m.customer_name,COALESCE(m.company_id,m.customer_id,'') company_id,
+      SELECT m.id,m.model_name,m.model_code,m.customer_name,COALESCE(NULLIF(m.company_id,''),m.customer_id,'') company_id,
         a.id image_id,MIN(a.first_seen_at) first_seen_at,MAX(l.provider_modified_at) modified_at,
         MAX(CASE WHEN json_extract(CASE WHEN json_valid(j.data) THEN j.data ELSE '{}' END,'$.metadata.analysis.visionStatus')='COMPLETED'
           AND json_extract(CASE WHEN json_valid(j.data) THEN j.data ELSE '{}' END,'$.metadata.analysis.sourceFingerprint') =
@@ -232,6 +232,7 @@ function registerDesignViewerRoutes(app:any){
         AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerStorageConnectionId')=l.storage_connection_id
         AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerProviderModifiedAt')=l.provider_modified_at
         AND length(json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerSha256'))=64
+        AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerSha256') NOT GLOB '*[^0-9a-f]*'
       GROUP BY m.id,a.id
     )`;
     const fold=(expr:string)=>"lower(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace("+expr+",'İ','i'),'I','i'),'ı','i'),'Ş','s'),'ş','s'),'Ğ','g'),'ğ','g'),'Ü','u'),'ü','u'),'Ö','o'),'ö','o'),'Ç','c'),'ç','c'))";
@@ -265,7 +266,7 @@ function registerDesignViewerRoutes(app:any){
     const rows=await publishedViewerRows(c,scope,id);
     if(rows.length!==1)return err(c,404,"FILE_NOT_FOUND","Dosya bulunamadı veya yayımlanmamış.");
     const {row,file}=rows[0];
-    if(!Number.isFinite(file.sizeBytes)||file.sizeBytes<1||file.sizeBytes>25*1024*1024)return err(c,413,"VIEWER_FILE_TOO_LARGE","Bu dosya telefon için büyük. Desen biriminden PDF isteyin.");
+    if(!viewerSizeAllowed(file.sizeBytes))return err(c,413,"VIEWER_FILE_TOO_LARGE","Dosya 50 MB sınırını aşıyor veya boyutu doğrulanamadı. PDF/JPG önizlemesini kullanın.");
     try{
       const body=await streamPublishedDesignViewerFile(c,scope.slug,row);
       return new Response(body,{headers:{"Content-Type":viewerContentType(file.extension),"Content-Disposition":"attachment; filename*=UTF-8''"+encodeURIComponent(file.name),"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
