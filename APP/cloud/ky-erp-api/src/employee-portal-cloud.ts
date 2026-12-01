@@ -151,15 +151,19 @@ async function ownInfo(c:any,ctx:any) {
 }
 // All staff viewer routes reuse the existing account and device proof.
 // Never return generic File Hub search, provider IDs, folders, or accounting data.
-async function viewerContext(c:any){
+async function viewerAccount(c:any){
   const ctx=await prove(c);
   if(ctx.response)return ctx;
   if(!viewerOccupations.has(roleOf(ctx.account.occupation)))return {response:err(c,403,"DESIGN_VIEW_FORBIDDEN","Desen görüntüleme yetkiniz yok.")};
   const person=await c.env.DB.prepare("SELECT status FROM hr_monthly_employees WHERE id=? AND main_company_id=? LIMIT 1").bind(ctx.account.employee_id,ctx.account.main_company_slug).first();
   if(!person||["PASIF","PASSIVE","INACTIVE","TERMINATED","AYRILDI"].includes(roleOf(person.status)))return {response:err(c,403,"PERSONNEL_INACTIVE","Aktif personel kaydı gerekli.")};
+  return {ctx,slug:text(ctx.account.main_company_slug)};
+}
+async function viewerContext(c:any){
+  const base=await viewerAccount(c);if(base.response)return base;
+  const {ctx,slug}=base;
   const modelId=text(c.req.param("modelId"));
   if(!viewerId(modelId))return {response:err(c,400,"MODEL_ID_INVALID","Model kodu geçersiz.")};
-  const slug=text(ctx.account.main_company_slug);
   const model=await c.env.DB.prepare("SELECT id,model_name,model_code,customer_name,image_url,status FROM model_records WHERE id=? AND main_company_slug=? AND deleted_at IS NULL LIMIT 1").bind(modelId,slug).first();
   if(!model||["ARCHIVE","ARCHIVED","CANCELLED","IPTAL"].includes(roleOf(model.status)))return {response:err(c,404,"MODEL_NOT_FOUND","Model bulunamadı veya erişim yok.")};
   return {ctx,slug,model};
@@ -183,6 +187,52 @@ async function publishedViewerRows(c:any,scope:any,assetId=""){
   return rows.map((row:any)=>({row,file:viewerFileView(row,scope.model.image_url)})).filter((item:any)=>item.file);
 }
 function registerDesignViewerRoutes(app:any){
+  // The catalog is a signed, read-only request. Filters live in the signed body.
+  app.post("/api/employee-portal/design-viewer/catalog",async(c:any)=>{
+    const scope=await viewerAccount(c);if(scope.response)return scope.response;
+    const body=await bodyOf(c),q=text(body.q).slice(0,160),companyId=text(body.companyId).slice(0,100);
+    const page=Math.max(0,Math.min(10000,Math.floor(Number(body.page)||0))),size=8;
+    const sort=body.sort==="recent"?"recent":"name";
+    // Reuse the existing Desen Workflow AI index only for the exact published image revision.
+    // No private metadata, Drive paths or raw AI descriptions leave the server.
+    const base=`WITH images AS (
+      SELECT m.id,m.model_name,m.model_code,m.customer_name,COALESCE(m.company_id,m.customer_id,'') company_id,
+        a.id image_id,MIN(a.first_seen_at) first_seen_at,MAX(l.provider_modified_at) modified_at,
+        MAX(CASE WHEN json_extract(CASE WHEN json_valid(j.data) THEN j.data ELSE '{}' END,'$.metadata.analysis.visionStatus')='COMPLETED'
+          AND json_extract(CASE WHEN json_valid(j.data) THEN j.data ELSE '{}' END,'$.metadata.analysis.sourceFingerprint') =
+            a.id||':'||json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerSha256')
+          THEN json_extract(CASE WHEN json_valid(j.data) THEN j.data ELSE '{}' END,'$.metadata.analysis.searchText') ELSE '' END) analysis_text
+      FROM model_records m
+      JOIN file_hub_relations r ON r.entity_type='MODEL' AND r.entity_id=m.id AND r.main_company_slug=m.main_company_slug AND r.relation_type='MODEL_IMAGE'
+      JOIN file_hub_assets a ON a.id=r.file_asset_id AND a.main_company_slug=r.main_company_slug AND a.status='AVAILABLE'
+      JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1
+      JOIN file_hub_connections sc ON sc.id=l.storage_connection_id AND sc.main_company_slug=l.main_company_slug AND sc.is_active=1 AND sc.provider_type='GOOGLE_DRIVE'
+      LEFT JOIN json_store j ON j.scope='DESEN_WORKFLOW_MODEL' AND j.main_company_slug=m.main_company_slug AND j.file_name=m.id
+      WHERE m.main_company_slug=? AND m.deleted_at IS NULL
+        AND UPPER(COALESCE(m.status,'')) NOT IN ('ARCHIVE','ARCHIVED','CANCELLED','IPTAL')
+        AND UPPER(a.extension) IN ('JPG','JPEG','PNG','WEBP')
+        AND m.image_url='/api/file-hub/files/'||a.id||'/preview'
+        AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerPublished')=1
+        AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerProviderFileId')=l.provider_file_id
+        AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerStorageConnectionId')=l.storage_connection_id
+        AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerProviderModifiedAt')=l.provider_modified_at
+        AND length(json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerSha256'))=64
+      GROUP BY m.id,a.id
+    )`;
+    const fold=(expr:string)=>"lower(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace("+expr+",'İ','i'),'I','i'),'ı','i'),'Ş','s'),'ş','s'),'Ğ','g'),'ğ','g'),'Ü','u'),'ü','u'),'Ö','o'),'ö','o'),'Ç','c'),'ç','c'))";
+    const normalized=q.toLocaleLowerCase("tr-TR").normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/ı/g,"i");
+    const terms=normalized.split(/\s+/).filter(Boolean).slice(0,8);
+    const searchable=fold("COALESCE(model_name,'')||' '||COALESCE(model_code,'')||' '||COALESCE(customer_name,'')||' '||COALESCE(analysis_text,'')");
+    const where=" WHERE (?='' OR company_id=?)"+terms.map(()=> " AND instr("+searchable+",?)>0").join("");
+    const order=sort==="recent"?"modified_at DESC,first_seen_at DESC,id":"model_name COLLATE NOCASE,id";
+    try{
+      const result=await c.env.DB.prepare(base+" SELECT id,model_name,model_code,customer_name,company_id,image_id,first_seen_at,modified_at FROM images"+where+" ORDER BY "+order+" LIMIT ? OFFSET ?").bind(scope.slug,companyId,companyId,...terms,size+1,page*size).all();
+      const firms=await c.env.DB.prepare(base+" SELECT company_id,MAX(customer_name) company_name FROM images WHERE company_id<>'' GROUP BY company_id ORDER BY company_name COLLATE NOCASE,company_id").bind(scope.slug).all();
+      const rows=result.results||[];
+      return ok(c,{models:rows.slice(0,size).map((r:any)=>({modelId:text(r.id),modelName:text(r.model_name),modelCode:text(r.model_code),companyId:text(r.company_id),companyName:text(r.customer_name),imageId:text(r.image_id),imageIndexedAt:text(r.first_seen_at),imageModifiedAt:text(r.modified_at)})),companies:(firms.results||[]).map((r:any)=>({id:text(r.company_id),name:text(r.company_name)})),hasMore:rows.length>size});
+    }catch{return err(c,409,"VIEWER_CATALOG_UNVERIFIED","Model listesi doğrulanamadı.");}
+  });
+
   app.get("/api/employee-portal/design-viewer/:modelId",async(c:any)=>{
     const scope=await viewerContext(c);if(scope.response)return scope.response;
     let items;
