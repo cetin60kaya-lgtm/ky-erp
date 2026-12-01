@@ -7,6 +7,7 @@ import { calculateStatutoryAnnualLeave, calculateAnnualLeaveBalance } from "./ik
 import { savePersonnelProductionEntry } from "./production-runtime-v2";
 import { viewerId, viewerOccupations, viewerFileView, viewerContentType } from "./desen-viewer-core.ts";
 import { streamPublishedDesignViewerFile } from "./file-hub-cloud-oauth";
+import { designPhotoSearchTerms } from "./desen-ai";
 
 const text = (value: unknown) => value === null || value === undefined ? "" : String(value).trim();
 const roleOf = (value: unknown) => text(value).toUpperCase().replace(/İ/g, "I");
@@ -187,6 +188,20 @@ async function publishedViewerRows(c:any,scope:any,assetId=""){
   return rows.map((row:any)=>({row,file:viewerFileView(row,scope.model.image_url)})).filter((item:any)=>item.file);
 }
 function registerDesignViewerRoutes(app:any){
+  app.post("/api/employee-portal/design-viewer/photo-query",async(c:any)=>{
+    const scope=await viewerAccount(c);if(scope.response)return scope.response;
+    const body=await bodyOf(c);
+    try{
+      const terms=await designPhotoSearchTerms(c,scope.slug,text(body.jpegBase64));
+      if(!terms.length)return err(c,422,"PHOTO_NO_FEATURES","Fotoğraftan aranabilir özellik çıkarılamadı.");
+      return ok(c,{terms});
+    }catch(e){
+      const code=e instanceof Error?e.message:"";
+      if(code==="PHOTO_INVALID")return err(c,400,code,"Fotoğraf biçimi veya boyutu geçersiz.");
+      if(code==="AI_BLOCKED")return err(c,403,code,"Firmanızın AI kullanım izni veya limiti uygun değil.");
+      return err(c,503,"PHOTO_ANALYSIS_FAILED","Fotoğraf analizi tamamlanamadı. Tekrar deneyin veya model adıyla arayın.");
+    }
+  });
   // The catalog is a signed, read-only request. Filters live in the signed body.
   app.post("/api/employee-portal/design-viewer/catalog",async(c:any)=>{
     const scope=await viewerAccount(c);if(scope.response)return scope.response;
@@ -220,13 +235,16 @@ function registerDesignViewerRoutes(app:any){
       GROUP BY m.id,a.id
     )`;
     const fold=(expr:string)=>"lower(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace("+expr+",'İ','i'),'I','i'),'ı','i'),'Ş','s'),'ş','s'),'Ğ','g'),'ğ','g'),'Ü','u'),'ü','u'),'Ö','o'),'ö','o'),'Ç','c'),'ç','c'))";
-    const normalized=q.toLocaleLowerCase("tr-TR").normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/ı/g,"i");
+    const normalize=(v:string)=>v.toLocaleLowerCase("tr-TR").normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/ı/g,"i");
+    const normalized=normalize(q);
+    const photoTerms=Array.isArray(body.photoTerms)?[...new Set(body.photoTerms.slice(0,12).map((x:any)=>normalize(text(x).slice(0,60))).filter((x:string)=>x.length>=3))]:[];
     const terms=normalized.split(/\s+/).filter(Boolean).slice(0,8);
     const searchable=fold("COALESCE(model_name,'')||' '||COALESCE(model_code,'')||' '||COALESCE(customer_name,'')||' '||COALESCE(analysis_text,'')");
     const where=" WHERE (?='' OR company_id=?)"+terms.map(()=> " AND instr("+searchable+",?)>0").join("");
-    const order=sort==="recent"?"modified_at DESC,first_seen_at DESC,id":"model_name COLLATE NOCASE,id";
+    const score=photoTerms.length?photoTerms.map(()=>"(CASE WHEN instr("+fold("COALESCE(analysis_text,'')")+",?)>0 THEN 1 ELSE 0 END)").join("+"):"0";
+    const order=(photoTerms.length?"photo_score DESC,":"")+(sort==="recent"?"modified_at DESC,first_seen_at DESC,id":"model_name COLLATE NOCASE,id");
     try{
-      const result=await c.env.DB.prepare(base+" SELECT id,model_name,model_code,customer_name,company_id,image_id,first_seen_at,modified_at FROM images"+where+" ORDER BY "+order+" LIMIT ? OFFSET ?").bind(scope.slug,companyId,companyId,...terms,size+1,page*size).all();
+      const result=await c.env.DB.prepare(base+", ranked AS (SELECT *,("+score+") photo_score FROM images"+where+") SELECT id,model_name,model_code,customer_name,company_id,image_id,first_seen_at,modified_at FROM ranked"+(photoTerms.length?" WHERE photo_score>0":"")+" ORDER BY "+order+" LIMIT ? OFFSET ?").bind(scope.slug,...photoTerms,companyId,companyId,...terms,size+1,page*size).all();
       const firms=await c.env.DB.prepare(base+" SELECT company_id,MAX(customer_name) company_name FROM images WHERE company_id<>'' GROUP BY company_id ORDER BY company_name COLLATE NOCASE,company_id").bind(scope.slug).all();
       const rows=result.results||[];
       return ok(c,{models:rows.slice(0,size).map((r:any)=>({modelId:text(r.id),modelName:text(r.model_name),modelCode:text(r.model_code),companyId:text(r.company_id),companyName:text(r.customer_name),imageId:text(r.image_id),imageIndexedAt:text(r.first_seen_at),imageModifiedAt:text(r.modified_at)})),companies:(firms.results||[]).map((r:any)=>({id:text(r.company_id),name:text(r.company_name)})),hasMore:rows.length>size});
