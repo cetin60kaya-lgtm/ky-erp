@@ -1,7 +1,6 @@
 // @ts-nocheck
 import { getAuthenticatedUser } from "./auth-cloud";
-import { buildSecurityReview, securityAiPrompt, SECURITY_REVIEW_MODEL } from "./security-review-core";
-import { checkCompanyAiAllowance, recordCompanyAiUsage } from "./company-billing-cloud";
+import { buildSecurityReview, runSecurityAiReview } from "./security-review-core";
 import {
   AUTH_SECURITY_SCOPES, securityStoreGet as storeGet, securityStoreList as storeList, securityStorePut as storePut,
   securityDevicesForUser, sendSecurityWakeMany as sendWakeMany, tableExists, randomToken,
@@ -299,23 +298,7 @@ export function registerSecurityCenterRoutes(app: any) {
     if(!slug)return c.json(jsonError("COMPANY_REQUIRED","AI değerlendirmesi için firma seçin."),400);
     const selected=await reviewScope(c,current,scope,slug);
     if(!selected)return c.json(jsonError("SECURITY_REVIEW_FORBIDDEN","Bu firmayı denetleme yetkiniz yok."),403);
-    if(!c.env.AI)return c.json(jsonError("AI_UNAVAILABLE","Yapay zekâ bağlantısı hazır değil."),503);
-    const allowance=await checkCompanyAiAllowance(c.env.DB,slug);
-    if(!allowance.allowed||!allowance.metered)return c.json(jsonError("AI_USAGE_BLOCKED","Firma AI kullanım veya ölçüm altyapısı hazır değil."),403);
-    const review=await buildSecurityReview(c.env.DB,selected);
-    let result:any;
-    try{
-      result=await c.env.AI.run(SECURITY_REVIEW_MODEL,{messages:[
-        {role:"system",content:"KYERP güvenlik kayıtlarının yalnız verilen sayısal özetini Türkçe yorumla. Olay sayıları kanıtlanmış saldırı anlamına gelmez. Sıfır olay güvenli sistem kanıtı değildir. Sadece en fazla 350 karakterlik ihtiyatlı değerlendirme ve manuel inceleme önerisi yaz. Hiçbir hesap, cihaz veya yetki değişikliği yapma; başka veri veya araç erişimin yok."},
-        {role:"user",content:securityAiPrompt(review)}
-      ],temperature:0.1,max_tokens:180},{gateway:{id:text(c.env.AI_GATEWAY_ID)||"default",skipCache:true,collectLog:false}});
-    }catch{return c.json(jsonError("AI_PROVIDER_ERROR","AI değerlendirmesi tamamlanamadı; kural denetimi bağımsızdır."),502);}
-    let metered=false;
-    try{metered=Boolean((await recordCompanyAiUsage(c.env.DB,{mainCompanySlug:slug,usage:result?.usage,sourceRef:crypto.randomUUID(),actorUserId:text(current.id),model:SECURITY_REVIEW_MODEL,note:"Güvenlik olayları sayısal değerlendirmesi"})).recorded)}catch{}
-    const message=text(typeof result==="string"?result:result?.response||result?.result?.response).slice(0,350);
-    if(!message)return c.json(jsonError("AI_REVIEW_INVALID","AI sonucu doğrulanamadı."),502);
-    c.header("Cache-Control","private, no-store");
-    return c.json({ok:true,data:{message,model:SECURITY_REVIEW_MODEL,metered,advisory:true,from:review.from,to:review.to}});
+    return runSecurityAiReview(c,selected,slug,text(current.id));
   });
   app.get("/api/security-center/overview", async (c: any) => {
     if (!(await requireStorage(c))) return c.json(jsonError("SECURITY_SCHEMA_UNAVAILABLE", "Güvenlik veri katmanı hazır değil."), 503);
