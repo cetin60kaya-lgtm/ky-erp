@@ -324,3 +324,22 @@ export async function analyzeDesignWithAi(c: Context<AppEnv>, model: Row, slug: 
     };
   }
 }
+
+// A staff search photo is transient; it is never written to File Hub or a model.
+// Same OCR/vision provider, vocabulary and tenant AI allowance as design indexing.
+export async function designPhotoSearchTerms(c: Context<AppEnv>,slug:string,jpegBase64:string) {
+  if(!/^[A-Za-z0-9+/]+={0,2}$/.test(jpegBase64)||jpegBase64.length>88000)throw Error("PHOTO_INVALID");
+  const bytes=Uint8Array.from(atob(jpegBase64),ch=>ch.charCodeAt(0));
+  if(bytes.length<4||bytes.length>66000||bytes[0]!==255||bytes[1]!==216||bytes[2]!==255)throw Error("PHOTO_INVALID");
+  const allowance=await checkCompanyAiAllowance(c.env.DB,slug);
+  if(!allowance.allowed)throw Error("AI_BLOCKED");
+  const ai=(c.env as any).AI;
+  if(!ai?.toMarkdown)throw Error("AI_UNAVAILABLE");
+  const converted=await ai.toMarkdown({name:"search.jpg",blob:new Blob([bytes],{type:"image/jpeg"})},{conversionOptions:{image:{descriptionLanguage:"tr"},output:{format:"text"}}});
+  const item=Array.isArray(converted)?converted[0]:converted;
+  if(!item||item.format==="error"||!text(item.data))throw Error("PHOTO_ANALYSIS_FAILED");
+  try{const actor=await getAuthenticatedUser(c).catch(()=>null);await recordCompanyAiUsage(c.env.DB,{mainCompanySlug:slug,usage:{total_tokens:Number(item.tokens||0)},actorUserId:text((actor as Row|null)?.id),model:"CLOUDFLARE_AI_TO_MARKDOWN",note:"Desen fotoğrafla arama"});}catch{}
+  const description=text(item.data).slice(0,MAX_DESCRIPTION);
+  const distinctive=[...pantones(description),...matchLexicon(description,CHARACTER_LEXICON),...quotedText(description).filter(x=>x.length<=40),...matchLexicon(description,THEME_LEXICON),...matchLexicon(description,SHAPE_LEXICON)];
+  return uniq([...distinctive,...keywords(description).filter(x=>x.length>=4).slice(0,8),...matchLexicon(description,COLOR_LEXICON)],12).map(x=>x.slice(0,60));
+}
