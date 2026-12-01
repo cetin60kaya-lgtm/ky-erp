@@ -1,5 +1,10 @@
 # KY ERP — PROJE KONTROL MERKEZİ
 
+## 01.12.2026 — DESEN STD-02 REV02 / KY DESEN salt okunur QR
+
+Kullanıcı kararı: üretim personeli ERP menüsü açmadan model görseli, yerleşim ve desen/orijinal dosyaları görür; görüntüyü büyütür ve PDF indirir. Ortak canonical modelId ve mevcut File Hub, mevcut onaylı personel cihazı (MAKINACI/NUMUNECI/BOYACI) korunur. Kalıcı üretim QR hedefi /mobile/desen/{modelId}, yönetim Model 360 /?modelId=... ayrı. Geliştirme dalı feature/desen-drive-automatic-analysis-20261201; kaynak sözleşme [REV02](KYERP_DESEN_STD02_KY_DESEN_ORTAK_SOZLESME_REV02.md). Ana görsel + yerleşim + desen/orijinal; yetkili DESEN hedefli dosya indeksinde exact provider-ID/SHA256 ve yayın kanıtı, yeni değişiklik yeniden doğrulanır. 14 izole çekirdek testi geçti (9 kimlik, 5 viewer; tam Worker/Vite/HTTP/D1/cihaz kabulü değil). Canlı DESEN/gerçek model kimliği, Drive bağları, telefon, tam semantik OCR ve push bildirimi doğrulanmadı; merge/deploy yapılmadı. Kodda yeni yetki muafiyeti veya D1 iş verisi değişikliği yok.
+
+
 ## 01.12.2026 — PRO kısa revizyon ve yayın kapısı
 
 Kullanıcı kararı: ekranda yalnız R01, R02…; tarih/SHA teknik yayın kaydında. #737 R01: TS7006 callback türü, bildirim uyandırma ve açık kullanıcı tıklaması sözleşmesi, mevcut V1 imza doğrulamasına uyumlu pathname (firma filtresi ve mesaj sorguları). MFA, telefon eşleşmesi ve D1 kayıtları korunur. CI, production Pages/API, ayrı PRO host ve gerçek telefon kabulü doğrulanmadan tamam sayılmaz. ERP modül ve merkez modal düzeni bundan sonra ayrı paket.
