@@ -166,15 +166,16 @@ async function viewerContext(c:any){
 }
 async function publishedViewerRows(c:any,scope:any,assetId=""){
   const sql=`SELECT DISTINCT a.id asset_id,a.file_name,a.extension,a.size_bytes,r.relation_type,l.provider_modified_at,l.provider_file_id,l.storage_connection_id,
-    json_extract(r.metadata,'$.viewerProviderModifiedAt') publication_modified_at
+    json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerProviderModifiedAt') publication_modified_at,
+    json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerSha256') publication_sha256
     FROM file_hub_relations r JOIN file_hub_assets a ON a.id=r.file_asset_id AND a.main_company_slug=r.main_company_slug
     JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1
     JOIN file_hub_connections sc ON sc.id=l.storage_connection_id AND sc.main_company_slug=l.main_company_slug AND sc.is_active=1 AND sc.provider_type='GOOGLE_DRIVE'
     WHERE r.main_company_slug=? AND r.entity_type='MODEL' AND r.entity_id=? AND a.status='AVAILABLE'
       AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerPublished')=1
-      AND json_extract(r.metadata,'$.viewerProviderFileId')=l.provider_file_id
-      AND json_extract(r.metadata,'$.viewerStorageConnectionId')=l.storage_connection_id
-      AND json_extract(r.metadata,'$.viewerProviderModifiedAt')=l.provider_modified_at
+      AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerProviderFileId')=l.provider_file_id
+      AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerStorageConnectionId')=l.storage_connection_id
+      AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerProviderModifiedAt')=l.provider_modified_at
       AND (?='' OR a.id=?) ORDER BY a.file_name LIMIT 201`;
   const result=await c.env.DB.prepare(sql).bind(scope.slug,scope.model.id,assetId,assetId).all();
   return (result.results||[]).map((row:any)=>({row,file:viewerFileView(row,scope.model.image_url)})).filter((item:any)=>item.file);
@@ -194,7 +195,7 @@ function registerDesignViewerRoutes(app:any){
     const rows=await publishedViewerRows(c,scope,id);
     if(rows.length!==1)return err(c,404,"FILE_NOT_FOUND","Dosya bulunamadı veya yayımlanmamış.");
     const {row,file}=rows[0];
-    if(!Number.isFinite(file.sizeBytes)||file.sizeBytes<1||file.sizeBytes>100*1024*1024)return err(c,413,"VIEWER_FILE_TOO_LARGE","Bu dosya telefon için büyük. Desen biriminden PDF isteyin.");
+    if(!Number.isFinite(file.sizeBytes)||file.sizeBytes<1||file.sizeBytes>25*1024*1024)return err(c,413,"VIEWER_FILE_TOO_LARGE","Bu dosya telefon için büyük. Desen biriminden PDF isteyin.");
     try{
       const body=await streamPublishedDesignViewerFile(c,scope.slug,row);
       return new Response(body,{headers:{"Content-Type":viewerContentType(file.extension),"Content-Disposition":"attachment; filename*=UTF-8''"+encodeURIComponent(file.name),"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
