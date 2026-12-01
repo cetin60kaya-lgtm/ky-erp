@@ -55,7 +55,7 @@ export default function SecurityCenter(){
    refresh();
    const timer=setInterval(()=>{if(document.visibilityState==="visible"&&!busy)refresh()},20000);
    const onFocus=()=>refresh();
-   const onPush=event=>{if(event.data?.type==="KYERP_SECURITY_PUSH_WAKE")refresh()};
+   const onPush=event=>{if(event.data?.type==="KYERP_SECURITY_PUSH_WAKE")refresh();if(event.data?.type==="KYERP_SECURITY_OPEN_APPROVAL"){setSection("approvals");refresh()}};
    window.addEventListener("focus",onFocus);
    navigator.serviceWorker?.addEventListener?.("message",onPush);
    return()=>{clearInterval(timer);window.removeEventListener("focus",onFocus);navigator.serviceWorker?.removeEventListener?.("message",onPush)};
