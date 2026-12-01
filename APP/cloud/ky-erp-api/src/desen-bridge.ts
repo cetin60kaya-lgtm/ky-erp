@@ -1,6 +1,7 @@
 import type { Context, Hono } from "hono";
 import { getAuthenticatedUser } from "./auth-cloud";
-import { analyzeAndSave } from "./desen-workflow";
+import { analyzeAndSave, runFreshDesignAiForModel } from "./desen-workflow";
+import { indexStd02DriveFile } from "./file-hub-cloud-oauth";
 import { ensureCanonicalModel } from "./canonical-model-identity";
 import { accountingTenantCandidates, accountingTenantReadAllowed } from "./accounting-access-policy";
 import { std02Id, std02Customer, std02Match, std02Result } from "./desen-std02-core";
@@ -318,6 +319,32 @@ function registerStd02BridgeRoutes(app:Hono<AppEnv>){
     if(!data.qrUrl)return fail("MODEL_ID_INVALID");
     c.header("Cache-Control","private, no-store");
     return c.json({ok:true,data});
+  });
+  app.post("/api/desen/bridge/model-card/:modelId/files",async c=>{
+    const body=await bodyOf(c),scope=await std02Scope(c,body),modelId=text(c.req.param("modelId")),requestId=text(body.requestId);
+    const fail=(code:string,http:400|403|404|409|503=409)=>c.json({ok:false,data:std02Result({requestId,errors:[{code}],status:http===503?"RETRYABLE":"REVIEW_REQUIRED"})},http);
+    if(!scope||!std02Permission(scope.user,"view")||!std02Permission(scope.user,"update"))return fail("DESEN_UPDATE_FORBIDDEN",403);
+    if(!std02Id(requestId)||!/^[A-Za-z0-9_-]{8,80}$/.test(modelId)||text(body.modelId)!==modelId)return fail("INVALID_REQUEST",400);
+    const model=await std02ModelRead(c,scope.slug,modelId);
+    if(!model||text(model.company_id||model.customer_id)!==text(body.companyId))return fail("MODEL_ID_CONFLICT");
+    try{
+      const proof=await indexStd02DriveFile(c,scope.slug,{...body,modelId});
+      const imageReady=proof.relationType==="MODEL_IMAGE"&&proof.role==="MODEL_IMAGE";
+      // Persisted file priority is the recovery path if immediate AI is interrupted.
+      // A separate chat or client button is never required to start the analysis.
+      if(imageReady){
+        const analysisTask=runFreshDesignAiForModel(c,scope.slug,modelId).catch(()=>{console.warn("STD02_IMMEDIATE_AI_FAILED");});
+        try{c.executionCtx.waitUntil(analysisTask);}catch{await analysisTask;}
+      }
+      const data=std02Result({requestId,companyId:model.company_id||model.customer_id,companyName:model.customer_name,modelId,modelName:model.model_name,
+        modelFolderId:proof.modelFolderId,imageFileId:imageReady?proof.providerFileId:null,imageIndexStatus:imageReady?"INDEX_RELATION_VERIFIED":proof.role==="REVISION_IMAGE"?"REVISION_REVIEW":"PENDING",
+        status:proof.role==="REVISION_IMAGE"?"REVIEW_REQUIRED":"FILE_VERIFIED",files:[proof],errors:proof.role==="REVISION_IMAGE"?[{code:"PRIMARY_IMAGE_REVIEW"}]:[]});
+      c.header("Cache-Control","private, no-store");return c.json({ok:proof.role!=="REVISION_IMAGE",data});
+    }catch(e:any){
+      const code=text(e?.code||e?.message);
+      const safe=/^[A-Z0-9_]{3,80}$/.test(code)?code:"FILE_INDEX_UNVERIFIED";
+      return fail(safe,["FILE_HUB_BUSY","MODEL_SYNC_CONFLICT","FILE_RELATION_READBACK_FAILED","FILE_INDEX_UNVERIFIED"].includes(safe)?503:409);
+    }
   });
   app.get("/api/desen/bridge/model-card/:modelId",async c=>{
     const scope=await std02Scope(c);
