@@ -1,6 +1,7 @@
 // @ts-nocheck
 import { getAuthenticatedUser } from "./auth-cloud";
-import { buildSecurityReview, runSecurityAiReview } from "./security-review-core";
+import { buildSecurityReview } from "./security-review-core";
+import { runSecurityAiReview } from "./security-review-ai-cloud";
 import {
   AUTH_SECURITY_SCOPES, securityStoreGet as storeGet, securityStoreList as storeList, securityStorePut as storePut,
   securityDevicesForUser, sendSecurityWakeMany as sendWakeMany, tableExists, randomToken,

@@ -8,7 +8,8 @@ import {
   tableExists,
 } from "./auth-security-core";
 
-import { buildSecurityReview, runSecurityAiReview } from "./security-review-core";
+import { buildSecurityReview } from "./security-review-core";
+import { runSecurityAiReview } from "./security-review-ai-cloud";
 
 type AnyRow = Record<string, any>;
 type ActorResolver = (c: any) => Promise<AnyRow | null>;
