@@ -16,6 +16,7 @@ export default function SecurityCenter(){
  const [messages,setMessages]=useState([]),[messageText,setMessageText]=useState("");
  const [peerSearch,setPeerSearch]=useState(""),[notesError,setNotesError]=useState(""),[peersError,setPeersError]=useState(""),[messagesError,setMessagesError]=useState(""),[messagesLoading,setMessagesLoading]=useState(false),[lastChecked,setLastChecked]=useState(null);
  const [companyFilter,setCompanyFilter]=useState(""),[logSearch,setLogSearch]=useState("");
+ const [aiReview,setAiReview]=useState(null),[aiError,setAiError]=useState(""),[aiBusy,setAiBusy]=useState(false);
  const messageRequest=useRef(0),refreshLock=useRef(false),filterRef=useRef("");
  const loadControl=useCallback(async(slug)=>{
    const data=await getSignedSecurityResponse("/auth/push/device/control-center"+(slug?"?companySlug="+encodeURIComponent(slug):""));
@@ -47,7 +48,7 @@ export default function SecurityCenter(){
    finally{refreshLock.current=false}
  },[loadControl]);
  const chooseCompany=async(slug)=>{
-   filterRef.current=slug;setCompanyFilter(slug);setControlError("");
+   filterRef.current=slug;setCompanyFilter(slug);setControlError("");setAiReview(null);setAiError("");
    setControl(prev=>prev?{...prev,companySlug:slug,summary:null,review:null,sessions:null,devices:null,activity:null,audit:null}:null);
    try{await loadControl(slug)}catch(error){if(filterRef.current===slug)setControlError(error?.message||"Firma kayıtları alınamadı.")}
  };
@@ -120,6 +121,12 @@ export default function SecurityCenter(){
    catch(e){setStatus(e?.message||"Mesaj gönderilemedi.")}finally{setBusy(false)}
  };
  const sections=[["approvals","Onaylar",ShieldCheck],["code","Giriş Kodu",KeyRound],["sessions","Oturumlar",MonitorSmartphone],["devices","Cihazlar",MonitorSmartphone],["activity","Hareketler",Activity],["logs","Loglar",History],["review","Denetim",ShieldCheck],["notes","Notlar",NotebookPen],["chat","Mesajlar",MessageCircle]];
+ const analyzeReview=async()=>{
+   const slug=control?.companySlug;if(!slug||aiBusy)return;
+   setAiBusy(true);setAiReview(null);setAiError("");
+   try{const result=await getSignedSecurityResponse("/auth/push/device/control-center/review/ai",{method:"POST",body:{companySlug:slug}});if(filterRef.current===companyFilter)setAiReview(result)}catch(error){if(filterRef.current===companyFilter)setAiError(error?.message||"AI değerlendirmesi alınamadı.")}finally{setAiBusy(false)}
+ };
+ const companyChooser=<label>Firma kapsamı{control?.ownerControlAuthorized?<select value={companyFilter} disabled={aiBusy} onChange={e=>chooseCompany(e.target.value)}><option value="">Tüm yetkili firmalar</option>{(control.companies||[]).map(row=><option key={row.slug} value={row.slug}>{row.name}</option>)}</select>:<strong>{control?.companies?.find(row=>row.slug===control.companySlug)?.name||control?.companySlug||"Yetki doğrulaması bekleniyor"}</strong>}</label>;
  const filteredPeers=peers.filter(user=>String(user.fullName||user.username||"").toLocaleLowerCase("tr-TR").includes(peerSearch.trim().toLocaleLowerCase("tr-TR")));
  const sourceRows=section==="sessions"?control?.sessions:section==="devices"?control?.devices:section==="activity"?control?.activity:control?.audit;
  const rows=section==="logs"&&Array.isArray(sourceRows)?sourceRows.filter(row=>[row.actorName,row.targetName,row.action,row.deviceLabel,row.mainCompanySlug].some(value=>String(value||"").toLocaleLowerCase("tr-TR").includes(logSearch.trim().toLocaleLowerCase("tr-TR")))):sourceRows;
@@ -159,7 +166,7 @@ export default function SecurityCenter(){
     <button type="button" disabled={busy||!device?.deviceId} onClick={newCode}><KeyRound size={17}/>Yeni Kod Üret</button></section>:null}
   {["sessions","devices","activity","logs"].includes(section)?<section className="ky-pro-security-card">
      <h2>{sections.find(row=>row[0]===section)?.[1]}</h2>
-     {section==="logs"?<><label>Firma kapsamı{control?.ownerControlAuthorized?<select value={companyFilter} onChange={e=>chooseCompany(e.target.value)}><option value="">Tüm yetkili firmalar</option>{(control.companies||[]).map(row=><option key={row.slug} value={row.slug}>{row.name}</option>)}</select>:<strong>{control?.companies?.find(row=>row.slug===control.companySlug)?.name||control?.companySlug||"Yetki doğrulaması bekleniyor"}</strong>}</label><label className="ky-pro-chat-search"><Search size={18}/><input type="search" value={logSearch} onChange={e=>setLogSearch(e.target.value)} placeholder="Kişi veya işlem ara" aria-label="Loglarda ara"/></label></>:null}
+     {section==="logs"?<>{companyChooser}<label className="ky-pro-chat-search"><Search size={18}/><input type="search" value={logSearch} onChange={e=>setLogSearch(e.target.value)} placeholder="Kişi veya işlem ara" aria-label="Loglarda ara"/></label></>:null}
      {control?.summary?<div className="ky-pro-security-counters">
        <span><b>{control.summary.activeSessions??"—"}</b>Aktif oturum</span>
        <span><b>{control.summary.trustedDevices??"—"}</b>Güvenilir cihaz</span>
@@ -171,7 +178,7 @@ export default function SecurityCenter(){
        {section==="sessions"&&row.canClose===true?<button type="button" disabled={busy} onClick={()=>closeSession(row)}>Oturumu Kapat</button>:null}
      </div>):<p>{controlError||(Array.isArray(sourceRows)?"Bu kapsamda görüntülenebilen kayıt bulunmuyor.":"Güvenlik kayıtları doğrulanıyor.")}</p>}
    </section>:null}
-  {section==="review"?<section className="ky-pro-security-card"><h2>Güvenlik Denetimi · Son 24 Saat</h2>{control?.review?<><p>{control.scopeType==="SYSTEM"?"Tüm sistem":control.scopeType==="SELF"?"Kendi hesabım":"Firma kapsamı"}</p><strong>{control.review.findings.some(row=>row.severity==="REVIEW")?"İnceleme gerekli":"Kayıtlı eşik aşımı yok"}</strong><div className="ky-pro-review-grid">{[["total","Güvenlik olayları"],["failed","Başarısız giriş"],["denied","Reddedilen onay"],["suspicious","Şüpheli oturum"],["privileged","Yetki değişikliği"],["revoked","Erişim iptali"]].map(([key,label])=><div key={key}><b>{control.review.counts[key]??"—"}</b><span>{label}</span></div>)}</div>{control.review.findings.map(row=><p key={row.code}>{row.severity==="REVIEW"?"İncele":"Bilgi"}: {row.message}</p>)}<small>Yalnız kayıtlı güvenlik olayları incelenir. AI görüşü ERP Güvenlik Merkezi üzerinden firma seçilerek alınabilir.</small></>:<p>{controlError||"Denetim sonucu doğrulanamadı veya denetim yetkiniz yok."}</p>}</section>:null}
+  {section==="review"?<section className="ky-pro-security-card"><h2>Güvenlik Denetimi · Son 24 Saat</h2>{companyChooser}{control?.review?<><p>{control.scopeType==="SYSTEM"?"Tüm sistem":control.scopeType==="SELF"?"Kendi hesabım":"Firma kapsamı"}</p><strong>{control.review.findings.some(row=>row.severity==="REVIEW")?"İnceleme gerekli":"Kayıtlı eşik aşımı yok"}</strong><div className="ky-pro-review-grid">{[["total","Güvenlik olayları"],["failed","Başarısız giriş"],["denied","Reddedilen onay"],["suspicious","Şüpheli oturum"],["privileged","Yetki değişikliği"],["revoked","Erişim iptali"]].map(([key,label])=><div key={key}><b>{control.review.counts[key]??"—"}</b><span>{label}</span></div>)}</div>{control.review.findings.map(row=><p key={row.code}>{row.severity==="REVIEW"?"İncele":"Bilgi"}: {row.message}</p>)}<small>Yalnız kayıtlı güvenlik olayları incelenir. Bu kontrol güvenlik garantisi değildir.</small>{control.ownerControlAuthorized||control.companyApprover?<><button type="button" disabled={aiBusy||!control.companySlug} onClick={analyzeReview}>{aiBusy?"Değerlendiriliyor…":"Yapay Zekâ ile Değerlendir"}</button>{!control.companySlug?<small>AI görüşü için bir firma seçin.</small>:null}{aiError?<p role="alert">{aiError}</p>:null}{aiReview?<p>{aiReview.message}{aiReview.metered===false?" · Kullanım kaydı doğrulanamadı.":""}</p>:null}</>:null}</>:<p>{controlError||"Denetim sonucu doğrulanamadı veya denetim yetkiniz yok."}</p>}</section>:null}
   {section==="notes"?<section className="ky-pro-security-card">
     <h2>Kişisel Notlar</h2>
     <form onSubmit={saveNote} className="ky-pro-security-note-form"><input value={noteText} onChange={e=>setNoteText(e.target.value)} placeholder="Yeni not..." aria-label="Yeni not"/><button type="submit" disabled={busy}>Not Ekle</button></form>
