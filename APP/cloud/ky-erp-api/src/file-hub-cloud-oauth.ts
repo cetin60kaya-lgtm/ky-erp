@@ -519,7 +519,14 @@ export async function indexStd02DriveFile(c:Context<AppEnv>,slug:string,input:Ro
       const actual=await c.env.DB.prepare("SELECT image_url FROM model_records WHERE id=? AND main_company_slug=? AND deleted_at IS NULL LIMIT 1").bind(modelId,slug).first<Row>();
       if(text(actual?.image_url)!=="/api/file-hub/files/"+encodeURIComponent(indexed.assetId)+"/preview")throw fail("MODEL_IMAGE_READBACK_FAILED");
     }
-    return {modelFolderId:folderId,providerFileId:fileId,assetId:indexed.assetId,relationType,role:synced.role,sha256:verifiedHash||null};
+    // Only a production-checked DESEN caller can explicitly publish this exact revision.
+    // Provider modifications revoke the old publication until verified again.
+    if(input.publishForViewer===true && relationType!=="REVISION_IMAGE"){
+      await c.env.DB.prepare("UPDATE file_hub_relations SET metadata=json_set(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,'$.viewerPublished',1,'$.viewerProviderModifiedAt',?,'$.viewerProviderFileId',?,'$.viewerStorageConnectionId',?),updated_at=? WHERE main_company_slug=? AND file_asset_id=? AND entity_type='MODEL' AND entity_id=? AND relation_type=?").bind(item.modifiedAt,fileId,connectionId,now(),slug,indexed.assetId,modelId,relationType).run();
+      const published=await c.env.DB.prepare("SELECT 1 AS verified FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='MODEL' AND entity_id=? AND relation_type=? AND json_extract(metadata,'$.viewerPublished')=1 AND json_extract(metadata,'$.viewerProviderModifiedAt')=? AND json_extract(metadata,'$.viewerProviderFileId')=? AND json_extract(metadata,'$.viewerStorageConnectionId')=? LIMIT 1").bind(slug,indexed.assetId,modelId,relationType,item.modifiedAt,fileId,connectionId).first<Row>();
+      if(!published)throw fail("VIEWER_PUBLICATION_UNVERIFIED");
+    }
+    return {modelFolderId:folderId,providerFileId:fileId,assetId:indexed.assetId,relationType,role:synced.role,sha256:verifiedHash||null,viewerPublished:input.publishForViewer===true&&relationType!=="REVISION_IMAGE"};
   }finally{
     await c.env.DB.prepare("UPDATE file_hub_connections SET metadata=json_set(metadata,'$.cloudSyncLeaseId',NULL,'$.cloudSyncLeaseUntil',NULL) WHERE id=? AND main_company_slug=? AND json_extract(metadata,'$.cloudSyncLeaseId')=?").bind(connectionId,slug,leaseId).run();
   }
@@ -657,6 +664,20 @@ export async function streamComplianceFileHubAsset(c:Context<AppEnv>,slug:string
   headers.set("Cache-Control","private, no-store");
   headers.set("X-Content-Type-Options","nosniff");
   return new Response(res.body,{headers});
+}
+
+/** Read exactly the published Google Drive revision. No share URL or credential leaves the server. */
+export async function streamPublishedDesignViewerFile(c:Context<AppEnv>,slug:string,row:Row){
+  const connectionId=text(row.storage_connection_id),fileId=text(row.provider_file_id);
+  const {link,accessToken}=await connectionAccount(c,slug,connectionId);
+  if(upper(link.provider_type)!=="GOOGLE_DRIVE"||Number(link.is_active)!==1)throw Error("VIEWER_PROVIDER_UNAVAILABLE");
+  const meta=await providerJson("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(fileId)+"?fields=id,trashed,modifiedTime,version,headRevisionId,size,mimeType&supportsAllDrives=true",accessToken);
+  if(text(meta.id)!==fileId||meta.trashed||text(meta.modifiedTime)!==text(row.provider_modified_at)||Number(meta.size)!==Number(row.size_bytes)||!text(meta.headRevisionId))throw Error("VIEWER_REVISION_CHANGED");
+  // Request the exact Drive revision rather than the mutable current file.
+  const url="https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(fileId)+"/revisions/"+encodeURIComponent(text(meta.headRevisionId))+"?alt=media";
+  const response=await fetch(url,{headers:{Authorization:"Bearer "+accessToken},redirect:"follow"});
+  if(!response.ok||!response.body)throw Error("VIEWER_FILE_UNAVAILABLE");
+  return response.body;
 }
 
 // Google Drive orijinalini R2'ye kopyalamadan, sağlayıcının küçük JPEG önizlemesini cache'le.
