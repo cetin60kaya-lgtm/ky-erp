@@ -894,6 +894,18 @@ export async function analyzeAndSave(c: Context<AppEnv>, model: Row, slug: strin
   }catch{return deferred("Yapay zekâ kontrolü tamamlanamadı.");}
 }
 
+// Called only after a verified primary File Hub relation. CAS prevents the
+// scheduled lane and the immediate upload lane from claiming the same image.
+export async function runFreshDesignAiForModel(c:Context<AppEnv>,slug:string,modelId:string){
+  const row=await c.env.DB.prepare("SELECT id,data FROM json_store WHERE scope=? AND main_company_slug=? AND file_name=? LIMIT 1").bind(MODEL_SCOPE,slug,modelId).first<Row>();
+  if(!row)return;
+  const raw=objectOf(row.data),model=modelView(raw),fingerprint=designAnalysisFingerprint(model);
+  if(!fingerprint||!needsAiAnalysis(model)||model.metadata?.aiAutoAttemptFingerprint===fingerprint)return;
+  const next={...raw,metadata:{...objectOf(raw.metadata),aiAutoAttemptFingerprint:fingerprint,aiAutoAttemptAt:nowIso()}};
+  const claimed=await c.env.DB.prepare("UPDATE json_store SET data=? WHERE id=? AND scope=? AND main_company_slug=? AND data=?").bind(JSON.stringify(next),row.id,MODEL_SCOPE,slug,row.data).run();
+  if(Number(claimed.meta?.changes||0)===1)await analyzeAndSave(c,model,slug);
+}
+
 // Existing maintenance cron, no new scanner or GitHub workflow. Fresh primary
 // Google Drive changes get a bounded, automatic lane on every five-minute tick.
 // Historical archive review retains the old one-attempt/hour policy.
