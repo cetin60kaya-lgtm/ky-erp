@@ -1,6 +1,8 @@
-import {useCallback,useEffect,useState} from "react";
-import {ShieldCheck,RefreshCw,LockKeyhole,KeyRound,MonitorSmartphone,Activity,History,NotebookPen,MessageCircle} from "lucide-react";
+import {useCallback,useEffect,useRef,useState} from "react";
+import {Search,ChevronLeft,ChevronRight,Send,ShieldCheck,RefreshCw,LockKeyhole,KeyRound,MonitorSmartphone,Activity,History,NotebookPen,MessageCircle} from "lucide-react";
 import {decideTrustedApproval,decideTrustedSecurityAction,getSignedSecurityResponse,getTrustedDevice,unlockTrustedDevice,closeTrustedSession} from "./securityDevice";
+
+import {PRO_REVISION} from "./revision";
 
 // Same mounted React tree as ERP. The section never redirects to /guvenlik/ or reloads AuthProvider.
 export default function SecurityCenter(){
@@ -12,11 +14,22 @@ export default function SecurityCenter(){
  const [notes,setNotes]=useState([]),[noteText,setNoteText]=useState("");
  const [peers,setPeers]=useState([]),[selectedPeer,setSelectedPeer]=useState(null);
  const [messages,setMessages]=useState([]),[messageText,setMessageText]=useState("");
+ const [peerSearch,setPeerSearch]=useState(""),[notesError,setNotesError]=useState(""),[peersError,setPeersError]=useState(""),[messagesError,setMessagesError]=useState(""),[messagesLoading,setMessagesLoading]=useState(false),[lastChecked,setLastChecked]=useState(null);
+ const [companyFilter,setCompanyFilter]=useState(""),[logSearch,setLogSearch]=useState("");
+ const [aiReview,setAiReview]=useState(null),[aiError,setAiError]=useState(""),[aiBusy,setAiBusy]=useState(false);
+ const messageRequest=useRef(0),refreshLock=useRef(false),filterRef=useRef("");
+ const loadControl=useCallback(async(slug)=>{
+   const data=await getSignedSecurityResponse("/auth/push/device/control-center"+(slug?"?companySlug="+encodeURIComponent(slug):""));
+   if(slug&&data.companySlug!==slug)throw new Error("Seçili firma kapsamı doğrulanamadı.");
+   if(filterRef.current===slug){setControl(data);setControlError("")}
+ },[]);
  const refresh=useCallback(async()=>{
+   if(refreshLock.current)return;
+   refreshLock.current=true;
    try{
      const stored=await getTrustedDevice();
      setDevice(stored);
-     if(!stored?.deviceId||!stored?.signingPrivateKey){setPending([]);setCritical([]);setPendingReady(false);setControl(null);setStatus("Bu telefon henüz güvenilir cihaz olarak kayıtlı değil.");return}
+     if(!stored?.deviceId||!stored?.signingPrivateKey){messageRequest.current++;setSelectedPeer(null);setMessages([]);setNotes([]);setPeers([]);setPending([]);setCritical([]);setPendingReady(false);setControl(null);setStatus("Bu telefon henüz güvenilir cihaz olarak kayıtlı değil.");return}
      const [loginResult,criticalResult]=await Promise.allSettled([
        getSignedSecurityResponse("/auth/push/device/pending"),
        getSignedSecurityResponse("/auth/security-actions/device/pending")
@@ -26,17 +39,24 @@ export default function SecurityCenter(){
      setPending(Array.isArray(loginResult.value.items)?loginResult.value.items:[]);
      setCritical(criticalResult.status==="fulfilled"&&Array.isArray(criticalResult.value.items)?criticalResult.value.items:[]);
      setCriticalError(criticalResult.status==="rejected"?(criticalResult.reason?.message||"Kritik işlem kuyruğu kontrol edilemedi."):"");
-     try{setControl(await getSignedSecurityResponse("/auth/push/device/control-center"));setControlError("")}catch(error){setControl(null);setControlError(error?.message||"Güvenlik kapsamı doğrulanamadı.")}
-     try{const data=await getSignedSecurityResponse("/auth/push/device/workspace/notes");setNotes(Array.isArray(data.items)?data.items:[])}catch{setNotes([])}
-     try{const data=await getSignedSecurityResponse("/auth/push/device/workspace/chat/users");setPeers(Array.isArray(data.items)?data.items:[])}catch{setPeers([])}
-     setStatus("");
-   }catch(error){setPending([]);setCritical([]);setPendingReady(false);setControl(null);setStatus(error?.message||"Güvenlik bilgisi alınamadı.")}
- },[]);
+     const slug=filterRef.current;
+     try{await loadControl(slug)}catch(error){if(filterRef.current===slug){setControl(null);setControlError(error?.message||"Güvenlik kapsamı doğrulanamadı.")}}
+     try{const data=await getSignedSecurityResponse("/auth/push/device/workspace/notes");setNotes(Array.isArray(data.items)?data.items:[]);setNotesError("")}catch{setNotes([]);setNotesError("Notlar doğrulanamadı. Yeniden deneyin.")}
+     try{const data=await getSignedSecurityResponse("/auth/push/device/workspace/chat/users");setPeers(Array.isArray(data.items)?data.items:[]);setPeersError("")}catch{setPeers([]);setPeersError("Kullanıcı listesi doğrulanamadı. Yeniden deneyin.")}
+     setLastChecked(new Date());
+   }catch(error){messageRequest.current++;setSelectedPeer(null);setMessages([]);setNotes([]);setPeers([]);setPending([]);setCritical([]);setPendingReady(false);setControl(null);setStatus(error?.message||"Güvenlik bilgisi alınamadı.")}
+   finally{refreshLock.current=false}
+ },[loadControl]);
+ const chooseCompany=async(slug)=>{
+   filterRef.current=slug;setCompanyFilter(slug);setControlError("");setAiReview(null);setAiError("");
+   setControl(prev=>prev?{...prev,companySlug:slug,summary:null,review:null,sessions:null,devices:null,activity:null,audit:null}:null);
+   try{await loadControl(slug)}catch(error){if(filterRef.current===slug)setControlError(error?.message||"Firma kayıtları alınamadı.")}
+ };
  useEffect(()=>{
    refresh();
    const timer=setInterval(()=>{if(document.visibilityState==="visible"&&!busy)refresh()},20000);
    const onFocus=()=>refresh();
-   const onPush=event=>{if(event.data?.type==="KYERP_SECURITY_PUSH_WAKE")refresh()};
+   const onPush=event=>{if(event.data?.type==="KYERP_SECURITY_PUSH_WAKE")refresh();if(event.data?.type==="KYERP_SECURITY_OPEN_APPROVAL"){setSection("approvals");refresh()}};
    window.addEventListener("focus",onFocus);
    navigator.serviceWorker?.addEventListener?.("message",onPush);
    return()=>{clearInterval(timer);window.removeEventListener("focus",onFocus);navigator.serviceWorker?.removeEventListener?.("message",onPush)};
@@ -89,23 +109,33 @@ export default function SecurityCenter(){
    catch(e){setStatus(e?.message||"Not silinemedi.")}finally{setBusy(false)}
  };
  const openMessages=async user=>{
-   setSelectedPeer(user);
-   try{const data=await getSignedSecurityResponse("/auth/push/device/workspace/chat/messages?with="+encodeURIComponent(user.id)+"&limit=100");setMessages(Array.isArray(data.items)?data.items:[])}
-   catch(e){setStatus(e?.message||"Mesajlar alınamadı.")}
+   const request=++messageRequest.current;
+   setSelectedPeer(user);setMessages([]);setMessagesError("");setMessagesLoading(true);
+   try{const data=await getSignedSecurityResponse("/auth/push/device/workspace/chat/messages?with="+encodeURIComponent(user.id)+"&limit=100");if(request===messageRequest.current){if(data.peerId!==user.id)throw new Error("Konuşma kimliği doğrulanamadı.");setMessages(Array.isArray(data.items)?data.items:[]);setPeers(old=>old.map(peer=>peer.id===user.id?{...peer,unread:0}:peer))}}
+   catch(e){if(request===messageRequest.current)setMessagesError(e?.message||"Mesajlar alınamadı.")}
+   finally{if(request===messageRequest.current)setMessagesLoading(false)}
  };
  const sendMessage=async event=>{
-   event.preventDefault();if(!selectedPeer||!messageText.trim())return;
+   event.preventDefault();if(busy||messagesLoading||!selectedPeer||!messageText.trim())return;
    setBusy(true);try{await getSignedSecurityResponse("/auth/push/device/workspace/chat/messages",{method:"POST",body:{toUserId:selectedPeer.id,message:messageText.trim()}});setMessageText("");await openMessages(selectedPeer)}
    catch(e){setStatus(e?.message||"Mesaj gönderilemedi.")}finally{setBusy(false)}
  };
  const sections=[["approvals","Onaylar",ShieldCheck],["code","Giriş Kodu",KeyRound],["sessions","Oturumlar",MonitorSmartphone],["devices","Cihazlar",MonitorSmartphone],["activity","Hareketler",Activity],["logs","Loglar",History],["review","Denetim",ShieldCheck],["notes","Notlar",NotebookPen],["chat","Mesajlar",MessageCircle]];
- const rows=section==="sessions"?control?.sessions:section==="devices"?control?.devices:section==="activity"?control?.activity:control?.audit;
+ const analyzeReview=async()=>{
+   const slug=control?.companySlug;if(!slug||aiBusy)return;
+   setAiBusy(true);setAiReview(null);setAiError("");
+   try{const result=await getSignedSecurityResponse("/auth/push/device/control-center/review/ai",{method:"POST",body:{companySlug:slug}});if(filterRef.current===companyFilter)setAiReview(result)}catch(error){if(filterRef.current===companyFilter)setAiError(error?.message||"AI değerlendirmesi alınamadı.")}finally{setAiBusy(false)}
+ };
+ const companyChooser=<label>Firma kapsamı{control?.ownerControlAuthorized?<select value={companyFilter} disabled={aiBusy} onChange={e=>chooseCompany(e.target.value)}><option value="">Tüm yetkili firmalar</option>{(control.companies||[]).map(row=><option key={row.slug} value={row.slug}>{row.name}</option>)}</select>:<strong>{control?.companies?.find(row=>row.slug===control.companySlug)?.name||control?.companySlug||"Yetki doğrulaması bekleniyor"}</strong>}</label>;
+ const filteredPeers=peers.filter(user=>String(user.fullName||user.username||"").toLocaleLowerCase("tr-TR").includes(peerSearch.trim().toLocaleLowerCase("tr-TR")));
+ const sourceRows=section==="sessions"?control?.sessions:section==="devices"?control?.devices:section==="activity"?control?.activity:control?.audit;
+ const rows=section==="logs"&&Array.isArray(sourceRows)?sourceRows.filter(row=>[row.actorName,row.targetName,row.action,row.deviceLabel,row.mainCompanySlug].some(value=>String(value||"").toLocaleLowerCase("tr-TR").includes(logSearch.trim().toLocaleLowerCase("tr-TR")))):sourceRows;
  return <main className="ky-pro-security" aria-label="Tek uygulama güvenlik kontrol merkezi">
-  <header className="ky-pro-security-hero"><span>KY ERP PRO · GÜVENLİK MERKEZİ</span><h1>Güvenlik & Onaylar</h1>
-   <p>ERP'yi kapatmadan girişleri, cihazları ve oturumları kontrol edin.</p>
+  <header className="ky-pro-security-hero"><span>KYERP PRO · {PRO_REVISION}</span><h1>Güvenlik & Onaylar</h1>
+   <p>Girişler, cihazlar ve oturumlar tek merkezde.</p><small>{lastChecked?"Son veri sorgusu: "+lastChecked.toLocaleTimeString("tr-TR"):"Bağlantı kontrolü bekleniyor"}</small>
    <button type="button" onClick={refresh} disabled={busy}><RefreshCw size={16}/>Yenile</button></header>
   <div className="ky-pro-security-tabs" role="group" aria-label="Güvenlik bölümleri">
-   {sections.map(([key,label,Icon])=><button key={key} type="button" className={section===key?"active":""} onClick={()=>setSection(key)}><Icon size={17}/>{label}{key==="approvals"&&(pending.length+critical.length)?<b>{pending.length+critical.length}</b>:null}</button>)}
+   {sections.map(([key,label,Icon])=><button key={key} type="button" className={section===key?"active":""} aria-pressed={section===key} onClick={()=>setSection(key)}><Icon size={17}/>{label}{key==="approvals"&&(pending.length+critical.length)?<b>{pending.length+critical.length}</b>:null}</button>)}
   </div>
   {status?<p className="ky-pro-security-message" role="status">{status}</p>:null}
   {!device?.deviceId?<section className="ky-pro-security-card"><h2>Cihaz bağlantısı gerekli</h2>
@@ -136,27 +166,33 @@ export default function SecurityCenter(){
     <button type="button" disabled={busy||!device?.deviceId} onClick={newCode}><KeyRound size={17}/>Yeni Kod Üret</button></section>:null}
   {["sessions","devices","activity","logs"].includes(section)?<section className="ky-pro-security-card">
      <h2>{sections.find(row=>row[0]===section)?.[1]}</h2>
+     {section==="logs"?<>{companyChooser}<label className="ky-pro-chat-search"><Search size={18}/><input type="search" value={logSearch} onChange={e=>setLogSearch(e.target.value)} placeholder="Kişi veya işlem ara" aria-label="Loglarda ara"/></label></>:null}
      {control?.summary?<div className="ky-pro-security-counters">
-       <span><b>{control.summary.activeSessions??0}</b>Aktif oturum</span>
-       <span><b>{control.summary.trustedDevices??0}</b>Güvenilir cihaz</span>
-       <span><b>{control.summary.recentEvents??0}</b>Son olaylar</span></div>:null}
+       <span><b>{control.summary.activeSessions??"—"}</b>Aktif oturum</span>
+       <span><b>{control.summary.trustedDevices??"—"}</b>Güvenilir cihaz</span>
+       <span><b>{control.summary.recentEvents??"—"}</b>Son olaylar</span></div>:null}
      {Array.isArray(rows)&&rows.length?rows.map((row,i)=><div className="ky-pro-security-row" key={row.id||i}>
-       <strong>{row.fullName||row.username||row.title||row.action||row.type||"Güvenlik İşlemi"}</strong>
+       <strong>{section==="logs"?(row.action||"Güvenlik işlemi"):row.fullName||row.username||row.title||row.action||row.type||"Güvenlik İşlemi"}</strong>
+       {section==="logs"?<small>{[row.actorName,row.targetName&&row.targetName!==row.actorName?"→ "+row.targetName:"",row.createdAt?new Date(row.createdAt).toLocaleString("tr-TR"):""].filter(Boolean).join(" · ")}</small>:null}
        <small>{row.deviceLabel||row.status||row.mainCompanySlug||row.description||"-"}</small>
        {section==="sessions"&&row.canClose===true?<button type="button" disabled={busy} onClick={()=>closeSession(row)}>Oturumu Kapat</button>:null}
-     </div>):<p>{control?"Bu kapsamda görüntülenebilen kayıt bulunmuyor.":controlError||"Güvenlik verisi doğrulanamadı."}</p>}
+     </div>):<p>{controlError||(Array.isArray(sourceRows)?"Bu kapsamda görüntülenebilen kayıt bulunmuyor.":"Güvenlik kayıtları doğrulanıyor.")}</p>}
    </section>:null}
-  {section==="review"?<section className="ky-pro-security-card"><h2>Güvenlik Denetimi · Son 24 Saat</h2>{control?.review?<><p>{control.scopeType==="SYSTEM"?"Tüm sistem":"Firma kapsamı"} · Kayıtlı olaylar: {control.review.counts.total}</p>{control.review.findings.length?control.review.findings.map(row=><p key={row.code}>{row.severity==="REVIEW"?"İncele":"Bilgi"}: {row.message}</p>):<p>Bu olay kategorilerinde eşik aşımı kaydedilmedi.</p>}<small>Bu kontrol güvenlik garantisi değildir. AI görüşü ERP Güvenlik Merkezi üzerinden firma seçilerek alınabilir.</small></>:<p>{controlError||"Denetim sonucu doğrulanamadı veya denetim yetkiniz yok."}</p>}</section>:null}
+  {section==="review"?<section className="ky-pro-security-card"><h2>Güvenlik Denetimi · Son 24 Saat</h2>{companyChooser}{control?.review?<><p>{control.scopeType==="SYSTEM"?"Tüm sistem":control.scopeType==="SELF"?"Kendi hesabım":"Firma kapsamı"}</p><strong>{control.review.findings.some(row=>row.severity==="REVIEW")?"İnceleme gerekli":"Kayıtlı eşik aşımı yok"}</strong><div className="ky-pro-review-grid">{[["total","Güvenlik olayları"],["failed","Başarısız giriş"],["denied","Reddedilen onay"],["suspicious","Şüpheli oturum"],["privileged","Yetki değişikliği"],["revoked","Erişim iptali"]].map(([key,label])=><div key={key}><b>{control.review.counts[key]??"—"}</b><span>{label}</span></div>)}</div>{control.review.findings.map(row=><p key={row.code}>{row.severity==="REVIEW"?"İncele":"Bilgi"}: {row.message}</p>)}<small>Yalnız kayıtlı güvenlik olayları incelenir. Bu kontrol güvenlik garantisi değildir.</small>{control.ownerControlAuthorized||control.companyApprover?<><button type="button" disabled={aiBusy||!control.companySlug} onClick={analyzeReview}>{aiBusy?"Değerlendiriliyor…":"Yapay Zekâ ile Değerlendir"}</button>{!control.companySlug?<small>AI görüşü için bir firma seçin.</small>:null}{aiError?<p role="alert">{aiError}</p>:null}{aiReview?<p>{aiReview.message}{aiReview.metered===false?" · Kullanım kaydı doğrulanamadı.":""}</p>:null}</>:null}</>:<p>{controlError||"Denetim sonucu doğrulanamadı veya denetim yetkiniz yok."}</p>}</section>:null}
   {section==="notes"?<section className="ky-pro-security-card">
     <h2>Kişisel Notlar</h2>
     <form onSubmit={saveNote} className="ky-pro-security-note-form"><input value={noteText} onChange={e=>setNoteText(e.target.value)} placeholder="Yeni not..." aria-label="Yeni not"/><button type="submit" disabled={busy}>Not Ekle</button></form>
-    {notes.length?notes.map(note=><div className="ky-pro-security-row" key={note.id}><strong>{note.title||"Not"}</strong><small>{note.body||""}</small><button type="button" onClick={()=>removeNote(note.id)} disabled={busy}>Sil</button></div>):<p>Henüz kişisel not bulunmuyor.</p>}
+    {notesError?<p role="alert">{notesError}</p>:notes.length?notes.map(note=><div className="ky-pro-security-row" key={note.id}><strong>{note.title||"Not"}</strong><small>{note.body||""}</small><button type="button" onClick={()=>removeNote(note.id)} disabled={busy}>Sil</button></div>):<p>Henüz kişisel not bulunmuyor.</p>}
    </section>:null}
    {section==="chat"?<section className="ky-pro-security-card">
-    <h2>KY ERP Mesajlar</h2>
-    <div className="ky-pro-security-peers">{peers.map(user=><button type="button" key={user.id} className={selectedPeer?.id===user.id?"active":""} onClick={()=>openMessages(user)}>{user.fullName||user.username}</button>)}</div>
-    {selectedPeer?<><h3>{selectedPeer.fullName||selectedPeer.username}</h3><div className="ky-pro-security-messages">{messages.map((msg,index)=><div className="ky-pro-security-row" key={msg.id||index}><span>{msg.message}</span><small>{new Date(msg.createdAt).toLocaleString("tr-TR")}</small></div>)}</div>
-       <form className="ky-pro-security-note-form" onSubmit={sendMessage}><input value={messageText} onChange={e=>setMessageText(e.target.value)} placeholder="Mesaj yaz..." aria-label="Mesaj yaz"/><button type="submit" disabled={busy}>Gönder</button></form></>:<p>Mesajlaşmak için bir kullanıcı seçin.</p>}
+    <h2>Mesajlar</h2>
+    {!selectedPeer?<><label className="ky-pro-chat-search"><Search size={18}/><input type="search" value={peerSearch} onChange={e=>setPeerSearch(e.target.value)} placeholder="Kişi ara" aria-label="Kişi ara"/></label>
+      {peersError?<p role="alert">{peersError}</p>:<p>Yetkili kullanıcılar · {filteredPeers.length} kişi</p>}
+      <div className="ky-pro-chat-contacts">{filteredPeers.map(user=><button type="button" key={user.id} disabled={busy} onClick={()=>{setMessageText("");openMessages(user)}}><span className="ky-pro-chat-avatar" aria-hidden="true">{String(user.fullName||user.username||"?").slice(0,2).toLocaleUpperCase("tr-TR")}</span><span className="ky-pro-chat-person"><strong>{user.fullName||user.username}</strong><small>{user.lastMessage||"Yeni konuşma"}</small></span>{user.unread>0?<b className="ky-pro-chat-unread">{user.unread}</b>:<ChevronRight size={18}/>}</button>)}</div>
+      {!filteredPeers.length&&!peersError?<p>Görüntülenecek kişi bulunmuyor.</p>:null}</>:
+      <><div className="ky-pro-chat-heading"><button type="button" aria-label="Kişilere dön" disabled={busy} onClick={()=>{messageRequest.current++;setSelectedPeer(null);setMessages([]);setMessageText("")}}><ChevronLeft size={22}/></button><span className="ky-pro-chat-avatar">{String(selectedPeer.fullName||selectedPeer.username||"?").slice(0,2).toLocaleUpperCase("tr-TR")}</span><strong>{selectedPeer.fullName||selectedPeer.username}</strong><button type="button" aria-label="Konuşmayı yenile" disabled={busy||messagesLoading} onClick={()=>openMessages(selectedPeer)}><RefreshCw size={17}/></button></div>
+      <div className="ky-pro-security-messages" aria-live="polite">{messagesLoading?<p>Konuşma yükleniyor…</p>:messagesError?<p role="alert">{messagesError}</p>:messages.length?messages.map((msg,index)=><div className={"ky-pro-security-row ky-pro-chat-bubble "+(msg.senderUserId===selectedPeer.id?"incoming":"outgoing")} key={msg.id||index}><span>{msg.message}</span><small>{new Date(msg.createdAt).toLocaleString("tr-TR")}</small></div>):<p>Henüz mesaj yok.</p>}</div>
+      <form className="ky-pro-security-note-form" onSubmit={sendMessage}><input value={messageText} onChange={e=>setMessageText(e.target.value)} placeholder="Mesaj yaz..." aria-label="Mesaj yaz"/><button type="submit" disabled={busy||messagesLoading||!messageText.trim()}><Send size={16}/> Gönder</button></form></>}
    </section>:null}
  </main>;
 }

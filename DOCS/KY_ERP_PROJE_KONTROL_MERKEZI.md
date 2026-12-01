@@ -1,5 +1,9 @@
 # KY ERP — PROJE KONTROL MERKEZİ
 
+## 01.12.2026 — PRO kısa revizyon ve yayın kapısı
+
+Kullanıcı kararı: ekranda yalnız R01, R02…; tarih/SHA teknik yayın kaydında. #737 R01: TS7006 callback türü, bildirim uyandırma ve açık kullanıcı tıklaması sözleşmesi, mevcut V1 imza doğrulamasına uyumlu pathname (firma filtresi ve mesaj sorguları). MFA, telefon eşleşmesi ve D1 kayıtları korunur. CI, production Pages/API, ayrı PRO host ve gerçek telefon kabulü doğrulanmadan tamam sayılmaz. ERP modül ve merkez modal düzeni bundan sonra ayrı paket.
+
 ## 30.11.2026 — Güvenlik PRO aşama 2: ortak kural denetimi ve AI görüşü
 
 #735 Pages/API başarılı (8629f90). Yeni paket: son 24 saat kayıtlı güvenlik olayları için ortak firma/kişisel/sistem kapsamlı sayısal denetim; web ve yetkili mobil kontrol aynı kural motoru. AI yalnız firma bazlı sayısal özet, mevcut Workers AI/Gateway (cache ve log kapalı), açık kullanıcı tıklaması, mevcut AI kullanım ölçümü. Otomatik yetki veya hesap değişimi yok. Mobil onay kaynağı hatası boş liste olarak sunulmaz. CI/merge/Pages/API/ayrı PRO host ve gerçek kullanıcı kabulü ayrı. Uzun ömürlü oturum, tüm iş modülleri kayıt yetkisi, WAF ve fiziksel cihazlar açık.

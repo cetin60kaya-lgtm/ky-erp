@@ -9,6 +9,7 @@ import{getVisibleModuleTabs}from"../app/moduleRegistry";
 import{ActiveCompanyProvider,useActiveCompany}from"../context/ActiveCompanyContext";
 import LoginPage from"../pages/LoginPage";
 import SecurityCenter from"./SecurityCenter";
+import {PRO_REVISION} from "./revision";
 import ProCompanyCenter from"./ProCompanyCenter";
 import "../App.css";
 import "../styles/canonical-workspace-ui.css";
@@ -84,7 +85,7 @@ function ProHome({onSecurity,onCompanies}){
  const quickModules=preferredKeys.map(key=>allowed.find(m=>m.key===key)).filter(Boolean);
  return <main className="ky-pro-home" aria-label="KY ERP PRO ana sayfa">
    <section className="ky-pro-home-hero">
-    <div className="ky-pro-home-top"><span>KY ERP PRO 4.2.1</span><ShieldCheck size={21}/></div>
+    <div className="ky-pro-home-top"><span>KYERP PRO · {PRO_REVISION}</span><ShieldCheck size={21}/></div>
     <h1>İşletmeniz elinizde.</h1>
     <p>{owner?"Bütün firmaların yetkili yönetim ve operasyon ekranları.":"Hesabınıza tanımlı ERP modülleri ve günlük işlemler."}</p>
     <div className="ky-pro-home-stats"><strong>{allowed.length} modül</strong><span>·</span><strong>{fullCount} işlem</strong><span>·</span><span>Tek telefon uygulaması</span></div>
@@ -169,7 +170,7 @@ function ProDock({onSecurity,securityActive,securityPending,onCompanies,companie
  const security=onSecurity;
  const isAnalytic=/ozet|dashboard|rapor|analiz/i.test(currentPath);
  return <>
-   <header className="ky-pro-header"><div className="ky-pro-brand"><span className="ky-pro-mark">KY</span><div><strong>KY ERP <em>PRO</em></strong><small>{owner?"Sistem Sahibi · Tam Yönetim":String(user?.role||"").toUpperCase()==="COMPANY_ADMIN"?"Firma Sahibi · Kendi Firması":"Yetkili ERP Kullanıcısı"} · v4.2.1</small></div></div>
+   <header className="ky-pro-header"><div className="ky-pro-brand"><span className="ky-pro-mark">KY</span><div><strong>KY ERP <em>PRO</em></strong><small>{owner?"Sistem Sahibi · Tam Yönetim":String(user?.role||"").toUpperCase()==="COMPANY_ADMIN"?"Firma Sahibi · Kendi Firması":"Yetkili ERP Kullanıcısı"} · {PRO_REVISION}</small></div></div>
     <button type="button" className="ky-pro-header-action" onClick={security}><ShieldCheck size={18}/>Güvenlik</button></header>
    <nav className="ky-pro-dock" aria-label="KY ERP PRO telefon gezinmesi">
      <button type="button" onClick={onHome}><House size={23}/><span>Ana Sayfa</span></button>
@@ -209,14 +210,14 @@ function ProApplicationContent(){
  useEffect(()=>{if(!home)setWorkspaceMounted(true)},[home]);
  useEffect(()=>{const update=()=>{setHome(location.pathname===PRO_PREFIX||location.pathname===PRO_PREFIX+"/");setSecurityOpen(false);setCompanyOpen(false)};window.addEventListener("popstate",update);return()=>window.removeEventListener("popstate",update)},[]);
  useEffect(()=>{
-   const onPush=(event)=>{if(event.data?.type==="KYERP_SECURITY_PUSH_WAKE")setSecurityWakePending(true)};
+   const onPush=(event)=>{if(event.data?.type==="KYERP_SECURITY_PUSH_WAKE")setSecurityWakePending(true);if(event.data?.type==="KYERP_SECURITY_OPEN_APPROVAL"){setLoginRequested(false);openSecurity()}};
    navigator.serviceWorker?.addEventListener?.("message",onPush);
    if(location.search.includes("security=1"))history.replaceState(history.state,"",location.pathname);
    return()=>navigator.serviceWorker?.removeEventListener?.("message",onPush);
- },[]);
+ },[openSecurity]);
  if(loading)return <div className="ky-pro-loading"><span className="ky-pro-loading-icon">KY</span><strong>KY ERP PRO</strong><p>Güvenli oturum ve yetkiler kontrol ediliyor...</p></div>;
  if(!isAuthenticated)return <div className="ky-pro-app ky-pro-device-mode">
-   <header className="ky-pro-header"><div className="ky-pro-brand"><span className="ky-pro-mark">KY</span><div><strong>KY ERP <em>PRO</em></strong><small>Tek Telefon · Güvenli Onay</small></div></div>
+   <header className="ky-pro-header"><div className="ky-pro-brand"><span className="ky-pro-mark">KY</span><div><strong>KY ERP <em>PRO</em></strong><small>Tek Telefon · {PRO_REVISION}</small></div></div>
     <button className="ky-pro-header-action" type="button" onClick={()=>setLoginRequested(v=>!v)}>{loginRequested?"Onaylara Dön":"ERP Girişi"}</button></header>
    <div className="ky-pro-content" hidden={loginRequested}><SecurityCenter/></div>
    {loginEverOpened?<div className="ky-pro-content ky-pro-login" hidden={!loginRequested}>

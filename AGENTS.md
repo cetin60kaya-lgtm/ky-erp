@@ -1,5 +1,10 @@
 # KY ERP — AI Agent Ana Kuralları
 
+## ZORUNLU — Görünür revizyon ve ortak PRO arayüzü (01.12.2026)
+
+- Her PRO yayın paketinde `APP/app/ky-erp-frontend/src/pro/revision.js` içindeki R01, R02, R03… biçiminde kısa, artan revizyon kimliği kullanılır. Kullanıcı ekranında tarih ve SHA gösterilmez; gerçek build SHA ve tarih yalnız teknik yayın kaydında tutulur. Tüm roller aynı revizyonu ve ortak ekran tasarımını kullanır, yalnız yetkili firma/işlem kapsamı değişir. Telefon eşleşmeleri veya protokol sürümü yalnız revizyon göstermek için değiştirilmez.
+- ERP giriş ekranı ve ERP iş modülleri, PRO telefon güvenlik/mesajlaşma arayüzünden ayrı çalışma kapsamıdır. Yayın kanıtı olmayan revizyon canlı diye gösterilmez.
+
 ## ZORUNLU — Ortalanmış işlem pencereleri (29.11.2026)
 
 - KYERP genelinde yeni seçim, arama, kayıt ve düzenleme pencereleri ekranın ortasında modal olarak açılır; sağ/sol kenara yapışan drawer/yan panel açılmaz. Mobilde de ekran sınırlarına uyan ortalanmış pencere, içeride kaydırma ve erişilebilir kapatma korunur. Yeni UI işleri bu kurala uymalıdır; mevcut iş akışları kullanıcı kapsamı dışında topluca değiştirilmez.

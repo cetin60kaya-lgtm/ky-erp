@@ -1,5 +1,5 @@
 // Security review is advisory: only fixed event categories and numeric aggregates leave D1.
-type Scope = {type:"SYSTEM"|"COMPANY"|"SELF"; companySlug?:string; userId?:string};
+export type Scope = {type:"SYSTEM"|"COMPANY"|"SELF"; companySlug?:string; userId?:string};
 type CountRow = {total:number; failed:number; denied:number; suspicious:number; privileged:number; revoked:number};
 export const SECURITY_REVIEW_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 export function securityReviewScope(scope:Scope) {
