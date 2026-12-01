@@ -14,6 +14,8 @@ export default function DesignViewer({modelId}){
   const [account,setAccount]=useState(null),[device,setDevice]=useState(null),[model,setModel]=useState(null);
   const [loading,setLoading]=useState(false),[message,setMessage]=useState(""),[opened,setOpened]=useState(null),[zoom,setZoom]=useState(100);
   const [busyFile,setBusyFile]=useState("");
+  const [cover,setCover]=useState(null);
+  const coverUrl=useRef(null);
   const urls=useRef(new Set()),request=useRef(null),fileRequest=useRef(null);
   const clearOpened=useCallback(()=>{
     fileRequest.current?.abort();fileRequest.current=null;
@@ -22,7 +24,7 @@ export default function DesignViewer({modelId}){
   },[]);
   const reload=useCallback(async()=>{
     request.current?.abort();const controller=new AbortController();request.current=controller;
-    clearOpened();setLoading(true);setMessage("");setModel(null);
+    clearOpened();if(coverUrl.current)URL.revokeObjectURL(coverUrl.current);coverUrl.current=null;setCover(null);setLoading(true);setMessage("");setModel(null);
     try{
       const current=await personnelRequest("employee-portal/account",{signal:controller.signal});
       const local=await trustedPersonnelDevice(current);
@@ -34,13 +36,20 @@ export default function DesignViewer({modelId}){
       if(controller.signal.aborted)return;
       if(result?.modelId!==modelId||!Array.isArray(result.files))throw Error("Model kimliği doğrulanamadı.");
       setModel(result);
+      const image=result.files.find(file=>file.group==="IMAGE"&&isImage(file));
+      if(image){
+        const blob=await personnelRequest(prefix(modelId)+"/files/"+encodeURIComponent(image.id),{device:local,responseType:"blob",signal:controller.signal});
+        if(controller.signal.aborted)return;
+        if(!blob.size)throw Error("Model görseli boş.");
+        const url=URL.createObjectURL(blob);coverUrl.current=url;setCover({file:image,url});
+      }
     }catch(error){if(!controller.signal.aborted)setMessage(error?.message||"Model bilgisi alınamadı.");}
     finally{if(!controller.signal.aborted)setLoading(false);}
   },[modelId,clearOpened]);
   useEffect(()=>{
     document.title="KY DESEN";
     if(session)void reload();
-    return()=>{request.current?.abort();fileRequest.current?.abort();for(const url of urls.current)URL.revokeObjectURL(url);urls.current.clear();};
+    return()=>{request.current?.abort();fileRequest.current?.abort();for(const url of urls.current)URL.revokeObjectURL(url);urls.current.clear();if(coverUrl.current)URL.revokeObjectURL(coverUrl.current);coverUrl.current=null;};
   },[session,reload]);
   async function register(){
     if(!account||loading)return;
@@ -76,6 +85,7 @@ export default function DesignViewer({modelId}){
     </section>:null}
     {!model&&!loading?<button type="button" className="kd-secondary" onClick={()=>{clearOpened();clearStaffSession();setAccount(null);setDevice(null);setSession(null);}}>Yeniden giriş yap</button>:null}
     {model?<><h1>{model.modelName}</h1><p className="kd-sub">{[model.companyName,model.modelCode].filter(Boolean).join(" · ")}</p>
+      {cover?<button className="kd-cover" type="button" onClick={()=>{clearOpened();setOpened(cover);setZoom(100);}}><img src={cover.url} alt={model.modelName+" model kartı"}/><span>Görseli büyüt</span></button>:null}
       {groups.map(group=><section className="kd-card" key={group}>
         <h2>{labels[group]}</h2>
         {model.files.filter(f=>f.group===group).map(file=><button className="kd-file" type="button" key={file.id} disabled={!!busyFile} onClick={()=>openFile(file)}>
