@@ -28,7 +28,7 @@ export default function SecurityCenter(){
    try{
      const stored=await getTrustedDevice();
      setDevice(stored);
-     if(!stored?.deviceId||!stored?.signingPrivateKey){setPending([]);setCritical([]);setPendingReady(false);setControl(null);setStatus("Bu telefon henüz güvenilir cihaz olarak kayıtlı değil.");return}
+     if(!stored?.deviceId||!stored?.signingPrivateKey){messageRequest.current++;setSelectedPeer(null);setMessages([]);setNotes([]);setPeers([]);setPending([]);setCritical([]);setPendingReady(false);setControl(null);setStatus("Bu telefon henüz güvenilir cihaz olarak kayıtlı değil.");return}
      const [loginResult,criticalResult]=await Promise.allSettled([
        getSignedSecurityResponse("/auth/push/device/pending"),
        getSignedSecurityResponse("/auth/security-actions/device/pending")
@@ -43,7 +43,7 @@ export default function SecurityCenter(){
      try{const data=await getSignedSecurityResponse("/auth/push/device/workspace/notes");setNotes(Array.isArray(data.items)?data.items:[]);setNotesError("")}catch{setNotes([]);setNotesError("Notlar doğrulanamadı. Yeniden deneyin.")}
      try{const data=await getSignedSecurityResponse("/auth/push/device/workspace/chat/users");setPeers(Array.isArray(data.items)?data.items:[]);setPeersError("")}catch{setPeers([]);setPeersError("Kullanıcı listesi doğrulanamadı. Yeniden deneyin.")}
      setLastChecked(new Date());
-   }catch(error){setPending([]);setCritical([]);setPendingReady(false);setControl(null);setStatus(error?.message||"Güvenlik bilgisi alınamadı.")}
+   }catch(error){messageRequest.current++;setSelectedPeer(null);setMessages([]);setNotes([]);setPeers([]);setPending([]);setCritical([]);setPendingReady(false);setControl(null);setStatus(error?.message||"Güvenlik bilgisi alınamadı.")}
    finally{refreshLock.current=false}
  },[loadControl]);
  const chooseCompany=async(slug)=>{
@@ -110,7 +110,7 @@ export default function SecurityCenter(){
  const openMessages=async user=>{
    const request=++messageRequest.current;
    setSelectedPeer(user);setMessages([]);setMessagesError("");setMessagesLoading(true);
-   try{const data=await getSignedSecurityResponse("/auth/push/device/workspace/chat/messages?with="+encodeURIComponent(user.id)+"&limit=100");if(request===messageRequest.current)setMessages(Array.isArray(data.items)?data.items:[])}
+   try{const data=await getSignedSecurityResponse("/auth/push/device/workspace/chat/messages?with="+encodeURIComponent(user.id)+"&limit=100");if(request===messageRequest.current){if(data.peerId!==user.id)throw new Error("Konuşma kimliği doğrulanamadı.");setMessages(Array.isArray(data.items)?data.items:[]);setPeers(old=>old.map(peer=>peer.id===user.id?{...peer,unread:0}:peer))}}
    catch(e){if(request===messageRequest.current)setMessagesError(e?.message||"Mesajlar alınamadı.")}
    finally{if(request===messageRequest.current)setMessagesLoading(false)}
  };
@@ -181,10 +181,10 @@ export default function SecurityCenter(){
     <h2>Mesajlar</h2>
     {!selectedPeer?<><label className="ky-pro-chat-search"><Search size={18}/><input type="search" value={peerSearch} onChange={e=>setPeerSearch(e.target.value)} placeholder="Kişi ara" aria-label="Kişi ara"/></label>
       {peersError?<p role="alert">{peersError}</p>:<p>Yetkili kullanıcılar · {filteredPeers.length} kişi</p>}
-      <div className="ky-pro-chat-contacts">{filteredPeers.map(user=><button type="button" key={user.id} disabled={busy} onClick={()=>{setMessageText("");openMessages(user)}}><span className="ky-pro-chat-avatar" aria-hidden="true">{String(user.fullName||user.username||"?").slice(0,2).toLocaleUpperCase("tr-TR")}</span><strong>{user.fullName||user.username}</strong><ChevronRight size={18}/></button>)}</div>
+      <div className="ky-pro-chat-contacts">{filteredPeers.map(user=><button type="button" key={user.id} disabled={busy} onClick={()=>{setMessageText("");openMessages(user)}}><span className="ky-pro-chat-avatar" aria-hidden="true">{String(user.fullName||user.username||"?").slice(0,2).toLocaleUpperCase("tr-TR")}</span><span className="ky-pro-chat-person"><strong>{user.fullName||user.username}</strong><small>{user.lastMessage||"Yeni konuşma"}</small></span>{user.unread>0?<b className="ky-pro-chat-unread">{user.unread}</b>:<ChevronRight size={18}/>}</button>)}</div>
       {!filteredPeers.length&&!peersError?<p>Görüntülenecek kişi bulunmuyor.</p>:null}</>:
       <><div className="ky-pro-chat-heading"><button type="button" aria-label="Kişilere dön" disabled={busy} onClick={()=>{messageRequest.current++;setSelectedPeer(null);setMessages([]);setMessageText("")}}><ChevronLeft size={22}/></button><span className="ky-pro-chat-avatar">{String(selectedPeer.fullName||selectedPeer.username||"?").slice(0,2).toLocaleUpperCase("tr-TR")}</span><strong>{selectedPeer.fullName||selectedPeer.username}</strong><button type="button" aria-label="Konuşmayı yenile" disabled={busy||messagesLoading} onClick={()=>openMessages(selectedPeer)}><RefreshCw size={17}/></button></div>
-      <div className="ky-pro-security-messages" aria-live="polite">{messagesLoading?<p>Konuşma yükleniyor…</p>:messagesError?<p role="alert">{messagesError}</p>:messages.length?messages.map((msg,index)=><div className="ky-pro-security-row" key={msg.id||index}><span>{msg.message}</span><small>{new Date(msg.createdAt).toLocaleString("tr-TR")}</small></div>):<p>Henüz mesaj yok.</p>}</div>
+      <div className="ky-pro-security-messages" aria-live="polite">{messagesLoading?<p>Konuşma yükleniyor…</p>:messagesError?<p role="alert">{messagesError}</p>:messages.length?messages.map((msg,index)=><div className={"ky-pro-security-row ky-pro-chat-bubble "+(msg.senderUserId===selectedPeer.id?"incoming":"outgoing")} key={msg.id||index}><span>{msg.message}</span><small>{new Date(msg.createdAt).toLocaleString("tr-TR")}</small></div>):<p>Henüz mesaj yok.</p>}</div>
       <form className="ky-pro-security-note-form" onSubmit={sendMessage}><input value={messageText} onChange={e=>setMessageText(e.target.value)} placeholder="Mesaj yaz..." aria-label="Mesaj yaz"/><button type="submit" disabled={busy||messagesLoading||!messageText.trim()}><Send size={16}/> Gönder</button></form></>}
    </section>:null}
  </main>;
