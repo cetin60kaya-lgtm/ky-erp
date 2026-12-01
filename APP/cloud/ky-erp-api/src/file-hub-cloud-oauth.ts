@@ -1,3 +1,4 @@
+import { VIEWER_MAX_BYTES, viewerSizeAllowed } from "./desen-viewer-core.ts";
 // @ts-nocheck
 import type { Context, Hono } from "hono";
 import { getAuthenticatedUser } from "./auth-cloud";
@@ -672,8 +673,8 @@ export async function streamPublishedDesignViewerFile(c:Context<AppEnv>,slug:str
   const connectionId=text(row.storage_connection_id),fileId=text(row.provider_file_id);
   const {link,accessToken}=await connectionAccount(c,slug,connectionId);
   if(upper(link.provider_type)!=="GOOGLE_DRIVE"||Number(link.is_active)!==1)throw Error("VIEWER_PROVIDER_UNAVAILABLE");
-  const limit=25*1024*1024,expected=text(row.publication_sha256).toLowerCase();
-  if(!/^[0-9a-f]{64}$/.test(expected)||Number(row.size_bytes)>limit)throw Error("VIEWER_FILE_UNVERIFIED");
+  const limit=VIEWER_MAX_BYTES,expected=text(row.publication_sha256).toLowerCase();
+  if(!/^[0-9a-f]{64}$/.test(expected)||!viewerSizeAllowed(row.size_bytes))throw Error("VIEWER_FILE_UNVERIFIED");
   const meta=await providerJson("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(fileId)+"?fields=id,name,parents,trashed,modifiedTime,sha256Checksum,size&supportsAllDrives=true",accessToken);
   if(text(meta.id)!==fileId||meta.trashed||text(meta.modifiedTime)!==text(row.provider_modified_at)||Number(meta.size)!==Number(row.size_bytes)||text(meta.sha256Checksum).toLowerCase()!==expected)throw Error("VIEWER_REVISION_CHANGED");
   const root=text(link.remote_root_id)||"root";
@@ -688,12 +689,11 @@ export async function streamPublishedDesignViewerFile(c:Context<AppEnv>,slug:str
   if(!binding||upper(binding.purpose_code)!==upper(row.relation_type))throw Error("VIEWER_BINDING_CHANGED");
   const response=await fetch("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(fileId)+"?alt=media&supportsAllDrives=true",{headers:{Authorization:"Bearer "+accessToken},redirect:"follow"});
   if(!response.ok||!response.body)throw Error("VIEWER_FILE_UNAVAILABLE");
-  const reader=response.body.getReader(),chunks:Uint8Array[]=[];let total=0;
+  const reader=response.body.getReader(),bytes=new Uint8Array(Number(row.size_bytes));let total=0;
   try{
-    while(true){const {done,value}=await reader.read();if(done)break;total+=value.byteLength;if(total>limit||total>Number(row.size_bytes))throw Error("VIEWER_FILE_SIZE_CHANGED");chunks.push(value);}
+    while(true){const {done,value}=await reader.read();if(done)break;const next=total+value.byteLength;if(next>limit||next>bytes.byteLength)throw Error("VIEWER_FILE_SIZE_CHANGED");bytes.set(value,total);total=next;}
   }finally{await reader.cancel().catch(()=>{});}
-  if(total!==Number(row.size_bytes))throw Error("VIEWER_FILE_SIZE_CHANGED");
-  const bytes=new Uint8Array(total);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
+  if(total!==bytes.byteLength)throw Error("VIEWER_FILE_SIZE_CHANGED");
   const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),byte=>byte.toString(16).padStart(2,"0")).join("");
   if(hash!==expected)throw Error("VIEWER_FILE_HASH_CHANGED");
   return bytes;
