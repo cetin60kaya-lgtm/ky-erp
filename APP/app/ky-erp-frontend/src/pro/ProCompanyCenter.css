@@ -37,3 +37,6 @@
 @media(max-width:380px){.ky-pro-firm-modules,.ky-pro-firm-choices{grid-template-columns:1fr}.ky-pro-firm-metrics strong{font-size:20px}}
 
 .ky-pro-account-actions{justify-content:flex-end;gap:6px}.ky-pro-firm-user .ky-pro-account-danger{background:#fff1f1;color:#a12525;border-color:#efb9b9}.ky-pro-firm-user button:disabled{opacity:.55}@media(max-width:600px){.ky-pro-firm-user{grid-template-columns:minmax(0,1fr)}.ky-pro-account-actions{justify-content:flex-start}.ky-pro-account-actions button{min-height:46px;flex:1 1 120px}}
+
+/* R02: narrow displays retain long firm names and all controls. */
+@media(max-width:760px){.ky-pro-firm-center{box-sizing:border-box;width:100%;min-width:0;padding:12px 10px 20px}.ky-pro-firm-center :is(.ky-pro-firm-card,.ky-pro-firm-list,.ky-pro-firm-detail-head,.ky-pro-firm-user,.ky-pro-firm-permissions){min-width:0;max-width:100%;overflow-wrap:anywhere}.ky-pro-firm-metrics>div{min-width:0;overflow-wrap:anywhere}.ky-pro-firm-actions button{min-height:44px}.ky-pro-firm-list>input{box-sizing:border-box}}

@@ -1,5 +1,9 @@
 # KY ERP — PROJE KONTROL MERKEZİ
 
+## 01.12.2026 — PRO R02 mobil ERP çalışma alanı
+
+R01 (#737, 7d9514c) CI başarıyla birleştirildi; canlı yayın ayrıca doğrulanır. R02: dış PRO kabuğunda tek görsel yükseklik, doğrudan canonical çalışma alanı flex akışı, alt menü gerçek yer kaplar, aynı rota seçimi overlay kapatır, aktif firma görünür, bilinen işlem pencereleri ve portallar klavye dahil görünür alanda merkezlenir; günlük hızlı giriş kendi kayıt mantığını korur. Firma yetki okumasında eski async yanıt engellenir. Bu bir görünüm ve gezinme paketi; gerçek Android modül/işlem kabulü, CI ve canlı yayın ayrı şarttır. D1, MFA, cihaz eşleşmesi veya iş verisi değişmez.
+
 ## 01.12.2026 — PRO kısa revizyon ve yayın kapısı
 
 Kullanıcı kararı: ekranda yalnız R01, R02…; tarih/SHA teknik yayın kaydında. #737 R01: TS7006 callback türü, bildirim uyandırma ve açık kullanıcı tıklaması sözleşmesi, mevcut V1 imza doğrulamasına uyumlu pathname (firma filtresi ve mesaj sorguları). MFA, telefon eşleşmesi ve D1 kayıtları korunur. CI, production Pages/API, ayrı PRO host ve gerçek telefon kabulü doğrulanmadan tamam sayılmaz. ERP modül ve merkez modal düzeni bundan sonra ayrı paket.
