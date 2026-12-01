@@ -1,5 +1,5 @@
-import {canonicalModelKey} from "./canonical-model-identity";
-import {model360QrUrl} from "./model-360-identity-core";
+import {canonicalModelKey} from "./canonical-model-identity.ts";
+import {model360QrUrl} from "./model-360-identity-core.ts";
 type Row=Record<string,any>;
 const text=(v:unknown)=>v==null?"":String(v).trim();
 export const std02Id=(v:unknown)=>/^[A-Za-z0-9_-]{8,160}$/.test(text(v));
