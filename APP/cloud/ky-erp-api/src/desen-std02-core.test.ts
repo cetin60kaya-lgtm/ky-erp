@@ -17,13 +17,13 @@ test("explicit unknown or wrong customer ID fails closed",()=>{
 test("code-only collision is not treated as model name",()=>assert.equal(std02Match([model],"firm-1","CODE-123","").error,"MODEL_CODE_CONFLICT"));
 test("QR is stable across name or customer change; no token",()=>{
  assert.equal(model360PublicIdentity(model).qrUrl,model360PublicIdentity({...model,model_name:"RENAMED",company_id:"firm-2"}).qrUrl);
- assert.equal(model360QrUrl(model.id),"https://kyerp.net/?modelId=model-0001");
+ assert.equal(model360QrUrl(model.id),"https://kyerp.net/mobile/desen/model-0001");
  assert.equal(model360QrUrl("x?token=bad"),"");
 });
 test("model proof is not file proof",()=>{
  const result=std02Result({requestId:"request-001",modelId:model.id,status:"MODEL_VERIFIED"});
  assert.equal(result.imageIndexStatus,"PENDING");assert.equal(result.imageFileId,null);assert.equal(result.modelFolderId,null);
- assert.equal(result.qrUrl,"https://kyerp.net/?modelId=model-0001");
+ assert.equal(result.qrUrl,"https://kyerp.net/mobile/desen/model-0001");
 });
 test("only active customer-type eligibility is classified, not supplier",()=>{
  assert.equal(std02Customer({company_type:"MÜŞTERİ"}),true);
