@@ -15,3 +15,5 @@
 .kd-dialog{width:min(100%,900px);max-height:94dvh;background:white;border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:10px;overflow:auto}
 .kd-toolbar strong{min-width:0;overflow-wrap:anywhere}.kd-image-scroll{overflow:auto;min-height:100px;max-height:70dvh;background:#eee;touch-action:pan-x pan-y pinch-zoom}
 .kd-image-scroll img{display:block;height:auto;margin:auto}.kd-pdf{padding:16px;display:grid;gap:12px}.kd-pdf a{text-align:center}
+
+.ky-design-viewer .kd-cover{width:100%;display:grid;gap:8px;justify-items:center;margin-top:12px;padding:8px}.kd-cover img{display:block;width:100%;max-height:65dvh;object-fit:contain}.kd-cover span{font-size:15px}
