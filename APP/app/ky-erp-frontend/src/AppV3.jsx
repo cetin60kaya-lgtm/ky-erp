@@ -87,7 +87,10 @@ function updateBrowserPath(route, replace = false) {
   const prefix=window.location.pathname===PRO_MOBILE_PREFIX||window.location.pathname.startsWith(PRO_MOBILE_PREFIX+"/")?PRO_MOBILE_PREFIX:"";
   const nextPath = `${prefix}/${route.moduleKey}/${route.tabKey}`;
   if (window.location.pathname === nextPath) return;
-  window.history[replace ? "replaceState" : "pushState"]({}, "", nextPath);
+  // Model QR survives login and initial workspace route normalization.
+  const qr = new URLSearchParams();
+  for (const value of new URLSearchParams(window.location.search).getAll("modelId")) qr.append("modelId", value);
+  window.history[replace ? "replaceState" : "pushState"]({}, "", nextPath + (qr.size ? "?" + qr.toString() : ""));
   // pushState/replaceState do not emit popstate: keep the PRO mobile tab selector in sync.
   if (prefix) window.dispatchEvent(new CustomEvent("kyerp:route-change", { detail: route }));
 }
