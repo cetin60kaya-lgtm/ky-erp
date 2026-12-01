@@ -5,6 +5,8 @@ import { hash } from "bcryptjs";
 import { getAuthenticatedUser } from "./auth-cloud";
 import { calculateStatutoryAnnualLeave, calculateAnnualLeaveBalance } from "./ik-relational-cloud";
 import { savePersonnelProductionEntry } from "./production-runtime-v2";
+import { viewerId, viewerOccupations, viewerFileView, viewerContentType } from "./desen-viewer-core.ts";
+import { streamPublishedDesignViewerFile } from "./file-hub-cloud-oauth";
 
 const text = (value: unknown) => value === null || value === undefined ? "" : String(value).trim();
 const roleOf = (value: unknown) => text(value).toUpperCase().replace(/İ/g, "I");
@@ -147,7 +149,60 @@ async function ownInfo(c:any,ctx:any) {
     capabilities:{selfInfo:true,workForm:text(ctx.account.occupation)==="MAKINACI"?"MACHINE_ENTRY":text(ctx.account.occupation)==="NUMUNECI"?"SAMPLE_FORM_PLANNED":text(ctx.account.occupation)==="BOYACI"?"DYE_FORM_PLANNED":"SELF_ONLY",deviceKind:ctx.device.kind},
   };
 }
+// All staff viewer routes reuse the existing account and device proof.
+// Never return generic File Hub search, provider IDs, folders, or accounting data.
+async function viewerContext(c:any){
+  const ctx=await prove(c);
+  if(ctx.response)return ctx;
+  if(!viewerOccupations.has(roleOf(ctx.account.occupation)))return {response:err(c,403,"DESIGN_VIEW_FORBIDDEN","Desen görüntüleme yetkiniz yok.")};
+  const person=await c.env.DB.prepare("SELECT status FROM hr_monthly_employees WHERE id=? AND main_company_id=? LIMIT 1").bind(ctx.account.employee_id,ctx.account.main_company_slug).first();
+  if(!person||["PASIF","PASSIVE","INACTIVE","TERMINATED","AYRILDI"].includes(roleOf(person.status)))return {response:err(c,403,"PERSONNEL_INACTIVE","Aktif personel kaydı gerekli.")};
+  const modelId=text(c.req.param("modelId"));
+  if(!viewerId(modelId))return {response:err(c,400,"MODEL_ID_INVALID","Model kodu geçersiz.")};
+  const slug=text(ctx.account.main_company_slug);
+  const model=await c.env.DB.prepare("SELECT id,model_name,model_code,customer_name,image_url,status FROM model_records WHERE id=? AND main_company_slug=? AND deleted_at IS NULL LIMIT 1").bind(modelId,slug).first();
+  if(!model||["ARCHIVE","ARCHIVED","CANCELLED","IPTAL"].includes(roleOf(model.status)))return {response:err(c,404,"MODEL_NOT_FOUND","Model bulunamadı veya erişim yok.")};
+  return {ctx,slug,model};
+}
+async function publishedViewerRows(c:any,scope:any,assetId=""){
+  const sql=`SELECT DISTINCT a.id asset_id,a.file_name,a.extension,a.size_bytes,r.relation_type,l.provider_modified_at,l.provider_file_id,l.storage_connection_id,
+    json_extract(r.metadata,'$.viewerProviderModifiedAt') publication_modified_at
+    FROM file_hub_relations r JOIN file_hub_assets a ON a.id=r.file_asset_id AND a.main_company_slug=r.main_company_slug
+    JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1
+    JOIN file_hub_connections sc ON sc.id=l.storage_connection_id AND sc.main_company_slug=l.main_company_slug AND sc.is_active=1 AND sc.provider_type='GOOGLE_DRIVE'
+    WHERE r.main_company_slug=? AND r.entity_type='MODEL' AND r.entity_id=? AND a.status='AVAILABLE'
+      AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerPublished')=1
+      AND json_extract(r.metadata,'$.viewerProviderFileId')=l.provider_file_id
+      AND json_extract(r.metadata,'$.viewerStorageConnectionId')=l.storage_connection_id
+      AND json_extract(r.metadata,'$.viewerProviderModifiedAt')=l.provider_modified_at
+      AND (?='' OR a.id=?) ORDER BY a.file_name LIMIT 201`;
+  const result=await c.env.DB.prepare(sql).bind(scope.slug,scope.model.id,assetId,assetId).all();
+  return (result.results||[]).map((row:any)=>({row,file:viewerFileView(row,scope.model.image_url)})).filter((item:any)=>item.file);
+}
+function registerDesignViewerRoutes(app:any){
+  app.get("/api/employee-portal/design-viewer/:modelId",async(c:any)=>{
+    const scope=await viewerContext(c);if(scope.response)return scope.response;
+    const items=await publishedViewerRows(c,scope);
+    if(items.length>200)return err(c,409,"VIEWER_FILE_LIMIT","Dosya listesi kontrol bekliyor.");
+    const files=[...new Map(items.map((x:any)=>[x.file.id,x.file])).values()];
+    return ok(c,{modelId:scope.model.id,modelName:text(scope.model.model_name),modelCode:text(scope.model.model_code),companyName:text(scope.model.customer_name),files});
+  });
+  app.get("/api/employee-portal/design-viewer/:modelId/files/:assetId",async(c:any)=>{
+    const scope=await viewerContext(c);if(scope.response)return scope.response;
+    const id=text(c.req.param("assetId"));
+    if(!viewerId(id))return err(c,400,"FILE_ID_INVALID","Dosya kimliği geçersiz.");
+    const rows=await publishedViewerRows(c,scope,id);
+    if(rows.length!==1)return err(c,404,"FILE_NOT_FOUND","Dosya bulunamadı veya yayımlanmamış.");
+    const {row,file}=rows[0];
+    if(!Number.isFinite(file.sizeBytes)||file.sizeBytes<1||file.sizeBytes>100*1024*1024)return err(c,413,"VIEWER_FILE_TOO_LARGE","Bu dosya telefon için büyük. Desen biriminden PDF isteyin.");
+    try{
+      const body=await streamPublishedDesignViewerFile(c,scope.slug,row);
+      return new Response(body,{headers:{"Content-Type":viewerContentType(file.extension),"Content-Disposition":"attachment; filename*=UTF-8''"+encodeURIComponent(file.name),"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
+    }catch{return err(c,409,"VIEWER_FILE_CHANGED_OR_UNAVAILABLE","Dosya değişmiş veya geçici olarak okunamıyor. Desen birimi güncel dosyayı doğrulamalı.");}
+  });
+}
 export function registerEmployeePortalRoutes(app:any) {
+  registerDesignViewerRoutes(app);
   // Firma secimi icin yalniz aktif sirket adlari yayinlanir; kisi veya mali veri yok.
   app.get("/api/employee-portal/companies",async(c:any)=>{
     const rows=await c.env.DB.prepare("SELECT slug,name FROM main_companies WHERE COALESCE(is_active,1)<>0 ORDER BY name COLLATE NOCASE").all();
