@@ -251,6 +251,12 @@ export async function syncFileHubDesignModel(c: Context<AppEnv>, input: Row) {
   // New candidates remain revisions until explicitly chosen when a primary exists.
   if(role==="MODEL_IMAGE" && ((oldIndex>=0 && files[oldIndex].role==="REVISION_IMAGE") ||
     (oldIndex<0 && (files.some((row:Row)=>row.role==="MODEL_IMAGE") || (text(canonical?.image_url)&&text(canonical?.image_url)!==previewUrl))))) role="REVISION_IMAGE";
+  const previous=oldIndex>=0?files[oldIndex]:{};
+  const incomingModified=text(input.sourceModifiedAt),previousModified=text(previous.sourceModifiedAt);
+  const sameVersion=!incomingModified||incomingModified===previousModified;
+  const incomingHash=text(input.sha256),previousHash=text(previous.sourceSha256);
+  // Metadata-only backfill cannot erase a verified fingerprint of the same revision.
+  const sourceHash=sameVersion&&/^[0-9a-f]{64}$/i.test(previousHash)&&!(/^[0-9a-f]{64}$/i.test(incomingHash))?previousHash:incomingHash||(sameVersion?previousHash:"");
   const fileRow = {
     id:fileAssetId,
     fileHubAssetId:fileAssetId,
@@ -259,8 +265,8 @@ export async function syncFileHubDesignModel(c: Context<AppEnv>, input: Row) {
     printAreaCode:role==="MODEL_IMAGE" ? "FRONT" : "",
     contentType:text(input.mimeType),
     size:Number(input.sizeBytes || 0),
-    sourceSha256:text(input.sha256),
-    sourceModifiedAt:text(input.sourceModifiedAt),
+    sourceSha256:sourceHash,
+    sourceModifiedAt:incomingModified||previousModified,
     // Prioritize actual Drive delta events, not a historical archive crawl.
     ...(role === "MODEL_IMAGE" && input.freshDriveDelta === true ? { autoAnalysisPriorityAt: now() } : {}),
     sourceRelativePath:text(input.relativePath),
