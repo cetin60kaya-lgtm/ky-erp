@@ -1,6 +1,9 @@
 import type { Context, Hono } from "hono";
 import { getAuthenticatedUser } from "./auth-cloud";
 import { analyzeAndSave } from "./desen-workflow";
+import { ensureCanonicalModel } from "./canonical-model-identity";
+import { accountingTenantCandidates, accountingTenantReadAllowed } from "./accounting-access-policy";
+import { std02Id, std02Customer, std02Match, std02Result } from "./desen-std02-core";
 
 type Bindings = Cloudflare.Env;
 type Variables = { requestId: string };
@@ -261,7 +264,82 @@ async function deleteR2File(c: Context<AppEnv>, file: Row) {
   await Promise.all(keys.map((key) => c.env.FILES.delete(key).catch(() => {})));
 }
 
+
+// Existing authenticated DESEN bridge, not an independent model database.
+async function std02Scope(c:Context<AppEnv>,body:Row={}){
+  const user=await getAuthenticatedUser(c) as Row|null;
+  const tenants=accountingTenantCandidates(text(c.req.query("mainCompanySlug")),text(c.req.header("X-KYERP-Tenant-Slug")),body);
+  if(!user||tenants.length!==1||!accountingTenantReadAllowed(user,tenants[0]))return null;
+  return {user,slug:tenants[0]};
+}
+function std02Permission(user:Row,action:"view"|"create"|"update"){
+  if(["SUPER_ADMIN","ADMIN"].includes(upper(user.role)))return true;
+  const p=(Array.isArray(user.permissions)?user.permissions:[]).find((row:Row)=>upper(row.moduleKey||row.module_key)==="DESEN");
+  const key=action[0].toUpperCase()+action.slice(1);
+  return p?.["can"+key]===true||Number(p?.["can_"+action]||0)===1;
+}
+async function std02Companies(c:Context<AppEnv>,slug:string){
+  const rows=await c.env.DB.prepare("SELECT id,name,company_type,type FROM companies WHERE main_company_slug=? AND deleted_at IS NULL AND COALESCE(is_active,1)=1 ORDER BY name").bind(slug).all<Row>();
+  return (rows.results||[]).filter(std02Customer);
+}
+async function std02ModelRead(c:Context<AppEnv>,slug:string,id:string){
+  return c.env.DB.prepare("SELECT id,model_name,model_code,company_id,customer_id,customer_name,status FROM model_records WHERE main_company_slug=? AND id=? AND deleted_at IS NULL LIMIT 1").bind(slug,id).first<Row>();
+}
+function registerStd02BridgeRoutes(app:Hono<AppEnv>){
+  app.get("/api/desen/bridge/companies",async c=>{
+    const scope=await std02Scope(c);
+    if(!scope||!std02Permission(scope.user,"view"))return c.json(errorBody("DESEN_FORBIDDEN","Yetkili Desen oturumu gerekli."),403);
+    c.header("Cache-Control","private, no-store");
+    return c.json({ok:true,data:(await std02Companies(c,scope.slug)).map(row=>({companyId:text(row.id),companyName:text(row.name)}))});
+  });
+  app.post("/api/desen/bridge/model-card/resolve",async c=>{
+    const body=await bodyOf(c),scope=await std02Scope(c,body);
+    const fail=(code:string,http:400|403|404|409|503=409)=>c.json({ok:false,data:std02Result({requestId:body.requestId,companyId:body.companyId,errors:[{code}],status:http===503?"RETRYABLE":"REVIEW_REQUIRED"})},http);
+    if(!scope||!std02Permission(scope.user,"view"))return fail("DESEN_FORBIDDEN",403);
+    const requestId=text(body.requestId),companyId=text(body.companyId),modelName=text(body.modelName),requestedId=text(body.modelId),mode=upper(body.mode);
+    if(!std02Id(requestId)||!companyId||companyId.length>160||modelName.length>160||requestedId&&!/^[A-Za-z0-9_-]{8,80}$/.test(requestedId)||!["LOOKUP","ENSURE"].includes(mode))return fail("INVALID_REQUEST",400);
+    const company=(await std02Companies(c,scope.slug)).find(row=>text(row.id)===companyId);
+    if(!company)return fail("CUSTOMER_NOT_FOUND",404);
+    const rows=await c.env.DB.prepare("SELECT id,model_name,model_code,company_id,customer_id,status FROM model_records WHERE main_company_slug=? AND deleted_at IS NULL").bind(scope.slug).all<Row>();
+    const match=std02Match(rows.results||[],companyId,modelName,requestedId);
+    if(match.error)return fail(match.error);
+    let id=text(match.row?.id);
+    if(!id){
+      if(mode==="LOOKUP")return fail("MODEL_NOT_FOUND",404);
+      if(!std02Permission(scope.user,"create"))return fail("MODEL_CREATE_FORBIDDEN",403);
+      try{
+        const resolved=await ensureCanonicalModel(c,scope.slug,{modelName,modelCode:text(body.modelCode||modelName).slice(0,160),companyId,companyName:text(company.name),sourceModule:"DESEN_STD02"});
+        id=resolved.id;
+      }catch{return fail("MODEL_IDENTITY_REVIEW");}
+    }
+    const actual=await std02ModelRead(c,scope.slug,id);
+    if(!actual||text(actual.company_id||actual.customer_id)!==companyId)return fail("MODEL_READBACK_FAILED",503);
+    const data=std02Result({requestId,companyId,companyName:company.name,modelId:actual.id,modelName:actual.model_name,status:"MODEL_VERIFIED"});
+    if(!data.qrUrl)return fail("MODEL_ID_INVALID");
+    c.header("Cache-Control","private, no-store");
+    return c.json({ok:true,data});
+  });
+  app.get("/api/desen/bridge/model-card/:modelId",async c=>{
+    const scope=await std02Scope(c);
+    const requestId=text(c.req.query("requestId")),id=text(c.req.param("modelId"));
+    if(!scope||!std02Permission(scope.user,"view"))return c.json(errorBody("DESEN_FORBIDDEN","Yetkili Desen oturumu gerekli."),403);
+    if(!std02Id(requestId)||!/^[A-Za-z0-9_-]{8,80}$/.test(id))return c.json(errorBody("INVALID_REQUEST","İşlem veya model kimliği geçersiz."),400);
+    const row=await std02ModelRead(c,scope.slug,id);
+    if(!row)return c.json({ok:false,data:std02Result({requestId,status:"REVIEW_REQUIRED",errors:[{code:"MODEL_NOT_FOUND"}]})},404);
+    const files=await c.env.DB.prepare("SELECT a.id asset_id,a.file_name,a.status,a.sha256,l.provider_file_id,l.storage_connection_id,l.relative_path,r.relation_type FROM file_hub_relations r JOIN file_hub_assets a ON a.id=r.file_asset_id AND a.main_company_slug=r.main_company_slug JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1 WHERE r.main_company_slug=? AND r.entity_type='MODEL' AND r.entity_id=? AND a.status='AVAILABLE' ORDER BY r.relation_type,a.updated_at DESC LIMIT 101").bind(scope.slug,id).all<Row>();
+    const found=files.results||[];
+    const expected=text(c.req.query("imageFileId"));
+    const exact=expected?found.filter(f=>text(f.provider_file_id)===expected&&f.relation_type==="MODEL_IMAGE"):[];
+    const verified=exact.length===1&&found.length<=100;
+    const data=std02Result({requestId,companyId:row.company_id||row.customer_id,companyName:row.customer_name,modelId:id,modelName:row.model_name,
+      imageFileId:verified?expected:null,imageIndexStatus:verified?"INDEX_RELATION_VERIFIED":"PENDING",status:verified?"INDEX_RELATION_VERIFIED":"MODEL_VERIFIED",
+      files:found.slice(0,100),errors:found.length>100?[{code:"FILE_RESULT_TRUNCATED"}]:expected&&!verified?[{code:"IMAGE_RELATION_NOT_VERIFIED"}]:[]});
+    c.header("Cache-Control","private, no-store");return c.json({ok:true,data});
+  });
+}
+
 export function registerDesenBridgeRoutes(app: Hono<AppEnv>) {
+  registerStd02BridgeRoutes(app);
   app.get("/api/desen/bridge/status", async (c) => {
     const data = await bridgeStatuses(c, slugOf(c));
     return c.json({ ok: true, success: true, data });
