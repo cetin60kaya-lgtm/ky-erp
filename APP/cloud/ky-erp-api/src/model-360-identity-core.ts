@@ -18,8 +18,9 @@ export function model360CanReadIdentity(user:Row|null|undefined){
 // QR is an identifier only. The authenticated identity endpoint remains the authority.
 export function model360QrUrl(id:unknown){
  const value=str(id);
- return /^[A-Za-z0-9_-]{8,80}$/.test(value) ? "https://kyerp.net/?modelId="+encodeURIComponent(value) : "";
+ return /^[A-Za-z0-9_-]{8,80}$/.test(value) ? "https://kyerp.net/mobile/desen/"+encodeURIComponent(value) : "";
 }
+function viewerModel360Url(id:unknown){const value=str(id);return /^[A-Za-z0-9_-]{8,80}$/.test(value)?"https://kyerp.net/?modelId="+encodeURIComponent(value):"";}
 export function model360PublicIdentity(row:Row){
  let meta:Row={};
  try{const parsed=JSON.parse(str(row.raw)||"{}");if(parsed&&typeof parsed==="object"&&!Array.isArray(parsed))meta=parsed;}
@@ -29,6 +30,6 @@ export function model360PublicIdentity(row:Row){
    id:str(row.id),modelName:str(row.model_name),modelCode:str(row.model_code),
    companyId:str(row.company_id||row.customer_id),companyName:str(row.customer_name||meta.companyName),
    orderNo:str(row.order_no||meta.orderNo),status:str(row.status),imageUrl:img,
-   source:"CANONICAL_MODEL_RECORDS",qrUrl:model360QrUrl(row.id),
+   source:"CANONICAL_MODEL_RECORDS",qrUrl:model360QrUrl(row.id),model360Url:viewerModel360Url(row.id),
  };
 }
