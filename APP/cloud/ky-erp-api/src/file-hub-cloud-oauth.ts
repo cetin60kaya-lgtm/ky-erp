@@ -422,7 +422,7 @@ async function syncCloudDesignBinding(c:Context<AppEnv>,slug:string,connectionId
     if(![purposeCode,"REVISION_IMAGE"].includes(text(link.relation_type)))return null;
     return syncFileHubDesignModel(c,{slug,fileAssetId,modelName:link.model_name,canonicalModelId:link.id,companyId:link.company_id||link.customer_id,
       purposeCode,extension,fileName:text(item.name),mimeType:text(item.mimeType),sizeBytes:Number(item.size||0),sourceModifiedAt:text(item.modifiedAt),
-      relativePath,providerType:provider,storageConnectionId:connectionId,freshDriveDelta:freshDriveDelta&&isRgb});
+      relativePath,providerType:provider,storageConnectionId:connectionId,freshDriveDelta:freshDriveDelta&&purposeCode==="MODEL_IMAGE"});
   }
   const folderMatches=classified.folderModelName
     ? matchExistingDesignModelNames(names,classified.folderModelName).filter((name:string)=>normalizeDesignModelKey(name)===normalizeDesignModelKey(classified.folderModelName))
