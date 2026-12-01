@@ -284,7 +284,7 @@ async function std02Companies(c:Context<AppEnv>,slug:string){
   return (rows.results||[]).filter(std02Customer);
 }
 async function std02ModelRead(c:Context<AppEnv>,slug:string,id:string){
-  return c.env.DB.prepare("SELECT id,model_name,model_code,company_id,customer_id,customer_name,status FROM model_records WHERE main_company_slug=? AND id=? AND deleted_at IS NULL LIMIT 1").bind(slug,id).first<Row>();
+  return c.env.DB.prepare("SELECT id,model_name,model_code,company_id,customer_id,customer_name,status,image_url FROM model_records WHERE main_company_slug=? AND id=? AND deleted_at IS NULL LIMIT 1").bind(slug,id).first<Row>();
 }
 function registerStd02BridgeRoutes(app:Hono<AppEnv>){
   app.get("/api/desen/bridge/companies",async c=>{
@@ -343,7 +343,7 @@ function registerStd02BridgeRoutes(app:Hono<AppEnv>){
     }catch(e:any){
       const code=text(e?.code||e?.message);
       const safe=/^[A-Z0-9_]{3,80}$/.test(code)?code:"FILE_INDEX_UNVERIFIED";
-      return fail(safe,["FILE_HUB_BUSY","MODEL_SYNC_CONFLICT","FILE_RELATION_READBACK_FAILED","FILE_INDEX_UNVERIFIED"].includes(safe)?503:409);
+      return fail(safe,["FILE_HUB_BUSY","MODEL_SYNC_CONFLICT","FILE_RELATION_READBACK_FAILED","MODEL_FILE_WRITE_UNVERIFIED","MODEL_IMAGE_READBACK_FAILED","FILE_INDEX_UNVERIFIED"].includes(safe)?503:409);
     }
   });
   app.get("/api/desen/bridge/model-card/:modelId",async c=>{
@@ -353,13 +353,14 @@ function registerStd02BridgeRoutes(app:Hono<AppEnv>){
     if(!std02Id(requestId)||!/^[A-Za-z0-9_-]{8,80}$/.test(id))return c.json(errorBody("INVALID_REQUEST","İşlem veya model kimliği geçersiz."),400);
     const row=await std02ModelRead(c,scope.slug,id);
     if(!row)return c.json({ok:false,data:std02Result({requestId,status:"REVIEW_REQUIRED",errors:[{code:"MODEL_NOT_FOUND"}]})},404);
-    const files=await c.env.DB.prepare("SELECT a.id asset_id,a.file_name,a.status,a.sha256,l.provider_file_id,l.storage_connection_id,l.relative_path,r.relation_type FROM file_hub_relations r JOIN file_hub_assets a ON a.id=r.file_asset_id AND a.main_company_slug=r.main_company_slug JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1 WHERE r.main_company_slug=? AND r.entity_type='MODEL' AND r.entity_id=? AND a.status='AVAILABLE' ORDER BY r.relation_type,a.updated_at DESC LIMIT 101").bind(scope.slug,id).all<Row>();
+    const files=await c.env.DB.prepare("SELECT a.id asset_id,a.file_name,a.status,a.sha256,l.provider_file_id,l.storage_connection_id,l.relative_path,r.relation_type,r.metadata relation_metadata FROM file_hub_relations r JOIN file_hub_assets a ON a.id=r.file_asset_id AND a.main_company_slug=r.main_company_slug JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1 WHERE r.main_company_slug=? AND r.entity_type='MODEL' AND r.entity_id=? AND a.status='AVAILABLE' ORDER BY r.relation_type,a.updated_at DESC LIMIT 101").bind(scope.slug,id).all<Row>();
     const found=files.results||[];
     const expected=text(c.req.query("imageFileId"));
     const exact=expected?found.filter(f=>text(f.provider_file_id)===expected&&f.relation_type==="MODEL_IMAGE"):[];
-    const verified=exact.length===1&&found.length<=100;
+    const verified=exact.length===1&&found.length<=100&&text(row.image_url)==="/api/file-hub/files/"+encodeURIComponent(text(exact[0].asset_id))+"/preview";
+    const folderIds=[...new Set(found.map(f=>text(objectOf(f.relation_metadata).modelFolderId)).filter(Boolean))];
     const data=std02Result({requestId,companyId:row.company_id||row.customer_id,companyName:row.customer_name,modelId:id,modelName:row.model_name,
-      imageFileId:verified?expected:null,imageIndexStatus:verified?"INDEX_RELATION_VERIFIED":"PENDING",status:verified?"INDEX_RELATION_VERIFIED":"MODEL_VERIFIED",
+      modelFolderId:folderIds.length===1?folderIds[0]:null,imageFileId:verified?expected:null,imageIndexStatus:verified?"INDEX_RELATION_VERIFIED":"PENDING",status:verified?"INDEX_RELATION_VERIFIED":"MODEL_VERIFIED",
       files:found.slice(0,100),errors:found.length>100?[{code:"FILE_RESULT_TRUNCATED"}]:expected&&!verified?[{code:"IMAGE_RELATION_NOT_VERIFIED"}]:[]});
     c.header("Cache-Control","private, no-store");return c.json({ok:true,data});
   });
