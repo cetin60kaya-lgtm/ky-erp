@@ -113,7 +113,7 @@ function DesignCatalog({device}){
     {data?.models.length===0?<p>Aramaya uygun yayımlanmış model bulunamadı.</p>:null}
     {data?.models.map(item=><a className="kd-catalog-card" key={item.modelId} href={catalogPath+"/"+encodeURIComponent(item.modelId)}>
       <CatalogImage item={item} device={device}/>
-      <span className="kd-catalog-info"><strong>{item.modelName}</strong><span>{item.companyName}</span>{item.modelCode?<span>{item.modelCode}</span>:null}<small>İlk kayıt: {catalogDate(item.imageIndexedAt)}</small><small>Görsel güncelleme: {catalogDate(item.imageModifiedAt)}</small><b>Modeli aç ›</b></span>
+      <span className="kd-catalog-info"><strong>{item.modelName}</strong><span>{item.companyName}</span>{item.modelCode?<span>{item.modelCode}</span>:null}<small>Oluşturulma: {catalogDate(item.imageCreatedAt)}</small><small>Görsel güncelleme: {catalogDate(item.imageModifiedAt)}</small>{!item.imageCreatedAt&&item.imageIndexedAt?<small>İlk indeks: {catalogDate(item.imageIndexedAt)}</small>:null}<b>Modeli aç ›</b></span>
     </a>)}
     {data&&(page>0||data.hasMore)?<div className="kd-catalog-sort"><button disabled={page===0} onClick={()=>setPage(p=>Math.max(0,p-1))}>Önceki</button><span>Sayfa {page+1}</span><button disabled={!data.hasMore} onClick={()=>setPage(p=>p+1)}>Sonraki</button></div>:null}
   </section>;
@@ -134,7 +134,7 @@ export default function DesignViewer({modelId}){
   },[]);
   const reload=useCallback(async()=>{
     request.current?.abort();const controller=new AbortController();request.current=controller;
-    clearOpened();if(coverUrl.current)URL.revokeObjectURL(coverUrl.current);coverUrl.current=null;setCover(null);setLoading(true);setMessage("");setModel(null);
+    clearOpened();setAccount(null);setDevice(null);if(coverUrl.current)URL.revokeObjectURL(coverUrl.current);coverUrl.current=null;setCover(null);setLoading(true);setMessage("");setModel(null);
     try{
       const current=await personnelRequest("employee-portal/account",{signal:controller.signal});
       const local=await trustedPersonnelDevice(current);
