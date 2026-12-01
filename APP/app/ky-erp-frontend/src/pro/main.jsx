@@ -210,11 +210,11 @@ function ProApplicationContent(){
  useEffect(()=>{if(!home)setWorkspaceMounted(true)},[home]);
  useEffect(()=>{const update=()=>{setHome(location.pathname===PRO_PREFIX||location.pathname===PRO_PREFIX+"/");setSecurityOpen(false);setCompanyOpen(false)};window.addEventListener("popstate",update);return()=>window.removeEventListener("popstate",update)},[]);
  useEffect(()=>{
-   const onPush=(event)=>{if(event.data?.type==="KYERP_SECURITY_PUSH_WAKE")setSecurityWakePending(true)};
+   const onPush=(event)=>{if(event.data?.type==="KYERP_SECURITY_PUSH_WAKE")setSecurityWakePending(true);if(event.data?.type==="KYERP_SECURITY_OPEN_APPROVAL"){setLoginRequested(false);openSecurity()}};
    navigator.serviceWorker?.addEventListener?.("message",onPush);
    if(location.search.includes("security=1"))history.replaceState(history.state,"",location.pathname);
    return()=>navigator.serviceWorker?.removeEventListener?.("message",onPush);
- },[]);
+ },[openSecurity]);
  if(loading)return <div className="ky-pro-loading"><span className="ky-pro-loading-icon">KY</span><strong>KY ERP PRO</strong><p>Güvenli oturum ve yetkiler kontrol ediliyor...</p></div>;
  if(!isAuthenticated)return <div className="ky-pro-app ky-pro-device-mode">
    <header className="ky-pro-header"><div className="ky-pro-brand"><span className="ky-pro-mark">KY</span><div><strong>KY ERP <em>PRO</em></strong><small>Tek Telefon · {PRO_REVISION}</small></div></div>
