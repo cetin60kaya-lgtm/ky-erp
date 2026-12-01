@@ -130,13 +130,19 @@ async function modelRows(c: Context<AppEnv>, slug: string) {
   return await cache.get(slug)!;
 }
 
-async function saveModel(c: Context<AppEnv>, slug: string, model: Row) {
+async function saveModel(c: Context<AppEnv>, slug: string, model: Row, expected?:{id:string;data:string}|null) {
   const ts = now();
   const payload = { ...model, id:text(model.id), createdAt:text(model.createdAt || ts), updatedAt:ts };
   const existing = await c.env.DB.prepare(
-    `SELECT id FROM json_store WHERE scope=? AND file_name=? AND main_company_slug=? LIMIT 1`,
+    `SELECT id,data FROM json_store WHERE scope=? AND file_name=? AND main_company_slug=? LIMIT 1`,
   ).bind(MODEL_SCOPE, payload.id, slug).first<Row>();
-  if (existing?.id) {
+  if(expected!==undefined){
+    if(expected===null && existing?.id || expected && (!existing || text(existing.id)!==expected.id || String(existing.data)!==expected.data))throw Error("MODEL_SYNC_CONFLICT");
+    const result=expected
+      ? await c.env.DB.prepare("UPDATE json_store SET data=?,updated_at=? WHERE id=? AND scope=? AND file_name=? AND main_company_slug=? AND data=?").bind(JSON.stringify(payload),ts,expected.id,MODEL_SCOPE,payload.id,slug,expected.data).run()
+      : await c.env.DB.prepare("INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM json_store WHERE scope=? AND main_company_slug=? AND file_name=?)").bind(crypto.randomUUID(),MODEL_SCOPE,slug,payload.id,JSON.stringify(payload),ts,ts,MODEL_SCOPE,slug,payload.id).run();
+    if(Number(result.meta?.changes||0)!==1)throw Error("MODEL_SYNC_CONFLICT");
+  }else if (existing?.id) {
     await c.env.DB.prepare(`UPDATE json_store SET data=?,updated_at=? WHERE id=?`).bind(JSON.stringify(payload),ts,existing.id).run();
   } else {
     await c.env.DB.prepare(`INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`).bind(crypto.randomUUID(),MODEL_SCOPE,slug,payload.id,JSON.stringify(payload),ts,ts).run();
@@ -169,12 +175,25 @@ export async function syncFileHubDesignModel(c: Context<AppEnv>, input: Row) {
   const purposeCode = upper(input.purposeCode), extension = upper(input.extension);
   if (!slug || !modelName || !fileAssetId) return null;
 
-  const rows = await modelRows(c, slug);
-  const matching=rows.filter((row:Row)=>(normalize(row.modelName) === normalize(modelName) || normalize(row.modelCode) === normalize(modelName)) && upper(row.status)!=="ARCHIVE");
-  // Firma ID'si dosya adından çıkarılamaz; birden fazla adayda otomatik bağlama kapalı.
-  if(matching.length>1)return null;
-  let current = matching[0] || null;
-  const canonical = await existingCanonicalModel(c, slug, modelName);
+  const explicitId=text(input.canonicalModelId);
+  let explicitSnapshot:{id:string;data:string}|null|undefined;
+  let current:Row|null;
+  let canonical:Row|null;
+  if(explicitId){
+    canonical=await c.env.DB.prepare("SELECT id,model_name,model_code,company_id,customer_id,customer_name,status,raw,created_at,image_url FROM model_records WHERE main_company_slug=? AND id=? AND deleted_at IS NULL LIMIT 1").bind(slug,explicitId).first<Row>();
+    if(!canonical || !text(input.companyId) || text(canonical.company_id||canonical.customer_id)!==text(input.companyId) || upper(canonical.status)==="ARCHIVE")return null;
+    const stored=await c.env.DB.prepare("SELECT id,data FROM json_store WHERE scope=? AND main_company_slug=? AND file_name=? LIMIT 2").bind(MODEL_SCOPE,slug,explicitId).all<Row>();
+    const snapshots=stored.results||[];
+    if(snapshots.length>1)throw Error("MODEL_WORKFLOW_DUPLICATE");
+    explicitSnapshot=snapshots.length?{id:text(snapshots[0].id),data:String(snapshots[0].data)}:null;
+    current=explicitSnapshot?{...objectOf(explicitSnapshot.data),id:explicitId}:null;
+  }else{
+    const rows = await modelRows(c, slug);
+    const matching=rows.filter((row:Row)=>(normalize(row.modelName) === normalize(modelName) || normalize(row.modelCode) === normalize(modelName)) && upper(row.status)!=="ARCHIVE");
+    if(matching.length>1)return null;
+    current=matching[0]||null;
+    canonical=await existingCanonicalModel(c,slug,modelName);
+  }
   if(canonical?.ambiguous)return null;
   // Even a cached workflow hit must be checked against the authoritative record.
   if(current && (!canonical || text(current.id)!==text(canonical.id)))return null;
@@ -281,7 +300,7 @@ export async function syncFileHubDesignModel(c: Context<AppEnv>, input: Row) {
         r2Role:"PREVIEW_CACHE_ONLY",
       },
     },
-  });
+  },explicitSnapshot);
   await upsertCanonicalModelRecord(c, slug, saved);
   return { created, modelId:saved.id, modelName:saved.modelName, role };
 }
