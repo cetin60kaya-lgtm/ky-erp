@@ -153,7 +153,7 @@ async function renderCanonicalHost() {
         if (window.location.pathname === "/") window.history.pushState({}, "", "/giris" + window.location.search);
         setLoginOpen(true);
       };
-      const syncLoginRoute = () => setLoginOpen(window.location.pathname !== "/");
+      const syncLoginRoute = () => setLoginOpen(window.location.pathname !== "/" || new URLSearchParams(window.location.search).has("modelId"));
       window.addEventListener("kyerp:open-login", openLogin);
       window.addEventListener("popstate", syncLoginRoute);
       return () => {
