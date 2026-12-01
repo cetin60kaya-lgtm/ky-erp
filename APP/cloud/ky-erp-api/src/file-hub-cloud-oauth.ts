@@ -373,6 +373,25 @@ async function upsertCloudFile(c: Context<AppEnv>, slug: string, connectionId: s
 }
 
 
+/** Keep genuine Google model-image name collisions in the existing D1 File Hub
+ * review history. Do not advance a cursor on failure to persist the review. */
+async function indexGoogleDesignScanFile(c:Context<AppEnv>,slug:string,connectionId:string,provider:string,item:Row,relativePath:string,seenAt:string,prefetched?:Map<string,Row>){
+  try{return await upsertCloudFile(c,slug,connectionId,provider,item,relativePath,seenAt,prefetched);}
+  catch(error:any){
+    if(provider!=="GOOGLE_DRIVE"||error?.code!=="CLOUD_PATH_IDENTITY_CONFLICT"||!text(item.id))throw error;
+    const bindings=await c.env.DB.prepare("SELECT module_code,purpose_code,root_path FROM file_hub_bindings WHERE main_company_slug=? AND storage_connection_id=? AND module_code='DESEN' AND purpose_code='MODEL_IMAGE' AND read_enabled=1 AND sync_enabled=1").bind(slug,connectionId).all<Row>();
+    const binding=selectCloudModelBinding(bindings.results||[],relativePath,text(item.name));
+    if(!binding||upper(binding.purpose_code)!=="MODEL_IMAGE")throw error;
+    const key=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify([slug,connectionId,text(item.id)])))),n=>n.toString(16).padStart(2,"0")).join("");
+    const id="file-hub-design-conflict:"+key;
+    const payload={status:"REVIEW_REQUIRED",code:"CLOUD_PATH_IDENTITY_CONFLICT",storageConnectionId:connectionId,providerFileId:text(item.id),relativePath,sourceModifiedAt:text(item.modifiedAt),detectedAt:seenAt};
+    const saved=await c.env.DB.prepare("INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE json_store.scope=excluded.scope AND json_store.main_company_slug=excluded.main_company_slug")
+      .bind(id,"FILE_HUB_DESIGN_PATH_CONFLICT",slug,key,JSON.stringify(payload),seenAt,seenAt).run();
+    if(Number(saved.meta?.changes||0)!==1)throw error;
+    return null;
+  }
+}
+
 function designModelIdentity(value: unknown) {
   // Dosya adı aynen model adıdır. Yalnız uzantı kaldırılır; FINAL/SON gibi
   // modelin gerçek adının parçası olabilecek kelimeler silinmez.
@@ -894,7 +913,7 @@ async function syncRecentBoundGoogleImages(
   // without a browser tab, an open desktop or repeated manual clicks.
   let queue:Row[]=resume?progress.queue.map((f:Row)=>({id:text(f.id),path:text(f.path),pageToken:text(f.pageToken)})):[];
   const checkpoint=queue.map(f=>({...f}));
-  let scanned=0,linked=0,completed=false,problem="";
+  let scanned=0,linked=0,conflicts=0,completed=false,problem="";
   try {
     if(!queue.length){
       let parent=text(link.remote_root_id)||"root";
@@ -925,7 +944,8 @@ async function syncRecentBoundGoogleImages(
       if(!["JPG","JPEG","PNG","WEBP"].includes(extension) ||
           !["image/jpeg","image/png","image/webp"].includes(text(item.mimeType).toLowerCase()))continue;
       scanned+=1;
-      const indexed=await upsertCloudFile(c,slug,connectionId,"GOOGLE_DRIVE",item,relativePath,now());
+      const indexed=await indexGoogleDesignScanFile(c,slug,connectionId,"GOOGLE_DRIVE",item,relativePath,now());
+      if(!indexed){conflicts++;continue;}
       if(!indexed.needsModelSync)continue;
       // New JPEG names create canonical model cards. Existing model IDs are
       // reused; source PSD/PDF cannot create ghost models.
@@ -946,6 +966,7 @@ async function syncRecentBoundGoogleImages(
       rootPath,queue:completed&&!problem?[]:queue,
       scannedTotal:priorScanned+(problem?0:scanned),
       linkedTotal:priorLinked+(problem?0:linked),
+      conflictCount:(resume?Number(progress.conflictCount||0):0)+(problem?0:conflicts),
       pendingFolders:queue.length,
       completedAt:completed&&!problem?finishedAt:null,
       lastRunAt:finishedAt,error:problem||null,
@@ -1081,7 +1102,7 @@ async function runGoogleDeltaBatch(
     cloudSyncLeaseUntil:new Date(Date.now()+180000).toISOString()}),connectionId,slug,raw).run();
   if(Number(claim.meta?.changes||0)!==1)return {inProgress:true,busy:true};
 
-  let changed=0, unlinked=0, folderChanges=false;
+  let changed=0, unlinked=0, conflicts=0, folderChanges=false;
   try {
     const scopedRootId=rootId==="root"
       ? text((await providerJson("https://www.googleapis.com/drive/v3/files/root?fields=id",accessToken)).id)||rootId
@@ -1129,7 +1150,8 @@ async function runGoogleDeltaBatch(
       const item={id:fileId,name:text(file.name),mimeType:text(file.mimeType),
         size:Number(file.size||0),modifiedAt:text(file.modifiedTime),createdAt:text(file.createdTime),sha256:text(file.sha256Checksum),
         webUrl:text(file.webViewLink),checksum:text(file.md5Checksum)};
-      const indexed=await upsertCloudFile(c,slug,connectionId,"GOOGLE_DRIVE",item,relativePath,now());
+      const indexed=await indexGoogleDesignScanFile(c,slug,connectionId,"GOOGLE_DRIVE",item,relativePath,now());
+      if(!indexed){conflicts++;continue;}
       if(indexed.changed)changed++;
       if(indexed.needsModelSync)await syncCloudDesignBinding(c,slug,connectionId,indexed.assetId,item,relativePath,"GOOGLE_DRIVE",true);
     }
@@ -1142,6 +1164,7 @@ async function runGoogleDeltaBatch(
       cloudDeltaToken:nextPage?text(metadata.cloudDeltaToken):newToken,
       cloudDeltaCheckedAt:finished,cloudDeltaChanges:Number(metadata.cloudDeltaChanges||0)+changed,
       cloudDeltaUnavailable:Number(metadata.cloudDeltaUnavailable||0)+unlinked,
+      cloudDesignPathConflicts:Number(metadata.cloudDesignPathConflicts||0)+conflicts,
       cloudNeedsFullRescan:Boolean(metadata.cloudNeedsFullRescan||folderChanges),
       cloudDeltaError:null
     };
@@ -1419,10 +1442,11 @@ async function runGoogleSyncBatch(c: Context<AppEnv>, slug: string, connectionId
           discoveredFolders.push({ id: child.id, path: relativePath, pageToken: "" });
         } else {
           phase="FILE_INDEX";
-          const indexed = await upsertCloudFile(c, slug, connectionId, providerType, child, relativePath, now(),prefetched);
+          const indexed = await indexGoogleDesignScanFile(c, slug, connectionId, providerType, child, relativePath, now(),prefetched);
           files += 1; cursor.files += 1;
-          if (indexed.changed) cursor.changedFiles += 1;
-          if (indexed.needsModelSync && isDesignCandidate(relativePath)) {
+          if(!indexed)cursor.designPathConflicts=Number(cursor.designPathConflicts||0)+1;
+          if (indexed?.changed) cursor.changedFiles += 1;
+          if (indexed?.needsModelSync && isDesignCandidate(relativePath)) {
             phase="MODEL_RELATION";
             const model = await syncCloudDesignBinding(c, slug, connectionId, indexed.assetId, child, relativePath, providerType);
             if (model?.modelId) { modelSyncs += 1; cursor.modelSyncs += 1; }
