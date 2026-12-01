@@ -11,6 +11,7 @@ export default defineConfig({
   base: unifiedProBuild?"/guvenlik/pro/":"/",
   publicDir: unifiedProBuild?false:"public",
   plugins: [react()],
+  define: { "import.meta.env.VITE_KYERP_PRO_SOURCE_SHA": JSON.stringify(process.env.CF_PAGES_COMMIT_SHA || process.env.GITHUB_SHA || "") },
   resolve: { preserveSymlinks: true },
   server: {
     host: "0.0.0.0",
