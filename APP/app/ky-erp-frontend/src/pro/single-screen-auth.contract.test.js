@@ -43,7 +43,9 @@ test("root phone install migrates in-place and push focus does not reload ongoin
   assert.equal(manifest.scope,"/guvenlik/");
   assert.match(app,/isStandalone\(\)&&localDevice\?\.deviceId&&localDevice\?\.signingPrivateKey/);
   assert.match(app,/location\.replace\("\/guvenlik\/pro\/"\)/);
-  assert.match(worker,/existing\.postMessage\(\{type:"KYERP_SECURITY_PUSH_WAKE"\}\)/);
+  assert.match(worker,/broadcast\("KYERP_SECURITY_PUSH_WAKE"\)/);
+  assert.match(worker,/existing\.postMessage\(\{type:"KYERP_SECURITY_OPEN_APPROVAL"\}\)/);
+  assert.match(src("main.jsx"),/KYERP_SECURITY_OPEN_APPROVAL/);
   assert.doesNotMatch(worker,/existing\.navigate\(APP_URL\)/);
   assert.match(worker,/clients\.openWindow\("\/guvenlik\/pro\/\?security=1"\)/);
 });
@@ -58,4 +60,13 @@ test("trusted phone can approve a PC login without needing an ERP session first"
   assert.match(app,/if\(isAuthenticated&&!wasAuthenticated\.current\)/);
   assert.match(app,/setSecurityOpen\(false\);setLoginRequested\(false\)/);
   assert.doesNotMatch(app,/!isAuthenticated\)return <div className="ky-pro-login"/);
+});
+
+test("PRO revision is short and device signature uses the canonical pathname",()=>{
+  assert.match(src("revision.js"),/export const PRO_REVISION = "R\d{2,}";/);
+  assert.doesNotMatch(src("revision.js"),/REV-\d{8}|source\.slice/);
+  const client=src("securityDevice.js");
+  assert.match(client,/const pathname=new URL\(API\+path\)\.pathname/);
+  assert.ok(client.includes('${verb}|${pathname}|${now}'));
+  assert.match(client,/fetch\(API\+path,/);
 });

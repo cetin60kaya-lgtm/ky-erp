@@ -334,7 +334,7 @@ export function registerSecurityMobileControlRoutes(app:any, resolveActor:ActorR
     const body=await c.req.json().catch(()=>({}));
     const slug=text(body.companySlug);
     const companies=await listCompanies(c,actor);
-    if(!slug||!companies.some(row=>row.slug===slug)||(!owner&&slug!==text(actor.companySlug)))return c.json(jsonError("SECURITY_COMPANY_FORBIDDEN","Yetkili firma seçin."),403);
+    if(!slug||!companies.some((row:AnyRow)=>row.slug===slug)||(!owner&&slug!==text(actor.companySlug)))return c.json(jsonError("SECURITY_COMPANY_FORBIDDEN","Yetkili firma seçin."),403);
     return runSecurityAiReview(c,{type:owner?"SYSTEM":"COMPANY",companySlug:slug},slug,text(actor.userId));
   });
 

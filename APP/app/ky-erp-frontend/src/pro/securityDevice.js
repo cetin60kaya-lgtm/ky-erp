@@ -37,8 +37,10 @@ export async function getSignedSecurityResponse(path,{method="GET",body}={}){
   const device=await getTrustedDevice();
   if(!device?.deviceId||!device?.deviceToken||!device?.signingPrivateKey)throw new Error("Bu telefonda güvenilir KY Güvenlik cihaz kaydı bulunamadı.");
   const verb=method.toUpperCase(),now=String(Date.now());
+  // The V1 server verifies URL.pathname, not the query string. Authorization remains server-side.
+  const pathname=new URL(API+path).pathname;
   const signature=toB64Url(await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},device.signingPrivateKey,
-    new TextEncoder().encode(`KYERP-DEVICE-AUTH-V1|${device.deviceId}|${verb}|/api${path}|${now}`)));
+    new TextEncoder().encode(`KYERP-DEVICE-AUTH-V1|${device.deviceId}|${verb}|${pathname}|${now}`)));
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),16000);
   try{
     const response=await fetch(API+path,{method:verb,mode:"cors",cache:"no-store",signal:controller.signal,
