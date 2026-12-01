@@ -25,3 +25,7 @@ export function viewerFileView(row:Row,canonicalImageUrl:unknown){
 export function viewerContentType(extension:unknown){
   return ({PDF:"application/pdf",JPG:"image/jpeg",JPEG:"image/jpeg",PNG:"image/png",WEBP:"image/webp"} as Record<string,string>)[upper(extension)]||"application/octet-stream";
 }
+
+// 50 MB decimal: shared download limit, no separate catalog/QR limit.
+export const VIEWER_MAX_BYTES=50_000_000;
+export const viewerSizeAllowed=(value:unknown)=>Number.isSafeInteger(Number(value))&&Number(value)>0&&Number(value)<=VIEWER_MAX_BYTES;
