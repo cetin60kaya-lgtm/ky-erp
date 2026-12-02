@@ -3,13 +3,14 @@ import { ensureCloudModelImagePreview } from "./file-hub-cloud-oauth";
 import { normalizeFileHubFolder } from "./file-hub-cloud-model-binding";
 import { checkCompanyAiAllowance, recordCompanyAiUsage } from "./company-billing-cloud";
 import { getAuthenticatedUser } from "./auth-cloud";
+import { DESIGN_VISION_MODEL, DESIGN_VISION_PROMPT, parseDesignVisionAnswer, designVisionSearchText, designImageDataUri, designPantoneCodes } from "./desen-vision-index.ts";
 
 type Bindings = Cloudflare.Env;
 type Variables = { requestId: string };
 type AppEnv = { Bindings: Bindings; Variables: Variables };
 type Row = Record<string, any>;
 
-const ANALYSIS_VERSION = 4;
+const ANALYSIS_VERSION = 5;
 const ANALYSIS_MODE = "CLOUDFLARE_AI_VISION_OCR";
 const MAX_DESCRIPTION = 7000;
 
@@ -233,7 +234,7 @@ export async function analyzeDesignWithAi(c: Context<AppEnv>, model: Row, slug: 
   if(!storageKey)return {...metadataFallback(model,"Ana görsel önizlemesi henüz alınamadı."),visionStatus:"WAITING_PREVIEW",analysisMode:"PREVIEW_PENDING",sourceFingerprint:fingerprint};
 
   const ai = (c.env as any).AI;
-  if (!ai?.toMarkdown) {
+  if (!ai?.run) {
     return {
       ...metadataFallback(model, "Cloudflare Workers AI binding bulunamadı."),
       ocrStatus: "FAILED",
@@ -256,42 +257,37 @@ export async function analyzeDesignWithAi(c: Context<AppEnv>, model: Row, slug: 
     if(object.size>10_000_000)throw Error("Görsel analiz boyut sınırını aşıyor.");
     const contentType = text(object.httpMetadata?.contentType || asset.contentType || "image/webp");
     if(!/^image\/(jpeg|png|webp)$/i.test(contentType))throw Error("RGB görsel formatı doğrulanamadı.");
-    const fileName = text(asset.fileName || asset.originalFileName) || `${text(model.modelName) || "desen"}${extFromType(contentType)}`;
     const buffer = await object.arrayBuffer();
-    const converted = await ai.toMarkdown(
-      {
-        name: fileName,
-        blob: new Blob([buffer], { type: contentType }),
-      },
-      {
-        conversionOptions: {
-          image: { descriptionLanguage: "tr" },
-          output: { format: "text" },
-        },
-      },
-    );
-    const item = Array.isArray(converted) ? converted[0] : converted;
-    if (!item || item.format === "error") {
-      throw new Error(text(item?.error) || "Görsel analizi sonuç üretmedi.");
+    const result = await ai.run(DESIGN_VISION_MODEL, {
+      task:"query", image:designImageDataUri(new Uint8Array(buffer),contentType),
+      question:DESIGN_VISION_PROMPT, reasoning:false, temperature:0.05, top_p:0.1,max_tokens:7000
+    },{gateway:{id:text((c.env as any).AI_GATEWAY_ID)||"default",skipCache:true,collectLog:false}});
+    const answer=text(result?.answer||result?.response||result?.text);
+    const actualTokens=Number(result?.usage?.total_tokens);
+    if(Number.isFinite(actualTokens)&&actualTokens>0){
+      try{const actor=c.req?await getAuthenticatedUser(c).catch(()=>null):null;await recordCompanyAiUsage(c.env.DB,{mainCompanySlug:slug,usage:{total_tokens:actualTokens},actorUserId:text((actor as Row|null)?.id),model:DESIGN_VISION_MODEL,note:"Desen ayrıntılı görsel OCR"});}catch{}
     }
-    try{const actor=c.req?await getAuthenticatedUser(c).catch(()=>null):null;await recordCompanyAiUsage(c.env.DB,{mainCompanySlug:slug,usage:{total_tokens:Number(item.tokens||0)},actorUserId:text((actor as Row|null)?.id),model:"CLOUDFLARE_AI_TO_MARKDOWN",note:"Desen RGB kontrolü"});}catch{/* Never infer a usage number or a successful ledger write. */}
-    const description = text(item.data).slice(0, MAX_DESCRIPTION);
-    if (!description) throw new Error("Görsel açıklaması boş döndü.");
-
-    const combined = `${description}\n${modelText(model)}`;
-    const codes = pantones(combined);
-    const characters = matchLexicon(combined, CHARACTER_LEXICON);
-    const themes = matchLexicon(combined, THEME_LEXICON);
-    const shapes = matchLexicon(combined, SHAPE_LEXICON);
-    const colors = matchLexicon(combined, COLOR_LEXICON);
-    const visibleText = quotedText(description);
-    const keyRows = keywords(combined);
-    const searchText = normalizeForSearch(
-      [combined, codes.join(" "), characters.join(" "), themes.join(" "), shapes.join(" "), colors.join(" "), visibleText.join(" "), keyRows.join(" ")].join(" "),
-    );
-
+    const vision=parseDesignVisionAnswer(answer);
+    const description=vision.description;
+    const combined=designVisionSearchText(vision)+"\n"+modelText(model);
+    const codes=uniq([...vision.visiblePantones,...designPantoneCodes(modelText(model))],80);
+    const characters=uniq([...vision.characters,...matchLexicon(vision.rawText,CHARACTER_LEXICON)]);
+    const themes=uniq([...vision.motifs,...matchLexicon(designVisionSearchText(vision),THEME_LEXICON)]);
+    const shapes=matchLexicon(designVisionSearchText(vision),SHAPE_LEXICON);
+    const colors=uniq([...vision.colors,...matchLexicon(vision.colors.join(" "),COLOR_LEXICON)]);
+    const visibleText=uniq(vision.rawText.split(/\r?\n/),80);
+    const keyRows=keywords(combined);
+    const searchText=normalizeForSearch([combined,codes.join(" "),characters.join(" "),themes.join(" "),shapes.join(" "),colors.join(" "),keyRows.join(" ")].join(" "));
     return {
       pantoneCodes: codes,
+      visiblePantoneCodes: vision.visiblePantones,
+      metadataPantoneCodes: designPantoneCodes(modelText(model)),
+      rawOcrText: vision.rawText,
+      motifs: vision.motifs,
+      layout: vision.layout,
+      techniques: vision.techniques,
+      uncertainVisualDetails: vision.uncertain,
+      extractorModel: DESIGN_VISION_MODEL,
       characters,
       themes,
       shapes,
@@ -310,7 +306,7 @@ export async function analyzeDesignWithAi(c: Context<AppEnv>, model: Row, slug: 
       sourceFileId: text(asset.id),
       sourceFingerprint:fingerprint,
       sourceQuality,
-      tokens: Number(item.tokens || 0),
+      tokens: Number.isFinite(actualTokens)&&actualTokens>0?actualTokens:null,
       note: sourceQuality==="DRIVE_PREVIEW" ? "Drive önizlemesi analiz edildi; küçük yazılar, spot, Pantone ve kalıp ölçüsü kesin doğrulama değildir." : "RGB görsel OCR ve aranabilir desen indeksi; teknik üretim onayı değildir.",
     };
   } catch (error) {

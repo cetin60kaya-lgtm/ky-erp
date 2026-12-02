@@ -886,6 +886,9 @@ export async function analyzeAndSave(c: Context<AppEnv>, model: Row, slug: strin
     if(designAnalysisFingerprint(modelView(currentData))!==fingerprint)return deferred("Görsel değişti; yeniden kontrol gerekli.");
     // AI writes only its own metadata. No model status, customer, files,
     // production plan, canonical model or business date is overwritten.
+    const previousAnalysis=objectOf(currentData.metadata?.analysis);
+    // A failed re-analysis must not erase a usable index of the same image.
+    if(analysis.visionStatus!=="COMPLETED" && previousAnalysis.visionStatus==="COMPLETED" && previousAnalysis.sourceFingerprint===fingerprint)return deferred("Yeni görsel analizi tamamlanamadı; önceki indeks korundu.");
     const payload={...currentData,metadata:{...objectOf(currentData.metadata),analysis}};
     const result=await c.env.DB.prepare("UPDATE json_store SET data=? WHERE id=? AND scope=? AND main_company_slug=? AND data=?")
       .bind(JSON.stringify(payload),current.id,MODEL_SCOPE,slug,current.data).run();
