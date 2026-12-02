@@ -19,7 +19,7 @@ export function viewerFileView(row:Row,canonicalImageUrl:unknown){
   const extension=upper(row.extension);
   // Source JPG duplicate is kept in Drive, not shown twice in the staff view.
   if(group==="DESIGN"&&/^MODEL\.(?:JPE?G|PNG|WEBP)$/i.test(text(row.file_name)))return null;
-  return {id,name:text(row.file_name),group,extension,sizeBytes:Number(row.size_bytes||0),
+  return {id,name:text(row.file_name),group,role:upper(row.relation_type),extension,sizeBytes:Number(row.size_bytes||0),modifiedAt:text(row.publication_modified_at),
     previewable:["PDF","JPG","JPEG","PNG","WEBP"].includes(extension)};
 }
 export function viewerContentType(extension:unknown){
