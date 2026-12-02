@@ -533,7 +533,7 @@ function modelView(model: Row): Row {
     totals: calculateTotals(operations),
     metadata: objectOf(model.metadata),
     aiReviewStatus: !designAnalysisFingerprint({...model,files,mainImage}) ? "MISSING" :
-      needsAiAnalysis({...model,files,mainImage}) ? (["FAILED","WAITING_PREVIEW"].includes(model.metadata?.analysis?.visionStatus)||model.metadata?.aiAutoAttemptFingerprint===designAnalysisFingerprint({...model,files,mainImage}) ? "REVIEW" : "PENDING") :
+      needsAiAnalysis({...model,files,mainImage}) ? (["FAILED","WAITING_PREVIEW"].includes(model.metadata?.analysis?.visionStatus)||(model.metadata?.aiAutoAttemptFingerprint===designAnalysisFingerprint({...model,files,mainImage})&&Number(model.metadata?.aiAutoAttemptVersion||0)>=5) ? "REVIEW" : "PENDING") :
       model.metadata?.analysis?.sourceQuality==="DRIVE_PREVIEW" ? "PREVIEW_ANALYZED" : "ANALYZED",
   };
 }
@@ -903,8 +903,8 @@ export async function runFreshDesignAiForModel(c:Context<AppEnv>,slug:string,mod
   const row=await c.env.DB.prepare("SELECT id,data FROM json_store WHERE scope=? AND main_company_slug=? AND file_name=? LIMIT 1").bind(MODEL_SCOPE,slug,modelId).first<Row>();
   if(!row)return;
   const raw=objectOf(row.data),model=modelView(raw),fingerprint=designAnalysisFingerprint(model);
-  if(!fingerprint||!needsAiAnalysis(model)||model.metadata?.aiAutoAttemptFingerprint===fingerprint)return;
-  const next={...raw,metadata:{...objectOf(raw.metadata),aiAutoAttemptFingerprint:fingerprint,aiAutoAttemptAt:nowIso()}};
+  if(!fingerprint||!needsAiAnalysis(model)||(model.metadata?.aiAutoAttemptFingerprint===fingerprint&&Number(model.metadata?.aiAutoAttemptVersion||0)>=5))return;
+  const next={...raw,metadata:{...objectOf(raw.metadata),aiAutoAttemptFingerprint:fingerprint,aiAutoAttemptVersion:5,aiAutoAttemptAt:nowIso()}};
   const claimed=await c.env.DB.prepare("UPDATE json_store SET data=? WHERE id=? AND scope=? AND main_company_slug=? AND data=?").bind(JSON.stringify(next),row.id,MODEL_SCOPE,slug,row.data).run();
   if(Number(claimed.meta?.changes||0)===1)await analyzeAndSave(c,model,slug);
 }
@@ -916,18 +916,16 @@ export async function runScheduledDesignAiReview(env:Cloudflare.Env,scheduledTim
   const at=new Date(scheduledTime);
   if(!Number.isFinite(at.getTime())||!env.AI||Date.now()-at.getTime()>3600000)return;
   const c={env} as Context<AppEnv>;
-  const recent=new Date(at.getTime()-7*86400000).toISOString();
-  const archiveYear=String(at.getUTCFullYear());
   const prioritySince=new Date(at.getTime()-86400000).toISOString();
-  const baseQuery="SELECT DISTINCT j.id,j.main_company_slug,j.file_name,j.data FROM json_store j JOIN model_records m ON m.id=j.file_name AND m.main_company_slug=j.main_company_slug AND m.deleted_at IS NULL JOIN main_companies mc ON mc.slug=j.main_company_slug AND COALESCE(mc.is_active,1)=1 JOIN json_each(CASE WHEN json_valid(j.data) THEN j.data ELSE '{}' END,'$.files') f ON json_extract(f.value,'$.role')='MODEL_IMAGE' JOIN file_hub_assets a ON a.id=json_extract(f.value,'$.fileHubAssetId') AND a.main_company_slug=j.main_company_slug AND a.status='AVAILABLE' WHERE j.scope=? AND j.main_company_slug IS NOT NULL AND (j.updated_at>=? OR instr('/'||replace(COALESCE(json_extract(f.value,'$.sourceRelativePath'),''),char(92),'/'),'/'||?||'/')>0) AND UPPER(COALESCE(m.status,'')) NOT IN ('ARCHIVE','ARCHIVED','CANCELLED','IPTAL') AND COALESCE(json_extract(j.data,'$.metadata.aiAutoAttemptFingerprint'),'')<>(a.id||':'||COALESCE(NULLIF(json_extract(f.value,'$.sourceSha256'),''),NULLIF(json_extract(f.value,'$.fileHash'),''),NULLIF(json_extract(f.value,'$.sourceModifiedAt'),''),NULLIF(json_extract(f.value,'$.storageKey'),''),'')) AND (COALESCE(json_extract(j.data,'$.metadata.analysis.visionStatus'),'')<>'COMPLETED' OR COALESCE(json_extract(j.data,'$.metadata.analysis.sourceFingerprint'),'')<>(a.id||':'||COALESCE(NULLIF(json_extract(f.value,'$.sourceSha256'),''),NULLIF(json_extract(f.value,'$.fileHash'),''),NULLIF(json_extract(f.value,'$.sourceModifiedAt'),''),NULLIF(json_extract(f.value,'$.storageKey'),''),'')))";
+  const baseQuery="SELECT DISTINCT j.id,j.main_company_slug,j.file_name,j.data FROM json_store j JOIN model_records m ON m.id=j.file_name AND m.main_company_slug=j.main_company_slug AND m.deleted_at IS NULL JOIN main_companies mc ON mc.slug=j.main_company_slug AND COALESCE(mc.is_active,1)=1 JOIN json_each(CASE WHEN json_valid(j.data) THEN j.data ELSE '{}' END,'$.files') f ON json_extract(f.value,'$.role')='MODEL_IMAGE' JOIN file_hub_assets a ON a.id=json_extract(f.value,'$.fileHubAssetId') AND a.main_company_slug=j.main_company_slug AND a.status='AVAILABLE' WHERE j.scope=? AND j.main_company_slug IS NOT NULL AND UPPER(COALESCE(m.status,'')) NOT IN ('ARCHIVE','ARCHIVED','CANCELLED','IPTAL') AND (COALESCE(CAST(json_extract(j.data,'$.metadata.aiAutoAttemptVersion') AS INTEGER),0)<5 OR COALESCE(json_extract(j.data,'$.metadata.aiAutoAttemptFingerprint'),'')<>(a.id||':'||COALESCE(NULLIF(json_extract(f.value,'$.sourceSha256'),''),NULLIF(json_extract(f.value,'$.fileHash'),''),NULLIF(json_extract(f.value,'$.sourceModifiedAt'),''),NULLIF(json_extract(f.value,'$.storageKey'),''),''))) AND (COALESCE(CAST(json_extract(j.data,'$.metadata.analysis.analysisVersion') AS INTEGER),0)<5 OR COALESCE(json_extract(j.data,'$.metadata.analysis.visionStatus'),'')<>'COMPLETED' OR COALESCE(json_extract(j.data,'$.metadata.analysis.sourceFingerprint'),'')<>(a.id||':'||COALESCE(NULLIF(json_extract(f.value,'$.sourceSha256'),''),NULLIF(json_extract(f.value,'$.fileHash'),''),NULLIF(json_extract(f.value,'$.sourceModifiedAt'),''),NULLIF(json_extract(f.value,'$.storageKey'),''),'')))";
   const queryCandidates=async(fresh:boolean)=>{
     const priority=fresh?" AND json_extract(f.value,'$.autoAnalysisPriorityAt')>=?":"";
     const order=fresh?" ORDER BY j.updated_at ASC LIMIT 32":" ORDER BY j.updated_at ASC LIMIT 32";
-    const args=fresh?[MODEL_SCOPE,recent,archiveYear,prioritySince]:[MODEL_SCOPE,recent,archiveYear];
+    const args=fresh?[MODEL_SCOPE,prioritySince]:[MODEL_SCOPE];
     const result=await env.DB.prepare(baseQuery+priority+order).bind(...args).all<Row>();
     return (result.results||[]).map(row=>({row,model:modelView(objectOf(row.data))})).filter(({model})=>{
       const fingerprint=designAnalysisFingerprint(model);
-      return Boolean(fingerprint)&&needsAiAnalysis(model)&&model.metadata?.aiAutoAttemptFingerprint!==fingerprint;
+      return Boolean(fingerprint)&&needsAiAnalysis(model)&&(model.metadata?.aiAutoAttemptFingerprint!==fingerprint||Number(model.metadata?.aiAutoAttemptVersion||0)<5);
     });
   };
   const attempt=async(candidate:{row:Row,model:Row},windowKey:string)=>{
@@ -935,7 +933,7 @@ export async function runScheduledDesignAiReview(env:Cloudflare.Env,scheduledTim
     const lease=await env.DB.prepare("INSERT OR IGNORE INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) VALUES(?,?,?,?,?,?,?)")
       .bind(windowKey,"DESEN_AI_AUTO_WINDOW",slug,windowKey,JSON.stringify({scheduledAt:at.toISOString()}),nowIso(),nowIso()).run();
     if(Number(lease.meta?.changes||0)!==1)return;
-    const raw=objectOf(row.data),next={...raw,metadata:{...objectOf(raw.metadata),aiAutoAttemptFingerprint:fingerprint,aiAutoAttemptAt:nowIso()}};
+    const raw=objectOf(row.data),next={...raw,metadata:{...objectOf(raw.metadata),aiAutoAttemptFingerprint:fingerprint,aiAutoAttemptVersion:5,aiAutoAttemptAt:nowIso()}};
     const claimed=await env.DB.prepare("UPDATE json_store SET data=? WHERE id=? AND scope=? AND main_company_slug=? AND data=?")
       .bind(JSON.stringify(next),row.id,MODEL_SCOPE,slug,row.data).run();
     if(Number(claimed.meta?.changes||0)!==1)return;
@@ -948,9 +946,8 @@ export async function runScheduledDesignAiReview(env:Cloudflare.Env,scheduledTim
     for(const [index,candidate] of fresh.slice(0,3).entries()){
       await attempt(candidate,"desen-ai-tick-"+at.toISOString().slice(0,16)+"-"+index);
     }
-    return;
   }
-  if(at.getUTCMinutes()!==10)return;
+  if(at.getUTCMinutes()!==10||fresh.length)return;
   const historical=await queryCandidates(false);
   if(historical.length)await attempt(historical[0],"desen-ai-hour-"+at.toISOString().slice(0,13));
 }
