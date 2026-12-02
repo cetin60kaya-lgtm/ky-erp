@@ -4,14 +4,15 @@ import {accountingAccess,accountingTenantReadAllowed} from "./accounting-access-
 import {selections} from "./e-belge-adapter-company-routes";
 import {resolveRegisteredItemIds} from "./isnet-registered-items";
 import {createEBelgeCatalogProduct} from "./e-belge-product-store";
-import {readSettings} from "./isnet-business-settings-cloud";
+import {readSettings,readBusinessContacts} from "./isnet-business-settings-cloud";
+import {resolveDocumentResponsible,replaceDocumentResponsibleNote,mergeVerifiedDispatchNotes} from "./e-belge-document-notes.ts";
 import {dispatchDefaultsFromRecords} from "./e-belge-dispatch-defaults";
 import {searchOperatorItems,getCommercialHistory,recentPartySql} from "./e-belge-commercial-history";
 import {parseDirectCommand,resolveDirectFields,storedWorkflowFields} from "./e-belge-command-core";
 import {checkCompanyAiAllowance,recordCompanyAiUsage} from "./company-billing-cloud";
 import {validateInterpretation} from "./e-belge-ai-intent";
 import {normalizeDraft,type DraftKind} from "./e-belge-draft-core";
-import {sourceBrowseSql,sourceReservationGuard} from "./e-belge-source-reservation";
+import {sourceBrowseSql,sourceReservationGuard,sourceEligible} from "./e-belge-source-reservation";
 type Env={Bindings:Cloudflare.Env;Variables:{requestId:string}};
 type Row=Record<string,any>;
 const clean=(v:unknown)=>String(v??"").trim();
@@ -51,6 +52,37 @@ async function verifiedDraft(c:Context<Env>,tenant:string,value:unknown,kind:Dra
     if(id.startsWith("HISTORY:")){
       const h=await c.env.DB.prepare("SELECT d.party_company_id FROM accounting_document_lines l JOIN accounting_documents d ON d.main_company_slug=l.main_company_slug AND d.id=l.document_id AND d.deleted_at IS NULL WHERE l.main_company_slug=? AND l.id=?").bind(tenant,id.slice(8)).first<Row>();
       if(!h||h.party_company_id!==data.partyId)throw Error("Geçmiş fatura kalemi seçili cariye ait değil.");
+    }
+  }
+  // Only exact tenant/customer official outgoing dispatch sources may contribute
+  // notes. Historical documents lacking parsed notes remain unchanged.
+  if(kind==="INVOICE"){
+    const sourceIds=[...new Set(data.lines.map((line:Row)=>line.sourceDocumentId).filter(Boolean))];
+    if(sourceIds.length){
+      const records=await c.env.DB.prepare(`SELECT d.id,d.raw_metadata FROM accounting_documents d WHERE d.main_company_slug=? AND d.party_company_id=? AND d.id IN (SELECT value FROM json_each(?)) AND ${sourceEligible} ORDER BY d.id`).bind(tenant,data.partyId,JSON.stringify(sourceIds)).all<Row>();
+      if((records.results||[]).length!==sourceIds.length)throw Error("Fatura kaynak irsaliyeleri kesin doğrulanamadı.");
+      const notes:string[]=[];
+      for(const record of records.results||[]){
+        const meta=JSON.parse(record.raw_metadata||"{}");
+        if(Array.isArray(meta.documentNotes))notes.push(...meta.documentNotes.filter((v:unknown):v is string=>typeof v==="string"));
+      }
+      if(notes.length)data.note=mergeVerifiedDispatchNotes(notes,data.note);
+    }
+  }
+  // On mapped outgoing dispatch drafts, use the customer/model's exact
+  // responsibility, not the delivery person copied from an incoming note.
+  if(kind==="DISPATCH"){
+    const modelIds=ids.filter(id=>id.startsWith("MODEL:")).map(id=>id.slice(6));
+    if(modelIds.length){
+      const settings=await readSettings(c,tenant);
+      const hasMapping=settings.modelDepartmentMappings.some((m:Row)=>m.active!==false&&m.companyId===data.partyId&&modelIds.includes(m.modelId));
+      const hasIdentityNote=/(?:teslim\s+eden|sicil\s+no|işletme\s+merkezi|isletme\s+merkezi)\s*:/iu.test(data.note);
+      if(hasMapping||hasIdentityNote){
+        const contacts=await readBusinessContacts(c,tenant);
+        const person=resolveDocumentResponsible({companyId:data.partyId,modelIds,mappings:settings.modelDepartmentMappings,contacts});
+        if(!person)data.warnings.push("Modelin gerçek sorumlusu, Sicil No ve İşletme Merkezi doğrulanmalıdır.");
+        else data.note=replaceDocumentResponsibleNote(data.note,person);
+      }
     }
   }
   return data;

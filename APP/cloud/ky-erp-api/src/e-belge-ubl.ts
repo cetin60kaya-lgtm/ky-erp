@@ -1,4 +1,5 @@
 import { packageWeightFromItem } from "./e-belge-document-automation.ts";
+import { readCanonicalDocumentNotes } from "./e-belge-document-notes.ts";
 
 type Row = Record<string, any>;
 
@@ -278,6 +279,7 @@ export function parseCanonicalEBelgeUbl(xml: string, directionInput: string): Ro
       profileId: xmlTag(xml, ["ProfileID"]),
       invoiceTypeCode: xmlTag(xml, ["InvoiceTypeCode"]),
       dispatchReferences: [...new Set(dispatchReferences)],
+      documentNotes: readCanonicalDocumentNotes(xml),
       supplierName,
       supplierTaxNo,
       customerName,

@@ -3,7 +3,7 @@
  * used only for NEW accounting archive jobs. Provider root comes from File Hub binding.
  * XML and PDF of one document keep the same stem but remain separate files.
  */
-import { archiveDirectionFolder, isCorporateArchiveRoot } from "./e-belge-archive-folders.ts";
+import { archiveDirectionFolder, archiveFormatFolder, isCorporateArchiveRoot } from "./e-belge-archive-folders.ts";
 const val=(v:unknown)=>String(v??"").trim();
 export function safeArchiveSegment(v:unknown,empty="BELIRTILMEDI",max=80){
  const s=val(v).normalize("NFC").replace(/[\\/:*?"<>|\u0000-\u001f]/g,"-")
@@ -40,6 +40,7 @@ export function buildEBelgeArchiveRelativePath(input:{
  const source=kind==="IRSALIYE"?(direction==="GIDEN"?"DISPATCH_OUT":"DISPATCH_IN"):(direction==="GIDEN"?(/E.?ARSIV|ARCHIVE/.test(docType)?"ARCHIVE_OUT":"INVOICE_OUT"):"INVOICE_IN");
  const filename=modelArchiveFileStem(input.documentNo,input.modelNames||[])+"."+extension;
  const party=safeArchiveSegment(input.party,"ESLESMEYEN-FIRMA");
- const parts=isCorporateArchiveRoot(root)?[root,archiveDirectionFolder(root,source),year,party,filename]:[root,year,party,direction,kind,filename];
+ const flat=isCorporateArchiveRoot(root)&&(extension==="pdf"||extension==="xml");
+ const parts=flat?[root,archiveDirectionFolder(root,source),archiveFormatFolder(source,extension,input.documentNo),filename]:isCorporateArchiveRoot(root)?[root,archiveDirectionFolder(root,source),year,party,filename]:[root,year,party,direction,kind,filename];
  return parts.filter(Boolean).join("/");
 }

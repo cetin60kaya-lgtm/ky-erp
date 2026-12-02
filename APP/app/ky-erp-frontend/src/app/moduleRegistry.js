@@ -210,8 +210,9 @@ function withOperationalGroups(module) {
       ...module,
       groups: [
         { label: "Özet & Cari", tabs: [["yonetim-ozeti", "Yönetim Özeti", "genel-bakis"], ["firma-kartlari", "Firmalar & Cari", "firma-kartlari"]] },
-        { label: "Belge Akışı", tabs: [["tedarikci-faturalar", "Alış & Tedarikçi", "tedarikci-fatura"], ["musteri-belgeleri", "Satış & Müşteri", "file-check"], ["fatura-mail-mutabakat", "Fatura Mail & Mutabakat", "eposta"]] },
-        { label: "Finans & Kontrol", tabs: [["finans-islemleri", "Finans İşlemleri", "odemeler"], ["mail-ekstre", "Ekstre & Mail", "eposta"], ["mali-kontrol", "Mali Kontrol & Raporlar", "raporlar"]] },
+        { label: "Belge Akışı", tabs: [["tedarikci-faturalar", "Alış & Tedarikçi", "tedarikci-fatura"], ["musteri-belgeleri", "Satış & Müşteri", "file-check"]] },
+        { label: "Mail & Mutabakat", tabs: [["fatura-mail-mutabakat", "Fatura Mail & Mutabakat", "eposta"], ["mail-ekstre", "Cari Ekstre & Mail", "eposta"]] },
+        { label: "Finans & Kontrol", tabs: [["finans-islemleri", "Finans İşlemleri", "odemeler"], ["mali-kontrol", "Mali Kontrol & Raporlar", "raporlar"]] },
       ],
     };
   }
@@ -224,9 +225,9 @@ function withOperationalGroups(module) {
         { label: "Faturalar", tabs: [["gelen-faturalar", "Gelen Faturalar", "dosya"], ["okunmamis-faturalar", "Okunmamış Faturalar", "dosya"], ["giden-faturalar", "Giden Faturalar", "dosya"], ["earchive-out", "Giden e-Arşiv", "dosya"]] },
         { label: "İrsaliyeler", tabs: [["gelen-irsaliyeler", "Gelen İrsaliyeler", "dosya"], ["okunmamis-irsaliyeler", "Okunmamış İrsaliyeler", "dosya"], ["giden-irsaliyeler", "Giden İrsaliyeler", "dosya"]] },
         { label: "Taslaklar & Akıllı İşlem", tabs: [["fatura-taslaklari", "Fatura Taslakları", "dosya"], ["irsaliye-taslaklari", "İrsaliye Taslakları", "dosya"], ["earchive-drafts", "e-Arşiv Taslakları", "dosya"], ["ai-center", "Akıllı İşlem Merkezi", "dashboard"]] },
-        { label: "Kontrol & Onay", tabs: [["eslestirmeler", "Belge Eşleştirme", "file-check"], ["onay-sorunlar", "Belge Kontrol ve Onay", "uyari"], ["muhasebe-onayi", "Muhasebe Onayı Bekleyenler", "file-check"], ["eksik-orijinaller", "Eksik XML / PDF", "uyari"]] },
+        { label: "Kontrol & Onay", tabs: [["eslestirmeler", "Belge Eşleştirme", "file-check"], ["onay-sorunlar", "Belge Kontrol ve Onay", "uyari"], ["muhasebe-onayi", "Muhasebe Onayı Bekleyenler", "file-check"], ["eksik-orijinaller", "Eksik XML / PDF", "uyari"], ["send-queue", "Resmî Gönderim Takibi", "dosya"]] },
         { label: "Dosya, Arşiv & Başvuru", tabs: [["dosya-kutusu", "Dosya Kutusu", "dosya"], ["arsiv-cikti", "Belge Arşivi ve Çıktılar", "dosya"], ["reports", "Raporlar", "raporlar"], ["directory", "Cari / Ürün / Adres", "firma-kartlari"]] },
-        { label: "Servis Kabulü & Ayarlar", tabs: [["entegrasyonlar", "Entegrasyon Yönetimi", "ayarlar"], ["gorsel-sablonlar", "Belge Şablonları", "dosya"], ["other-docs", "Diğer e-Belgeler", "dosya"], ["responses", "Belge Yanıtları", "dosya"], ["send-queue", "Gönderim Takibi", "dosya"], ["earchive-cancel", "İptal ve İtirazlar", "uyari"]] },
+        { label: "Servis Kabulü & Ayarlar", tabs: [["entegrasyonlar", "Entegrasyon Yönetimi", "ayarlar"], ["gorsel-sablonlar", "Belge Şablonları", "dosya"], ["other-docs", "Diğer e-Belgeler", "dosya"], ["responses", "Belge Yanıtları", "dosya"], ["earchive-cancel", "İptal ve İtirazlar", "uyari"]] },
       ],
     };
   }

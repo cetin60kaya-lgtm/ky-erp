@@ -2,8 +2,10 @@
 // This module never sends email, changes an invoice, or posts an accounting entry.
 import type { Context, Hono } from "hono";
 import { getAuthenticatedUser } from "./auth-cloud";
+import {readSettings} from "./isnet-business-settings-cloud";
+import {resolveResponsiblePackageRoute,isResponsibleMailSent} from "./e-belge-responsible-mail-routing.ts";
 import { registerInvoiceWeeklyReconciliationRoutes } from "./accounting-invoice-weekly-reconciliation";
-import {invoiceMailCommonModelIds,invoiceMailDocumentFromFile,invoiceMailOutlookFileEvidence,invoiceMailDispatchKey,invoiceMailLegacyKeyPrefix,invoiceMailIsLegacyOrCanonicalKey,invoiceMailPackageVerified} from "./invoice-mail-model-evidence";
+import {invoiceMailCommonModelIds,invoiceMailDocumentFromFile,invoiceMailOutlookFileEvidence,invoiceMailDispatchKey,invoiceMailLegacyKeyPrefix,invoiceMailIsLegacyOrCanonicalKey,invoiceMailPackageVerified,invoiceMailAttachmentProved} from "./invoice-mail-model-evidence";
 
 type AppEnv = { Bindings: Cloudflare.Env; Variables: { requestId: string } };
 type Row = Record<string, any>;
@@ -71,8 +73,172 @@ function validRow(input: Row) {
   return {value:{customerName,groupCode,department,plannerName,plannerEmail,to,cc}};
 }
 
+// Resolve recipient authority from the actual accounting invoice and its
+// tenant-scoped File Hub model links, not an editable customer-name string.
+async function resolveInvoiceResponsiblePackage(c:Context<AppEnv>,tenant:string,invoiceNo:string,invoiceAssetId:string){
+  const fail=(reason:string)=>({ready:false as const,reason,recipients:[] as string[]});
+  const docs=await c.env.DB.prepare(`SELECT d.id,d.party_company_id,d.raw_metadata FROM accounting_documents d
+    WHERE d.main_company_slug=? AND d.document_no=? AND d.direction='OUTGOING'
+    AND d.document_type='GIDEN_FATURA' AND d.deleted_at IS NULL AND COALESCE(d.record_scope,'OFFICIAL')='OFFICIAL'
+    AND (d.pdf_file_asset_id=? OR EXISTS (SELECT 1 FROM file_hub_relations r
+      WHERE r.main_company_slug=d.main_company_slug AND r.entity_type='DOCUMENT' AND r.entity_id=d.id
+        AND r.file_asset_id=? AND r.relation_type='PDF')) LIMIT 2`).bind(tenant,invoiceNo,invoiceAssetId,invoiceAssetId).all<Row>();
+  const rows=docs.results||[];
+  if(rows.length!==1||!txt(rows[0].party_company_id))return fail("PACKAGE_INVOICE_IDENTITY_REQUIRED");
+  const doc=rows[0],companyId=txt(doc.party_company_id);
+  const models=await c.env.DB.prepare(`SELECT DISTINCT m.id FROM file_hub_relations r JOIN model_records m
+    ON m.main_company_slug=r.main_company_slug AND m.id=r.entity_id AND m.deleted_at IS NULL
+    WHERE r.main_company_slug=? AND r.file_asset_id=? AND r.entity_type='MODEL'
+      AND COALESCE(NULLIF(m.company_id,''),NULLIF(m.customer_id,''),'')=?`).bind(tenant,invoiceAssetId,companyId).all<Row>();
+  const modelIds=(models.results||[]).map(m=>txt(m.id)).filter(Boolean);
+  if(!modelIds.length)return fail("PACKAGE_MODEL_REQUIRED");
+  let meta:Row={};try{meta=JSON.parse(txt(doc.raw_metadata)||"{}");}catch{return fail("PACKAGE_METADATA_INVALID");}
+  const recordedIds=[...new Set([...(Array.isArray(meta.modelIds)?meta.modelIds:[]),meta.modelId].map(txt).filter(Boolean))];
+  if(recordedIds.some(id=>!modelIds.includes(id)))return fail("PACKAGE_MODEL_RELATION_INCOMPLETE");
+  const [settings,store]=await Promise.all([readSettings(c,tenant),
+    c.env.DB.prepare("SELECT scope,file_name,data FROM json_store WHERE main_company_slug=? AND scope IN ('ISNET_BUSINESS_DEPARTMENT','ISNET_BUSINESS_CONTACT')").bind(tenant).all<Row>()]);
+  const departments:Row[]=[],contacts:Row[]=[];
+  for(const entry of store.results||[]){
+    let data:Row;try{data=JSON.parse(txt(entry.data));}catch{continue;}
+    (entry.scope==="ISNET_BUSINESS_CONTACT"?contacts:departments).push({...data,fileName:entry.file_name});
+  }
+  const resolved=resolveResponsiblePackageRoute({companyId,modelIds,mappings:settings.modelDepartmentMappings,departments,contacts});
+  if(!resolved.ready)return resolved;
+  const dispatchNos=[...new Set((Array.isArray(meta.dispatchReferences)?meta.dispatchReferences:[]).map((v:unknown)=>txt(v).toUpperCase()).filter(Boolean))] as string[];
+  return {...resolved,invoiceDocumentId:txt(doc.id),dispatchNos};
+}
+
+// Shared server-side guard: browser preflight AND actual provider send.
+export async function verifyInvoiceMailAuthority(c:Context<AppEnv>,tenant:string,input:{
+  invoiceNo:string;invoiceAssetId:string;modelId?:string;deliveries:{no:string;id:string}[];
+  to:unknown;cc:unknown;bcc:unknown;
+}){
+  const fail=(code:string,message:string)=>({ok:false as const,code,message});
+  const to=emails(input.to,true),cc=emails(input.cc||[],false),bcc=emails(input.bcc||[],false);
+  if(!to||!cc||!bcc||!/^HKN[0-9]{8,18}$/.test(input.invoiceNo)||!input.invoiceAssetId||
+     !input.deliveries.length||input.deliveries.length>9||
+     input.deliveries.some(d=>!/^DDM[0-9]{8,18}$/.test(d.no)||!d.id)||
+     new Set(input.deliveries.map(d=>d.no)).size!==input.deliveries.length||
+     new Set([input.invoiceAssetId,...input.deliveries.map(d=>d.id)]).size!==1+input.deliveries.length)
+    return fail("MAIL_INVOICE_PACKAGE_INVALID","Fatura, irsaliye ve alıcı paketi geçersiz.");
+  const authority=await resolveInvoiceResponsiblePackage(c,tenant,input.invoiceNo,input.invoiceAssetId);
+  if(!authority.ready)return fail("MAIL_RESPONSIBLE_ROUTE_REQUIRED","Model sorumlusu ve belge alıcıları kesin doğrulanamadı: "+authority.reason);
+  if(input.modelId&&!authority.modelIds.includes(input.modelId))return fail("MAIL_PDF_MODEL_MISMATCH","Seçili model fatura paketinde doğrulanamadı.");
+  const requested=[...to,...cc,...bcc];
+  if(requested.some(address=>!authority.allowedRecipients.includes(address))||new Set(requested).size!==requested.length)
+    return fail("MAIL_RECIPIENT_NOT_AUTHORIZED","Alıcılar gerçek firma/departman yetkileriyle uyuşmuyor.");
+  const exactNos=authority.dispatchNos;
+  if(exactNos.length!==input.deliveries.length||input.deliveries.some(d=>!exactNos.includes(d.no)))
+    return fail("MAIL_DISPATCH_REFERENCE_MISMATCH","Resmî irsaliye referansları PDF paketiyle birebir doğrulanamadı.");
+  for(const delivery of input.deliveries){
+    const doc=await c.env.DB.prepare(`SELECT d.id FROM accounting_documents d WHERE d.main_company_slug=? AND d.party_company_id=?
+      AND d.document_no=? AND d.direction='OUTGOING' AND d.document_type='GIDEN_IRSALIYE' AND d.deleted_at IS NULL
+      AND COALESCE(d.record_scope,'OFFICIAL')='OFFICIAL' AND (d.pdf_file_asset_id=? OR EXISTS
+      (SELECT 1 FROM file_hub_relations r WHERE r.main_company_slug=d.main_company_slug AND r.entity_type='DOCUMENT'
+      AND r.entity_id=d.id AND r.file_asset_id=? AND r.relation_type='PDF')) LIMIT 2`).bind(tenant,authority.companyId,delivery.no,delivery.id,delivery.id).all<Row>();
+    if((doc.results||[]).length!==1)return fail("MAIL_DISPATCH_PDF_IDENTITY","İrsaliye PDF'si fatura müşterisi ve resmî belge kaydıyla doğrulanamadı.");
+  }
+  return {ok:true as const};
+}
+
+// Read-only confirmation of the exact provider message, not a client sent flag.
+// A Graph acceptance alone does not remove a document from the pending list.
+async function confirmedOutlookSend(c:Context<AppEnv>,tenant:string,job:Row){
+  if(!txt(job.account_id)||!txt(job.provider_message_id)||role(job.status)!=="ACCEPTED")return false;
+  const draft=await c.env.DB.prepare("SELECT attachment_refs_json,recipients_json FROM mail_drafts WHERE main_company_slug=? AND id=? AND account_id=? LIMIT 1").bind(tenant,job.draft_id,job.account_id).first<Row>();
+  if(!draft)return false;
+  let refs:unknown[],recipients:Row;
+  try{refs=JSON.parse(txt(draft.attachment_refs_json));recipients=JSON.parse(txt(draft.recipients_json));}catch{return false;}
+  if(!Array.isArray(refs)||refs.length<2||refs.length>10||!recipients)return false;
+  const expected=[...["to","cc","bcc"].flatMap(key=>Array.isArray(recipients[key])?recipients[key]:[])].map(v=>txt(typeof v==="string"?v:v?.email||v?.address).toLowerCase());
+  if(!expected.length||new Set(expected).size!==expected.length)return false;
+  const assets=new Map<string,{id:string;fileName:string;sha256:string}>();
+  for(const ref of refs){
+    const row=ref as Row;
+    const id=txt(typeof ref==="string"?ref:row?.fileAssetId||row?.file_asset_id||row?.assetId||row?.id);
+    if(!id||assets.has(id))return false;
+    const asset=await c.env.DB.prepare("SELECT id,file_name,sha256 FROM file_hub_assets WHERE main_company_slug=? AND id=? AND UPPER(status)='AVAILABLE'").bind(tenant,id).first<Row>();
+    if(!asset||(!invoiceMailDocumentFromFile(asset.file_name,"HKN")&&!invoiceMailDocumentFromFile(asset.file_name,"DDM")))return false;
+    assets.set(id,{id,fileName:txt(asset.file_name),sha256:txt(asset.sha256)});
+  }
+  const receipt=await c.env.DB.prepare("SELECT data FROM json_store WHERE main_company_slug=? AND scope=? AND file_name=? LIMIT 1").bind(tenant,"MUHASEBE_INVOICE_SENT_EVIDENCE_V1",job.id).first<Row>();
+  if(receipt){
+    try{
+      const proof=JSON.parse(txt(receipt.data));
+      const bytes=new TextEncoder().encode(JSON.stringify([job.draft_id,job.provider_message_id,job.logical_event_id,draft.attachment_refs_json,draft.recipients_json]));
+      const fingerprint=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes))).map(v=>v.toString(16).padStart(2,"0")).join("");
+      if(proof.verified===true&&proof.fingerprint===fingerprint&&proof.accountId===job.account_id&&proof.providerMessageId===job.provider_message_id&&Number.isFinite(Date.parse(proof.sentAt)))return true;
+    }catch{/* Fall back to exact synchronized provider evidence. */}
+  }
+  const found=await c.env.DB.prepare(`SELECT m.id,m.account_id,m.provider_message_id,m.sent_at,m.provider_metadata,f.folder_type
+    FROM mail_messages m JOIN mail_folders f ON f.id=m.folder_id AND f.main_company_slug=m.main_company_slug AND f.account_id=m.account_id
+    WHERE m.main_company_slug=? AND m.account_id=? AND m.provider_message_id=? AND m.direction='OUTGOING' AND UPPER(f.folder_type)='SENT' LIMIT 2`).bind(tenant,job.account_id,job.provider_message_id).all<Row>();
+  if(found.results.length!==1)return false;
+  const mail=found.results[0];
+  let meta:Row;try{meta=JSON.parse(txt(mail.provider_metadata)||"{}");}catch{return false;}
+  if(meta.removed)return false;
+  const [addresses,files]=await Promise.all([
+    c.env.DB.prepare("SELECT recipient_type,email_address FROM mail_recipients WHERE main_company_slug=? AND message_id=? AND recipient_type IN ('TO','CC','BCC')").bind(tenant,mail.id).all<Row>(),
+    c.env.DB.prepare("SELECT file_asset_id,file_name,provider_metadata FROM mail_attachments WHERE main_company_slug=? AND message_id=?").bind(tenant,mail.id).all<Row>()
+  ]);
+  // Require the exact attachment set and the exact TO/CC/BCC allocation.
+  if(files.results.length!==assets.size||addresses.results.length!==expected.length)return false;
+  for(const kind of ["to","cc","bcc"]){
+    const list=(Array.isArray(recipients[kind])?recipients[kind]:[]).map((v:any)=>txt(typeof v==="string"?v:v?.email||v?.address).toLowerCase()).sort();
+    const actual=addresses.results.filter(row=>role(row.recipient_type)===kind.toUpperCase()).map(row=>txt(row.email_address).toLowerCase()).sort();
+    if(JSON.stringify(list)!==JSON.stringify(actual))return false;
+  }
+  const verified:string[]=[],seen=new Set<string>();
+  for(const row of files.results){
+    const id=txt(row.file_asset_id),asset=assets.get(id);
+    let data:Row;try{data=JSON.parse(txt(row.provider_metadata)||"{}");}catch{return false;}
+    if(data.removed||seen.has(id)||!asset||!invoiceMailAttachmentProved({fileAssetId:id,fileName:txt(row.file_name),sha256:txt(data.sha256)},asset))return false;
+    seen.add(id);verified.push(txt(data.sha256));
+  }
+  return isResponsibleMailSent({accountId:txt(job.account_id),recipients:expected,pdfHashes:[...assets.values()].map(a=>a.sha256)},
+    {accountId:txt(mail.account_id),folderType:txt(mail.folder_type),providerMessageId:txt(mail.provider_message_id),sentAt:txt(mail.sent_at),recipients:addresses.results.map(row=>txt(row.email_address)),verifiedPdfHashes:verified});
+}
+
 export function registerAccountingInvoiceMailRoutes(app: Hono<AppEnv>) {
   registerInvoiceWeeklyReconciliationRoutes(app);
+  // Bounded invoice list; a provider acceptance alone never clears pending.
+  // Pagination uses the official document number and id, not a mutable offset.
+  app.get("/api/muhasebe/invoice-mail-pending",async c=>{
+    const a=await access(c);if(a.failure)return a.failure;
+    const before=txt(c.req.query("before")),beforeId=txt(c.req.query("beforeId")),companyId=txt(c.req.query("companyId"));
+    if((before&&(!/^HKN[0-9]{8,18}$/.test(before)||!beforeId||beforeId.length>100))||(!before&&beforeId)||companyId.length>100)
+      return error(c,"MAIL_PENDING_CURSOR_INVALID","Geçersiz liste devam bilgisi.",422);
+    const params:unknown[]=[a.tenant],party=companyId?" AND d.party_company_id=?":"";
+    if(companyId)params.push(companyId);
+    const cursor=before?" AND (d.document_no<? OR (d.document_no=? AND d.id<?))":"";
+    if(before)params.push(before,before,beforeId);
+    const docs=await c.env.DB.prepare(`SELECT d.id,d.document_no,d.issue_date,d.party_name FROM accounting_documents d
+      WHERE d.main_company_slug=? AND d.direction='OUTGOING' AND d.document_type='GIDEN_FATURA' AND d.deleted_at IS NULL
+      AND COALESCE(d.record_scope,'OFFICIAL')='OFFICIAL' AND d.document_no LIKE 'HKN%' ${party} ${cursor}
+      ORDER BY d.document_no DESC,d.id DESC LIMIT 11`).bind(...params).all<Row>();
+    const page=docs.results.slice(0,10),items:Row[]=[];
+    for(const doc of page){
+      const no=txt(doc.document_no);
+      if(!/^HKN[0-9]{8,18}$/.test(no))continue;
+      const key=invoiceMailDispatchKey(a.tenant,no),legacy=invoiceMailLegacyKeyPrefix(a.tenant,no);
+      const jobs=await c.env.DB.prepare("SELECT id,draft_id,status,logical_event_id,account_id,provider_message_id FROM mail_send_jobs WHERE main_company_slug=? AND (logical_event_id=? OR substr(logical_event_id,1,?)=?) LIMIT 2").bind(a.tenant,key,legacy.length,legacy).all<Row>();
+      if(jobs.results.length===1&&await confirmedOutlookSend(c,a.tenant,jobs.results[0]))continue;
+      items.push({id:doc.id,invoiceNo:no,date:doc.issue_date,partyName:doc.party_name,status:jobs.results.length>1?"REVIEW_REQUIRED":jobs.results[0]?.status||"NOT_STARTED"});
+    }
+    const last=page[page.length-1],hasMore=docs.results.length>10;
+    c.header("Cache-Control","private, no-store");
+    return c.json({ok:true,data:{items,scanned:page.length,hasMore,nextCursor:hasMore&&last?{before:last.document_no,beforeId:last.id}:null}});
+  });
+  app.get("/api/muhasebe/invoice-mail-responsible-route",async c=>{
+    const a=await access(c);if(a.failure)return a.failure;
+    const invoiceNo=txt(c.req.query("invoiceNo")).toUpperCase(),assetId=txt(c.req.query("invoiceAssetId"));
+    if(!/^HKN[0-9]{8,18}$/.test(invoiceNo)||!assetId)return error(c,"MAIL_PACKAGE_IDENTITY_REQUIRED","Tam HKN ve doğrulanmış PDF seçin.",422);
+    const asset=await c.env.DB.prepare("SELECT file_name,status FROM file_hub_assets WHERE id=? AND main_company_slug=?").bind(assetId,a.tenant).first<Row>();
+    if(!asset||role(asset.status)!=="AVAILABLE"||invoiceMailDocumentFromFile(asset.file_name,"HKN")!==invoiceNo)
+      return error(c,"MAIL_PDF_MISMATCH","HKN PDF kimliği doğrulanamadı.",409);
+    c.header("Cache-Control","private, no-store");
+    return c.json({ok:true,data:await resolveInvoiceResponsiblePackage(c,a.tenant,invoiceNo,assetId)});
+  });
   app.get("/api/muhasebe/invoice-mail-routes", async (c) => {
     const a = await access(c);
     if (a.failure) return a.failure;
@@ -98,10 +264,10 @@ export function registerAccountingInvoiceMailRoutes(app: Hono<AppEnv>) {
     const ts=now();
     if (id) {
       const existing=await c.env.DB.prepare(
-        "SELECT id,created_at FROM json_store WHERE scope=? AND main_company_slug=? AND file_name=? LIMIT 1"
+        "SELECT id,created_at,data FROM json_store WHERE scope=? AND main_company_slug=? AND file_name=? LIMIT 1"
       ).bind(SCOPE,a.tenant,id).first<Row>();
       if (!existing) return error(c,"ROUTE_NOT_FOUND","Bu alıcı eşleştirmesi bulunamadı.",404);
-      const data={...normalized.value,id,updatedBy:txt(a.user?.id)};
+      const data={...JSON.parse(txt(existing.data)),...normalized.value,id,updatedBy:txt(a.user?.id)};
       await c.env.DB.prepare("UPDATE json_store SET data=?,updated_at=? WHERE id=?")
         .bind(JSON.stringify(data),ts,existing.id).run();
       return c.json({ok:true,data:{...data,createdAt:existing.created_at,updatedAt:ts}});
@@ -114,6 +280,26 @@ export function registerAccountingInvoiceMailRoutes(app: Hono<AppEnv>) {
     return c.json({ok:true,data:{...data,createdAt:ts,updatedAt:ts}},201);
   });
 
+  // Explicitly save the last selected recipients for this exact customer/group/planner.
+  app.post("/api/muhasebe/invoice-mail-routes/:id/recipient-defaults",async c=>{
+    const body=await jsonBody(c),a=await access(c,body,true);if(a.failure)return a.failure;
+    const id=txt(c.req.param("id")),to=emails(body.to,true),cc=emails(body.cc||[],false);
+    if(!to||!cc||to.length+cc.length>16||to.some(x=>cc.includes(x)))return error(c,"MAIL_RECIPIENT_INVALID","Kime ve bilgi alıcılarını kontrol edin.",422);
+    const previous=await c.env.DB.prepare("SELECT id,data,updated_at FROM json_store WHERE scope=? AND main_company_slug=? AND file_name=? LIMIT 1").bind(SCOPE,a.tenant,id).first<Row>();
+    if(!previous)return error(c,"MAIL_ROUTE_NOT_FOUND","Alıcı profili bulunamadı.",404);
+    if(!txt(body.expectedUpdatedAt)||txt(body.expectedUpdatedAt)!==txt(previous.updated_at))return error(c,"MAIL_ROUTE_CHANGED","Profil değişti, listeyi yenileyin.",409);
+    const profile=JSON.parse(txt(previous.data)),customerKey=txt(profile.customerName).toLocaleUpperCase("tr-TR").replace(/\s+/g," "),groupCode=role(profile.groupCode).replace(/\s+/g,"");
+    const contacts=(await c.env.DB.prepare("SELECT data FROM json_store WHERE scope=? AND main_company_slug=? AND json_extract(data,'$.customerKey')=? AND json_extract(data,'$.groupCode')=?").bind(CONTACT_SCOPE,a.tenant,customerKey,groupCode).all<Row>()).results||[];
+    const available=new Set(contacts.map(x=>JSON.parse(txt(x.data))).filter(x=>x.active!==false).map(x=>txt(x.email).toLowerCase()));
+    if([...to,...cc].some(x=>!available.has(x)))return error(c,"MAIL_RECIPIENT_NOT_IN_GROUP","Varsayılan alıcılar bu firma ve grubun aktif kişi kartlarından seçilmelidir.",422);
+    const ts=now(),data={...profile,to,cc,recipientDefaultsExplicit:true,updatedBy:txt(a.user?.id)};
+    const result=await c.env.DB.prepare("UPDATE json_store SET data=?,updated_at=? WHERE id=? AND main_company_slug=? AND scope=? AND updated_at=? AND data=?").bind(JSON.stringify(data),ts,previous.id,a.tenant,SCOPE,previous.updated_at,previous.data).run();
+    if(Number(result.meta?.changes)!==1)return error(c,"MAIL_ROUTE_CHANGED","Profil değişti, listeyi yenileyin.",409);
+    const saved=await c.env.DB.prepare("SELECT data,updated_at FROM json_store WHERE id=? AND main_company_slug=? AND scope=?").bind(previous.id,a.tenant,SCOPE).first<Row>();
+    if(saved?.data!==JSON.stringify(data))return error(c,"MAIL_ROUTE_CHANGED","Son kayıt doğrulanamadı.",409);
+    return c.json({ok:true,data:{...data,id,updatedAt:saved.updated_at}});
+  });
+
   // One canonical HKN send identity; the file package can contain multiple DDMs.
   // Pure preflight: no draft, send, or financial row is created.
   app.post("/api/muhasebe/invoice-mail-preflight",async(c)=>{
@@ -122,7 +308,7 @@ export function registerAccountingInvoiceMailRoutes(app: Hono<AppEnv>) {
     const invoiceAssetId=txt(body.invoiceAssetId),accountId=txt(body.accountId),routeId=txt(body.routeId),modelId=txt(body.modelId);
     const raw=Array.isArray(body.deliveryAssets)?body.deliveryAssets:[{deliveryNo:body.deliveryNo,deliveryAssetId:body.deliveryAssetId}];
     const deliveries=raw.map((d:Row)=>({no:txt(d.deliveryNo).toUpperCase().replace(/[^A-Z0-9]/g,""),id:txt(d.deliveryAssetId)}));
-    if(!/^HKN[0-9]{8,18}$/.test(invoiceNo)||!invoiceAssetId||!accountId||!routeId||!deliveries.length||deliveries.length>9||
+    if(!/^HKN[0-9]{8,18}$/.test(invoiceNo)||!invoiceAssetId||!accountId||!deliveries.length||deliveries.length>9||
       deliveries.some(d=>!/^DDM[0-9]{8,18}$/.test(d.no)||!d.id)||new Set(deliveries.map(d=>d.no)).size!==deliveries.length||
       new Set([invoiceAssetId,...deliveries.map(d=>d.id)]).size!==deliveries.length+1)
       return error(c,"MAIL_PREFLIGHT_INVALID","Bir HKN ve en fazla dokuz farklı DDM PDF, hesap ve alıcı profili zorunludur.",422);
@@ -130,9 +316,13 @@ export function registerAccountingInvoiceMailRoutes(app: Hono<AppEnv>) {
       return error(c,"MAIL_RECIPIENT_INVALID","TO/CC/BCC adreslerini kontrol edin.",422);
     if(!txt(body.subject)||txt(body.subject).length>250||!txt(body.bodyText)||txt(body.bodyText).length>20000)
       return error(c,"MAIL_CONTENT_INVALID","Konu ve mesaj geçerli olmalıdır.",422);
-    const route=await c.env.DB.prepare("SELECT id FROM json_store WHERE scope=? AND main_company_slug=? AND file_name=? LIMIT 1")
-      .bind(SCOPE,a.tenant,routeId).first<Row>();
-    if(!route)return error(c,"MAIL_ROUTE_NOT_FOUND","Firma/grup alıcı profili bulunamadı.",409);
+    // Historical routing profiles may still be managed, but they are not the
+    // authority for the canonical package. No second profile is required.
+    if(routeId){
+      const route=await c.env.DB.prepare("SELECT id FROM json_store WHERE scope=? AND main_company_slug=? AND file_name=? LIMIT 1")
+        .bind(SCOPE,a.tenant,routeId).first<Row>();
+      if(!route)return error(c,"MAIL_ROUTE_NOT_FOUND","Eski alıcı profili bulunamadı.",409);
+    }
     const account=await c.env.DB.prepare("SELECT id,provider_type,status,approval_status,provider_connected FROM mail_accounts WHERE id=? AND main_company_slug=? LIMIT 1")
       .bind(accountId,a.tenant).first<Row>();
     if(!account||role(account.provider_type)!=="MICROSOFT_365"||role(account.status)!=="ACTIVE"||
@@ -158,6 +348,8 @@ export function registerAccountingInvoiceMailRoutes(app: Hono<AppEnv>) {
       if(!linked.has(invoiceAssetId)||!deliveries.some(d=>linked.has(d.id)))
         return error(c,"MAIL_PDF_MODEL_MISMATCH","Model için HKN ve en az bir ilgili DDM File Hub ilişkisi gerekir.",409);
     }
+    const authority=await verifyInvoiceMailAuthority(c,a.tenant,{invoiceNo,invoiceAssetId,modelId,deliveries,to:body.to,cc:body.cc,bcc:body.bcc});
+    if(!authority.ok)return error(c,authority.code,authority.message,409);
     const key=invoiceMailDispatchKey(a.tenant,invoiceNo),legacy=invoiceMailLegacyKeyPrefix(a.tenant,invoiceNo);
     const old=await c.env.DB.prepare("SELECT id,status FROM mail_send_jobs WHERE main_company_slug=? AND (logical_event_id=? OR substr(logical_event_id,1,?)=?) LIMIT 1")
       .bind(a.tenant,key,legacy.length,legacy).first<Row>();
@@ -171,10 +363,10 @@ export function registerAccountingInvoiceMailRoutes(app: Hono<AppEnv>) {
     const invoiceNo=txt(c.req.query("invoiceNo")).toUpperCase().replace(/[^A-Z0-9]/g,"");
     if(!/^HKN[0-9]{8,18}$/.test(invoiceNo))return error(c,"MAIL_STATUS_DOCUMENT_INVALID","Tam HKN numarası gerekir.",422);
     const key=invoiceMailDispatchKey(a.tenant,invoiceNo),legacy=invoiceMailLegacyKeyPrefix(a.tenant,invoiceNo);
-    const jobs=await c.env.DB.prepare("SELECT id,draft_id,status,logical_event_id,requested_by,updated_at FROM mail_send_jobs WHERE main_company_slug=? AND (logical_event_id=? OR substr(logical_event_id,1,?)=?) ORDER BY created_at DESC LIMIT 2")
+    const jobs=await c.env.DB.prepare("SELECT id,draft_id,status,logical_event_id,requested_by,updated_at,account_id,provider_message_id FROM mail_send_jobs WHERE main_company_slug=? AND (logical_event_id=? OR substr(logical_event_id,1,?)=?) ORDER BY created_at DESC LIMIT 2")
       .bind(a.tenant,key,legacy.length,legacy).all<Row>();
-    if((jobs.results||[]).length>1)return c.json({ok:true,data:{status:"REVIEW_REQUIRED",linked:false,delivered:false}});
-    const job=(jobs.results||[])[0];if(!job)return c.json({ok:true,data:{status:"NOT_STARTED",linked:false}});
+    if((jobs.results||[]).length>1)return c.json({ok:true,data:{status:"REVIEW_REQUIRED",sentVerified:false,mailPending:true,linked:false,delivered:false}});
+    const job=(jobs.results||[])[0];if(!job)return c.json({ok:true,data:{status:"NOT_STARTED",sentVerified:false,mailPending:true,linked:false}});
     const linked=await c.env.DB.prepare("SELECT data FROM json_store WHERE scope=? AND main_company_slug=? AND file_name=? LIMIT 1")
       .bind("MUHASEBE_INVOICE_MAIL_LINK",a.tenant,txt(job.draft_id)).first<Row>();
     const stored=(()=>{try{return JSON.parse(txt(linked?.data)||"{}");}catch{return{};}})();
@@ -193,7 +385,8 @@ export function registerAccountingInvoiceMailRoutes(app: Hono<AppEnv>) {
         if(no&&!deliveries.includes(no))deliveries.push(no);
       }
     }
-    return c.json({ok:true,data:{status:role(job.status),linked:Boolean(linked),deliveryNos:deliveries,
+    const sentVerified=await confirmedOutlookSend(c,a.tenant,job);
+    return c.json({ok:true,data:{status:role(job.status),sentVerified,mailPending:!sentVerified,linked:Boolean(linked),deliveryNos:deliveries,
       draftId:canReconcile?txt(job.draft_id):null,sendJobId:canReconcile?txt(job.id):null,
       updatedAt:txt(job.updated_at),providerAccepted:role(job.status)==="ACCEPTED",delivered:false}});
   });
@@ -394,15 +587,27 @@ export function registerAccountingInvoiceMailRoutes(app: Hono<AppEnv>) {
       if(txt(item.file_name)!==id)
         return error(c,"MAIL_CONTACT_EXISTS","Bu kişi firmada zaten kayıtlı. Departmanı mevcut kişi kartından değiştirin.",409);
     }
-    const data={customerName,customerKey,groupCode,firstName,lastName,email,phone,recipientKind,active};
+    // Existing UI edits may omit newer card fields; never erase them implicitly.
+    const priorCard=id?await c.env.DB.prepare("SELECT data FROM json_store WHERE scope=? AND main_company_slug=? AND file_name=? LIMIT 1").bind(CONTACT_SCOPE,a.tenant,id).first<Row>():null;
+    const previousData=priorCard?JSON.parse(txt(priorCard.data)):{};
+    const field=(key:string)=>Object.prototype.hasOwnProperty.call(body,key)?txt(body[key]):txt(previousData[key]);
+    const employeeNo=field("employeeNo"),businessCenter=field("businessCenter"),department=field("department"),jobTitle=field("jobTitle"),mobilePhone=field("mobilePhone"),phoneExtension=field("phoneExtension");
+    if(employeeNo.length>80||businessCenter.length>160||department.length>160||jobTitle.length>120||mobilePhone.length>60||phoneExtension.length>20)
+      return error(c,"MAIL_CONTACT_CARD_INVALID","Sicil no, işletme merkezi ve iletişim alanlarını kontrol edin.",422);
+    if(employeeNo){
+      const duplicate=await c.env.DB.prepare("SELECT file_name FROM json_store WHERE scope=? AND main_company_slug=? AND json_extract(data,'$.customerKey')=? AND json_extract(data,'$.employeeNo')=? AND file_name<>? LIMIT 1").bind(CONTACT_SCOPE,a.tenant,customerKey,employeeNo,id).first<Row>();
+      if(duplicate)return error(c,"MAIL_CONTACT_EMPLOYEE_EXISTS","Bu firmada aynı sicil numarasıyla kişi kayıtlı.",409);
+    }
+    const data={...previousData,customerName,customerKey,groupCode,firstName,lastName,email,phone,recipientKind,active,employeeNo,businessCenter,department,jobTitle,mobilePhone,phoneExtension};
     const ts=now();
     if(id){
       const previous=await c.env.DB.prepare(
         "SELECT id,created_at FROM json_store WHERE scope=? AND main_company_slug=? AND file_name=? LIMIT 1"
       ).bind(CONTACT_SCOPE,a.tenant,id).first<Row>();
       if(!previous)return error(c,"MAIL_CONTACT_NOT_FOUND","Kişi kartı bulunamadı.",404);
-      await c.env.DB.prepare("UPDATE json_store SET data=?,updated_at=? WHERE id=? AND scope=? AND main_company_slug=?")
-        .bind(JSON.stringify(data),ts,previous.id,CONTACT_SCOPE,a.tenant).run();
+      const changed=await c.env.DB.prepare("UPDATE json_store SET data=?,updated_at=? WHERE id=? AND scope=? AND main_company_slug=? AND data=? AND NOT EXISTS (SELECT 1 FROM json_store x WHERE x.scope=? AND x.main_company_slug=? AND x.id<>? AND json_extract(x.data,'$.customerKey')=? AND (json_extract(x.data,'$.email')=? OR (?<>'' AND json_extract(x.data,'$.employeeNo')=?)))")
+        .bind(JSON.stringify(data),ts,previous.id,CONTACT_SCOPE,a.tenant,txt(priorCard?.data),CONTACT_SCOPE,a.tenant,previous.id,customerKey,email,employeeNo,employeeNo).run();
+      if(Number(changed.meta?.changes)!==1)return error(c,"MAIL_CONTACT_CHANGED","Kişi kartı veya sicil kaydı değişti, listeyi yenileyin.",409);
       return c.json({ok:true,data:{...data,id,createdAt:previous.created_at,updatedAt:ts}});
     }
     const newId=crypto.randomUUID();
@@ -410,9 +615,9 @@ export function registerAccountingInvoiceMailRoutes(app: Hono<AppEnv>) {
     // this customer's directory even if both requests passed the initial SELECT.
     const result=await c.env.DB.prepare(
       "INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) "+
-      "SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM json_store WHERE scope=? AND main_company_slug=? AND json_extract(data,'$.email')=? AND json_extract(data,'$.customerKey')=?)"
+      "SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM json_store WHERE scope=? AND main_company_slug=? AND json_extract(data,'$.customerKey')=? AND (json_extract(data,'$.email')=? OR (?<>'' AND json_extract(data,'$.employeeNo')=?)))"
     ).bind(crypto.randomUUID(),CONTACT_SCOPE,a.tenant,newId,JSON.stringify(data),ts,ts,
-      CONTACT_SCOPE,a.tenant,email,customerKey).run();
+      CONTACT_SCOPE,a.tenant,customerKey,email,employeeNo,employeeNo).run();
     if(!Number(result.meta?.changes||0))
       return error(c,"MAIL_CONTACT_EXISTS","Kişi başka bir işlemde kaydedildi; listeyi yenileyin.",409);
     return c.json({ok:true,data:{...data,id:newId,createdAt:ts,updatedAt:ts}},201);

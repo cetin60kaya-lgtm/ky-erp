@@ -1,6 +1,8 @@
 // @ts-nocheck
 import { scopedIsnetTenant } from "./isnet-tenant-guard";
+import { resolveResponsibleMailRoute, validateRecipientContactIds } from "./e-belge-responsible-mail-routing.ts";
 import type { Context, Hono } from "hono";
+import { getAuthenticatedUser } from "./auth-cloud";
 
 type AppEnv = { Bindings: Cloudflare.Env; Variables: { requestId: string } };
 type Row = Record<string, any>;
@@ -199,6 +201,11 @@ export async function readSettings(c: Context<AppEnv>, slug: string) {
   return mergeSettings(row || {});
 }
 
+// Internal, tenant-scoped read for the shared draft motor.
+export async function readBusinessContacts(c: Context<AppEnv>, slug: string) {
+  return storeList(c, CONTACT_SCOPE, slug);
+}
+
 async function writeSettings(c: Context<AppEnv>, slug: string, value: Row) {
   const next = mergeSettings({ ...value, updatedAt: nowIso(), updatedBy: text(value.updatedBy) || "USER" });
   return storePut(c, SETTINGS_SCOPE, slug, next, slug);
@@ -371,6 +378,68 @@ export function registerIsnetBusinessSettingsCloudRoutes(app: Hono<AppEnv>) {
     return c.json({ ok: true, success: true, data: { id, settings } });
   });
 
+  // Exact customer/department default; optional explicit responsible override.
+  // Read/write the same existing department/contact record, no parallel registry.
+  const recipientDefaultsPath = "/api/isnet/business-settings/recipient-defaults";
+  async function recipientDefaultContext(c, slug, input) {
+    const firmId = text(input.companyId), departmentCode = text(input.departmentCode);
+    const responsibleId = text(input.responsibleContactId);
+    const scope = input.scope === "RESPONSIBLE" ? "RESPONSIBLE" : input.scope === "DEPARTMENT" ? "DEPARTMENT" : "";
+    if (!firmId || !departmentCode || !scope || (scope === "RESPONSIBLE" && !responsibleId)) return null;
+    const company = await c.env.DB.prepare("SELECT id FROM companies WHERE main_company_slug=? AND id=? AND deleted_at IS NULL AND is_active=1 LIMIT 1").bind(slug,firmId).first();
+    if (!company) return null;
+    const same = row => row.isActive !== false && text(row.firmId) === firmId && text(row.departmentCode) === departmentCode;
+    const departments = (await storeList(c, DEPARTMENT_SCOPE, slug)).filter(same);
+    const contacts = (await storeList(c, CONTACT_SCOPE, slug)).filter(same);
+    if (departments.length !== 1) return null;
+    const people = contacts.filter(row => text(row.id || row.fileName) === responsibleId);
+    if (scope === "RESPONSIBLE" && people.length !== 1) return null;
+    const record = scope === "DEPARTMENT" ? departments[0] : people[0];
+    const storeScope = scope === "DEPARTMENT" ? DEPARTMENT_SCOPE : CONTACT_SCOPE;
+    const row = await c.env.DB.prepare("SELECT id,data,updated_at FROM json_store WHERE main_company_slug=? AND scope=? AND id=?").bind(slug,storeScope,record.storeId).first();
+    if (!row) return null;
+    // Recheck scope against the exact row version used for comparison.
+    const current = objectOf(row.data);
+    if (!same(current) || (scope === "RESPONSIBLE" && text(current.id || record.fileName) !== responsibleId)) return null;
+    return { row, current, storeScope, scope, contacts, department: departments[0] };
+  }
+  function recipientDefaultView(ctx) {
+    const invoiceKey = "invoiceRecipientContactIds", dispatchKey = "dispatchRecipientContactIds";
+    const effective = key => Object.prototype.hasOwnProperty.call(ctx.current,key) ? ctx.current[key] : ctx.scope === "RESPONSIBLE" ? ctx.department[key] : [];
+    return {
+      scope: ctx.scope, revision: text(ctx.row.updated_at),
+      invoiceRecipientContactIds: Array.isArray(effective(invoiceKey)) ? effective(invoiceKey) : [],
+      dispatchRecipientContactIds: Array.isArray(effective(dispatchKey)) ? effective(dispatchKey) : [],
+      inheritedInvoice: ctx.scope === "RESPONSIBLE" && !Object.prototype.hasOwnProperty.call(ctx.current,invoiceKey),
+      inheritedDispatch: ctx.scope === "RESPONSIBLE" && !Object.prototype.hasOwnProperty.call(ctx.current,dispatchKey),
+      contacts: ctx.contacts.map(row => ({id:text(row.id || row.fileName),fullName:text(row.fullName),email:text(row.email),canReceiveInvoiceMail:row.canReceiveInvoiceMail === true,canReceiveDispatchMail:row.canReceiveDispatchMail === true}))
+    };
+  }
+  app.get(recipientDefaultsPath, async c => {
+    const slug = slugOf(c), ctx = await recipientDefaultContext(c,slug,c.req.query());
+    if (!ctx) return c.json(err("RECIPIENT_SCOPE_INVALID","Firma, departman veya sorumlu kaydı kesin olarak bulunamadı."),404);
+    return c.json({ok:true,data:recipientDefaultView(ctx)});
+  });
+  app.put(recipientDefaultsPath, async c => {
+    const body = await bodyOf(c), slug = slugOf(c,body), actor = await getAuthenticatedUser(c);
+    if (!actor?.id) return c.json(err("UNAUTHORIZED","Geçerli oturum gerekli."),401);
+    const ctx = await recipientDefaultContext(c,slug,body);
+    if (!ctx) return c.json(err("RECIPIENT_SCOPE_INVALID","Firma, departman veya sorumlu kaydı kesin olarak bulunamadı."),404);
+    if (!text(body.expectedRevision) || text(body.expectedRevision) !== text(ctx.row.updated_at))
+      return c.json(err("RECIPIENT_DEFAULTS_CHANGED","Alıcı listesi değişti. Güncel listeyi yükleyin."),409);
+    const invoice = validateRecipientContactIds(body.invoiceRecipientContactIds,ctx.contacts,"invoice");
+    const dispatch = validateRecipientContactIds(body.dispatchRecipientContactIds,ctx.contacts,"dispatch");
+    if (!invoice || !dispatch) return c.json(err("RECIPIENT_SELECTION_INVALID","Her belge türü için aktif ve yetkili kayıtlı alıcı seçilmelidir."),400);
+    const ts = nowIso();
+    const next = {...ctx.current, invoiceRecipientContactIds:invoice.contactIds, dispatchRecipientContactIds:dispatch.contactIds, recipientDefaultsUpdatedBy:text(actor.id), recipientDefaultsUpdatedAt:ts, updatedAt:ts};
+    const result = await c.env.DB.prepare("UPDATE json_store SET data=?,updated_at=? WHERE id=? AND main_company_slug=? AND scope=? AND updated_at=? AND data=?")
+      .bind(JSON.stringify(next),ts,ctx.row.id,slug,ctx.storeScope,ctx.row.updated_at,ctx.row.data).run();
+    if (Number(result.meta?.changes) !== 1) return c.json(err("RECIPIENT_DEFAULTS_CHANGED","Alıcı listesi değişti. Güncel listeyi yükleyin."),409);
+    const saved = await recipientDefaultContext(c,slug,body);
+    if (!saved || saved.row.data !== JSON.stringify(next)) return c.json(err("RECIPIENT_DEFAULTS_READBACK_REQUIRED","Kayıt yeniden doğrulanmalı."),409);
+    return c.json({ok:true,data:recipientDefaultView(saved)});
+  });
+
   app.get("/api/isnet/business-settings/resolve", async (c) => {
     const slug = slugOf(c);
     const settings = await readSettings(c, slug);
@@ -394,6 +463,7 @@ export function registerIsnetBusinessSettingsCloudRoutes(app: Hono<AppEnv>) {
     const departments = (await storeList(c, DEPARTMENT_SCOPE, slug)).filter((row) => row.isActive !== false);
     const contacts = (await storeList(c, CONTACT_SCOPE, slug)).filter((row) => row.isActive !== false);
     const departmentCode = text(mapping?.departmentCode);
+    const recipientRouting = resolveResponsibleMailRoute({ companyId, modelId, mappings, departments, contacts });
     const responsibleContact = contacts.find((row) => text(row.id || row.fileName) === text(mapping?.responsibleContactId)) || null;
     return c.json({
       ok: true,
@@ -403,6 +473,7 @@ export function registerIsnetBusinessSettingsCloudRoutes(app: Hono<AppEnv>) {
         departmentCode,
         department: departments.find((row) => text(row.departmentCode) === departmentCode && (!companyId || !text(row.firmId) || text(row.firmId) === companyId)) || null,
         responsibleContact,
+        recipientRouting,
         contacts: contacts.filter((row) => (!companyId || !text(row.firmId) || text(row.firmId) === companyId) && (!departmentCode || text(row.departmentCode) === departmentCode)),
         settings,
       },

@@ -41,6 +41,12 @@ test("accepted e-Belgeler root uses the same five corporate direction folders as
   ["OUTGOING","E-ARŞİV","Giden e-Arşiv"]
  ]){
   const result=buildEBelgeArchiveRelativePath({...base,root,direction,documentType,originalFileName:"test.xml"});
-  assert.ok(result.startsWith(root+"/"+folder+"/2026/"),result);
+  assert.ok(result.startsWith(root+"/"+folder+"/") && !result.includes("/2026/"),result);
  }
+});
+
+test("HKN official originals are flat and separated by format",()=>{
+ const input={...base,root:"MUHASEBE/e-Belgeler",direction:"OUTGOING",documentType:"GIDEN_FATURA",documentNo:"HKN2026000000123",modelNames:["MODEL A"]};
+ assert.equal(buildEBelgeArchiveRelativePath({...input,originalFileName:"x.pdf"}),"MUHASEBE/e-Belgeler/Giden e-Fatura/HKN E-FATURA PDF/HKN2026000000123 MODEL A.pdf");
+ assert.equal(buildEBelgeArchiveRelativePath({...input,originalFileName:"x.xml"}),"MUHASEBE/e-Belgeler/Giden e-Fatura/HKN E-FATURA XML/HKN2026000000123 MODEL A.xml");
 });
