@@ -4,8 +4,9 @@ import {getStaffSession,clearStaffSession} from "./personnelSession";
 import MobileLogin from "./MobileLogin";
 import "./design-viewer.css";
 
-const labels={IMAGE:"Model görseli",PLACEMENT:"Yerleşim dosyaları",DESIGN:"Desen ve orijinal dosyalar"};
-const groups=["IMAGE","PLACEMENT","DESIGN"];
+const labels={IMAGE:"Model görseli",SOURCE:"Model klasörü / orijinal dosyalar",OUTGOING:"Giden desen / üretim PSD",PLACEMENT:"Yerleşim dosyaları"};
+const groups=["IMAGE","SOURCE","OUTGOING","PLACEMENT"];
+const fileGroup=file=>file.group==="DESIGN"?(file.role==="OUTGOING_DESIGN"||file.role==="RIP_PDF"?"OUTGOING":"SOURCE"):file.group;
 const prefix=id=>"employee-portal/design-viewer/"+encodeURIComponent(id);
 const isImage=file=>["JPG","JPEG","PNG","WEBP"].includes(file.extension);
 function download(blobUrl,name){const a=document.createElement("a");a.href=blobUrl;a.download=name;a.click();}
@@ -201,10 +202,10 @@ export default function DesignViewer({modelId}){
       {cover?<button className="kd-cover" type="button" onClick={()=>{clearOpened();setOpened(cover);setZoom(100);}}><img src={cover.url} alt={model.modelName+" model kartı"}/><span>Görseli büyüt</span></button>:null}
       {groups.map(group=><section className="kd-card" key={group}>
         <h2>{labels[group]}</h2>
-        {model.files.filter(f=>f.group===group).map(file=><button className="kd-file" type="button" key={file.id} disabled={!!busyFile} onClick={()=>openFile(file)}>
-          <span>{group==="IMAGE"?"▧":file.extension==="PDF"?"PDF":file.extension}</span><span>{file.name}<small>{busyFile===file.id?"Açılıyor…":file.previewable?"Görüntüle / indir":"Dosyayı al"}</small></span><b>›</b>
+        {model.files.filter(f=>fileGroup(f)===group).map(file=><button className="kd-file" type="button" key={file.id} disabled={!!busyFile||file.sizeBytes>50_000_000} onClick={()=>openFile(file)}>
+          <span>{group==="IMAGE"?"▧":file.extension==="PDF"?"PDF":file.extension}</span><span>{file.name}<small>{file.sizeBytes>50_000_000?"50 MB üstü · PDF/JPG önizlemesini kullanın":busyFile===file.id?"Açılıyor…":file.previewable?"Görüntüle / indir":"Dosyayı al"}</small>{file.modifiedAt?<small>Dosya güncelleme: {catalogDate(file.modifiedAt)}</small>:null}</span><b>›</b>
         </button>)}
-        {!model.files.some(f=>f.group===group)?<p className="kd-sub">Onaylı dosya henüz yok.</p>:null}
+        {!model.files.some(f=>fileGroup(f)===group)?<p className="kd-sub">Onaylı dosya henüz yok.</p>:null}
       </section>)}</>:null}
     {opened?<div className="kd-overlay" role="dialog" aria-modal="true" aria-label={opened.file.name} onKeyDown={e=>{if(e.key==="Escape")clearOpened();}}>
       <section className="kd-dialog">
