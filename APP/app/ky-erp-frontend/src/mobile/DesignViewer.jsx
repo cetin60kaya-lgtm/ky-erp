@@ -160,7 +160,8 @@ export default function DesignViewer({modelId}){
   useEffect(()=>{
     document.title="KY DESEN";
     if(session)void reload();
-    return()=>{request.current?.abort();fileRequest.current?.abort();for(const url of urls.current)URL.revokeObjectURL(url);urls.current.clear();if(coverUrl.current)URL.revokeObjectURL(coverUrl.current);coverUrl.current=null;};
+    const openedUrls=urls.current;
+    return()=>{request.current?.abort();fileRequest.current?.abort();for(const url of openedUrls)URL.revokeObjectURL(url);openedUrls.clear();if(coverUrl.current)URL.revokeObjectURL(coverUrl.current);coverUrl.current=null;};
   },[session,reload]);
   async function register(){
     if(!account||loading)return;
