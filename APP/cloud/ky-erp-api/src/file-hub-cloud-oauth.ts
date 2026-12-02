@@ -4,7 +4,7 @@ import type { Context, Hono } from "hono";
 import { getAuthenticatedUser } from "./auth-cloud";
 import { canManageOwnCompanyStorage, canReadOwnCompanyStorage } from "./file-hub-company-owner-access";
 import { syncFileHubDesignModel } from "./file-hub-design-sync";
-import { selectCloudModelBinding, canUseModelImageFolder, classifyDesignSourcePath, matchExistingDesignModelNames, normalizeDesignModelKey, findUniqueMissingDesignImageModel } from "./file-hub-cloud-model-binding";
+import { selectCloudModelBinding, canUseModelImageFolder, classifyDesignSourcePath, matchExistingDesignModelNames, normalizeDesignModelKey, findUniqueMissingDesignImageModel, selectDesignFileModelCandidates } from "./file-hub-cloud-model-binding";
 import { prioritizeGoogleScanQueue } from "./file-hub-google-priority";
 import { cloudRemovalRequiresFullReconciliation } from "./file-hub-delta-removal";
 
@@ -424,7 +424,7 @@ function isGenericStd02CardName(name:unknown){ return /^MODEL\.(?:JPE?G|PNG|WEBP
 async function syncCloudDesignBinding(c:Context<AppEnv>,slug:string,connectionId:string,fileAssetId:string,item:Row,relativePath:string,provider:string,freshDriveDelta=false){
   const result=await c.env.DB.prepare(`SELECT module_code,purpose_code,root_path
       FROM file_hub_bindings
-     WHERE main_company_slug=? AND storage_connection_id=? AND sync_enabled=1
+     WHERE main_company_slug=? AND storage_connection_id=? AND read_enabled=1 AND sync_enabled=1
        AND module_code IN ('DESEN','DTF','IMALAT')
      ORDER BY LENGTH(root_path) DESC`).bind(slug,connectionId).all<Row>();
   const binding=selectCloudModelBinding(result.results||[],relativePath,text(item.name));
@@ -432,35 +432,43 @@ async function syncCloudDesignBinding(c:Context<AppEnv>,slug:string,connectionId
   const extension=upper(text(item.name).split(".").pop());
   const classified=classifyDesignSourcePath(binding,relativePath);
   const purposeCode=classified.isDtf && extension!=="PDF" ? "MODEL_SOURCE" : classified.purposeCode;
+  // Provider identity wins on all four DESEN purposes, not just MODEL.jpg.
+  // An old relation must not be silently replaced by a filename after rename.
+  const existingLinks=await c.env.DB.prepare(
+    "SELECT DISTINCT r.entity_id,r.relation_type,m.id,m.model_name,m.company_id,m.customer_id,m.status,m.deleted_at FROM file_hub_relations r LEFT JOIN model_records m ON m.id=r.entity_id AND m.main_company_slug=r.main_company_slug WHERE r.main_company_slug=? AND r.file_asset_id=? AND r.entity_type='MODEL'"
+  ).bind(slug,fileAssetId).all<Row>();
+  const linked=existingLinks.results||[];
+  const isRgb=purposeCode==="MODEL_IMAGE";
+  const relationType=classified.isDtf ? (extension==="PDF"?"RIP_PDF":"DTF_SOURCE") : purposeCode;
+  if(linked.length){
+    const compatible=linked.every(row=>text(row.id)===text(row.entity_id)&&!text(row.deleted_at)&&
+      !["ARCHIVE","ARCHIVED","CANCELLED","IPTAL"].includes(upper(row.status))&&
+      (text(row.relation_type)===relationType||(isRgb&&text(row.relation_type)==="REVISION_IMAGE")));
+    if(!compatible)return null;
+    const unique=[...new Map(linked.map(row=>[text(row.id),row])).values()];
+    // Existing multi-model outgoing PSDs retain every explicit relation.
+    // For a non-shared source do not guess which one owns the file.
+    if(unique.length>1&&purposeCode!=="OUTGOING_DESIGN")return null;
+    let first:Row|null=null,matchedCount=0;
+    for(const link of unique){
+      const companyId=text(link.company_id||link.customer_id);
+      if(!companyId)continue; // unresolved customer stays in the existing index.
+      const synced=await syncFileHubDesignModel(c,{slug,fileAssetId,modelName:link.model_name,
+        canonicalModelId:link.id,companyId,purposeCode,extension,isDtf:classified.isDtf,
+        fileName:text(item.name),mimeType:text(item.mimeType),sizeBytes:Number(item.size||0),
+        sha256:text(item.sha256||item.checksum),sourceModifiedAt:text(item.modifiedAt),createdAt:text(item.createdAt),
+        relativePath,providerType:provider,storageConnectionId:connectionId,
+        freshDriveDelta:freshDriveDelta&&provider==="GOOGLE_DRIVE"&&isRgb});
+      if(synced?.modelId){first||=synced;matchedCount++;}
+    }
+    return first?{...first,matchedCount}:null;
+  }
+  // A generic STD-02 card never creates a model called MODEL.
+  if(isGenericStd02CardName(item.name))return null;
   const names=await knownDesignModelNames(c,slug);
   const sourceStem=designModelIdentity(item.name);
-  // STD-02 uses a fixed MODEL.jpg name. Never infer a global model named MODEL.
-  // Explicit canonical-ID file intake will attach these after identity validation.
-  if (isGenericStd02CardName(item.name)) {
-    // A previously explicit provider-ID relation wins over the generic filename.
-    const links=await c.env.DB.prepare("SELECT DISTINCT m.id,m.model_name,m.company_id,m.customer_id,r.relation_type FROM file_hub_relations r JOIN model_records m ON m.id=r.entity_id AND m.main_company_slug=r.main_company_slug AND m.deleted_at IS NULL WHERE r.main_company_slug=? AND r.file_asset_id=? AND r.entity_type='MODEL'").bind(slug,fileAssetId).all<Row>();
-    const rows=links.results||[];
-    if(rows.length!==1 || !text(rows[0].company_id||rows[0].customer_id))return null;
-    const link=rows[0];
-    if(![purposeCode,"REVISION_IMAGE"].includes(text(link.relation_type)))return null;
-    return syncFileHubDesignModel(c,{slug,fileAssetId,modelName:link.model_name,canonicalModelId:link.id,companyId:link.company_id||link.customer_id,
-      purposeCode,extension,fileName:text(item.name),mimeType:text(item.mimeType),sizeBytes:Number(item.size||0),sha256:text(item.sha256),sourceModifiedAt:text(item.modifiedAt),
-      relativePath,providerType:provider,storageConnectionId:connectionId,freshDriveDelta:freshDriveDelta&&purposeCode==="MODEL_IMAGE"});
-  }
-  const folderMatches=classified.folderModelName
-    ? matchExistingDesignModelNames(names,classified.folderModelName).filter((name:string)=>normalizeDesignModelKey(name)===normalizeDesignModelKey(classified.folderModelName))
-    : [];
-  // Gelen kaynakta klasör adı baskın; yerleşim/giden üretimde yalnız bilinen
-  // model adlarını ara. Tire ve A/B varyantlarının gerçek model adını bozma.
-  const isRgb = purposeCode==="MODEL_IMAGE";
-  const otherMatches=classified.folderModelName ? folderMatches
-    : matchExistingDesignModelNames(names,sourceStem,{multi:purposeCode==="OUTGOING_DESIGN"});
-  // RGB ana görselde dosya adı TAM model adı olmalıdır. K-B_BOY, ILAVE vb.
-  // kısmi eşleşmeler ana görseli sessizce değiştiremez; inceleme bekler.
-  const candidates=isRgb
-    ? otherMatches.filter((name:string)=>normalizeDesignModelKey(name)===normalizeDesignModelKey(sourceStem))
-    : otherMatches;
-  const ambiguousRgb=isRgb && !candidates.length && otherMatches.length>0;
+  const candidates=selectDesignFileModelCandidates(names,text(item.name),purposeCode,classified.folderModelName);
+  const ambiguousRgb=isRgb&&!candidates.length&&matchExistingDesignModelNames(names,sourceStem,{multi:true}).length>0;
   // Yeni model oluşturabilen tek legacy akış: tam yeni RGB dosya adı.
   // PSD, PDF, AI, DTF ve kalıp dosyası tek başına yeni model oluşturamaz.
   const selected=candidates.length ? candidates
@@ -471,11 +479,11 @@ async function syncCloudDesignBinding(c:Context<AppEnv>,slug:string,connectionId
     const synced = await syncFileHubDesignModel(c,{
       slug,fileAssetId,modelName,purposeCode,isDtf:classified.isDtf,
       fileName:text(item.name),extension,mimeType:text(item.mimeType),sizeBytes:Number(item.size||0),
-      sha256:text(item.sha256||item.checksum),sourceModifiedAt:text(item.modifiedAt),relativePath,providerType:provider,storageConnectionId:connectionId,
+      sha256:text(item.sha256||item.checksum),sourceModifiedAt:text(item.modifiedAt),createdAt:text(item.createdAt),relativePath,providerType:provider,storageConnectionId:connectionId,
       freshDriveDelta: freshDriveDelta && provider === "GOOGLE_DRIVE" && isRgb,
     });
     if(!synced?.modelId)continue;
-    await insertCloudDesignRelation(c,slug,fileAssetId,synced.modelId,classified.isDtf ? (extension==="PDF" ? "RIP_PDF" : "DTF_SOURCE") : purposeCode,
+    await insertCloudDesignRelation(c,slug,fileAssetId,synced.modelId,synced.role==="REVISION_IMAGE"?"REVISION_IMAGE":relationType,
       {moduleCode:upper(binding.module_code),purposeCode,relativePath,provider,isDtf:classified.isDtf});
     matchedCount+=1;
     first ||= synced;
