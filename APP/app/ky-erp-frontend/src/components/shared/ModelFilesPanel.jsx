@@ -284,16 +284,22 @@ export default function ModelFilesPanel({ modelId, modelName = "", activeMainCom
       )}
       {error && <p className="ky-model-files-error" role="alert">{error}</p>}
       {notice && <p className="ky-model-files-success" role="status">{notice}</p>}
-      <details className="ky-model-files-list" defaultOpen>
-        <summary>Bağlı Dosyalar ({files.length})</summary>
-        {!files.length ? <p>Henüz bu kartla ilişkilendirilen Drive dosyası yok.</p> :
-          <ul>{files.map((f) => <li key={f.id}>
-            <div><strong>{f.fileName}</strong><small>{f.role === "MODEL_SOURCE" ? modelSourceFileType(f.fileName) : f.role} · {f.documentNo || ""} {f.documentStatus || ""}</small>
-              {(f.variants || []).map((v, i) => <small key={i}>{v.boy || "Boy belirtilmedi"}{v.printArea ? " · " + v.printArea : ""}</small>)}
-            </div><button type="button" onClick={() => openFile(f)}>Dosyayı Aç / İndir</button>
-          </li>)}</ul>
-        }
-      </details>
+      <div className="ky-model-files-list" aria-label="Model arşiv kaynakları">
+        {loading?<p role="status">Model dosyaları okunuyor…</p>:null}
+        {[...CATEGORIES,["OTHER","Diğer bağlı dosyalar"]].map(([code,title])=>{
+          const list=files.filter(f=>code==="OTHER"?!CATEGORIES.some(([known])=>known===f.role):f.role===code);
+          if(code==="OTHER"&&!list.length)return null;
+          return <details key={code} open>
+            <summary>{title} ({list.length})</summary>
+            {!loading&&!list.length?<p>Bu modelle ilişkilendirilmiş dosya henüz yok.</p>:null}
+            <ul>{list.map((f)=><li key={f.id}>
+              <div><strong>{f.fileName}</strong><small>{f.role==="MODEL_SOURCE"?modelSourceFileType(f.fileName):f.role} · {f.documentNo||""} {f.documentStatus||""}</small>
+                {(f.variants||[]).map((v,i)=><small key={i}>{v.boy||"Boy belirtilmedi"}{v.printArea?" · "+v.printArea:""}</small>)}
+              </div><button type="button" onClick={()=>openFile(f)}>Dosyayı Aç / İndir</button>
+            </li>)}</ul>
+          </details>;
+        })}
+      </div>
     </section>
   );
 }
