@@ -32,11 +32,20 @@ test("staff allowlist is narrow and returned payload has no provider credentials
  assert.equal(viewerOccupations.has("NUMUNECI"),true);
  assert.equal(viewerOccupations.has("PERSONEL"),false);
  const v=viewerFileView({...row,provider_file_id:"hidden",storage_connection_id:"hidden",access_token:"hidden"},canonical);
- assert.deepEqual(Object.keys(v||{}).sort(),["extension","group","id","name","previewable","sizeBytes"].sort());
+ assert.deepEqual(Object.keys(v||{}).sort(),["extension","group","id","name","previewable","sizeBytes","role","modifiedAt"].sort());
 });
 
 test("50 MB ortak sınır ve geçersiz boyutlar",()=>{
  assert.equal(VIEWER_MAX_BYTES,50_000_000);
  for(const v of [1,25_000_001,50_000_000])assert.equal(viewerSizeAllowed(v),true);
  for(const v of [0,-1,50_000_001,Infinity,NaN,1.1])assert.equal(viewerSizeAllowed(v),false);
+});
+
+test("source and outgoing files retain separate roles without breaking legacy groups",()=>{
+ for(const role of ["MODEL_SOURCE","OUTGOING_DESIGN"]){
+  const v=viewerFileView({...row,relation_type:role,file_name:"MEOPAR.psd",extension:"PSD"},canonical);
+  assert.equal(v?.group,"DESIGN");
+  assert.equal(v?.role,role);
+  assert.equal(v?.modifiedAt,row.publication_modified_at);
+ }
 });
