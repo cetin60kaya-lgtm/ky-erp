@@ -25,7 +25,9 @@ test("Drive File Hub MODEL relation refers to the actual saved model ID", () => 
 test("JPEG creates a model card without guessing a customer company", () => {
   assert.doesNotMatch(design, /TAHA GİYİM|TAHA GIYIM/);
   assert.match(design, /return \{ companyId: "", companyName: "" \}/);
-  assert.match(design, /existingCanonicalModel\(c, slug, modelName\)/);
+  assert.match(design, /existingCanonicalModel\(c,\s*slug,\s*modelName\)/);
+  assert.match(design, /text\(canonical\.company_id\|\|canonical\.customer_id\)!==text\(input\.companyId\)/);
+  assert.match(design, /if\(current && \(!canonical \|\| text\(current\.id\)!==text\(canonical\.id\)\)\)return null/);
   assert.match(design, /!current && !canonical && purposeCode !== "MODEL_IMAGE"/);
   assert.match(design, /await ensureCanonicalModel\(c, slug,/);
   assert.match(design, /id: identity\.id/);

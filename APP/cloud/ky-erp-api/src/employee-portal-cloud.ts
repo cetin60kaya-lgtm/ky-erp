@@ -5,6 +5,9 @@ import { hash } from "bcryptjs";
 import { getAuthenticatedUser } from "./auth-cloud";
 import { calculateStatutoryAnnualLeave, calculateAnnualLeaveBalance } from "./ik-relational-cloud";
 import { savePersonnelProductionEntry } from "./production-runtime-v2";
+import { viewerId, viewerOccupations, viewerFileView, viewerContentType, viewerSizeAllowed } from "./desen-viewer-core.ts";
+import { streamPublishedDesignViewerFile } from "./file-hub-cloud-oauth";
+import { designPhotoSearchTerms } from "./desen-ai";
 
 const text = (value: unknown) => value === null || value === undefined ? "" : String(value).trim();
 const roleOf = (value: unknown) => text(value).toUpperCase().replace(/İ/g, "I");
@@ -147,7 +150,134 @@ async function ownInfo(c:any,ctx:any) {
     capabilities:{selfInfo:true,workForm:text(ctx.account.occupation)==="MAKINACI"?"MACHINE_ENTRY":text(ctx.account.occupation)==="NUMUNECI"?"SAMPLE_FORM_PLANNED":text(ctx.account.occupation)==="BOYACI"?"DYE_FORM_PLANNED":"SELF_ONLY",deviceKind:ctx.device.kind},
   };
 }
+// All staff viewer routes reuse the existing account and device proof.
+// Never return generic File Hub search, provider IDs, folders, or accounting data.
+async function viewerAccount(c:any){
+  const ctx=await prove(c);
+  if(ctx.response)return ctx;
+  if(!viewerOccupations.has(roleOf(ctx.account.occupation)))return {response:err(c,403,"DESIGN_VIEW_FORBIDDEN","Desen görüntüleme yetkiniz yok.")};
+  const person=await c.env.DB.prepare("SELECT status FROM hr_monthly_employees WHERE id=? AND main_company_id=? LIMIT 1").bind(ctx.account.employee_id,ctx.account.main_company_slug).first();
+  if(!person||["PASIF","PASSIVE","INACTIVE","TERMINATED","AYRILDI"].includes(roleOf(person.status)))return {response:err(c,403,"PERSONNEL_INACTIVE","Aktif personel kaydı gerekli.")};
+  return {ctx,slug:text(ctx.account.main_company_slug)};
+}
+async function viewerContext(c:any){
+  const base=await viewerAccount(c);if(base.response)return base;
+  const {ctx,slug}=base;
+  const modelId=text(c.req.param("modelId"));
+  if(!viewerId(modelId))return {response:err(c,400,"MODEL_ID_INVALID","Model kodu geçersiz.")};
+  const model=await c.env.DB.prepare("SELECT id,model_name,model_code,customer_name,image_url,status FROM model_records WHERE id=? AND main_company_slug=? AND deleted_at IS NULL LIMIT 1").bind(modelId,slug).first();
+  if(!model||["ARCHIVE","ARCHIVED","CANCELLED","IPTAL"].includes(roleOf(model.status)))return {response:err(c,404,"MODEL_NOT_FOUND","Model bulunamadı veya erişim yok.")};
+  return {ctx,slug,model};
+}
+async function publishedViewerRows(c:any,scope:any,assetId=""){
+  const sql=`SELECT DISTINCT a.id asset_id,a.file_name,a.extension,a.size_bytes,r.relation_type,l.provider_modified_at,l.provider_file_id,l.storage_connection_id,l.relative_path,
+    json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerProviderModifiedAt') publication_modified_at,
+    json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerSha256') publication_sha256
+    FROM file_hub_relations r JOIN file_hub_assets a ON a.id=r.file_asset_id AND a.main_company_slug=r.main_company_slug
+    JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1
+    JOIN file_hub_connections sc ON sc.id=l.storage_connection_id AND sc.main_company_slug=l.main_company_slug AND sc.is_active=1 AND sc.provider_type='GOOGLE_DRIVE'
+    WHERE r.main_company_slug=? AND r.entity_type='MODEL' AND r.entity_id=? AND a.status='AVAILABLE'
+      AND NOT EXISTS(SELECT 1 FROM file_hub_relations other
+        WHERE other.main_company_slug=r.main_company_slug AND other.file_asset_id=r.file_asset_id
+          AND other.entity_type='MODEL' AND other.entity_id<>r.entity_id)
+      AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerPublished')=1
+      AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerProviderFileId')=l.provider_file_id
+      AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerStorageConnectionId')=l.storage_connection_id
+      AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerProviderModifiedAt')=l.provider_modified_at
+      AND (?='' OR a.id=?) ORDER BY a.file_name LIMIT 201`;
+  const result=await c.env.DB.prepare(sql).bind(scope.slug,scope.model.id,assetId,assetId).all();
+  const rows=result.results||[];
+  if(rows.length>200)throw Error("VIEWER_FILE_LIMIT");
+  return rows.map((row:any)=>({row,file:viewerFileView(row,scope.model.image_url)})).filter((item:any)=>item.file);
+}
+function registerDesignViewerRoutes(app:any){
+  app.post("/api/employee-portal/design-viewer/photo-query",async(c:any)=>{
+    const scope=await viewerAccount(c);if(scope.response)return scope.response;
+    const body=await bodyOf(c);
+    try{
+      const terms=await designPhotoSearchTerms(c,scope.slug,text(body.jpegBase64));
+      if(!terms.length)return err(c,422,"PHOTO_NO_FEATURES","Fotoğraftan aranabilir özellik çıkarılamadı.");
+      return ok(c,{terms});
+    }catch(e){
+      const code=e instanceof Error?e.message:"";
+      if(code==="PHOTO_INVALID")return err(c,400,code,"Fotoğraf biçimi veya boyutu geçersiz.");
+      if(code==="AI_BLOCKED")return err(c,403,code,"Firmanızın AI kullanım izni veya limiti uygun değil.");
+      return err(c,503,"PHOTO_ANALYSIS_FAILED","Fotoğraf analizi tamamlanamadı. Tekrar deneyin veya model adıyla arayın.");
+    }
+  });
+  // The catalog is a signed, read-only request. Filters live in the signed body.
+  app.post("/api/employee-portal/design-viewer/catalog",async(c:any)=>{
+    const scope=await viewerAccount(c);if(scope.response)return scope.response;
+    const body=await bodyOf(c),q=text(body.q).slice(0,160),companyId=text(body.companyId).slice(0,100);
+    const page=Math.max(0,Math.min(10000,Math.floor(Number(body.page)||0))),size=8;
+    const sort=body.sort==="recent"?"recent":"name";
+    // Reuse the existing Desen Workflow AI index only for the exact published image revision.
+    // No private metadata, Drive paths or raw AI descriptions leave the server.
+    const base=`WITH images AS (
+      SELECT m.id,m.model_name,m.model_code,m.customer_name,COALESCE(NULLIF(m.company_id,''),m.customer_id,'') company_id,
+        a.id image_id,MIN(a.first_seen_at) first_seen_at,MAX(json_extract(CASE WHEN json_valid(a.metadata) THEN a.metadata ELSE '{}' END,'$.providerCreatedAt')) created_at,MAX(l.provider_modified_at) modified_at,
+        MAX(CASE WHEN json_extract(CASE WHEN json_valid(j.data) THEN j.data ELSE '{}' END,'$.metadata.analysis.visionStatus')='COMPLETED'
+          AND json_extract(CASE WHEN json_valid(j.data) THEN j.data ELSE '{}' END,'$.metadata.analysis.sourceFingerprint') =
+            a.id||':'||json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerSha256')
+          THEN json_extract(CASE WHEN json_valid(j.data) THEN j.data ELSE '{}' END,'$.metadata.analysis.searchText') ELSE '' END) analysis_text
+      FROM model_records m
+      JOIN file_hub_relations r ON r.entity_type='MODEL' AND r.entity_id=m.id AND r.main_company_slug=m.main_company_slug AND r.relation_type='MODEL_IMAGE'
+      JOIN file_hub_assets a ON a.id=r.file_asset_id AND a.main_company_slug=r.main_company_slug AND a.status='AVAILABLE'
+      JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1
+      JOIN file_hub_connections sc ON sc.id=l.storage_connection_id AND sc.main_company_slug=l.main_company_slug AND sc.is_active=1 AND sc.provider_type='GOOGLE_DRIVE'
+      LEFT JOIN json_store j ON j.scope='DESEN_WORKFLOW_MODEL' AND j.main_company_slug=m.main_company_slug AND j.file_name=m.id
+      WHERE m.main_company_slug=? AND m.deleted_at IS NULL
+        AND UPPER(COALESCE(m.status,'')) NOT IN ('ARCHIVE','ARCHIVED','CANCELLED','IPTAL')
+        AND UPPER(a.extension) IN ('JPG','JPEG','PNG','WEBP')
+        AND m.image_url='/api/file-hub/files/'||a.id||'/preview'
+        AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerPublished')=1
+        AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerProviderFileId')=l.provider_file_id
+        AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerStorageConnectionId')=l.storage_connection_id
+        AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerProviderModifiedAt')=l.provider_modified_at
+        AND length(json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerSha256'))=64
+        AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerSha256') NOT GLOB '*[^0-9a-f]*'
+      GROUP BY m.id,a.id
+    )`;
+    const fold=(expr:string)=>"lower(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace("+expr+",'İ','i'),'I','i'),'ı','i'),'Ş','s'),'ş','s'),'Ğ','g'),'ğ','g'),'Ü','u'),'ü','u'),'Ö','o'),'ö','o'),'Ç','c'),'ç','c'))";
+    const normalize=(v:string)=>v.toLocaleLowerCase("tr-TR").normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/ı/g,"i");
+    const normalized=normalize(q);
+    const photoTerms=Array.isArray(body.photoTerms)?[...new Set(body.photoTerms.slice(0,12).map((x:any)=>normalize(text(x).slice(0,60))).filter((x:string)=>x.length>=3))]:[];
+    const terms=normalized.split(/\s+/).filter(Boolean).slice(0,8);
+    const searchable=fold("COALESCE(model_name,'')||' '||COALESCE(model_code,'')||' '||COALESCE(customer_name,'')||' '||COALESCE(analysis_text,'')");
+    const where=" WHERE (?='' OR company_id=?)"+terms.map(()=> " AND instr("+searchable+",?)>0").join("");
+    const score=photoTerms.length?photoTerms.map(()=>"(CASE WHEN instr("+fold("COALESCE(analysis_text,'')")+",?)>0 THEN 1 ELSE 0 END)").join("+"):"0";
+    const order=(photoTerms.length?"photo_score DESC,":"")+(sort==="recent"?"modified_at DESC,first_seen_at DESC,id":"model_name COLLATE NOCASE,id");
+    try{
+      const result=await c.env.DB.prepare(base+", ranked AS (SELECT *,("+score+") photo_score FROM images"+where+") SELECT id,model_name,model_code,customer_name,company_id,image_id,first_seen_at,created_at,modified_at FROM ranked"+(photoTerms.length?" WHERE photo_score>0":"")+" ORDER BY "+order+" LIMIT ? OFFSET ?").bind(scope.slug,...photoTerms,companyId,companyId,...terms,size+1,page*size).all();
+      const firms=await c.env.DB.prepare(base+" SELECT company_id,MAX(customer_name) company_name FROM images WHERE company_id<>'' GROUP BY company_id ORDER BY company_name COLLATE NOCASE,company_id").bind(scope.slug).all();
+      const rows=result.results||[];
+      return ok(c,{models:rows.slice(0,size).map((r:any)=>({modelId:text(r.id),modelName:text(r.model_name),modelCode:text(r.model_code),companyId:text(r.company_id),companyName:text(r.customer_name),imageId:text(r.image_id),imageCreatedAt:text(r.created_at),imageIndexedAt:text(r.first_seen_at),imageModifiedAt:text(r.modified_at)})),companies:(firms.results||[]).map((r:any)=>({id:text(r.company_id),name:text(r.company_name)})),hasMore:rows.length>size});
+    }catch{return err(c,409,"VIEWER_CATALOG_UNVERIFIED","Model listesi doğrulanamadı.");}
+  });
+
+  app.get("/api/employee-portal/design-viewer/:modelId",async(c:any)=>{
+    const scope=await viewerContext(c);if(scope.response)return scope.response;
+    let items;
+    try{items=await publishedViewerRows(c,scope);}catch{return err(c,409,"VIEWER_FILE_LIST_UNVERIFIED","Dosya listesi kontrol bekliyor.");}
+    const files=[...new Map(items.map((x:any)=>[x.file.id,x.file])).values()];
+    return ok(c,{modelId:scope.model.id,modelName:text(scope.model.model_name),modelCode:text(scope.model.model_code),companyName:text(scope.model.customer_name),files});
+  });
+  app.get("/api/employee-portal/design-viewer/:modelId/files/:assetId",async(c:any)=>{
+    const scope=await viewerContext(c);if(scope.response)return scope.response;
+    const id=text(c.req.param("assetId"));
+    if(!viewerId(id))return err(c,400,"FILE_ID_INVALID","Dosya kimliği geçersiz.");
+    const rows=await publishedViewerRows(c,scope,id);
+    if(rows.length!==1)return err(c,404,"FILE_NOT_FOUND","Dosya bulunamadı veya yayımlanmamış.");
+    const {row,file}=rows[0];
+    if(!viewerSizeAllowed(file.sizeBytes))return err(c,413,"VIEWER_FILE_TOO_LARGE","Dosya 50 MB sınırını aşıyor veya boyutu doğrulanamadı. PDF/JPG önizlemesini kullanın.");
+    try{
+      const body=await streamPublishedDesignViewerFile(c,scope.slug,row);
+      return new Response(body,{headers:{"Content-Type":viewerContentType(file.extension),"Content-Disposition":"attachment; filename*=UTF-8''"+encodeURIComponent(file.name),"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
+    }catch{return err(c,409,"VIEWER_FILE_CHANGED_OR_UNAVAILABLE","Dosya değişmiş veya geçici olarak okunamıyor. Desen birimi güncel dosyayı doğrulamalı.");}
+  });
+}
 export function registerEmployeePortalRoutes(app:any) {
+  registerDesignViewerRoutes(app);
   // Firma secimi icin yalniz aktif sirket adlari yayinlanir; kisi veya mali veri yok.
   app.get("/api/employee-portal/companies",async(c:any)=>{
     const rows=await c.env.DB.prepare("SELECT slug,name FROM main_companies WHERE COALESCE(is_active,1)<>0 ORDER BY name COLLATE NOCASE").all();

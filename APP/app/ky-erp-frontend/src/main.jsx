@@ -145,15 +145,15 @@ async function renderCanonicalHost() {
     const { isAuthenticated, user } = useAuth();
     const [loginOpen, setLoginOpen] = useState(() => {
       const initialPath = String(window.location.pathname || "/").toLowerCase();
-      return directLoginPaths.has(initialPath) || initialPath !== "/";
+      return directLoginPaths.has(initialPath) || initialPath !== "/" || new URLSearchParams(window.location.search).has("modelId");
     });
 
     useEffect(() => {
       const openLogin = () => {
-        if (window.location.pathname === "/") window.history.pushState({}, "", "/giris");
+        if (window.location.pathname === "/") window.history.pushState({}, "", "/giris" + window.location.search);
         setLoginOpen(true);
       };
-      const syncLoginRoute = () => setLoginOpen(window.location.pathname !== "/");
+      const syncLoginRoute = () => setLoginOpen(window.location.pathname !== "/" || new URLSearchParams(window.location.search).has("modelId"));
       window.addEventListener("kyerp:open-login", openLogin);
       window.addEventListener("popstate", syncLoginRoute);
       return () => {
@@ -163,12 +163,12 @@ async function renderCanonicalHost() {
     }, []);
 
     const showLogin = () => {
-      if (window.location.pathname === "/") window.history.pushState({}, "", "/giris");
+      if (window.location.pathname === "/") window.history.pushState({}, "", "/giris" + window.location.search);
       setLoginOpen(true);
     };
     const closeLogin = () => {
       setLoginOpen(false);
-      if (window.location.pathname !== "/") window.history.replaceState({}, "", "/");
+      if (window.location.pathname !== "/") window.history.replaceState({}, "", "/" + window.location.search);
     };
 
     if (isAuthenticated) return <AuthenticatedWorkspace user={user} />;
@@ -231,6 +231,13 @@ const isMobileRoute = /^\/mobile(?:\/|$)/i.test(window.location.pathname);
 async function renderMobileHost() {
   const path = String(window.location.pathname || "").toLowerCase();
 
+  if(/^\/mobile\/desen(?:\/[A-Za-z0-9_-]{8,80})?\/?$/i.test(window.location.pathname)){
+    await import("./mobile/mobile.css");
+    const {default:DesignViewer}=await import("./mobile/DesignViewer.jsx");
+    const modelId=window.location.pathname.split("/")[3]||"";
+    ReactDOM.createRoot(rootElement).render(<React.StrictMode><DesignViewer modelId={modelId}/></React.StrictMode>);
+    return;
+  }
   // Keep the two public mobile entry routes independent from the full mobile ERP bundle.
   // A failure in Muhasebe/İmalat/Boyahane/Admin must not take down login or personnel self-service.
   if (/^\/mobile\/login(?:\/|$)/.test(path)) {

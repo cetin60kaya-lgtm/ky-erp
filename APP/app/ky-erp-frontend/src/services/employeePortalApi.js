@@ -43,7 +43,7 @@ async function sha256Hex(value) {
   const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value));
   return Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,"0")).join("");
 }
-export async function personnelRequest(path,{method="GET",body,device}={}) {
+export async function personnelRequest(path,{method="GET",body,device,responseType="json",signal}={}) {
   const clean=path.replace(/^\/+/, "");
   const url=API+"/"+clean,pathname="/api/"+clean;
   const raw=body===undefined?"":JSON.stringify(body);
@@ -56,9 +56,10 @@ export async function personnelRequest(path,{method="GET",body,device}={}) {
     const signature=new Uint8Array(await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},device.privateKey,new TextEncoder().encode(signed)));
     Object.assign(headers,{"X-KYERP-Employee-Device":device.deviceId,"X-KYERP-Employee-Timestamp":timestamp,"X-KYERP-Employee-Nonce":nonce,"X-KYERP-Employee-Signature":bytes64url(signature)});
   }
-  const response=await fetch(url,{method,headers,cache:"no-store",...(body!==undefined?{body:raw}:{})});
+  const response=await fetch(url,{method,headers,cache:"no-store",signal,...(body!==undefined?{body:raw}:{})});
+  if(response.ok&&responseType==="blob")return response.blob();
   const payload=await response.json().catch(()=>({ok:false,error:{message:"Yanıt okunamadi."}}));
-  if(!response.ok||payload.ok===false)throw new Error(payload?.error?.message||"Islem basarisiz.");
+  if(!response.ok||payload.ok===false)throw Object.assign(new Error(payload?.error?.message||"Islem basarisiz."),{status:response.status,code:payload?.error?.code});
   return payload.data;
 }
 export async function registerPersonnelDevice(account,kind,label) {

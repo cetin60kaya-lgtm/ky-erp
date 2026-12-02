@@ -139,3 +139,21 @@ export function matchExistingDesignModelNames(
   }
   return result;
 }
+
+
+/** Do not choose the first substring when a placement can refer to several
+ * models. Keep exact-name precedence and let the canonical identity resolver
+ * reject duplicate company/model IDs. A legacy name match is only a candidate. */
+export function selectDesignFileModelCandidates(
+  knownNames: readonly string[], sourceName: string, purposeCode: string, folderModelName = "",
+): string[] {
+  const target = folderModelName || sourceName.replace(/\.[^.]+$/, "");
+  const key = normalizeDesignModelKey(target);
+  if (!key) return [];
+  const exact = [...new Set(knownNames.filter(name => normalizeDesignModelKey(name) === key))];
+  if (exact.length) return exact;
+  if (folderModelName || purposeCode === "MODEL_IMAGE") return [];
+  const matches = matchExistingDesignModelNames(knownNames, sourceName, {multi:true});
+  if (purposeCode === "OUTGOING_DESIGN") return matches;
+  return matches.length === 1 ? matches : [];
+}
