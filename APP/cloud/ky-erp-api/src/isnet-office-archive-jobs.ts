@@ -5,6 +5,7 @@ import {officeFenceCondition,type OfficeFence} from "./isnet-office-coordinator.
 import {completedOfficeReadManifest,officeReadCompanyTax,getOfficeAutoArchiveCandidate,settleOfficeAutoArchive,type Source} from "./isnet-office-read-jobs.ts";
 import {archiveVerifiedIsnetGoogleOriginal} from "./file-hub-cloud-oauth.ts";
 import {linkVerifiedOfficePdf} from "./isnet-office-pdf-link.ts";
+import type {ArchiveOriginalChecks} from "./isnet-archive-original-proof.ts";
 // Canonical File Hub accounting intake runs separately; never parse/post documents inside the office upload request.
 import {officeArchiveFailureCode} from "./isnet-office-archive-diagnostics.ts";
 import {validateOfficeArchiveXml,OFFICE_ARCHIVE_MAX_BYTES} from "./isnet-office-archive-identity.ts";
@@ -19,7 +20,7 @@ const directionPlaceholders=acceptedArchiveDirectionFolders.map(()=>"?").join(",
 type Entry={source:Source;ettn:string};
 type Binding={connectionId:string;root:string;companyFolder:string};
 type Job={id:string;queryId:string;from:string;to:string;taxHash:string;binding:Binding;entries:Entry[];cursor:number;state:"QUEUED"|"RUNNING"|"COMPLETE"|"REVIEW_REQUIRED";xml:number;pdf:number;pdfPending:number;existing:number;failed:number;claim?:{id:string;fence:string;at:number};expiresAt:number;updatedAt:number;error?:string;failureCodes?:Record<string,number>;archiveOnly?:boolean;pendingIntake?:number;failureStage?:string;failureSource?:Source;failureCode?:string;recovery?:Recovery};
-type Recovery={id:string;state:"QUEUED"|"RUNNING"|"REVIEW_REQUIRED"|"VERIFIED"|"PDF_PENDING";expiresAt:number;binding:Binding;xmlVerified?:boolean;pdfState?:"MISSING"|"LINK_PENDING"|"VERIFIED";pdfAssetId?:string;code?:string};
+type Recovery={id:string;state:"QUEUED"|"RUNNING"|"REVIEW_REQUIRED"|"VERIFIED"|"PDF_PENDING";expiresAt:number;binding:Binding;xmlVerified?:boolean;pdfState?:"MISSING"|"LINK_PENDING"|"VERIFIED";pdfAssetId?:string;pdfChecks?:ArchiveOriginalChecks;code?:string};
 type Stored={raw:string;job:Job};
 const key=(tenant:string)=>SCOPE+":"+tenant;
 const active=(j:Job,now:number)=>["QUEUED","RUNNING"].includes(j.state)&&j.expiresAt>now;
@@ -27,7 +28,7 @@ const txt=(v:unknown)=>String(v??"").trim();
 const rootParts=(s:string)=>s.replace(/\\/g,"/").replace(/^\/+|\/+$/g,"").split("/").filter(Boolean);
 const safePart=(s:string)=>s.length>0&&s.length<=250&&!/[\x00-\x1f/\\]/.test(s)&&s!=="."&&s!=="..";
 async function stored(db:DB,tenant:string):Promise<Stored|null>{const r=await db.prepare("SELECT data FROM json_store WHERE id=? AND scope=? AND main_company_slug=?").bind(key(tenant),SCOPE,tenant).first<{data:string}>();return r?{raw:r.data,job:JSON.parse(r.data) as Job}:null}
-function view(j:Job|null,now=Date.now()){return j?{id:j.id,queryId:j.queryId,from:j.from,to:j.to,state:["QUEUED","RUNNING"].includes(j.state)&&j.expiresAt<=now?"EXPIRED":j.state,total:j.entries.length,processed:j.cursor,xml:j.xml,pdf:j.pdf,pdfPending:j.pdfPending,existing:j.existing,failed:j.failed,failureCodes:j.failureCodes||{},error:j.error||null,archiveOnly:j.archiveOnly===true,pendingIntake:j.pendingIntake??null,failureStage:j.failureStage||null,failureSource:j.failureSource||null,failureCode:j.failureCode||null,blockedCurrent:Boolean(j.error==="ARCHIVE_RESULT_UNCERTAIN"&&j.state==="REVIEW_REQUIRED"&&j.cursor<j.entries.length),recovery:j.recovery?{state:["QUEUED","RUNNING"].includes(j.recovery.state)&&j.recovery.expiresAt<=now?"REVIEW_REQUIRED":j.recovery.state,xmlVerified:j.recovery.xmlVerified===true,pdfState:j.recovery.pdfState||null,code:j.recovery.code||null}:null,updatedAt:j.updatedAt}:null}
+function view(j:Job|null,now=Date.now()){return j?{id:j.id,queryId:j.queryId,from:j.from,to:j.to,state:["QUEUED","RUNNING"].includes(j.state)&&j.expiresAt<=now?"EXPIRED":j.state,total:j.entries.length,processed:j.cursor,xml:j.xml,pdf:j.pdf,pdfPending:j.pdfPending,existing:j.existing,failed:j.failed,failureCodes:j.failureCodes||{},error:j.error||null,archiveOnly:j.archiveOnly===true,pendingIntake:j.pendingIntake??null,failureStage:j.failureStage||null,failureSource:j.failureSource||null,failureCode:j.failureCode||null,blockedCurrent:Boolean(j.error==="ARCHIVE_RESULT_UNCERTAIN"&&j.state==="REVIEW_REQUIRED"&&j.cursor<j.entries.length),recovery:j.recovery?{state:["QUEUED","RUNNING"].includes(j.recovery.state)&&j.recovery.expiresAt<=now?"REVIEW_REQUIRED":j.recovery.state,xmlVerified:j.recovery.xmlVerified===true,pdfState:j.recovery.pdfState||null,pdfChecks:j.recovery.pdfChecks||null,code:j.recovery.code||null}:null,updatedAt:j.updatedAt}:null}
 export async function getOfficeArchiveJob(db:DB,tenant:string){return view((await stored(db,tenant))?.job||null)}
 async function bindingOf(db:DB,tenant:string,requireIndex:boolean):Promise<Binding>{
  const rows=(await db.prepare("SELECT b.storage_connection_id,b.root_path,b.read_enabled,b.write_enabled,b.sync_enabled,c.last_sync_at,c.connection_status,c.metadata FROM file_hub_bindings b JOIN file_hub_connections c ON c.id=b.storage_connection_id AND c.main_company_slug=b.main_company_slug WHERE b.main_company_slug=? AND b.module_code IN ('E_BELGE','EBELGE') AND b.purpose_code='E_DOCUMENT' AND c.is_active=1 AND c.provider_type='GOOGLE_DRIVE' AND c.sync_mode='CLOUD_API' LIMIT 2").bind(tenant).all<Record<string,any>>()).results;
@@ -91,6 +92,7 @@ export async function queueOfficeArchiveRecovery(db:DB,tenant:string,jobId:strin
  const binding=await bindingOf(db,tenant,false);
  await officeReadCompanyTax(db,tenant,j.taxHash);
  await recoveryDocument(db,tenant,j.entries[j.cursor]!,binding);
+ if(j.recovery?.pdfAssetId&&JSON.stringify(j.recovery.binding)!==JSON.stringify(binding))throw Error("DRIVE_BINDING_CHANGED");
  j.recovery={id:crypto.randomUUID(),state:"QUEUED",binding,expiresAt:now+15*60*1000,pdfAssetId:j.recovery?.pdfAssetId};j.updatedAt=now;
  const q=await db.prepare("UPDATE json_store SET data=?,updated_at=? WHERE id=? AND scope=? AND main_company_slug=? AND data=?").bind(JSON.stringify(j),new Date(now).toISOString(),key(tenant),SCOPE,tenant,s.raw).run();
  if(Number(q.meta.changes)!==1)throw Error("ARCHIVE_RECOVERY_NOT_READY");
@@ -130,7 +132,7 @@ async function acceptOfficeArchiveRecovery(c:Context<Env>,lease:OfficeFence,s:St
     const foreign=await db.prepare("SELECT COUNT(*) n FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='DOCUMENT' AND entity_id<>?").bind(tenant,p.file_asset_id,prior.id).first<{n:number}>();
     if(Number(foreign?.n||0)>0)throw Error("PDF_INDEX_REVIEW");
    }
-   const asset=await archiveVerifiedIsnetGoogleOriginal(c,tenant,binding.connectionId,binding.root,pdfPath,"application/pdf",pb,p?{assetId:p.file_asset_id,providerFileId:p.provider_file_id}:undefined);
+   const asset=await archiveVerifiedIsnetGoogleOriginal(c,tenant,binding.connectionId,binding.root,pdfPath,"application/pdf",pb,p?{assetId:p.file_asset_id,providerFileId:p.provider_file_id}:undefined,{priorVerifiedPdf:!!rec.pdfAssetId&&rec.pdfAssetId===p?.file_asset_id,report:checks=>{rec.pdfChecks=checks}});
    rec.pdfAssetId=asset;rec.pdfState="LINK_PENDING";rec.state="REVIEW_REQUIRED";rec.code="PDF_ERP_LINK_PENDING";
    const proof=(await db.prepare("SELECT provider_file_id FROM file_hub_locations WHERE main_company_slug=? AND storage_connection_id=? AND relative_path=? AND file_asset_id=? AND is_available=1 LIMIT 2").bind(tenant,binding.connectionId,pdfPath,asset).all<{provider_file_id:string}>()).results;
    if(proof.length!==1||!proof[0]?.provider_file_id||(p&&proof[0].provider_file_id!==p.provider_file_id))throw Error("PDF_INDEX_REVIEW");

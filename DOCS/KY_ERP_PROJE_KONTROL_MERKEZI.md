@@ -1,5 +1,10 @@
 # KY ERP — PROJE KONTROL MERKEZİ
 
+## 03.12.2026 — İşNet tekrar üretilen PDF / arşiv orijinali mutabakatı
+
+Canlı salt okunur kontrol: aynı sağlayıcı PDF sorgusunda boyut değişiyor ve SHA eşleşmiyor; XML birebir aynı. Mevcut arşiv PDF'sinin daha önce doğrulanmış recovery asset kimliği, tek değişmemiş Drive revizyonu, D1 orijinal indeks checksum/boyut/zaman bilgisi eşleşti. Yeni/şüpheli PDF ve XML için exact SHA zorunlu; yalnız mevcut recovery receipt için aynı bağ, tek değişmemiş revizyon, gerçek arşiv byte SHA ve tekrar revizyon okuması sonrası mevcut PDF ilişki motoru kullanılabilir. Ayrı boyut/MIME/SHA durumları ekranda gösterilir. Dosyalar değiştirilmez, toplu aktarım/gönderim/muhasebe yapılmaz. Test ve canlı kabul ayrıca doğrulanır.
+
+
 ## 03.12.2026 — İşNet #740 PDF_ERP_LINK_PENDING düzeltmesi
 
 Mevcut doğrulanmış PDF, aynı tenant/ETTN, mevcut XML ve exact Drive kimliği ile atomik File Hub PDF relation + accounting_documents.pdf_file_asset_id bağlantısı; tekrar çağrıda mükerrer yok, XML ve cari/KDV değişmez. Eski recovery PDF asset kimliği korunur, kayıp indeks halinde yeniden yükleme yapılmaz. D1 batch/fence ve son okuma zorunlu. Resmî gönderim kapalı. Canlı kabul, CI ve yayın ayrı kaydedilecek. Kasım ve Aralık yeniden sorgusu 31 günlük sınır nedeniyle ayrı yapılır; 500 aday sınırı korunur.

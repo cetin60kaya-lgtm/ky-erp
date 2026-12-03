@@ -1,0 +1,14 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {originalChecks,preservedPdfRevision} from "./isnet-archive-original-proof.ts";
+const sha="a".repeat(64),md5="b".repeat(32),tm="2026-12-03T08:10:09.282Z",indexed="2026-12-03T08:10:10.583Z";
+const drive={id:"drive-pdf",size:"100686",mimeType:"application/pdf",sha256Checksum:sha,md5Checksum:md5,headRevisionId:"r1",createdTime:tm,modifiedTime:tm};
+const index={asset_id:"asset",provider_file_id:"drive-pdf",logical_key:"GOOGLE_DRIVE:conn:drive-pdf",status:"AVAILABLE",extension:"PDF",mime_type:"application/pdf",size_bytes:100686,created_at:indexed,updated_at:indexed,location_created_at:indexed,provider_modified_at:tm,checksum:md5,provider_sha256:null};
+const rev={id:"r1",mimeType:"application/pdf",modifiedTime:tm,md5Checksum:md5,size:"100686"},history={revisions:[rev]};
+const check=(i=index,d=drive,h:Record<string,unknown>=history)=>preservedPdfRevision(i,d,h,"conn","asset","drive-pdf");
+test("independent diagnostics show size and hash mismatch while MIME matches",()=>assert.deepEqual(originalChecks(drive,"application/pdf",100687,"c".repeat(64)),{size:"MISMATCH",mime:"MATCH",sha256:"MISMATCH"}));
+test("exact match and unavailable checksum are distinguished",()=>{assert.equal(originalChecks(drive,"application/pdf",100686,sha).sha256,"MATCH");assert.equal(originalChecks({...drive,sha256Checksum:""},"application/pdf",100686,sha).sha256,"UNAVAILABLE")});
+test("unchanged one-revision previously verified PDF permits independent readback",()=>assert.equal(check(),true));
+test("changed revision, paginated history or missing checksum fail closed",()=>{assert.equal(check(index,drive,{revisions:[rev,{...rev,id:"r2"}]}),false);assert.equal(check(index,drive,{...history,nextPageToken:"next"}),false);assert.equal(check(index,{...drive,headRevisionId:"r2"}),false);assert.equal(check(index,drive,{revisions:[{...rev,md5Checksum:""}]}),false)});
+test("wrong asset, provider, logical key or MIME fails closed",()=>{assert.equal(check({...index,asset_id:"other"}),false);assert.equal(check({...index,provider_file_id:"other"}),false);assert.equal(check({...index,logical_key:"other"}),false);assert.equal(check(index,{...drive,mimeType:"application/octet-stream"}),false)});
+test("changed bytes or index after original upload fail closed",()=>{assert.equal(check(index,{...drive,md5Checksum:"c".repeat(32)}),false);assert.equal(check(index,{...drive,size:"100687"}),false);assert.equal(check({...index,updated_at:"2026-12-03T09:00:00.000Z"}),false);assert.equal(check(index,{...drive,modifiedTime:"2026-12-03T09:00:00.000Z"}),false);assert.equal(check({...index,provider_sha256:"c".repeat(64)} as any),false)});
