@@ -1,5 +1,10 @@
 # KY ERP — GÜNCEL DEVAM + YAPILAN İŞLER ANA KAYNAĞI
 
+## 03.12.2026 — İşNet tek belge mutabakatı ve TEST hata ayrımı (geliştirme dalı)
+
+- [Tek belge mutabakatı ve gönderim kapısı](KY_ISNET_20261203_ARSIV_VE_GONDERIM_DEVIR.md): eski belirsiz arşiv işi korunur, tek ERP/XML kimlik ve Drive byte kanıtı, eksik PDF ayrı, provider yok/bozuk ayrımı, yeni sorgu ve manuel devam. TEST SOAP aşama/HTTP/requestId. 12/12 izole SQLite sorgu kontrolü; tam CI/typecheck, gerçek ofis agent/Drive/D1, SOAP kök neden ve iki fatura kabulü açık. Resmî gönderim ve muhasebeleştirme kapalı; merge/yayın yok. Canlı kayıtlar değiştirilmedi.
+
+
 ## 01.12.2026 — DESEN STD-02 REV02 / KY DESEN salt okunur QR
 
 Kullanıcı kararı: üretim personeli ERP menüsü açmadan model görseli, yerleşim ve desen/orijinal dosyaları görür; görüntüyü büyütür ve PDF indirir. Ortak canonical modelId ve mevcut File Hub, mevcut onaylı personel cihazı (MAKINACI/NUMUNECI/BOYACI) korunur. Kalıcı üretim QR hedefi /mobile/desen/{modelId}, yönetim Model 360 /?modelId=... ayrı. Geliştirme dalı feature/desen-drive-automatic-analysis-20261201; kaynak sözleşme [REV02](KYERP_DESEN_STD02_KY_DESEN_ORTAK_SOZLESME_REV02.md). Ana görsel + yerleşim + desen/orijinal; yetkili DESEN hedefli dosya indeksinde exact provider-ID/SHA256 ve yayın kanıtı, yeni değişiklik yeniden doğrulanır. 14 izole çekirdek testi geçti (9 kimlik, 5 viewer; tam Worker/Vite/HTTP/D1/cihaz kabulü değil). Canlı DESEN/gerçek model kimliği, Drive bağları, telefon, tam semantik OCR ve push bildirimi doğrulanmadı; merge/deploy yapılmadı. Kodda yeni yetki muafiyeti veya D1 iş verisi değişikliği yok.
