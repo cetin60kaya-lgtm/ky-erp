@@ -9,6 +9,7 @@ import { syncFileHubDesignModel } from "./file-hub-design-sync";
 import { selectCloudModelBinding, canUseModelImageFolder, classifyDesignSourcePath, matchExistingDesignModelNames, normalizeDesignModelKey, findUniqueMissingDesignImageModel, selectDesignFileModelCandidates } from "./file-hub-cloud-model-binding";
 import { prioritizeGoogleScanQueue } from "./file-hub-google-priority";
 import { cloudRemovalRequiresFullReconciliation } from "./file-hub-delta-removal";
+import {stepScopeProof,requireScopeProof,type ScopeSource,SCOPE_PROOF} from "./isnet-archive-scope.ts";
 
 type Bindings = Cloudflare.Env & {
   GOOGLE_DRIVE_CLIENT_ID?: string;
@@ -1914,6 +1915,47 @@ export function registerFileHubCloudOauthRoutes(app: Hono<AppEnv>) {
       return new Response(response.body, { status: 200, headers });
     } catch (error: any) { return c.json(err(text(error?.code) || "DOWNLOAD_FAILED", text(error?.message) || "Bulut dosyası indirilemedi."), 502); }
   });
+}
+
+// Server-owned binding only. No Drive write or shared-index mutation path.
+async function isnetScopeSource(c:Context<AppEnv>,slug:string):Promise<ScopeSource>{
+ const rows=(await c.env.DB.prepare("SELECT b.storage_connection_id,b.root_path,c.remote_root_id,x.oauth_account_id FROM file_hub_bindings b JOIN file_hub_connections c ON c.id=b.storage_connection_id AND c.main_company_slug=b.main_company_slug JOIN file_hub_cloud_connection_accounts x ON x.connection_id=c.id AND x.main_company_slug=c.main_company_slug WHERE b.main_company_slug=? AND b.module_code IN ('E_BELGE','EBELGE') AND b.purpose_code='E_DOCUMENT' AND b.read_enabled=1 AND b.write_enabled=1 AND b.sync_enabled=1 AND c.is_active=1 AND c.provider_type='GOOGLE_DRIVE' AND c.sync_mode='CLOUD_API' LIMIT 2").bind(slug).all<Row>()).results;
+ if(rows.length!==1)throw Error("DRIVE_BINDING_REQUIRED");
+ const row=rows[0],root=text(row.root_path).replace(/\\/g,"/").replace(/^\/+|\/+$/g,""),parts=root.split("/");
+ if(!root||parts.length>12||parts.some(p=>!p||p==="."||p===".."||/[\x00-\x1f]/.test(p)))throw Error("DRIVE_SCOPE_ROOT_UNVERIFIED");
+ const selected={connectionId:text(row.storage_connection_id),root,remoteRootId:text(row.remote_root_id)||"root",accountId:text(row.oauth_account_id)};
+ const {link,accessToken}=await connectionAccount(c,slug,selected.connectionId);
+ if(text(link.oauth_account_id)!==selected.accountId||(text(link.remote_root_id)||"root")!==selected.remoteRootId||upper(link.provider_type)!=="GOOGLE_DRIVE"||Number(link.is_active)!==1)throw Error("DRIVE_SCOPE_NOT_READY");
+ const get=(path:string,params:Record<string,string>)=>providerJson("https://www.googleapis.com/drive/v3/"+path+"?"+new URLSearchParams(params),accessToken,{method:"GET",redirect:"manual",signal:AbortSignal.timeout(5000)});
+ const base=await get("files/"+encodeURIComponent(selected.remoteRootId),{fields:"id,mimeType,trashed,driveId",supportsAllDrives:"true"});
+ if(!base.id||base.trashed||base.mimeType!=="application/vnd.google-apps.folder")throw Error("DRIVE_SCOPE_ROOT_UNVERIFIED");
+ const driveId=text(base.driveId),config={...selected,baseId:text(base.id),driveId};
+ const driveParams=driveId?{driveId,corpora:"drive",includeItemsFromAllDrives:"true",supportsAllDrives:"true"}:{supportsAllDrives:"true",includeItemsFromAllDrives:"true",corpora:"user"};
+ const changeParams={supportsAllDrives:"true",includeItemsFromAllDrives:"true",includeRemoved:"true",...(driveId?{driveId}:{})};
+ return {config,resolve:async()=>{
+  const baseline=await get("changes/startPageToken",{fields:"startPageToken",supportsAllDrives:"true",...(driveId?{driveId}:{})});
+  const chain=[];let parent=config.baseId;
+  for(const name of parts){
+   const q="'"+googleQueryValue(parent)+"' in parents and name='"+googleQueryValue(name)+"' and trashed=false";
+   const result=await get("files",{...driveParams,q,fields:"nextPageToken,incompleteSearch,files(id,name,mimeType,parents,trashed)",pageSize:"100",spaces:"drive"});
+   if(result.incompleteSearch||result.nextPageToken||!Array.isArray(result.files)||result.files.length!==1)throw Error("DRIVE_SCOPE_ROOT_UNVERIFIED");
+   const match=result.files[0];if(match.name!==name||match.mimeType!=="application/vnd.google-apps.folder"||!match.id||match.trashed||match.parents?.length!==1||match.parents[0]!==parent)throw Error("DRIVE_SCOPE_ROOT_UNVERIFIED");
+   chain.push({id:text(match.id),parentId:parent,name});parent=text(match.id);
+  }
+  return {chain,token:text(baseline.startPageToken)};
+ },children:async(id,token)=>get("files",{...driveParams,q:"'"+googleQueryValue(id)+"' in parents and trashed=false",fields:"nextPageToken,incompleteSearch,files(id,name,mimeType,parents,trashed)",pageSize:"500",spaces:"drive",...(token?{pageToken:token}:{})}),
+ changes:async(token)=>get("changes",{...changeParams,pageToken:token,pageSize:"200",spaces:"drive",fields:"nextPageToken,newStartPageToken,changes(fileId,removed,file(id,name,parents,trashed))"})};
+}
+export async function verifyIsnetDriveScopeStep(c:Context<AppEnv>,slug:string,restart:boolean){
+ return stepScopeProof(c.env.DB,slug,await isnetScopeSource(c,slug),restart);
+}
+export async function requireIsnetDriveScope(c:Context<AppEnv>,slug:string,binding:{connectionId:string;root:string},globalReady:boolean){
+ // Healthy legacy readiness is retained only if no independent attempt exists.
+ const existing=await c.env.DB.prepare("SELECT 1 present FROM json_store WHERE id=? AND scope=? AND main_company_slug=?").bind(SCOPE_PROOF+":"+slug,SCOPE_PROOF,slug).first();
+ if(!existing){if(globalReady)return null;throw Error("DRIVE_INDEX_NOT_READY")}
+ let source:ScopeSource;try{source=await isnetScopeSource(c,slug)}catch(e){if(/^DRIVE_SCOPE_[A-Z_]+$/.test(String(e?.message)))throw e;throw Error("DRIVE_SCOPE_PROVIDER_UNAVAILABLE")}
+ if(source.config.connectionId!==binding.connectionId||source.config.root!==binding.root)throw Error("DRIVE_SCOPE_NOT_READY");
+ return requireScopeProof(c.env.DB,slug,source,globalReady);
 }
 
 // Office-agent originals are written only to the caller's validated existing Drive

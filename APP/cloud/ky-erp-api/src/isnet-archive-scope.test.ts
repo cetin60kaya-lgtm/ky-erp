@@ -1,0 +1,44 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {DatabaseSync} from "node:sqlite";
+import {addScopePage,assertScopeIndex,scopeChangeRelevant,stepScopeProof,requireScopeProof,GOOGLE_FOLDER,SCOPE_QUEUE_SQL,scopeQueueArgs,type ScopeProof,type ScopeSource} from "./isnet-archive-scope.ts";
+const root="MUHASEBE/e-Belgeler",config={connectionId:"conn",root,remoteRootId:"root",accountId:"account",baseId:"base",driveId:""},chain=[{id:"m",parentId:"base",name:"MUHASEBE"},{id:"e",parentId:"m",name:"e-Belgeler"}];
+const child=(id:string,name:string,mimeType:string,parent:string)=>({id,name,mimeType,parents:[parent]});
+const initial=():ScopeProof=>({id:"proof",config,state:"SCANNING",startedAt:1,queue:[{id:"e",path:root,token:""}],nodes:[],chain,changeToken:"start",pages:0});
+const complete=()=>{const p=initial();addScopePage(p,{files:[child("f","Gelen e-Fatura",GOOGLE_FOLDER,"e")]});addScopePage(p,{files:[child("x","x.xml","application/xml","f"),child("p","x.pdf","application/pdf","f")]});return p};
+const rows=[{relative_path:root+"/Gelen e-Fatura/x.xml",provider_file_id:"x",file_asset_id:"ax",asset_id:"ax",is_available:1,status:"AVAILABLE",extension:"XML",xml_links:1},{relative_path:root+"/Gelen e-Fatura/x.pdf",provider_file_id:"p",file_asset_id:"ap",asset_id:"ap",is_available:1,status:"AVAILABLE",extension:"PDF",xml_links:0}];
+test("whole subtree and paginated files required; unrelated design change irrelevant",()=>{const p=initial();addScopePage(p,{files:[child("f","Gelen e-Fatura",GOOGLE_FOLDER,"e")],nextPageToken:"next"});assert.throws(()=>assertScopeIndex(p,rows),/INCOMPLETE/);addScopePage(p,{files:[]});addScopePage(p,{files:[child("x","x.xml","application/xml","f"),child("p","x.pdf","application/pdf","f")]});assert.doesNotThrow(()=>assertScopeIndex(p,rows));assert.equal(scopeChangeRelevant(p,{fileId:"desen",file:{name:"Giden Desenler",parents:["design"]}}),false);assert.equal(scopeChangeRelevant(p,{fileId:"new",file:{name:"x.xml",parents:["f"]}}),true)});
+test("same path different provider ID or repeated folder across pages fails",()=>{const p=initial();addScopePage(p,{files:[child("f","Gelen e-Fatura",GOOGLE_FOLDER,"e")],nextPageToken:"next"});assert.throws(()=>addScopePage(p,{files:[child("other","Gelen e-Fatura",GOOGLE_FOLDER,"e")]}),/PATH_IDENTITY_CONFLICT/);assert.throws(()=>addScopePage(initial(),{files:[],incompleteSearch:true}),/INCOMPLETE/)});
+test("missing index, stale path, mismatched identity, unavailable or unlinked XML remain blocked",()=>{for(const bad of [rows.slice(0,1),[{...rows[0],provider_file_id:"other"},rows[1]],[{...rows[0],xml_links:0},rows[1]],[{...rows[0],xml_links:2},rows[1]],[{...rows[0],is_available:0},rows[1]],[...rows,{...rows[0],relative_path:root+"/extra.xml",provider_file_id:"z"}]])assert.throws(()=>assertScopeIndex(complete(),bad),/DRIVE_SCOPE_/);assert.doesNotThrow(()=>assertScopeIndex(complete(),rows))});
+test("known file removal, new child and ancestor replacement invalidate proof; unrelated removal does not",()=>{const p=complete();assert.equal(scopeChangeRelevant(p,{fileId:"x",removed:true}),true);assert.equal(scopeChangeRelevant(p,{fileId:"new",file:{name:"y",parents:["f"]}}),true);assert.equal(scopeChangeRelevant(p,{fileId:"new",file:{name:"MUHASEBE",parents:["base"]}}),true);assert.equal(scopeChangeRelevant(p,{fileId:"design",removed:true}),false);assert.equal(scopeChangeRelevant(p,{fileId:"unknown",file:{}}),true)});
+function fixture(){
+ const sql=new DatabaseSync(":memory:");sql.exec("CREATE TABLE json_store(id TEXT PRIMARY KEY,scope TEXT,main_company_slug TEXT,file_name TEXT,data TEXT,created_at TEXT,updated_at TEXT); CREATE TABLE file_hub_locations(main_company_slug TEXT,storage_connection_id TEXT,relative_path TEXT,provider_file_id TEXT,file_asset_id TEXT,is_available INTEGER); CREATE TABLE file_hub_assets(id TEXT,main_company_slug TEXT,status TEXT,extension TEXT); CREATE TABLE file_hub_relations(main_company_slug TEXT,file_asset_id TEXT,entity_type TEXT,entity_id TEXT,relation_type TEXT); CREATE TABLE accounting_documents(id TEXT,main_company_slug TEXT,deleted_at TEXT,xml_file_asset_id TEXT); CREATE TABLE file_hub_connections(id TEXT,connection_status TEXT,last_error TEXT); INSERT INTO file_hub_connections VALUES('conn','ERROR','CLOUD_PATH_IDENTITY_CONFLICT');");
+ for(const row of rows){sql.prepare("INSERT INTO file_hub_locations VALUES(?,?,?,?,?,?)").run("tenant","conn",row.relative_path,row.provider_file_id,row.file_asset_id,1);sql.prepare("INSERT INTO file_hub_assets VALUES(?,?,?,?)").run(row.asset_id,"tenant","AVAILABLE",row.extension)}
+ sql.exec("INSERT INTO accounting_documents VALUES('doc','tenant',NULL,'ax'); INSERT INTO file_hub_relations VALUES('tenant','ax','DOCUMENT','doc','XML');");
+ const db={
+  prepare(q:string){
+   return {bind(...args:any[]){
+    return {
+     async first(){return sql.prepare(q).get(...args)??null},
+     async all(){return {results:sql.prepare(q).all(...args)}},
+     async run(){return {meta:{changes:sql.prepare(q).run(...args).changes}}}
+    };
+   }};
+  }
+ } as unknown as Cloudflare.Env["DB"];
+ let changes:any[]=[];const source:ScopeSource={config,resolve:async()=>({chain,token:"start"}),children:async(id)=>({files:id==="e"?[child("f","Gelen e-Fatura",GOOGLE_FOLDER,"e")]:[child("x","x.xml","application/xml","f"),child("p","x.pdf","application/pdf","f")]}),changes:async()=>({changes,newStartPageToken:"end"})};
+ return{sql,db,source,setChanges:(v:any[])=>{changes=v}};
+}
+test("SQLite checkpoint and admission pass with global DESEN error; scope changes invalidate proof",async()=>{const f=fixture();try{await assert.rejects(requireScopeProof(f.db,"tenant",f.source,false),/DRIVE_INDEX_NOT_READY/);const result=await stepScopeProof(f.db,"tenant",f.source,true);assert.equal(result?.state,"READY");assert.equal(result?.files,2);assert.ok(await requireScopeProof(f.db,"tenant",f.source,false));assert.equal(f.sql.prepare("SELECT connection_status FROM file_hub_connections").get()?.connection_status,"ERROR");assert.equal(f.sql.prepare("SELECT COUNT(*) n FROM file_hub_relations").get()?.n,1);f.setChanges([{fileId:"design",file:{parents:["elsewhere"],name:"giden"}}]);assert.ok(await requireScopeProof(f.db,"tenant",f.source,false));f.setChanges([{fileId:"new",file:{parents:["f"],name:"new.xml"}}]);await assert.rejects(requireScopeProof(f.db,"tenant",f.source,false),/DRIVE_SCOPE_CHANGED/);await assert.rejects(requireScopeProof(f.db,"tenant",f.source,true),/DRIVE_SCOPE_NOT_READY/)}finally{f.sql.close()}});
+test("changed binding, other tenant and unlinked XML never consume proof",async()=>{const f=fixture();try{await stepScopeProof(f.db,"tenant",f.source,true);await assert.rejects(requireScopeProof(f.db,"other",f.source,false),/INDEX_NOT_READY/);await assert.rejects(requireScopeProof(f.db,"tenant",{...f.source,config:{...config,accountId:"other"}},false),/SCOPE_NOT_READY/);f.sql.exec("DELETE FROM file_hub_relations");await assert.rejects(requireScopeProof(f.db,"tenant",f.source,false),/UNLINKED_XML/)}finally{f.sql.close()}});
+test("failed new traversal invalidates previous proof even when root resolution fails",async()=>{const f=fixture();try{await stepScopeProof(f.db,"tenant",f.source,true);const fail={...f.source,resolve:async()=>{throw Error("DRIVE_SCOPE_ROOT_UNVERIFIED")}};assert.equal((await stepScopeProof(f.db,"tenant",fail,true))?.state,"REVIEW_REQUIRED");await assert.rejects(requireScopeProof(f.db,"tenant",f.source,true),/SCOPE_NOT_READY/)}finally{f.sql.close()}});
+
+test("atomic SQL proof gate rejects stale, missing, concurrent restart and wrong root; unrelated global error remains",async()=>{const f=fixture();try{
+ const stamp=Date.now(),allowed=(id:string|null,b=config)=>Number(f.sql.prepare("SELECT "+SCOPE_QUEUE_SQL+" n").get(...scopeQueueArgs("tenant",id,b,stamp))?.n);
+ assert.equal(allowed(null),1);await stepScopeProof(f.db,"tenant",f.source,true,()=>stamp);
+ const id=await requireScopeProof(f.db,"tenant",f.source,false,()=>stamp);assert.ok(id);
+ assert.equal(allowed(id),1);assert.equal(allowed(null),0);assert.equal(allowed(id,{...config,root:"DESEN"}),0);assert.equal(allowed("bad"),0);
+ const later=stamp+31*60000;assert.equal(Number(f.sql.prepare("SELECT "+SCOPE_QUEUE_SQL+" n").get(...scopeQueueArgs("tenant",id,config,later))?.n),0);
+ await stepScopeProof(f.db,"tenant",{...f.source,resolve:async()=>{throw Error("DRIVE_SCOPE_ROOT_UNVERIFIED")}},true,()=>stamp+1);
+ assert.equal(allowed(id),0);assert.equal(allowed(null),0);
+ }finally{f.sql.close()}});

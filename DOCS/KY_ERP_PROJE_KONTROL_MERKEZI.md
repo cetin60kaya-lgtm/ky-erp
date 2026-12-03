@@ -1,5 +1,10 @@
 # KY ERP — PROJE KONTROL MERKEZİ
 
+## 03.12.2026 — İşNet #744 sonrası bağımsız e-Belge Drive kök doğrulaması
+
+#744 tek belge kabulü tamamlandı; mevcut PDF/XML ve mutabakat koduna dokunulmadı. Ortak Drive ERROR/CLOUD_PATH_IDENTITY_CONFLICT başka modüldeki taramayı durdurdu; D1 e-Belge kökünde mevcut XML ilişkileri var fakat indeks tek başına tam tarama kanıtı değil. Yeni salt okunur scope proof: sunucu tarafı tek binding + OAuth + gerçek root zinciri, bütün Drive sayfaları, tekil yol/kimlik, D1 birebir dosya envanteri, resmî XML tek ERP ilişkisi, başlangıçtan ve kabulden itibaren Drive değişiklik kontrolü. Ayrı json_store checkpoint; merkezi cursor/status/last_error, dosya/asset/ilişki değişmez. Eksik/çakışan scope fail-closed, yeni değişiklik eski proof'u geçersiz kılar; sağlıklı mevcut genel indeks yolu korunur. Manuel arşiv ve auto handoff aynı kapıda. Arşiv kuyruğuna atomik proof kimliği koşulu; 500 limit korunur. UI ayrı doğrulama butonu; Dot yalnız canlı kabul ve eksik aktarım yapacak. CI ve yayın ayrı kanıtlanır.
+
+
 ## 03.12.2026 — İşNet #743 sonrası tek belge istek/kuyruk gecikmesi
 
 Canlı salt okunur D1: job son güncelleme 14:23:51 UTC, REVIEW_REQUIRED/ARCHIVE_RESULT_UNCERTAIN, claim yok. CORS 204 ~0,75 s, yetkisiz POST 401 ~0,55 s; eski yetkili POST tarihsel ağ/Worker kaydı erişilemedi. Kodda üç tekrar auth doğrulaması, preflight klasör taraması canlı D1 ölçümünde 28.507 satır / ~212 ms SQL; çok sayıda sıralı D1 roundtrip. Yalnız archive-job request scope auth memo; yetki/adapter/leader kapıları korunur. 15 s POST korunarak durable tek belge intent CAS + requestId/expectedUpdatedAt, mevcut binding/PDF receipt, atomik read interlock; ağır firma/vergi/XML/binding kontrolü agent dispatch öncesi. Browser timeout sonrası GET readback, otomatik yeni POST yok. Ingress/auth/queue/commit/response logları sadece korelasyon, kod, süre. Orijinal, ERP ilişki, kilit, finans, toplu aktarım ve resmî gönderime elle müdahale yok. Canlı yetkili kabul Dot'a ait; CI/yayın ayrı.
