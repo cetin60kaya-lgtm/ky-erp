@@ -1,5 +1,10 @@
 # KY ERP — PROJE KONTROL MERKEZİ
 
+## 03.12.2026 — İşNet #740 PDF_ERP_LINK_PENDING düzeltmesi
+
+Mevcut doğrulanmış PDF, aynı tenant/ETTN, mevcut XML ve exact Drive kimliği ile atomik File Hub PDF relation + accounting_documents.pdf_file_asset_id bağlantısı; tekrar çağrıda mükerrer yok, XML ve cari/KDV değişmez. Eski recovery PDF asset kimliği korunur, kayıp indeks halinde yeniden yükleme yapılmaz. D1 batch/fence ve son okuma zorunlu. Resmî gönderim kapalı. Canlı kabul, CI ve yayın ayrı kaydedilecek. Kasım ve Aralık yeniden sorgusu 31 günlük sınır nedeniyle ayrı yapılır; 500 aday sınırı korunur.
+
+
 ## 03.12.2026 — İşNet tek belge mutabakatı ve TEST hata ayrımı (geliştirme dalı)
 
 - [Tek belge mutabakatı ve gönderim kapısı](KY_ISNET_20261203_ARSIV_VE_GONDERIM_DEVIR.md): eski belirsiz arşiv işi korunur, tek ERP/XML kimlik ve Drive byte kanıtı, eksik PDF ayrı, provider yok/bozuk ayrımı, yeni sorgu ve manuel devam. TEST SOAP aşama/HTTP/requestId. 12/12 izole SQLite sorgu kontrolü; tam CI/typecheck, gerçek ofis agent/Drive/D1, SOAP kök neden ve iki fatura kabulü açık. Resmî gönderim ve muhasebeleştirme kapalı; merge/yayın yok. Canlı kayıtlar değiştirilmedi.

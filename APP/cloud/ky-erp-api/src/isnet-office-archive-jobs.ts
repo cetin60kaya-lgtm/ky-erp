@@ -4,6 +4,7 @@ import type {Context} from "hono";
 import {officeFenceCondition,type OfficeFence} from "./isnet-office-coordinator.ts";
 import {completedOfficeReadManifest,officeReadCompanyTax,getOfficeAutoArchiveCandidate,settleOfficeAutoArchive,type Source} from "./isnet-office-read-jobs.ts";
 import {archiveVerifiedIsnetGoogleOriginal} from "./file-hub-cloud-oauth.ts";
+import {linkVerifiedOfficePdf} from "./isnet-office-pdf-link.ts";
 // Canonical File Hub accounting intake runs separately; never parse/post documents inside the office upload request.
 import {officeArchiveFailureCode} from "./isnet-office-archive-diagnostics.ts";
 import {validateOfficeArchiveXml,OFFICE_ARCHIVE_MAX_BYTES} from "./isnet-office-archive-identity.ts";
@@ -90,7 +91,7 @@ export async function queueOfficeArchiveRecovery(db:DB,tenant:string,jobId:strin
  const binding=await bindingOf(db,tenant,false);
  await officeReadCompanyTax(db,tenant,j.taxHash);
  await recoveryDocument(db,tenant,j.entries[j.cursor]!,binding);
- j.recovery={id:crypto.randomUUID(),state:"QUEUED",binding,expiresAt:now+15*60*1000};j.updatedAt=now;
+ j.recovery={id:crypto.randomUUID(),state:"QUEUED",binding,expiresAt:now+15*60*1000,pdfAssetId:j.recovery?.pdfAssetId};j.updatedAt=now;
  const q=await db.prepare("UPDATE json_store SET data=?,updated_at=? WHERE id=? AND scope=? AND main_company_slug=? AND data=?").bind(JSON.stringify(j),new Date(now).toISOString(),key(tenant),SCOPE,tenant,s.raw).run();
  if(Number(q.meta.changes)!==1)throw Error("ARCHIVE_RECOVERY_NOT_READY");
  return view(j,now);
@@ -117,20 +118,23 @@ async function acceptOfficeArchiveRecovery(c:Context<Env>,lease:OfficeFence,s:St
   rec.xmlVerified=true;
   const pdfPath=prior.path.replace(/\.xml$/i,".pdf");
   if(!pb){
-   if(form.get("pdfState")!=="MISSING"||prior.pdfAssetId)throw Error("PDF_SOURCE_UNVERIFIED");
+   if(form.get("pdfState")!=="MISSING"||prior.pdfAssetId||rec.pdfAssetId)throw Error("PDF_SOURCE_UNVERIFIED");
    const indexed=await db.prepare("SELECT COUNT(*) n FROM file_hub_locations WHERE main_company_slug=? AND storage_connection_id=? AND relative_path=? AND is_available=1").bind(tenant,binding.connectionId,pdfPath).first<{n:number}>();
    if(!indexed||Number(indexed.n)!==0)throw Error("PDF_INDEX_REVIEW");
    rec.pdfState="MISSING";rec.state="PDF_PENDING";rec.code="PDF_PROVIDER_MISSING";
   }else{
    const indexed=(await db.prepare("SELECT file_asset_id,provider_file_id FROM file_hub_locations WHERE main_company_slug=? AND storage_connection_id=? AND relative_path=? AND is_available=1 LIMIT 2").bind(tenant,binding.connectionId,pdfPath).all<{file_asset_id:string;provider_file_id:string}>()).results;
    const p=indexed[0];
-   if(indexed.length>1||(prior.pdfAssetId&&(!p||p.file_asset_id!==prior.pdfAssetId)))throw Error("PDF_INDEX_REVIEW");
+   if(indexed.length>1||(prior.pdfAssetId&&(!p||p.file_asset_id!==prior.pdfAssetId))||(rec.pdfAssetId&&(!p||p.file_asset_id!==rec.pdfAssetId)))throw Error("PDF_INDEX_REVIEW");
    if(p){
     const foreign=await db.prepare("SELECT COUNT(*) n FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='DOCUMENT' AND entity_id<>?").bind(tenant,p.file_asset_id,prior.id).first<{n:number}>();
     if(Number(foreign?.n||0)>0)throw Error("PDF_INDEX_REVIEW");
    }
    const asset=await archiveVerifiedIsnetGoogleOriginal(c,tenant,binding.connectionId,binding.root,pdfPath,"application/pdf",pb,p?{assetId:p.file_asset_id,providerFileId:p.provider_file_id}:undefined);
    rec.pdfAssetId=asset;rec.pdfState="LINK_PENDING";rec.state="REVIEW_REQUIRED";rec.code="PDF_ERP_LINK_PENDING";
+   const proof=(await db.prepare("SELECT provider_file_id FROM file_hub_locations WHERE main_company_slug=? AND storage_connection_id=? AND relative_path=? AND file_asset_id=? AND is_available=1 LIMIT 2").bind(tenant,binding.connectionId,pdfPath,asset).all<{provider_file_id:string}>()).results;
+   if(proof.length!==1||!proof[0]?.provider_file_id||(p&&proof[0].provider_file_id!==p.provider_file_id))throw Error("PDF_INDEX_REVIEW");
+   await linkVerifiedOfficePdf(db,lease,{tenant,jobKey:key(tenant),scope:SCOPE,claimRaw,ettn:entry.ettn,documentId:prior.id,direction:entry.source.endsWith("_IN")?"INCOMING":"OUTGOING",kind:entry.source.startsWith("DISPATCH")?"IRSALIYE":"FATURA",connectionId:binding.connectionId,xmlAssetId:prior.xmlAssetId,xmlProviderId:prior.providerId,xmlPath:prior.path,pdfAssetId:asset,pdfProviderId:proof[0].provider_file_id,pdfPath});
    const after=await recoveryDocument(db,tenant,entry,binding);
    if(after.id!==prior.id||after.xmlAssetId!==prior.xmlAssetId||after.providerId!==prior.providerId||after.path!==prior.path)throw Error("ARCHIVE_EXISTING_CONFLICT");
    const relation=await db.prepare("SELECT COUNT(*) n FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='DOCUMENT' AND entity_id=? AND relation_type='PDF'").bind(tenant,asset,prior.id).first<{n:number}>();
