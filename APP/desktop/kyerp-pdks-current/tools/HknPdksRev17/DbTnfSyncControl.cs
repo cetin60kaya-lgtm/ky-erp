@@ -423,7 +423,7 @@ internal sealed partial class DbTnfSyncControl : UserControl
             var prepared = await Task.Run(async () =>
             {
                 var result = await SyncEngine.ReadAsync(database, request, token, progress, listOnly);
-                var workHours = WorkTimePolicy.Read(database, token);
+                var workHours = WorkTimePolicy.Default;
                 return (Result: result, WorkHours: workHours, View: PrepareView(result, token), Summary: Summary(result.Table));
             }, token);
             token.ThrowIfCancellationRequested();
@@ -448,7 +448,7 @@ internal sealed partial class DbTnfSyncControl : UserControl
                 hasMovement.Checked = false;
             }
             summary.Text = remaining == 0
-                ? $"✓ TAM UYUMLU • {request.Start:dd.MM.yyyy}–{request.End.AddDays(-1):dd.MM.yyyy} • {prepared.Result.Db.Count} DB hareketi • fark 0"
+                ? $"Okunan kapsam: fark 0 • {request.Start:dd.MM.yyyy}–{request.End.AddDays(-1):dd.MM.yyyy} • {prepared.Result.Db.Count} DB hareketi. Gerçek çalışma ve eksik günler ayrıca doğrulanır."
                 : $"{(full ? "TÜM YIL KONTROL" : listOnly ? "TNF Listele" : "Kontrol")} {request.Start:dd.MM.yyyy}–{request.End.AddDays(-1):dd.MM.yyyy} | {prepared.Summary}";
             summary.BackColor = remaining == 0 ? Color.Honeydew : Color.AliceBlue;
             summary.ForeColor = remaining == 0 ? Color.DarkGreen : Color.Black;

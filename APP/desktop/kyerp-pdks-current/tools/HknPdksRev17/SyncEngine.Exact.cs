@@ -32,6 +32,11 @@ internal static partial class SyncEngine
                     line?.Time ?? "", line?.Raw ?? "", status, operation,
                     move?.Id ?? -1, line?.Index ?? -1, false, detail);
 
+            // Identical physical timestamps cannot be certified solely because both sources repeat them.
+            foreach (var duplicate in normalDb.GroupBy(m => m.Time).Where(g => g.Count() > 1))
+                Add(duplicate.First(), null, "DB MÜKERRER İNCELEME", "İNCELE", "Aynı kart/tarih/saat birden fazla DB hareketinde mevcut; gerçek kaynak doğrulanmalı.");
+            foreach (var duplicate in lines.GroupBy(m => m.Time).Where(g => g.Count() > 1))
+                Add(null, duplicate.First(), "TNF MÜKERRER İNCELEME", "İNCELE", "Aynı kart/tarih/saat birden fazla TNF satırında mevcut; orijinal kaynak korunur.");
             foreach (var source in normalDb)
             {
                 token.ThrowIfCancellationRequested();

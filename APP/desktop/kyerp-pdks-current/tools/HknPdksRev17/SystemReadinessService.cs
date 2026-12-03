@@ -5,12 +5,12 @@ namespace QuickDataTool;
 
 internal sealed record SystemReadiness(int Personnel, int Movements, int TnfLines, bool TnfExists, string WorkHoursSource)
 {
-    internal string Summary => $"HAZIR • Personel {Personnel} • GIRCIK {Movements} • TNF {(TnfExists ? TnfLines + " satır" : "yok; eşitlemede üretilecek")} • Saat: {WorkHoursSource}";
+    internal string Summary => $"HAZIR • Personel {Personnel} • GIRCIK {Movements} • TNF {(TnfExists ? TnfLines + " satır" : "dosya seçilmeli")}";
 }
 
 internal static class SystemReadinessService
 {
-    private static readonly string[] RequiredTables = ["KIMLIK", "GIRCIK", "UCRETLER", "PUANTAJ", "ODEME", "AVANS"];
+    private static readonly string[] RequiredTables = ["KIMLIK", "GIRCIK", "DURUM"];
 
     internal static SystemReadiness Validate(FirebirdDatabase db, string? tnfPath, WorkTimePolicy policy)
     {
@@ -25,8 +25,6 @@ internal static class SystemReadinessService
 
         if (missing.Count > 0)
             throw new InvalidOperationException("Hedef DB şeması eksik/uyumsuz. Bulunamayan tablolar: " + string.Join(", ", missing));
-        if (!policy.Valid)
-            throw new InvalidOperationException("Hedef çalışma saati ayarı geçersiz. Kayıt üretimi güvenlik nedeniyle açılmadı.");
 
         var personnel = Convert.ToInt32(db.Scalar("select count(*) from KIMLIK") ?? 0);
         var movements = Convert.ToInt32(db.Scalar("select count(*) from GIRCIK") ?? 0);

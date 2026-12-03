@@ -449,6 +449,7 @@ public sealed partial class MainForm : Form
 		});
 		flowLayoutPanel.Controls.Add(ioPerson);
 		flowLayoutPanel.Controls.Add(Btn("Listele", LoadIo));
+		flowLayoutPanel.Controls.Add(WideBtn("Aylık kontrol / beyan formu", ExportMonthlyReview, 210));
 		obj.Controls.Add(ioGrid);
 		obj.Controls.Add(flowLayoutPanel);
 		return obj;
@@ -919,18 +920,21 @@ public sealed partial class MainForm : Form
 		}
 		else
 		{
-			db = database;
-			options = pdksOptions;
+			db = null;
+			options = null;
+			var selectedPath = dbPath.Text.Trim();
 			sourceStatus.Text = "Bağlandı: " + dbPath.Text + "   |   Kullanıcı: " + user;
 			sourceStatus.ForeColor = Color.DarkGreen;
 			try
 			{
 				// Önce yalnız okunur sağlık kontrolü: yanlış/eksik DB üzerinde şema değişikliği yapılmaz.
-				var policy = await Task.Run(() => WorkTimePolicy.Read(database!, CancellationToken.None));
+				var policy = WorkTimePolicy.Default;
 				var readiness = await Task.Run(() => SystemReadinessService.Validate(database!, tnfPath.Text, policy));
 				// No schema creation or migration when connecting to Hedef.
-				if (!IsDisposed && ReferenceEquals(db, database))
+				if (!IsDisposed && string.Equals(dbPath.Text.Trim(), selectedPath, StringComparison.OrdinalIgnoreCase))
 				{
+					db = database;
+					options = pdksOptions;
 					SetWorkHours(policy);
 					sourceStatus.Text = readiness.Summary + "   |   Salt okunur inceleme";
 					sourceStatus.ForeColor = Color.DarkGreen;
@@ -939,7 +943,7 @@ public sealed partial class MainForm : Form
 			}
 			catch (Exception ex)
 			{
-				if (!IsDisposed && ReferenceEquals(db, database))
+				if (!IsDisposed && string.Equals(dbPath.Text.Trim(), selectedPath, StringComparison.OrdinalIgnoreCase))
 				{
 					db = null;
 					options = null;
