@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
-import {addScopePage,assertScopeIndex,scopeChangeRelevant,stepScopeProof,requireScopeProof,GOOGLE_FOLDER,type ScopeProof,type ScopeSource} from "./isnet-archive-scope.ts";
+import {addScopePage,assertScopeIndex,scopeChangeRelevant,stepScopeProof,requireScopeProof,GOOGLE_FOLDER,SCOPE_QUEUE_SQL,scopeQueueArgs,type ScopeProof,type ScopeSource} from "./isnet-archive-scope.ts";
 const root="MUHASEBE/e-Belgeler",config={connectionId:"conn",root,remoteRootId:"root",accountId:"account",baseId:"base",driveId:""},chain=[{id:"m",parentId:"base",name:"MUHASEBE"},{id:"e",parentId:"m",name:"e-Belgeler"}];
 const child=(id:string,name:string,mimeType:string,parent:string)=>({id,name,mimeType,parents:[parent]});
 const initial=():ScopeProof=>({id:"proof",config,state:"SCANNING",startedAt:1,queue:[{id:"e",path:root,token:""}],nodes:[],chain,changeToken:"start",pages:0});
@@ -22,3 +22,13 @@ function fixture(){
 test("SQLite checkpoint and admission pass with global DESEN error; scope changes invalidate proof",async()=>{const f=fixture();try{await assert.rejects(requireScopeProof(f.db,"tenant",f.source,false),/DRIVE_INDEX_NOT_READY/);const result=await stepScopeProof(f.db,"tenant",f.source,true);assert.equal(result?.state,"READY");assert.equal(result?.files,2);assert.ok(await requireScopeProof(f.db,"tenant",f.source,false));assert.equal(f.sql.prepare("SELECT connection_status FROM file_hub_connections").get()?.connection_status,"ERROR");assert.equal(f.sql.prepare("SELECT COUNT(*) n FROM file_hub_relations").get()?.n,1);f.setChanges([{fileId:"design",file:{parents:["elsewhere"],name:"giden"}}]);assert.ok(await requireScopeProof(f.db,"tenant",f.source,false));f.setChanges([{fileId:"new",file:{parents:["f"],name:"new.xml"}}]);await assert.rejects(requireScopeProof(f.db,"tenant",f.source,false),/DRIVE_SCOPE_CHANGED/);await assert.rejects(requireScopeProof(f.db,"tenant",f.source,true),/DRIVE_SCOPE_NOT_READY/)}finally{f.sql.close()}});
 test("changed binding, other tenant and unlinked XML never consume proof",async()=>{const f=fixture();try{await stepScopeProof(f.db,"tenant",f.source,true);await assert.rejects(requireScopeProof(f.db,"other",f.source,false),/INDEX_NOT_READY/);await assert.rejects(requireScopeProof(f.db,"tenant",{...f.source,config:{...config,accountId:"other"}},false),/SCOPE_NOT_READY/);f.sql.exec("DELETE FROM file_hub_relations");await assert.rejects(requireScopeProof(f.db,"tenant",f.source,false),/UNLINKED_XML/)}finally{f.sql.close()}});
 test("failed new traversal invalidates previous proof even when root resolution fails",async()=>{const f=fixture();try{await stepScopeProof(f.db,"tenant",f.source,true);const fail={...f.source,resolve:async()=>{throw Error("DRIVE_SCOPE_ROOT_UNVERIFIED")}};assert.equal((await stepScopeProof(f.db,"tenant",fail,true))?.state,"REVIEW_REQUIRED");await assert.rejects(requireScopeProof(f.db,"tenant",f.source,true),/SCOPE_NOT_READY/)}finally{f.sql.close()}});
+
+test("atomic SQL proof gate rejects stale, missing, concurrent restart and wrong root; unrelated global error remains",async()=>{const f=fixture();try{
+ const stamp=Date.now(),allowed=(id:string|null,b=config)=>Number(f.sql.prepare("SELECT "+SCOPE_QUEUE_SQL+" n").get(...scopeQueueArgs("tenant",id,b,stamp))?.n);
+ assert.equal(allowed(null),1);await stepScopeProof(f.db,"tenant",f.source,true,()=>stamp);
+ const id=await requireScopeProof(f.db,"tenant",f.source,false,()=>stamp);assert.ok(id);
+ assert.equal(allowed(id),1);assert.equal(allowed(null),0);assert.equal(allowed(id,{...config,root:"DESEN"}),0);assert.equal(allowed("bad"),0);
+ const later=stamp+31*60000;assert.equal(Number(f.sql.prepare("SELECT "+SCOPE_QUEUE_SQL+" n").get(...scopeQueueArgs("tenant",id,config,later))?.n),0);
+ await stepScopeProof(f.db,"tenant",{...f.source,resolve:async()=>{throw Error("DRIVE_SCOPE_ROOT_UNVERIFIED")}},true,()=>stamp+1);
+ assert.equal(allowed(id),0);assert.equal(allowed(null),0);
+ }finally{f.sql.close()}});

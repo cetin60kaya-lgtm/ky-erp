@@ -1,6 +1,5 @@
 // Independent, read-only inventory proof of exactly the server-owned e-Belge root.
 // The shared File Hub cursor, global error, provider files and relations are untouched.
-import {acceptedArchiveDirectionFolders} from "./e-belge-archive-folders.ts";
 type DB=Cloudflare.Env["DB"];
 type Row=Record<string,any>;
 export const SCOPE_PROOF="ISNET_EBELGE_ROOT_PROOF_V1";
@@ -50,14 +49,14 @@ export function scopeChangeRelevant(p:ScopeProof,change:Row){
 export function assertScopeIndex(p:ScopeProof,rows:Row[]){
  if(p.queue.length||!p.chain.length||!p.pages)throw Error("DRIVE_SCOPE_INCOMPLETE");
  const files=p.nodes.filter(n=>!isFolder(n)),byPath=new Map(files.map(n=>[fold(n[1]),n])),byId=new Map(files.map(n=>[n[0],n]));
- const found=new Set<string>();
+ const allPaths=new Set(p.nodes.map(n=>fold(n[1]))),found=new Set<string>();
  for(const row of rows){
   const expected=byPath.get(fold(String(row.relative_path||""))),identity=byId.get(String(row.provider_file_id||""));
-  if(Number(row.is_available)!==1){if(expected||identity)throw Error("DRIVE_SCOPE_PATH_IDENTITY_CONFLICT");continue}
+  if(Number(row.is_available)!==1){if(expected||identity||allPaths.has(fold(String(row.relative_path||""))))throw Error("DRIVE_SCOPE_PATH_IDENTITY_CONFLICT");continue}
   if(!expected||expected!==identity||expected[1]!==row.relative_path||found.has(expected[0])||row.status!=="AVAILABLE"||!row.file_asset_id||row.asset_id!==row.file_asset_id)throw Error("DRIVE_SCOPE_INDEX_MISMATCH");
   found.add(expected[0]);
-  const rest=expected[1].slice(p.config.root.length+1),direction=rest.split("/")[0]||"";
-  const officialXml=(/\.xml$/i.test(expected[1])||String(row.extension||"").toUpperCase()==="XML")&&acceptedArchiveDirectionFolders.includes(direction)&&!/(?:^|\/)(?:_inceleme|_durum|_uygulama)(?:\/|$)/i.test(rest);
+  const rest=expected[1].slice(p.config.root.length+1);
+  const officialXml=(/\.xml$/i.test(expected[1])||String(row.extension||"").toUpperCase()==="XML")&&!/(?:^|\/)(?:_inceleme|_durum|_uygulama)(?:\/|$)/i.test(rest);
   if(officialXml&&Number(row.xml_links)!==1)throw Error("DRIVE_SCOPE_UNLINKED_XML");
  }
  if(found.size!==files.length)throw Error("DRIVE_SCOPE_INDEX_MISMATCH");
@@ -116,6 +115,10 @@ export async function stepScopeProof(db:DB,tenant:string,source:ScopeSource,rest
  if(!await replace(db,tenant,before?.data??null,p))return currentView();
  return scopeView(p);
 }
+// In the SAME SQL statement as archive admission, fence the proof against
+// concurrent restart/invalidation, including the healthy-legacy/no-proof race.
+export const SCOPE_QUEUE_SQL="((? IS NULL AND NOT EXISTS(SELECT 1 FROM json_store q WHERE q.id=? AND q.scope=? AND q.main_company_slug=?)) OR EXISTS(SELECT 1 FROM json_store q WHERE q.id=? AND q.scope=? AND q.main_company_slug=? AND json_extract(q.data,\'$.id\')=? AND json_extract(q.data,\'$.state\')=\'READY\' AND json_extract(q.data,\'$.config.connectionId\')=? AND json_extract(q.data,\'$.config.root\')=? AND CAST(json_extract(q.data,\'$.completedAt\') AS INTEGER) BETWEEN ? AND ?))";
+export const scopeQueueArgs=(tenant:string,proofId:string|null,binding:{connectionId:string;root:string},now:number)=>[proofId,key(tenant),SCOPE_PROOF,tenant,key(tenant),SCOPE_PROOF,tenant,proofId,binding.connectionId,binding.root,now-TTL,now];
 export async function requireScopeProof(db:DB,tenant:string,source:ScopeSource,globalReady:boolean,clock=Date.now):Promise<string|null>{
  const row=await load(db,tenant);
  if(!row){if(globalReady)return null;throw Error("DRIVE_INDEX_NOT_READY")}
@@ -123,7 +126,7 @@ export async function requireScopeProof(db:DB,tenant:string,source:ScopeSource,g
  if(!same(p.config,source.config)||p.state!=="READY"||p.queue.length||!p.completedAt||clock()-p.completedAt>TTL||clock()<p.completedAt)throw Error("DRIVE_SCOPE_NOT_READY");
  try{
   await inventory(db,tenant,p);
-  for(let i=0;i<8;i++)if(await advanceChanges(p,source))return p.id;
+  const started=clock();for(let i=0;i<4&&clock()-started<5000;i++)if(await advanceChanges(p,source))return p.id;
   throw Error("DRIVE_SCOPE_INCOMPLETE");
  }catch(e){
   const code=safeError(e);p.state="REVIEW_REQUIRED";p.error=code;await replace(db,tenant,row.data,p).catch(()=>false);throw Error(code);

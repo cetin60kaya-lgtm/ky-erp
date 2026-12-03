@@ -8,6 +8,7 @@ import {linkVerifiedOfficePdf} from "./isnet-office-pdf-link.ts";
 import type {ArchiveOriginalChecks} from "./isnet-archive-original-proof.ts";
 import {verifiedOfficePdfRecovery} from "./isnet-archive-pdf-readback.ts";
 import {queueRecoveryIntent,type RecoveryIntent} from "./isnet-recovery-intent.ts";
+import {SCOPE_QUEUE_SQL,scopeQueueArgs} from "./isnet-archive-scope.ts";
 // Canonical File Hub accounting intake runs separately; never parse/post documents inside the office upload request.
 import {officeArchiveFailureCode} from "./isnet-office-archive-diagnostics.ts";
 import {validateOfficeArchiveXml,OFFICE_ARCHIVE_MAX_BYTES} from "./isnet-office-archive-identity.ts";
@@ -73,7 +74,7 @@ export async function queueOfficeArchiveJob(db:DB,tenant:string,queryId:string,n
  let proofId:string|null=null;
  const binding=await bindingOf(db,tenant,true,verifyScope?async(b,ready)=>{proofId=await verifyScope(b,ready);return proofId}:undefined),ts=new Date(now).toISOString(),id=key(tenant);
  const j:Job={id:crypto.randomUUID(),queryId,...manifest,binding,cursor:0,state:"QUEUED",xml:0,pdf:0,pdfPending:0,existing:0,failed:0,archiveOnly:true,pendingIntake:0,expiresAt:now+TTL,updatedAt:now};
- const result=await db.prepare("INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) SELECT ?,?,?,?,?,?,? WHERE (? IS NULL OR EXISTS(SELECT 1 FROM json_store proof WHERE proof.id=? AND proof.scope='ISNET_EBELGE_ROOT_PROOF_V1' AND proof.main_company_slug=? AND json_extract(proof.data,'$.id')=? AND json_extract(proof.data,'$.state')='READY')) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE scope=excluded.scope AND main_company_slug=excluded.main_company_slug AND json_extract(data,'$.claim.id') IS NULL AND json_extract(data,'$.queryId')<>json_extract(excluded.data,'$.queryId') AND NOT (json_extract(data,'$.state')='REVIEW_REQUIRED' AND COALESCE(json_extract(data,'$.error'),'')='ARCHIVE_RESULT_UNCERTAIN') AND (json_extract(data,'$.state') NOT IN ('QUEUED','RUNNING') OR json_extract(data,'$.expiresAt')<=?)").bind(id,SCOPE,tenant,id,JSON.stringify(j),ts,ts,proofId,"ISNET_EBELGE_ROOT_PROOF_V1:"+tenant,tenant,proofId,now).run();
+ const result=await db.prepare("INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) SELECT ?,?,?,?,?,?,? WHERE "+SCOPE_QUEUE_SQL+" ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE scope=excluded.scope AND main_company_slug=excluded.main_company_slug AND json_extract(data,'$.claim.id') IS NULL AND json_extract(data,'$.queryId')<>json_extract(excluded.data,'$.queryId') AND NOT (json_extract(data,'$.state')='REVIEW_REQUIRED' AND COALESCE(json_extract(data,'$.error'),'')='ARCHIVE_RESULT_UNCERTAIN') AND (json_extract(data,'$.state') NOT IN ('QUEUED','RUNNING') OR json_extract(data,'$.expiresAt')<=?)").bind(id,SCOPE,tenant,id,JSON.stringify(j),ts,ts,...scopeQueueArgs(tenant,proofId,binding,Date.now()),now).run();
  if(Number(result.meta.changes)!==1)throw Error("ARCHIVE_JOB_ALREADY_RUNNING");return view(j,now);
 }
 async function save(db:DB,lease:OfficeFence,s:Stored,now:number){

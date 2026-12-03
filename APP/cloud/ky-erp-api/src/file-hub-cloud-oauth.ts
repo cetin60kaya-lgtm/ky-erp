@@ -1953,7 +1953,7 @@ export async function requireIsnetDriveScope(c:Context<AppEnv>,slug:string,bindi
  // Healthy legacy readiness is retained only if no independent attempt exists.
  const existing=await c.env.DB.prepare("SELECT 1 present FROM json_store WHERE id=? AND scope=? AND main_company_slug=?").bind(SCOPE_PROOF+":"+slug,SCOPE_PROOF,slug).first();
  if(!existing){if(globalReady)return null;throw Error("DRIVE_INDEX_NOT_READY")}
- const source=await isnetScopeSource(c,slug);
+ let source:ScopeSource;try{source=await isnetScopeSource(c,slug)}catch(e){if(/^DRIVE_SCOPE_[A-Z_]+$/.test(String(e?.message)))throw e;throw Error("DRIVE_SCOPE_PROVIDER_UNAVAILABLE")}
  if(source.config.connectionId!==binding.connectionId||source.config.root!==binding.root)throw Error("DRIVE_SCOPE_NOT_READY");
  return requireScopeProof(c.env.DB,slug,source,globalReady);
 }
