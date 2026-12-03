@@ -40,8 +40,8 @@ export function scopeChangeRelevant(p:ScopeProof,change:Row){
  if(!id)return true;
  if(id===p.config.baseId||p.chain.some(x=>x.id===id)||p.nodes.some(n=>n[0]===id))return true;
  if(change.removed||file?.trashed)return false;
- if(!file||!Array.isArray(file.parents))return true;
- const parents=new Set(file.parents);
+ if(!file||!Array.isArray(file.parents)||file.parents.some((v:unknown)=>typeof v!=="string"||!v))return true;
+ const parents=new Set<string>(file.parents as string[]);
  const folders=new Set([p.chain.at(-1)?.id,...p.nodes.filter(isFolder).map(n=>n[0])]);
  if([...parents].some(x=>folders.has(x)))return true;
  return p.chain.some(x=>parents.has(x.parentId)&&fold(String(file.name||""))===fold(x.name));
