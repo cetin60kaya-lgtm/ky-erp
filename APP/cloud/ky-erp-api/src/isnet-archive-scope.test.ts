@@ -15,7 +15,17 @@ function fixture(){
  const sql=new DatabaseSync(":memory:");sql.exec("CREATE TABLE json_store(id TEXT PRIMARY KEY,scope TEXT,main_company_slug TEXT,file_name TEXT,data TEXT,created_at TEXT,updated_at TEXT); CREATE TABLE file_hub_locations(main_company_slug TEXT,storage_connection_id TEXT,relative_path TEXT,provider_file_id TEXT,file_asset_id TEXT,is_available INTEGER); CREATE TABLE file_hub_assets(id TEXT,main_company_slug TEXT,status TEXT,extension TEXT); CREATE TABLE file_hub_relations(main_company_slug TEXT,file_asset_id TEXT,entity_type TEXT,entity_id TEXT,relation_type TEXT); CREATE TABLE accounting_documents(id TEXT,main_company_slug TEXT,deleted_at TEXT,xml_file_asset_id TEXT); CREATE TABLE file_hub_connections(id TEXT,connection_status TEXT,last_error TEXT); INSERT INTO file_hub_connections VALUES('conn','ERROR','CLOUD_PATH_IDENTITY_CONFLICT');");
  for(const row of rows){sql.prepare("INSERT INTO file_hub_locations VALUES(?,?,?,?,?,?)").run("tenant","conn",row.relative_path,row.provider_file_id,row.file_asset_id,1);sql.prepare("INSERT INTO file_hub_assets VALUES(?,?,?,?)").run(row.asset_id,"tenant","AVAILABLE",row.extension)}
  sql.exec("INSERT INTO accounting_documents VALUES('doc','tenant',NULL,'ax'); INSERT INTO file_hub_relations VALUES('tenant','ax','DOCUMENT','doc','XML');");
- const db={prepare(q:string){return{bind(...a:any[]){return{async first(){return sql.prepare(q).get(...a)??null},async all(){return{results:sql.prepare(q).all(...a)}},async run(){return{meta:{changes:sql.prepare(q).run(...a).changes}}}}}}} as unknown as Cloudflare.Env["DB"];
+ const db={
+  prepare(q:string){
+   return {bind(...args:any[]){
+    return {
+     async first(){return sql.prepare(q).get(...args)??null},
+     async all(){return {results:sql.prepare(q).all(...args)}},
+     async run(){return {meta:{changes:sql.prepare(q).run(...args).changes}}}
+    };
+   }};
+  }
+ } as unknown as Cloudflare.Env["DB"];
  let changes:any[]=[];const source:ScopeSource={config,resolve:async()=>({chain,token:"start"}),children:async(id)=>({files:id==="e"?[child("f","Gelen e-Fatura",GOOGLE_FOLDER,"e")]:[child("x","x.xml","application/xml","f"),child("p","x.pdf","application/pdf","f")]}),changes:async()=>({changes,newStartPageToken:"end"})};
  return{sql,db,source,setChanges:(v:any[])=>{changes=v}};
 }
