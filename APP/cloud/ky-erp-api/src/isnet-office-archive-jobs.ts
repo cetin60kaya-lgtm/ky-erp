@@ -59,10 +59,11 @@ export async function queueOfficeArchiveJob(db:DB,tenant:string,queryId:string,n
  if(!UUID.test(queryId))throw Error("READ_MANIFEST_REQUIRED");
  const manifest=await completedOfficeReadManifest(db,tenant,queryId,now);if(!manifest.entries.length)throw Error("NO_MISSING_DOCUMENTS");if(manifest.entries.length>MAX_DOCS)throw Error("ARCHIVE_JOB_LIMIT");
  const previous=await stored(db,tenant);
+ if(previous?.job.state==="REVIEW_REQUIRED"&&previous.job.error==="ARCHIVE_RESULT_UNCERTAIN")throw Error("ARCHIVE_JOB_ALREADY_RUNNING");
  if(previous?.job.queryId===queryId)throw Error("ARCHIVE_REQUERY_REQUIRED");
  const binding=await bindingOf(db,tenant,true),ts=new Date(now).toISOString(),id=key(tenant);
  const j:Job={id:crypto.randomUUID(),queryId,...manifest,binding,cursor:0,state:"QUEUED",xml:0,pdf:0,pdfPending:0,existing:0,failed:0,archiveOnly:true,pendingIntake:0,expiresAt:now+TTL,updatedAt:now};
- const result=await db.prepare("INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE scope=excluded.scope AND main_company_slug=excluded.main_company_slug AND json_extract(data,'$.claim.id') IS NULL AND json_extract(data,'$.queryId')<>json_extract(excluded.data,'$.queryId') AND (json_extract(data,'$.state') NOT IN ('QUEUED','RUNNING') OR json_extract(data,'$.expiresAt')<=?)").bind(id,SCOPE,tenant,id,JSON.stringify(j),ts,ts,now).run();
+ const result=await db.prepare("INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE scope=excluded.scope AND main_company_slug=excluded.main_company_slug AND json_extract(data,'$.claim.id') IS NULL AND json_extract(data,'$.queryId')<>json_extract(excluded.data,'$.queryId') AND NOT (json_extract(data,'$.state')='REVIEW_REQUIRED' AND COALESCE(json_extract(data,'$.error'),'')='ARCHIVE_RESULT_UNCERTAIN') AND (json_extract(data,'$.state') NOT IN ('QUEUED','RUNNING') OR json_extract(data,'$.expiresAt')<=?)").bind(id,SCOPE,tenant,id,JSON.stringify(j),ts,ts,now).run();
  if(Number(result.meta.changes)!==1)throw Error("ARCHIVE_JOB_ALREADY_RUNNING");return view(j,now);
 }
 async function save(db:DB,lease:OfficeFence,s:Stored,now:number){
@@ -105,22 +106,21 @@ export async function acceptOfficeArchiveDocument(c:Context<Env>,lease:OfficeFen
   if(pdf instanceof File&&pdf.size){pb=await pdf.arrayBuffer();verifyIsnetDownloadedFile("pdf",pb,"application/pdf")}
  }catch(e){noteFailure(j,e);j.failed++;advance(j);if(!await save(db,lease,s,now))throw Error("ARCHIVE_CLAIM_UNAVAILABLE");return view(j)}
  // For an existing XML, only attach its unique sibling PDF in the same bound Drive. Never create a second invoice or guess an archive path.
- let existingXmlPath="";
+ let existingXmlPath="",existingXmlProviderId="";
  if(prior){
-  if(!pb){j.pdfPending++;noteFailure(j,"PDF_PROVIDER_MISSING");advance(j);if(!await save(db,lease,s,now))throw Error("ARCHIVE_CLAIM_UNAVAILABLE");return view(j)}
-  const locations=(await db.prepare("SELECT l.relative_path FROM file_hub_locations l JOIN file_hub_assets a ON a.id=l.file_asset_id AND a.main_company_slug=l.main_company_slug JOIN file_hub_relations r ON r.file_asset_id=a.id AND r.main_company_slug=a.main_company_slug AND r.entity_type='DOCUMENT' AND r.relation_type='XML' WHERE l.main_company_slug=? AND l.storage_connection_id=? AND l.file_asset_id=? AND r.entity_id=? AND l.is_available=1 AND a.status='AVAILABLE' AND UPPER(a.extension)='XML' LIMIT 2").bind(tenant,binding.connectionId,prior.xml_file_asset_id,prior.id).all<{relative_path:string}>()).results;
-  existingXmlPath=txt(locations[0]?.relative_path);
-  if(locations.length!==1||!existingXmlPath.toLowerCase().endsWith(".xml")||(binding.root&&!existingXmlPath.startsWith(binding.root+"/"))){j.pdfPending++;noteFailure(j,"PDF_XML_LOCATION_REVIEW");advance(j);if(!await save(db,lease,s,now))throw Error("ARCHIVE_CLAIM_UNAVAILABLE");return view(j)}
+  const locations=(await db.prepare("SELECT l.relative_path,l.provider_file_id FROM file_hub_locations l JOIN file_hub_assets a ON a.id=l.file_asset_id AND a.main_company_slug=l.main_company_slug JOIN file_hub_relations r ON r.file_asset_id=a.id AND r.main_company_slug=a.main_company_slug AND r.entity_type='DOCUMENT' AND r.relation_type='XML' WHERE l.main_company_slug=? AND l.storage_connection_id=? AND l.file_asset_id=? AND r.entity_id=? AND l.is_available=1 AND a.status='AVAILABLE' AND UPPER(a.extension)='XML' LIMIT 2").bind(tenant,binding.connectionId,prior.xml_file_asset_id,prior.id).all<{relative_path:string;provider_file_id:string}>()).results;
+  existingXmlPath=txt(locations[0]?.relative_path);existingXmlProviderId=txt(locations[0]?.provider_file_id);
+  if(locations.length!==1||!existingXmlProviderId||!existingXmlPath.toLowerCase().endsWith(".xml")||(binding.root&&!existingXmlPath.startsWith(binding.root+"/"))){noteFailure(j,"PDF_XML_LOCATION_REVIEW","XML_ARCHIVE_INDEX");j.state="REVIEW_REQUIRED";j.error="ARCHIVE_RESULT_UNCERTAIN";if(!await save(db,lease,s,now))throw Error("ARCHIVE_CLAIM_UNAVAILABLE");return view(j)}
  }
  // Claim before any external side effect. No automatic replay after uncertain response.
  j.claim={id:crypto.randomUUID(),fence:lease.fence,at:now};if(!await save(db,lease,s,now))throw Error("ARCHIVE_CLAIM_UNAVAILABLE");
  const claimRaw=JSON.stringify(j),base=[binding.root,archiveDirectionFolder(binding.root,entry.source),binding.companyFolder,identity.date.slice(0,4),identity.date.slice(5,7),identity.no+"_"+entry.ettn].filter(Boolean).join("/");
  let stage="XML_ARCHIVE_INDEX";
  try{
-  const xa=await archiveVerifiedIsnetGoogleOriginal(c,tenant,binding.connectionId,binding.root,existingXmlPath||base+"/"+identity.no+".xml","application/xml",xb);
+  const xa=await archiveVerifiedIsnetGoogleOriginal(c,tenant,binding.connectionId,binding.root,existingXmlPath||base+"/"+identity.no+".xml","application/xml",xb,prior?{assetId:txt(prior.xml_file_asset_id),providerFileId:existingXmlProviderId}:undefined);
   if(prior&&xa!==prior.xml_file_asset_id)throw Error("ARCHIVE_ORIGINAL_CONFLICT");
   if(prior)j.existing++;else j.xml++;
-  j.pendingIntake=(j.pendingIntake||0)+1;
+  if(!prior||pb)j.pendingIntake=(j.pendingIntake||0)+1;
   // Original XML/PDF upload and checksum/index proof are independent of the
   // existing scheduled canonical accounting intake. No second parser, no
   // synchronous multi-line document writes inside the office agent request.
