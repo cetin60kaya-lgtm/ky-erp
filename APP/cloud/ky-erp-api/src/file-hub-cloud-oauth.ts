@@ -1961,7 +1961,7 @@ export async function archiveVerifiedIsnetGoogleOriginal(c:Context<AppEnv>,slug:
       FROM file_hub_assets a JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug
       WHERE a.main_company_slug=? AND a.id=? AND l.storage_connection_id=? AND l.relative_path=? AND l.provider_file_id=? AND l.is_available=1 LIMIT 2`).bind(slug,existingOriginal.assetId,connectionId,relativePath,id).all<Row>()).results;
     if(records.length!==1)throw Error("PDF_PRESERVED_INDEX_UNVERIFIED");
-    const revisions=await providerJson("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(id)+"/revisions?"+new URLSearchParams({fields:"nextPageToken,revisions(id,mimeType,modifiedTime,md5Checksum,size)",pageSize:"100",supportsAllDrives:"true"}),accessToken);
+    const revisions=await providerJson("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(id)+"/revisions?"+new URLSearchParams({fields:"nextPageToken,revisions(id,mimeType,modifiedTime,md5Checksum,size)",pageSize:"100"}),accessToken);
     if(!preservedPdfRevision(records[0]!,found,revisions,connectionId,existingOriginal.assetId,id))throw Error("PDF_PRESERVED_REVISION_UNVERIFIED");
     const response=await fetch("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(id)+"?alt=media",{headers:{Authorization:"Bearer "+accessToken},redirect:"error",signal:AbortSignal.timeout(20000)});
     if(!response.ok||!response.body)throw Error("ARCHIVE_READBACK_FAILED");
