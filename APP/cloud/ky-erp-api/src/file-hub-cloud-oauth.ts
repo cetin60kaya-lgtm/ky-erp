@@ -1918,7 +1918,7 @@ export function registerFileHubCloudOauthRoutes(app: Hono<AppEnv>) {
 // binding; no R2 duplicate. Exact names and bytes are checked, never overwritten.
 // Only server-owned caller paths, not an exposed generic upload endpoint.
 export async function archiveVerifiedIsnetGoogleOriginal(c:Context<AppEnv>,slug:string,connectionId:string,boundRoot:string,relativePath:string,mimeType:string,bytes:ArrayBuffer,existingOriginal?:{assetId:string;providerFileId:string}){
-  if(existingOriginal&&(!existingOriginal.assetId||!existingOriginal.providerFileId||mimeType!=="application/xml"))throw Error("ARCHIVE_ORIGINAL_ID_REQUIRED");
+  if(existingOriginal&&(!existingOriginal.assetId||!existingOriginal.providerFileId))throw Error("ARCHIVE_ORIGINAL_ID_REQUIRED");
   if(!["application/xml","application/pdf"].includes(mimeType)||bytes.byteLength<20||bytes.byteLength>8*1024*1024)throw Error("ARCHIVE_FILE_INVALID");
   const {link,accessToken}=await connectionAccount(c,slug,connectionId);
   if(Number(link.is_active)!==1||upper(link.provider_type)!=="GOOGLE_DRIVE"||upper(link.sync_mode)!=="CLOUD_API")throw Error("DRIVE_CONNECTION_INVALID");
