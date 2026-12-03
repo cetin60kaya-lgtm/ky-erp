@@ -1,6 +1,7 @@
 // One bounded read-only job per tenant; same existing json_store, no new migration.
 // Agent outcomes are device reports, never an official-send approval.
 import {officeFenceCondition,type OfficeFence} from "./isnet-office-coordinator.ts";
+import {NO_ACTIVE_RECOVERY_SQL,noActiveRecoveryArgs} from "./isnet-recovery-intent.ts";
 const SCOPE="ISNET_OFFICE_READ_V1", PAGE=20, MAX=5000, TTL=30*60*1000;
 const UUID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 export const READ_SOURCES=["INVOICE_IN","INVOICE_OUT","ARCHIVE_OUT","DISPATCH_IN","DISPATCH_OUT"] as const;
@@ -23,7 +24,7 @@ export async function queueOfficeReadJob(db:DB,tenant:string,input:{from:unknown
  if(!Array.isArray(sources)||!sources.length||sources.length>READ_SOURCES.length||new Set(sources).size!==sources.length||sources.some(s=>!READ_SOURCES.includes(s)))throw Error("SOURCE_INVALID");
  const taxHash=await sha(await taxOf(db,tenant)),id=key(tenant),ts=new Date(now).toISOString();
  const job:Job={id:crypto.randomUUID(),...range,expiresAt:now+TTL,state:"QUEUED",taxHash,companyVerified:false,index:0,page:1,updatedAt:now,...(input.autoArchive===true?{autoArchive:true,autoArchiveState:"WAITING" as const}:{}),counts:sources.map(source=>({source,total:null,seen:[],missingIds:[],repairPdfIds:[],matched:0,withXml:0,withPdf:0,posted:0,complete:false}))};
- const result=await db.prepare("INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE scope=excluded.scope AND main_company_slug=excluded.main_company_slug AND (json_extract(data,'$.state') NOT IN ('QUEUED','RUNNING') OR json_extract(data,'$.expiresAt')<=?) AND NOT (COALESCE(json_extract(data,'$.state'),'')='COMPLETE' AND COALESCE(json_extract(data,'$.autoArchiveState'),'')='WAITING' AND CAST(COALESCE(json_extract(data,'$.updatedAt'),0) AS INTEGER)>=? AND CAST(COALESCE(json_extract(data,'$.updatedAt'),0) AS INTEGER)<=?)").bind(id,SCOPE,tenant,id,JSON.stringify(job),ts,ts,now,now-TTL,now).run();
+ const result=await db.prepare("INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) SELECT ?,?,?,?,?,?,? WHERE "+NO_ACTIVE_RECOVERY_SQL+" ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE scope=excluded.scope AND main_company_slug=excluded.main_company_slug AND (json_extract(data,'$.state') NOT IN ('QUEUED','RUNNING') OR json_extract(data,'$.expiresAt')<=?) AND NOT (COALESCE(json_extract(data,'$.state'),'')='COMPLETE' AND COALESCE(json_extract(data,'$.autoArchiveState'),'')='WAITING' AND CAST(COALESCE(json_extract(data,'$.updatedAt'),0) AS INTEGER)>=? AND CAST(COALESCE(json_extract(data,'$.updatedAt'),0) AS INTEGER)<=?)").bind(id,SCOPE,tenant,id,JSON.stringify(job),ts,ts,...noActiveRecoveryArgs(tenant,now),now,now-TTL,now).run();
  if(Number(result.meta.changes)!==1)throw Error("READ_JOB_ALREADY_RUNNING");return publicOfficeReadJob(job,now);
 }
 const expected=(job:Job)=>job.companyVerified?job.counts[job.index]?.source:"COMPANY";

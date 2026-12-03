@@ -7,6 +7,7 @@ import {archiveVerifiedIsnetGoogleOriginal} from "./file-hub-cloud-oauth.ts";
 import {linkVerifiedOfficePdf} from "./isnet-office-pdf-link.ts";
 import type {ArchiveOriginalChecks} from "./isnet-archive-original-proof.ts";
 import {verifiedOfficePdfRecovery} from "./isnet-archive-pdf-readback.ts";
+import {queueRecoveryIntent,type RecoveryIntent} from "./isnet-recovery-intent.ts";
 // Canonical File Hub accounting intake runs separately; never parse/post documents inside the office upload request.
 import {officeArchiveFailureCode} from "./isnet-office-archive-diagnostics.ts";
 import {validateOfficeArchiveXml,OFFICE_ARCHIVE_MAX_BYTES} from "./isnet-office-archive-identity.ts";
@@ -29,7 +30,7 @@ const txt=(v:unknown)=>String(v??"").trim();
 const rootParts=(s:string)=>s.replace(/\\/g,"/").replace(/^\/+|\/+$/g,"").split("/").filter(Boolean);
 const safePart=(s:string)=>s.length>0&&s.length<=250&&!/[\x00-\x1f/\\]/.test(s)&&s!=="."&&s!=="..";
 async function stored(db:DB,tenant:string):Promise<Stored|null>{const r=await db.prepare("SELECT data FROM json_store WHERE id=? AND scope=? AND main_company_slug=?").bind(key(tenant),SCOPE,tenant).first<{data:string}>();return r?{raw:r.data,job:JSON.parse(r.data) as Job}:null}
-function view(j:Job|null,now=Date.now()){return j?{id:j.id,queryId:j.queryId,from:j.from,to:j.to,state:["QUEUED","RUNNING"].includes(j.state)&&j.expiresAt<=now?"EXPIRED":j.state,total:j.entries.length,processed:j.cursor,xml:j.xml,pdf:j.pdf,pdfPending:j.pdfPending,existing:j.existing,failed:j.failed,failureCodes:j.failureCodes||{},error:j.error||null,archiveOnly:j.archiveOnly===true,pendingIntake:j.pendingIntake??null,failureStage:j.failureStage||null,failureSource:j.failureSource||null,failureCode:j.failureCode||null,blockedCurrent:Boolean(j.error==="ARCHIVE_RESULT_UNCERTAIN"&&j.state==="REVIEW_REQUIRED"&&j.cursor<j.entries.length),recovery:j.recovery?{state:["QUEUED","RUNNING"].includes(j.recovery.state)&&j.recovery.expiresAt<=now?"REVIEW_REQUIRED":j.recovery.state,xmlVerified:j.recovery.xmlVerified===true,pdfState:j.recovery.pdfState||null,pdfChecks:j.recovery.pdfChecks||null,code:j.recovery.code||null,failureStage:j.recovery.failureStage||null,failureHttpStatus:j.recovery.failureHttpStatus||null}:null,updatedAt:j.updatedAt}:null}
+function view(j:Job|null,now=Date.now()){return j?{id:j.id,queryId:j.queryId,from:j.from,to:j.to,state:["QUEUED","RUNNING"].includes(j.state)&&j.expiresAt<=now?"EXPIRED":j.state,total:j.entries.length,processed:j.cursor,xml:j.xml,pdf:j.pdf,pdfPending:j.pdfPending,existing:j.existing,failed:j.failed,failureCodes:j.failureCodes||{},error:j.error||null,archiveOnly:j.archiveOnly===true,pendingIntake:j.pendingIntake??null,failureStage:j.failureStage||null,failureSource:j.failureSource||null,failureCode:j.failureCode||null,blockedCurrent:Boolean(j.error==="ARCHIVE_RESULT_UNCERTAIN"&&j.state==="REVIEW_REQUIRED"&&j.cursor<j.entries.length),recovery:j.recovery?{id:j.recovery.id,state:["QUEUED","RUNNING"].includes(j.recovery.state)&&j.recovery.expiresAt<=now?"REVIEW_REQUIRED":j.recovery.state,xmlVerified:j.recovery.xmlVerified===true,pdfState:j.recovery.pdfState||null,pdfChecks:j.recovery.pdfChecks||null,code:j.recovery.code||null,failureStage:j.recovery.failureStage||null,failureHttpStatus:j.recovery.failureHttpStatus||null}:null,updatedAt:j.updatedAt}:null}
 export async function getOfficeArchiveJob(db:DB,tenant:string){return view((await stored(db,tenant))?.job||null)}
 async function bindingOf(db:DB,tenant:string,requireIndex:boolean):Promise<Binding>{
  const rows=(await db.prepare("SELECT b.storage_connection_id,b.root_path,b.read_enabled,b.write_enabled,b.sync_enabled,c.last_sync_at,c.connection_status,c.metadata FROM file_hub_bindings b JOIN file_hub_connections c ON c.id=b.storage_connection_id AND c.main_company_slug=b.main_company_slug WHERE b.main_company_slug=? AND b.module_code IN ('E_BELGE','EBELGE') AND b.purpose_code='E_DOCUMENT' AND c.is_active=1 AND c.provider_type='GOOGLE_DRIVE' AND c.sync_mode='CLOUD_API' LIMIT 2").bind(tenant).all<Record<string,any>>()).results;
@@ -87,17 +88,9 @@ async function recoveryDocument(db:DB,tenant:string,entry:Entry,binding:Binding)
  if(locations.length!==1||!providerId||!path.toLowerCase().endsWith(".xml")||(binding.root&&!path.startsWith(binding.root+"/")))throw Error("ARCHIVE_EXISTING_XML_INDEX_MISMATCH");
  return {id:txt(d.id),xmlAssetId:txt(d.xml_file_asset_id),pdfAssetId:txt(d.pdf_file_asset_id),path,providerId};
 }
-export async function queueOfficeArchiveRecovery(db:DB,tenant:string,jobId:string,now=Date.now()){
- const s=await stored(db,tenant),j=s?.job;
- if(!s||!j||j.id!==jobId||j.state!=="REVIEW_REQUIRED"||j.error!=="ARCHIVE_RESULT_UNCERTAIN"||j.claim||recoveryActive(j,now)||!j.entries[j.cursor])throw Error("ARCHIVE_RECOVERY_NOT_READY");
- const binding=await bindingOf(db,tenant,false);
- await officeReadCompanyTax(db,tenant,j.taxHash);
- await recoveryDocument(db,tenant,j.entries[j.cursor]!,binding);
- if(j.recovery?.pdfAssetId&&JSON.stringify(j.recovery.binding)!==JSON.stringify(binding))throw Error("DRIVE_BINDING_CHANGED");
- j.recovery={id:crypto.randomUUID(),state:"QUEUED",binding,expiresAt:now+15*60*1000,pdfAssetId:j.recovery?.pdfAssetId};j.updatedAt=now;
- const q=await db.prepare("UPDATE json_store SET data=?,updated_at=? WHERE id=? AND scope=? AND main_company_slug=? AND data=?").bind(JSON.stringify(j),new Date(now).toISOString(),key(tenant),SCOPE,tenant,s.raw).run();
- if(Number(q.meta.changes)!==1)throw Error("ARCHIVE_RECOVERY_NOT_READY");
- return view(j,now);
+export async function queueOfficeArchiveRecovery(db:DB,tenant:string,input:RecoveryIntent,now=Date.now()){
+ const result=await queueRecoveryIntent<Job>(db,tenant,input,now);
+ return {job:view(result.job,now),replayed:result.kind==="REPLAY"};
 }
 async function acceptOfficeArchiveRecovery(c:Context<Env>,lease:OfficeFence,s:Stored,form:FormData,now:number){
  const db=c.env.DB,tenant=lease.tenant,j=s.job,rec=j.recovery!,entry=j.entries[j.cursor];
@@ -167,7 +160,7 @@ export async function officeArchiveTick(db:DB,lease:OfficeFence,now=Date.now()){
  if(j.claim){if(now-j.claim.at>CLAIM_TIMEOUT){j.state="REVIEW_REQUIRED";j.error="ARCHIVE_RESULT_UNCERTAIN";if(j.recovery){j.recovery.state="REVIEW_REQUIRED";j.recovery.code="ARCHIVE_RESULT_UNCERTAIN"}delete j.claim;await save(db,lease,s,now)}return{busy:true,task:null}}
  if(recoveryActive(j,now)){
   const rec=j.recovery!,entry=j.entries[j.cursor];
-  try{const tax=await officeReadCompanyTax(db,lease.tenant,j.taxHash),binding=await bindingOf(db,lease.tenant,false);if(!entry||JSON.stringify(binding)!==JSON.stringify(rec.binding))throw Error("DRIVE_BINDING_CHANGED");if(rec.state==="QUEUED"){rec.state="RUNNING";if(!await save(db,lease,s,now))return{busy:true,task:null}}return {busy:true,task:{jobId:rec.id,...entry,from:j.from,to:j.to,taxCode:tax,fence:lease.fence}}}catch(e){rec.state="REVIEW_REQUIRED";rec.failureStage="ARCHIVE_RECOVERY_PREFLIGHT";rec.code=officeArchiveFailureCode(e,rec.failureStage);await save(db,lease,s,now);return{busy:true,task:null}}
+  try{const tax=await officeReadCompanyTax(db,lease.tenant,j.taxHash),binding=await bindingOf(db,lease.tenant,false);if(!entry||JSON.stringify(binding)!==JSON.stringify(rec.binding))throw Error("DRIVE_BINDING_CHANGED");if(rec.state==="QUEUED"){await recoveryDocument(db,lease.tenant,entry,binding);rec.state="RUNNING";if(!await save(db,lease,s,now))return{busy:true,task:null}}return {busy:true,task:{jobId:rec.id,...entry,from:j.from,to:j.to,taxCode:tax,fence:lease.fence}}}catch(e){rec.state="REVIEW_REQUIRED";rec.failureStage="ARCHIVE_RECOVERY_PREFLIGHT";rec.code=officeArchiveFailureCode(e,rec.failureStage);await save(db,lease,s,now);return{busy:true,task:null}}
  }
  if(!active(j,now))return {busy:false,task:null};
  try{

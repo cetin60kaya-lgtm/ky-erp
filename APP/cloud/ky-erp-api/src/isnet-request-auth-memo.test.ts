@@ -1,0 +1,5 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {archiveRequestAuthMemo} from "./isnet-request-auth-memo.ts";
+test("same HTTP archive request shares auth once; separate request and explicit tokens do not",async()=>{const memo=archiveRequestAuthMemo<number>(),db={},req=new Request("https://api.kyerp.net/api/isnet/office/archive-job",{method:"POST"});let loads=0;const load=async()=>++loads;assert.deepEqual(await Promise.all([memo(req,db,load),memo(req,db,load),memo(req,db,load)]),[1,1,1]);assert.equal(await memo(new Request(req),db,load),2);assert.equal(await memo(req,db,load,true),3);assert.equal(await memo(req,{},load),4);assert.equal(await memo(new Request("https://api.kyerp.net/api/auth/me"),db,load),5)});
+test("authorization denial is never converted into a granted user",async()=>{const memo=archiveRequestAuthMemo<null>(),req=new Request("https://api.kyerp.net/api/isnet/office/archive-job",{method:"POST"}),db={};let reads=0;const deny=async()=>{reads++;return null};assert.equal(await memo(req,db,deny),null);assert.equal(await memo(req,db,deny),null);assert.equal(reads,1)});

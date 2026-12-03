@@ -1,5 +1,10 @@
 # KY ERP — GÜNCEL DEVAM + YAPILAN İŞLER ANA KAYNAĞI
 
+## 03.12.2026 — İşNet #743 sonrası tek belge istek/kuyruk gecikmesi
+
+Canlı salt okunur D1: job son güncelleme 14:23:51 UTC, REVIEW_REQUIRED/ARCHIVE_RESULT_UNCERTAIN, claim yok. CORS 204 ~0,75 s, yetkisiz POST 401 ~0,55 s; eski yetkili POST tarihsel ağ/Worker kaydı erişilemedi. Kodda üç tekrar auth doğrulaması, preflight klasör taraması canlı D1 ölçümünde 28.507 satır / ~212 ms SQL; çok sayıda sıralı D1 roundtrip. Yalnız archive-job request scope auth memo; yetki/adapter/leader kapıları korunur. 15 s POST korunarak durable tek belge intent CAS + requestId/expectedUpdatedAt, mevcut binding/PDF receipt, atomik read interlock; ağır firma/vergi/XML/binding kontrolü agent dispatch öncesi. Browser timeout sonrası GET readback, otomatik yeni POST yok. Ingress/auth/queue/commit/response logları sadece korelasyon, kod, süre. Orijinal, ERP ilişki, kilit, finans, toplu aktarım ve resmî gönderime elle müdahale yok. Canlı yetkili kabul Dot'a ait; CI/yayın ayrı.
+
+
 ## 03.12.2026 — İşNet #742 kalan PDF readback / aşama hatası
 
 Canlı D1 salt okunur: recovery XML doğrulanmış, PDF boyut ve MIME MATCH, SHA MISMATCH, kod ARCHIVE_XML_STORAGE_UNCLASSIFIED; eski indeks MD5, boyut, tarih ve tek Drive revizyonu eşleşiyor. #742 ağ/stream hatasını her zaman XML aşamasına indirger ve Drive media redirect:error kullanır. Gerçek geçmiş istisna kaydı yoksa kesin tetikleyici iddia edilmez. Bounded Google-only media redirect GET (cross-origin bearer yok), readback SHA, revizyon/indeks tekrar kontrolü ve aşama/HTTP kodu eklendi; değişmiş dosyada kilit korunur. Aynı boyut/farklı SHA + mevcut ilişki tekrar SQLite testi. Orijinal dosya, toplu aktarım, resmî gönderim ve finansal kayıt değişmez. CI ve Worker yayın kanıtı ayrıca doğrulanır.
