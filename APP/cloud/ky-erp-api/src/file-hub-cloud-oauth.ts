@@ -1,5 +1,5 @@
-import {originalChecks,preservedPdfRevision,type ArchiveOriginalChecks} from "./isnet-archive-original-proof.ts";
 // @ts-nocheck
+import {originalChecks,preservedPdfRevision,type ArchiveOriginalChecks} from "./isnet-archive-original-proof.ts";
 import { VIEWER_MAX_BYTES, viewerSizeAllowed } from "./desen-viewer-core.ts";
 import type { Context, Hono } from "hono";
 import { getAuthenticatedUser } from "./auth-cloud";
