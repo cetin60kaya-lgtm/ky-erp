@@ -6,6 +6,7 @@ import {completedOfficeReadManifest,officeReadCompanyTax,getOfficeAutoArchiveCan
 import {archiveVerifiedIsnetGoogleOriginal} from "./file-hub-cloud-oauth.ts";
 import {linkVerifiedOfficePdf} from "./isnet-office-pdf-link.ts";
 import type {ArchiveOriginalChecks} from "./isnet-archive-original-proof.ts";
+import {verifiedOfficePdfRecovery} from "./isnet-archive-pdf-readback.ts";
 // Canonical File Hub accounting intake runs separately; never parse/post documents inside the office upload request.
 import {officeArchiveFailureCode} from "./isnet-office-archive-diagnostics.ts";
 import {validateOfficeArchiveXml,OFFICE_ARCHIVE_MAX_BYTES} from "./isnet-office-archive-identity.ts";
@@ -20,7 +21,7 @@ const directionPlaceholders=acceptedArchiveDirectionFolders.map(()=>"?").join(",
 type Entry={source:Source;ettn:string};
 type Binding={connectionId:string;root:string;companyFolder:string};
 type Job={id:string;queryId:string;from:string;to:string;taxHash:string;binding:Binding;entries:Entry[];cursor:number;state:"QUEUED"|"RUNNING"|"COMPLETE"|"REVIEW_REQUIRED";xml:number;pdf:number;pdfPending:number;existing:number;failed:number;claim?:{id:string;fence:string;at:number};expiresAt:number;updatedAt:number;error?:string;failureCodes?:Record<string,number>;archiveOnly?:boolean;pendingIntake?:number;failureStage?:string;failureSource?:Source;failureCode?:string;recovery?:Recovery};
-type Recovery={id:string;state:"QUEUED"|"RUNNING"|"REVIEW_REQUIRED"|"VERIFIED"|"PDF_PENDING";expiresAt:number;binding:Binding;xmlVerified?:boolean;pdfState?:"MISSING"|"LINK_PENDING"|"VERIFIED";pdfAssetId?:string;pdfChecks?:ArchiveOriginalChecks;code?:string};
+type Recovery={id:string;state:"QUEUED"|"RUNNING"|"REVIEW_REQUIRED"|"VERIFIED"|"PDF_PENDING";expiresAt:number;binding:Binding;xmlVerified?:boolean;pdfState?:"MISSING"|"LINK_PENDING"|"VERIFIED";pdfAssetId?:string;pdfChecks?:ArchiveOriginalChecks;code?:string;failureStage?:string;failureHttpStatus?:number};
 type Stored={raw:string;job:Job};
 const key=(tenant:string)=>SCOPE+":"+tenant;
 const active=(j:Job,now:number)=>["QUEUED","RUNNING"].includes(j.state)&&j.expiresAt>now;
@@ -28,7 +29,7 @@ const txt=(v:unknown)=>String(v??"").trim();
 const rootParts=(s:string)=>s.replace(/\\/g,"/").replace(/^\/+|\/+$/g,"").split("/").filter(Boolean);
 const safePart=(s:string)=>s.length>0&&s.length<=250&&!/[\x00-\x1f/\\]/.test(s)&&s!=="."&&s!=="..";
 async function stored(db:DB,tenant:string):Promise<Stored|null>{const r=await db.prepare("SELECT data FROM json_store WHERE id=? AND scope=? AND main_company_slug=?").bind(key(tenant),SCOPE,tenant).first<{data:string}>();return r?{raw:r.data,job:JSON.parse(r.data) as Job}:null}
-function view(j:Job|null,now=Date.now()){return j?{id:j.id,queryId:j.queryId,from:j.from,to:j.to,state:["QUEUED","RUNNING"].includes(j.state)&&j.expiresAt<=now?"EXPIRED":j.state,total:j.entries.length,processed:j.cursor,xml:j.xml,pdf:j.pdf,pdfPending:j.pdfPending,existing:j.existing,failed:j.failed,failureCodes:j.failureCodes||{},error:j.error||null,archiveOnly:j.archiveOnly===true,pendingIntake:j.pendingIntake??null,failureStage:j.failureStage||null,failureSource:j.failureSource||null,failureCode:j.failureCode||null,blockedCurrent:Boolean(j.error==="ARCHIVE_RESULT_UNCERTAIN"&&j.state==="REVIEW_REQUIRED"&&j.cursor<j.entries.length),recovery:j.recovery?{state:["QUEUED","RUNNING"].includes(j.recovery.state)&&j.recovery.expiresAt<=now?"REVIEW_REQUIRED":j.recovery.state,xmlVerified:j.recovery.xmlVerified===true,pdfState:j.recovery.pdfState||null,pdfChecks:j.recovery.pdfChecks||null,code:j.recovery.code||null}:null,updatedAt:j.updatedAt}:null}
+function view(j:Job|null,now=Date.now()){return j?{id:j.id,queryId:j.queryId,from:j.from,to:j.to,state:["QUEUED","RUNNING"].includes(j.state)&&j.expiresAt<=now?"EXPIRED":j.state,total:j.entries.length,processed:j.cursor,xml:j.xml,pdf:j.pdf,pdfPending:j.pdfPending,existing:j.existing,failed:j.failed,failureCodes:j.failureCodes||{},error:j.error||null,archiveOnly:j.archiveOnly===true,pendingIntake:j.pendingIntake??null,failureStage:j.failureStage||null,failureSource:j.failureSource||null,failureCode:j.failureCode||null,blockedCurrent:Boolean(j.error==="ARCHIVE_RESULT_UNCERTAIN"&&j.state==="REVIEW_REQUIRED"&&j.cursor<j.entries.length),recovery:j.recovery?{state:["QUEUED","RUNNING"].includes(j.recovery.state)&&j.recovery.expiresAt<=now?"REVIEW_REQUIRED":j.recovery.state,xmlVerified:j.recovery.xmlVerified===true,pdfState:j.recovery.pdfState||null,pdfChecks:j.recovery.pdfChecks||null,code:j.recovery.code||null,failureStage:j.recovery.failureStage||null,failureHttpStatus:j.recovery.failureHttpStatus||null}:null,updatedAt:j.updatedAt}:null}
 export async function getOfficeArchiveJob(db:DB,tenant:string){return view((await stored(db,tenant))?.job||null)}
 async function bindingOf(db:DB,tenant:string,requireIndex:boolean):Promise<Binding>{
  const rows=(await db.prepare("SELECT b.storage_connection_id,b.root_path,b.read_enabled,b.write_enabled,b.sync_enabled,c.last_sync_at,c.connection_status,c.metadata FROM file_hub_bindings b JOIN file_hub_connections c ON c.id=b.storage_connection_id AND c.main_company_slug=b.main_company_slug WHERE b.main_company_slug=? AND b.module_code IN ('E_BELGE','EBELGE') AND b.purpose_code='E_DOCUMENT' AND c.is_active=1 AND c.provider_type='GOOGLE_DRIVE' AND c.sync_mode='CLOUD_API' LIMIT 2").bind(tenant).all<Record<string,any>>()).results;
@@ -115,9 +116,11 @@ async function acceptOfficeArchiveRecovery(c:Context<Env>,lease:OfficeFence,s:St
  j.claim={id:crypto.randomUUID(),fence:lease.fence,at:now};
  if(!await save(db,lease,s,now))throw Error("ARCHIVE_CLAIM_UNAVAILABLE");
  const claimRaw=JSON.stringify(j);
+ let stage="XML_ARCHIVE_INDEX";
  try{
   await archiveVerifiedIsnetGoogleOriginal(c,tenant,binding.connectionId,binding.root,prior.path,"application/xml",xb,{assetId:prior.xmlAssetId,providerFileId:prior.providerId});
   rec.xmlVerified=true;
+  stage="PDF_ARCHIVE_INDEX";
   const pdfPath=prior.path.replace(/\.xml$/i,".pdf");
   if(!pb){
    if(form.get("pdfState")!=="MISSING"||prior.pdfAssetId||rec.pdfAssetId)throw Error("PDF_SOURCE_UNVERIFIED");
@@ -132,25 +135,27 @@ async function acceptOfficeArchiveRecovery(c:Context<Env>,lease:OfficeFence,s:St
     const foreign=await db.prepare("SELECT COUNT(*) n FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='DOCUMENT' AND entity_id<>?").bind(tenant,p.file_asset_id,prior.id).first<{n:number}>();
     if(Number(foreign?.n||0)>0)throw Error("PDF_INDEX_REVIEW");
    }
-   const asset=await archiveVerifiedIsnetGoogleOriginal(c,tenant,binding.connectionId,binding.root,pdfPath,"application/pdf",pb,p?{assetId:p.file_asset_id,providerFileId:p.provider_file_id}:undefined,{priorVerifiedPdf:!!rec.pdfAssetId&&rec.pdfAssetId===p?.file_asset_id,report:checks=>{rec.pdfChecks=checks}});
+   const asset=await archiveVerifiedIsnetGoogleOriginal(c,tenant,binding.connectionId,binding.root,pdfPath,"application/pdf",pb,p?{assetId:p.file_asset_id,providerFileId:p.provider_file_id}:undefined,{priorVerifiedPdf:!!rec.pdfAssetId&&rec.pdfAssetId===p?.file_asset_id,report:checks=>{rec.pdfChecks=checks},stage:next=>{stage=next}});
    rec.pdfAssetId=asset;rec.pdfState="LINK_PENDING";rec.state="REVIEW_REQUIRED";rec.code="PDF_ERP_LINK_PENDING";
+   stage="PDF_INDEX_RECHECK";
    const proof=(await db.prepare("SELECT provider_file_id FROM file_hub_locations WHERE main_company_slug=? AND storage_connection_id=? AND relative_path=? AND file_asset_id=? AND is_available=1 LIMIT 2").bind(tenant,binding.connectionId,pdfPath,asset).all<{provider_file_id:string}>()).results;
    if(proof.length!==1||!proof[0]?.provider_file_id||(p&&proof[0].provider_file_id!==p.provider_file_id))throw Error("PDF_INDEX_REVIEW");
+   stage="PDF_ERP_LINK";
    await linkVerifiedOfficePdf(db,lease,{tenant,jobKey:key(tenant),scope:SCOPE,claimRaw,ettn:entry.ettn,documentId:prior.id,direction:entry.source.endsWith("_IN")?"INCOMING":"OUTGOING",kind:entry.source.startsWith("DISPATCH")?"IRSALIYE":"FATURA",connectionId:binding.connectionId,xmlAssetId:prior.xmlAssetId,xmlProviderId:prior.providerId,xmlPath:prior.path,pdfAssetId:asset,pdfProviderId:proof[0].provider_file_id,pdfPath});
+   stage="PDF_ERP_READBACK";
    const after=await recoveryDocument(db,tenant,entry,binding);
-   if(after.id!==prior.id||after.xmlAssetId!==prior.xmlAssetId||after.providerId!==prior.providerId||after.path!==prior.path)throw Error("ARCHIVE_EXISTING_CONFLICT");
+   const sameXml=after.id===prior.id&&after.xmlAssetId===prior.xmlAssetId&&after.providerId===prior.providerId&&after.path===prior.path;
    const relation=await db.prepare("SELECT COUNT(*) n FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='DOCUMENT' AND entity_id=? AND relation_type='PDF'").bind(tenant,asset,prior.id).first<{n:number}>();
-   if(after.pdfAssetId===asset&&Number(relation?.n||0)===1){rec.pdfState="VERIFIED";rec.state="VERIFIED";delete rec.code}
-   else if(after.pdfAssetId&&after.pdfAssetId!==asset)throw Error("PDF_INDEX_REVIEW");
+   const verified=verifiedOfficePdfRecovery(sameXml,asset,after.pdfAssetId,Number(relation?.n||0));rec.state=verified.state;rec.pdfState=verified.pdfState;delete rec.code;
   }
   // The verified item is recorded, never auto-advance the old bulk job.
   // A separately authorized fresh query/archive may replace it only after proof.
   if(rec.state==="VERIFIED"||rec.state==="PDF_PENDING"){
    const after=await recoveryDocument(db,tenant,entry,binding);
    if(after.id!==prior.id||after.xmlAssetId!==prior.xmlAssetId||after.providerId!==prior.providerId||after.path!==prior.path||(rec.state==="PDF_PENDING"&&after.pdfAssetId))throw Error("ARCHIVE_EXISTING_CONFLICT");
-   j.error="ARCHIVE_RECONCILED_MANUAL_RESUME";
+   j.error="ARCHIVE_RECONCILED_MANUAL_RESUME";delete rec.failureStage;delete rec.failureHttpStatus;
   }
- }catch(e){rec.state="REVIEW_REQUIRED";rec.code=officeArchiveFailureCode(e,"XML_ARCHIVE_INDEX");j.error="ARCHIVE_RESULT_UNCERTAIN"}
+ }catch(e){rec.state="REVIEW_REQUIRED";const detail=e as {stage?:string;status?:number};rec.failureStage=detail?.stage&&/^(PDF|XML|ARCHIVE)_[A-Z0-9_]{1,60}$/.test(detail.stage)?detail.stage:stage;rec.code=officeArchiveFailureCode(e,rec.failureStage);if(Number.isInteger(detail?.status)&&detail.status!>=100&&detail.status!<=599)rec.failureHttpStatus=detail.status;j.error="ARCHIVE_RESULT_UNCERTAIN";console.warn("ISNET_ARCHIVE_RECOVERY_FAILED",{stage:rec.failureStage,code:rec.code,httpStatus:rec.failureHttpStatus||null})}
  delete j.claim;
  if(!await save(db,lease,{raw:claimRaw,job:j},Date.now()))throw Error("ARCHIVE_RESULT_UNCERTAIN");
  return view(j);
@@ -162,7 +167,7 @@ export async function officeArchiveTick(db:DB,lease:OfficeFence,now=Date.now()){
  if(j.claim){if(now-j.claim.at>CLAIM_TIMEOUT){j.state="REVIEW_REQUIRED";j.error="ARCHIVE_RESULT_UNCERTAIN";if(j.recovery){j.recovery.state="REVIEW_REQUIRED";j.recovery.code="ARCHIVE_RESULT_UNCERTAIN"}delete j.claim;await save(db,lease,s,now)}return{busy:true,task:null}}
  if(recoveryActive(j,now)){
   const rec=j.recovery!,entry=j.entries[j.cursor];
-  try{const tax=await officeReadCompanyTax(db,lease.tenant,j.taxHash),binding=await bindingOf(db,lease.tenant,false);if(!entry||JSON.stringify(binding)!==JSON.stringify(rec.binding))throw Error("DRIVE_BINDING_CHANGED");if(rec.state==="QUEUED"){rec.state="RUNNING";if(!await save(db,lease,s,now))return{busy:true,task:null}}return {busy:true,task:{jobId:rec.id,...entry,from:j.from,to:j.to,taxCode:tax,fence:lease.fence}}}catch(e){rec.state="REVIEW_REQUIRED";rec.code=officeArchiveFailureCode(e,"XML_ARCHIVE_INDEX");await save(db,lease,s,now);return{busy:true,task:null}}
+  try{const tax=await officeReadCompanyTax(db,lease.tenant,j.taxHash),binding=await bindingOf(db,lease.tenant,false);if(!entry||JSON.stringify(binding)!==JSON.stringify(rec.binding))throw Error("DRIVE_BINDING_CHANGED");if(rec.state==="QUEUED"){rec.state="RUNNING";if(!await save(db,lease,s,now))return{busy:true,task:null}}return {busy:true,task:{jobId:rec.id,...entry,from:j.from,to:j.to,taxCode:tax,fence:lease.fence}}}catch(e){rec.state="REVIEW_REQUIRED";rec.failureStage="ARCHIVE_RECOVERY_PREFLIGHT";rec.code=officeArchiveFailureCode(e,rec.failureStage);await save(db,lease,s,now);return{busy:true,task:null}}
  }
  if(!active(j,now))return {busy:false,task:null};
  try{
