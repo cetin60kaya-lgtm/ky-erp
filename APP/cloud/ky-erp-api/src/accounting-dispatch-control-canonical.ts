@@ -310,7 +310,22 @@ export function registerCanonicalDispatchControlRoutes(app:Hono<AppEnv>){
 
  app.get("/api/muhasebe/isnet-soap-test-source",async c=>{try{const slug=await defaultsAccess(c),source=await verifiedSource(c,c.req.query()),state=await loadTestDrafts(c,slug);c.header("Cache-Control","no-store");return c.json({ok:true,data:{source,lines:remainingLines(source,state.drafts),version:state.version,settings:state.settings||null,environment:"TEST"}});}catch(e:any){return errorResponse(c,e);}});
  app.get("/api/muhasebe/isnet-provider-catalog",async c=>{try{await defaultsAccess(c);c.header("Cache-Control","no-store");return c.json({ok:true,data:await readProviderCatalog()});}catch(e:any){return errorResponse(c,e);}});
- app.get("/api/muhasebe/isnet-soap-test-health",async c=>{try{await defaultsAccess(c);const services=await probeSoapTestEndpoints();return c.json({ok:true,data:{services,environment:"TEST",authenticated:false,sendEnabled:false}});}catch(e:any){return errorResponse(c,e);}});
+ app.get("/api/muhasebe/isnet-soap-test-health",async c=>{
+   c.header("Cache-Control","no-store");
+   const requestId=c.get("requestId")||crypto.randomUUID();
+   let stage="AUTH_SCOPE";
+   try{
+    await defaultsAccess(c);stage="PROVIDER_PROBE";
+    const services=await probeSoapTestEndpoints();
+    return c.json({ok:true,data:{services,environment:"TEST",authenticated:false,sendEnabled:false,requestId}});
+   }catch(e:any){
+    const status=Number(e?.status||0),code=text(e?.code);
+    if([400,401,403].includes(status)&&["UNAUTHORIZED","ACCOUNTING_FORBIDDEN","MAIN_COMPANY_REQUIRED","MAIN_COMPANY_FORBIDDEN","DEFAULTS_FORBIDDEN"].includes(code))return c.json({ok:false,error:{code,message:text(e.message),requestId,stage}},status as 400|401|403);
+    // Do not return raw provider exceptions, credentials or XML to the browser/log.
+    console.error(JSON.stringify({level:"error",requestId,code:"ISNET_TEST_HEALTH_UNAVAILABLE",stage}));
+    return c.json({ok:false,error:{code:"ISNET_TEST_HEALTH_UNAVAILABLE",message:stage==="AUTH_SCOPE"?"KYERP firma/oturum kontrolü tamamlanamadı.":"TEST SOAP servis kontrolü tamamlanamadı.",requestId,stage}},503);
+   }
+  });
  app.get("/api/muhasebe/isnet-registered-items",async c=>{try{const slug=await defaultsAccess(c);c.header("Cache-Control","no-store");return c.json({ok:true,data:{rows:await searchRegisteredItems(c,slug,text(c.req.query("q")))}});}catch(e:any){return errorResponse(c,e);}});
  app.get("/api/muhasebe/isnet-test-drafts",async c=>{try{const slug=await defaultsAccess(c);return c.json({ok:true,data:{...(await loadTestDrafts(c,slug)),productCatalog:testProductCatalog}});}catch(e:any){return errorResponse(c,e);}});
  app.post("/api/muhasebe/isnet-test-drafts",async c=>{try{const slug=await defaultsAccess(c);return c.json({ok:true,data:{...(await saveTestDrafts(c,slug)),productCatalog:testProductCatalog}});}catch(e:any){return errorResponse(c,e);}});

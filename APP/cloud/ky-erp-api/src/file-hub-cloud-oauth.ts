@@ -1917,7 +1917,8 @@ export function registerFileHubCloudOauthRoutes(app: Hono<AppEnv>) {
 // Office-agent originals are written only to the caller's validated existing Drive
 // binding; no R2 duplicate. Exact names and bytes are checked, never overwritten.
 // Only server-owned caller paths, not an exposed generic upload endpoint.
-export async function archiveVerifiedIsnetGoogleOriginal(c:Context<AppEnv>,slug:string,connectionId:string,boundRoot:string,relativePath:string,mimeType:string,bytes:ArrayBuffer){
+export async function archiveVerifiedIsnetGoogleOriginal(c:Context<AppEnv>,slug:string,connectionId:string,boundRoot:string,relativePath:string,mimeType:string,bytes:ArrayBuffer,existingOriginal?:{assetId:string;providerFileId:string}){
+  if(existingOriginal&&(!existingOriginal.assetId||!existingOriginal.providerFileId))throw Error("ARCHIVE_ORIGINAL_ID_REQUIRED");
   if(!["application/xml","application/pdf"].includes(mimeType)||bytes.byteLength<20||bytes.byteLength>8*1024*1024)throw Error("ARCHIVE_FILE_INVALID");
   const {link,accessToken}=await connectionAccount(c,slug,connectionId);
   if(Number(link.is_active)!==1||upper(link.provider_type)!=="GOOGLE_DRIVE"||upper(link.sync_mode)!=="CLOUD_API")throw Error("DRIVE_CONNECTION_INVALID");
@@ -1935,10 +1936,12 @@ export async function archiveVerifiedIsnetGoogleOriginal(c:Context<AppEnv>,slug:
   for(const [i,p] of parts.folders.entries()){
     let found=await unique(parent,p,true);
     if(!found&&i<(boundRoot?boundRoot.split('/').length:0))throw Error("DRIVE_ROOT_MISSING");
+    if(!found&&existingOriginal)throw Error("ARCHIVE_EXISTING_XML_MISSING");
     if(!found){await providerJson("https://www.googleapis.com/drive/v3/files?fields=id,name",accessToken,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name:p,mimeType:"application/vnd.google-apps.folder",parents:[parent]})});found=await unique(parent,p,true)}
     if(!found?.id)throw Error("ARCHIVE_FOLDER_UNVERIFIED");parent=text(found.id);
   }
   let found=await unique(parent,parts.fileName,false);
+  if(existingOriginal&&(!found||text(found.id)!==existingOriginal.providerFileId))throw Error("ARCHIVE_EXISTING_XML_ID_MISMATCH");
   if(!found){await googleUpload(accessToken,parent,parts.fileName,mimeType,bytes,true);found=await unique(parent,parts.fileName,false)}
   const id=text(found?.id);if(!id||Number(found?.size)!==bytes.byteLength||text(found?.mimeType)!==mimeType)throw Error("ARCHIVE_ORIGINAL_CONFLICT");
   const h=async(v:ArrayBuffer)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",v)),n=>n.toString(16).padStart(2,"0")).join("");
@@ -1958,8 +1961,13 @@ export async function archiveVerifiedIsnetGoogleOriginal(c:Context<AppEnv>,slug:
   }
   let indexStage="ARCHIVE_INDEX_LOOKUP_FAILED";
   try{
-  const indexed=(await c.env.DB.prepare("SELECT provider_file_id FROM file_hub_locations WHERE main_company_slug=? AND storage_connection_id=? AND relative_path=? AND is_available=1 LIMIT 2").bind(slug,connectionId,relativePath).all<Row>()).results;
+  const indexed=(await c.env.DB.prepare("SELECT provider_file_id,file_asset_id FROM file_hub_locations WHERE main_company_slug=? AND storage_connection_id=? AND relative_path=? AND is_available=1 LIMIT 2").bind(slug,connectionId,relativePath).all<Row>()).results;
   if(indexed.some(x=>text(x.provider_file_id)!==id)||indexed.length>1)throw Error("ARCHIVE_INDEX_CONFLICT");
+  // Existing ERP XML: exact provider ID and bytes, then exact index identity. Read-only.
+  if(existingOriginal){
+    if(indexed.length!==1||text(indexed[0]?.file_asset_id)!==existingOriginal.assetId)throw Error("ARCHIVE_EXISTING_XML_INDEX_MISMATCH");
+    return existingOriginal.assetId;
+  }
   indexStage="ARCHIVE_INDEX_WRITE_FAILED";
   const asset=await upsertCloudFile(c,slug,connectionId,"GOOGLE_DRIVE",{id,name:parts.fileName,mimeType,size,modifiedAt:text(found.modifiedTime),webUrl:text(found.webViewLink),checksum:text(found.md5Checksum)},relativePath,now());
   if(!asset.assetId)throw Error("ARCHIVE_INDEX_UNVERIFIED");return asset.assetId;
