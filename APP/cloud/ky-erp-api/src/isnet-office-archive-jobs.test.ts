@@ -18,3 +18,5 @@ test("uncertain archive is locked; existing ERP XML verification has no write pa
 
 // Single-document recovery keeps the old cursor and lock until exact original evidence.
 test("recovery is explicit, fenced, and never replays the batch",()=>{assert.match(r,/body\?\.action==="RECONCILE"/);assert.match(s,/j\.error!=="ARCHIVE_RESULT_UNCERTAIN"/);assert.match(s,/form\.get\("jobId"\)!==rec\.id/);assert.match(s,/PDF_ERP_LINK_PENDING/);assert.match(s,/after\.pdfAssetId===asset&&Number\(relation\?\.n\|\|0\)===1/);assert.match(s,/form\.get\("pdfState"\)!=="MISSING"/);assert.match(s,/j\.error="ARCHIVE_RECONCILED_MANUAL_RESUME"/);assert.match(s,/\["ARCHIVE_RESULT_UNCERTAIN","ARCHIVE_RECONCILED_MANUAL_RESUME"\]/);});
+
+test("verified PDF attachment precedes readback and lock release",()=>{assert.match(s,/await linkVerifiedOfficePdf\(db,lease,/);assert.ok(s.indexOf("await linkVerifiedOfficePdf(db,lease,")<s.indexOf("if(after.pdfAssetId===asset"));assert.match(s,/rec\.pdfAssetId&&\(!p\|\|p\.file_asset_id!==rec\.pdfAssetId\)/);});
