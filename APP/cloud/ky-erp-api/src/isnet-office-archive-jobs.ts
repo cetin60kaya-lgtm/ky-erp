@@ -146,7 +146,7 @@ async function acceptOfficeArchiveRecovery(c:Context<Env>,lease:OfficeFence,s:St
    const after=await recoveryDocument(db,tenant,entry,binding);
    const sameXml=after.id===prior.id&&after.xmlAssetId===prior.xmlAssetId&&after.providerId===prior.providerId&&after.path===prior.path;
    const relation=await db.prepare("SELECT COUNT(*) n FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='DOCUMENT' AND entity_id=? AND relation_type='PDF'").bind(tenant,asset,prior.id).first<{n:number}>();
-   Object.assign(rec,verifiedOfficePdfRecovery(sameXml,asset,after.pdfAssetId,Number(relation?.n||0)));delete rec.code;
+   const verified=verifiedOfficePdfRecovery(sameXml,asset,after.pdfAssetId,Number(relation?.n||0));rec.state=verified.state;rec.pdfState=verified.pdfState;delete rec.code;
   }
   // The verified item is recorded, never auto-advance the old bulk job.
   // A separately authorized fresh query/archive may replace it only after proof.
