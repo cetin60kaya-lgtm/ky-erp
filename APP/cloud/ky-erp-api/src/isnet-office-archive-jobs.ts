@@ -167,7 +167,7 @@ export async function officeArchiveTick(db:DB,lease:OfficeFence,now=Date.now()){
  if(j.claim){if(now-j.claim.at>CLAIM_TIMEOUT){j.state="REVIEW_REQUIRED";j.error="ARCHIVE_RESULT_UNCERTAIN";if(j.recovery){j.recovery.state="REVIEW_REQUIRED";j.recovery.code="ARCHIVE_RESULT_UNCERTAIN"}delete j.claim;await save(db,lease,s,now)}return{busy:true,task:null}}
  if(recoveryActive(j,now)){
   const rec=j.recovery!,entry=j.entries[j.cursor];
-  try{const tax=await officeReadCompanyTax(db,lease.tenant,j.taxHash),binding=await bindingOf(db,lease.tenant,false);if(!entry||JSON.stringify(binding)!==JSON.stringify(rec.binding))throw Error("DRIVE_BINDING_CHANGED");if(rec.state==="QUEUED"){rec.state="RUNNING";if(!await save(db,lease,s,now))return{busy:true,task:null}}return {busy:true,task:{jobId:rec.id,...entry,from:j.from,to:j.to,taxCode:tax,fence:lease.fence}}}catch(e){rec.state="REVIEW_REQUIRED";rec.code=officeArchiveFailureCode(e,"XML_ARCHIVE_INDEX");await save(db,lease,s,now);return{busy:true,task:null}}
+  try{const tax=await officeReadCompanyTax(db,lease.tenant,j.taxHash),binding=await bindingOf(db,lease.tenant,false);if(!entry||JSON.stringify(binding)!==JSON.stringify(rec.binding))throw Error("DRIVE_BINDING_CHANGED");if(rec.state==="QUEUED"){rec.state="RUNNING";if(!await save(db,lease,s,now))return{busy:true,task:null}}return {busy:true,task:{jobId:rec.id,...entry,from:j.from,to:j.to,taxCode:tax,fence:lease.fence}}}catch(e){rec.state="REVIEW_REQUIRED";rec.failureStage="ARCHIVE_RECOVERY_PREFLIGHT";rec.code=officeArchiveFailureCode(e,rec.failureStage);await save(db,lease,s,now);return{busy:true,task:null}}
  }
  if(!active(j,now))return {busy:false,task:null};
  try{
