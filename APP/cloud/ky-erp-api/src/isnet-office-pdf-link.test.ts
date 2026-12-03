@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
 import {linkVerifiedOfficePdf,type VerifiedOfficePdf} from "./isnet-office-pdf-link.ts";
+import {verifyPreservedOfficePdf,verifiedOfficePdfRecovery} from "./isnet-archive-pdf-readback.ts";
+import {createHash} from "node:crypto";
 import {officeLeaseKey,OFFICE_LEASE_SCOPE,type OfficeFence} from "./isnet-office-coordinator.ts";
 const now=Date.now(),tenant="qa",lease={tenant,deviceId:"qa-device",instanceId:"11111111-1111-4111-8111-111111111111",fence:"22222222-2222-4222-8222-222222222222",expiresAt:now+60000} as OfficeFence;
 const v:VerifiedOfficePdf={tenant,jobKey:"job",scope:"scope",claimRaw:'{"claim":"qa"}',ettn:"33333333-3333-4333-8333-333333333333",documentId:"doc",direction:"OUTGOING",kind:"FATURA",connectionId:"drive",xmlAssetId:"xml",xmlProviderId:"drive-xml",xmlPath:"archive/a.xml",pdfAssetId:"pdf",pdfProviderId:"drive-pdf",pdfPath:"archive/a.pdf"};
@@ -36,3 +38,21 @@ for(const [name,mutate] of [
  ["invalid PDF mime","UPDATE file_hub_assets SET mime_type='text/html' WHERE id='pdf'"]
 ] as const)test("rejects "+name+" without writes",async()=>{const f=fixture();try{f.sql.exec(mutate);const before=f.snapshot();await assert.rejects(linkVerifiedOfficePdf(f.db,lease,v,now),/PDF_ERP_LINK_PENDING/);assert.deepEqual(f.snapshot(),before)}finally{f.sql.close()}});
 test("atomic batch rolls back inserted relation if pointer fails",async()=>{const f=fixture();try{f.sql.exec("CREATE TRIGGER fail_pointer BEFORE UPDATE OF pdf_file_asset_id ON accounting_documents BEGIN SELECT RAISE(ABORT,'fixture failure'); END");const before=f.snapshot();await assert.rejects(linkVerifiedOfficePdf(f.db,lease,v,now),/fixture failure/);assert.deepEqual(f.snapshot(),before)}finally{f.sql.close()}});
+
+test("existing correct PDF relation plus same-size regenerated source: full proof and repeat are idempotent; changed file stays locked",async()=>{
+ const f=fixture();try{
+  await linkVerifiedOfficePdf(f.db,lease,v,now);
+  const original=new TextEncoder().encode("%PDF-1.4\noriginal file\n%%EOF\n").buffer,other=new TextEncoder().encode("%PDF-1.4\nchanged! file\n%%EOF\n").buffer;
+  assert.equal(original.byteLength,other.byteLength);
+  const hash=(a:ArrayBuffer,alg:string)=>createHash(alg).update(new Uint8Array(a)).digest("hex");
+  const time=new Date(now-1000).toISOString(),indexed=new Date(now).toISOString();
+  const drive={id:v.pdfProviderId,size:String(original.byteLength),mimeType:"application/pdf",sha256Checksum:hash(original,"sha256"),md5Checksum:hash(original,"md5"),headRevisionId:"rev1",createdTime:time,modifiedTime:time};
+  const index={asset_id:v.pdfAssetId,provider_file_id:v.pdfProviderId,logical_key:"GOOGLE_DRIVE:"+v.connectionId+":"+v.pdfProviderId,status:"AVAILABLE",extension:"PDF",mime_type:"application/pdf",size_bytes:original.byteLength,created_at:indexed,updated_at:indexed,location_created_at:indexed,provider_modified_at:time,checksum:drive.md5Checksum,provider_sha256:null};
+  const input={drive,sourceBytes:other,connectionId:v.connectionId,assetId:v.pdfAssetId,providerId:v.pdfProviderId,loadIndex:async()=>[index],listRevisions:async()=>({revisions:[{id:"rev1",mimeType:"application/pdf",modifiedTime:time,md5Checksum:drive.md5Checksum,size:drive.size}]}),readBytes:async()=>original,recheck:async()=>drive};
+  const before=f.snapshot();
+  for(let k=0;k<2;k++){const proof=await verifyPreservedOfficePdf(input);assert.equal(proof.size,"MATCH");assert.equal(proof.sha256,"MISMATCH");assert.equal(proof.proof,"PRESERVED_REVISION");await linkVerifiedOfficePdf(f.db,lease,v,now+k+1);const after=f.snapshot();assert.deepEqual(after,before);assert.equal(verifiedOfficePdfRecovery(after.original==="xml",v.pdfAssetId,String(after.pointer),Number(after.links)).state,"VERIFIED")}
+  let unlocked=false;
+  await assert.rejects(async()=>{await verifyPreservedOfficePdf({...input,readBytes:async()=>other});await linkVerifiedOfficePdf(f.db,lease,v,now+3);unlocked=true},/PDF_PRESERVED_SHA256_MISMATCH/);
+  assert.equal(unlocked,false);assert.deepEqual(f.snapshot(),before);
+ }finally{f.sql.close()}
+});

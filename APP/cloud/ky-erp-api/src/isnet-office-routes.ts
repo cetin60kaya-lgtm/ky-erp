@@ -47,7 +47,7 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
   }catch{return c.json({ok:false,error:{code:"OFFICE_STORAGE_UNAVAILABLE",message:"Ofis cihazı doğrulandı ancak KYERP bağlantı kaydı geçici olarak okunamadı veya güncellenemedi. Cihaz yetkisini değiştirmeyin."}},503)}
  });
  app.get("/api/isnet/office/archive-job",async c=>{
-  c.header("Cache-Control","no-store");
+  c.header("Cache-Control","no-store");c.header("X-KYERP-ISNET-Recovery","pdf-readback-v3");
   const user=await getAuthenticatedUser(c),tenants=accountingTenantCandidates(c.req.query("mainCompanySlug")||"",c.req.header("X-KYERP-Tenant-Slug")||"",{});
   if(tenants.length!==1||!user||!accountingTenantReadAllowed(user,tenants[0]!)||!accountingAccess(user,"GET",c.req.path))return c.json(error("FORBIDDEN"),403);
   try{return c.json({ok:true,data:{mainCompanySlug:tenants[0],job:await getOfficeArchiveJob(c.env.DB,tenants[0]!)}})}catch{return c.json(error("ARCHIVE_STATUS_UNAVAILABLE"),503)}
