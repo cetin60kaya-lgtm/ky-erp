@@ -289,7 +289,10 @@ const shell = new Hono<ShellEnv>();
 shell.use("/api/*", async (c, next) => {
   c.set("requestId", c.get("requestId") || crypto.randomUUID());
   c.header("X-Request-Id", c.get("requestId"));
-  await next();
+  const recoveryQueue=c.req.path==="/api/isnet/office/archive-job"&&c.req.method==="POST";
+  const queueStarted=Date.now();
+  if(recoveryQueue){c.header("X-KYERP-ISNET-Queue","recovery-intent-v4");console.info(JSON.stringify({event:"ISNET_RECOVERY_QUEUE",requestId:c.get("requestId"),phase:"INGRESS"}))}
+  try{await next()}finally{if(recoveryQueue)console.info(JSON.stringify({event:"ISNET_RECOVERY_QUEUE",requestId:c.get("requestId"),phase:"RESPONSE",status:c.res.status,elapsedMs:Date.now()-queueStarted}))}
 });
 
 shell.use(
@@ -313,7 +316,9 @@ shell.use("/api/*", async (c, next) => {
   const isPublic = isOfficeNativeRequest(path, c.req.method) || path === "/api/health" || path === "/api/health/isnet-egress" || path.startsWith("/api/auth/") || path.startsWith("/api/build-agent/") || path.startsWith("/api/system-agent/") || path.startsWith("/api/compliance-public/") || path === "/api/employee-portal/companies";
   if (isLocal || isPublic) return next();
 
+  const authStarted=Date.now();
   const authenticated = await getAuthenticatedUser(c);
+  if(c.req.path==="/api/isnet/office/archive-job"&&c.req.method==="POST")console.info(JSON.stringify({event:"ISNET_RECOVERY_QUEUE",requestId:c.get("requestId"),phase:authenticated?"AUTH_OK":"AUTH_DENIED",elapsedMs:Date.now()-authStarted}));
   if (!authenticated) {
     return c.json({ ok: false, error: { code: "UNAUTHORIZED", message: "Oturum geçersiz, iptal edilmiş veya güvenlik politikasındaki süresi dolmuş. Yeniden giriş yapın." } }, 401);
   }

@@ -1,5 +1,6 @@
 // @ts-nocheck
 import { hash } from "bcryptjs";
+import {archiveRequestAuthMemo} from "./isnet-request-auth-memo.ts";
 
 const DEFAULT_COMPANY_SLUG = "mecit-hakan";
 const MODULE_KEYS = [
@@ -152,8 +153,8 @@ async function permissionRows(c: any, userId: string, role: string) {
   }
   return mapped;
 }
-async function userPayload(c: any, user: AnyRow) {
-  const security = await securityFor(c, user);
+async function userPayload(c: any, user: AnyRow, validatedSecurity?: AnyRow) {
+  const security = validatedSecurity ?? await securityFor(c, user);
   const role = effectiveRole(user, security);
   const googleMfaEnabled = Boolean(security.google_mfa_enabled);
   const microsoftMfaEnabled = Boolean(security.microsoft_mfa_enabled);
@@ -234,7 +235,11 @@ function bearerToken(c: any) {
   const match = text(c.req.header("Authorization")).match(/^Bearer\s+(.+)$/i);
   return match ? match[1].trim() : "";
 }
+const archiveAuthMemo=archiveRequestAuthMemo<any>();
 export async function getAuthenticatedUser(c: any, explicitToken?: string) {
+  return archiveAuthMemo(c.req?.raw,c.env.DB,()=>authenticateUserOnce(c,explicitToken),explicitToken!==undefined);
+}
+async function authenticateUserOnce(c: any, explicitToken?: string) {
   const token = explicitToken === undefined ? bearerToken(c) : text(explicitToken);
   if (!token) return null;
   const payload = await parseSignedToken(c, token);
@@ -247,7 +252,7 @@ export async function getAuthenticatedUser(c: any, explicitToken?: string) {
   const user = await findUserById(c, text(payload.sub));
   if (!user || !Boolean(user.is_active)) return null;
   const security = await securityFor(c, user);
-  const responseUser = await userPayload(c, user);
+  const responseUser = await userPayload(c, user, security);
   const lastSeen = Date.parse(text(session.last_seen_at) || "0");
   if (!Number.isFinite(lastSeen) || Date.now() - lastSeen > 60_000) {
     c.executionCtx?.waitUntil?.(
