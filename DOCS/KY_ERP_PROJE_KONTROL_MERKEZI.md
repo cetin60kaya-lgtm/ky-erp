@@ -4,6 +4,8 @@
 
 Canlı D1 salt okunur: recovery XML doğrulanmış, PDF boyut ve MIME MATCH, SHA MISMATCH, kod ARCHIVE_XML_STORAGE_UNCLASSIFIED; eski indeks MD5, boyut, tarih ve tek Drive revizyonu eşleşiyor. #742 ağ/stream hatasını her zaman XML aşamasına indirger ve Drive media redirect:error kullanır. Gerçek geçmiş istisna kaydı yoksa kesin tetikleyici iddia edilmez. Bounded Google-only media redirect GET (cross-origin bearer yok), readback SHA, revizyon/indeks tekrar kontrolü ve aşama/HTTP kodu eklendi; değişmiş dosyada kilit korunur. Aynı boyut/farklı SHA + mevcut ilişki tekrar SQLite testi. Orijinal dosya, toplu aktarım, resmî gönderim ve finansal kayıt değişmez. CI ve Worker yayın kanıtı ayrıca doğrulanır.
 
+**Kök neden / Worker uyumluluğu:** `wrangler.jsonc` 2026-07-11, yalnız nodejs_compat; Cloudflare `redirect:error` desteği 28.11.2026 duyurusu, varsayılan 22.12.2026, eski tarihte `fetch_redirect_error` bayrağı gerekir. Bu nedenle önceki media fetch, HTTP isteği başlamadan TypeError üretebilir; eski catch XML koduna maskeler. Gerçek production uyumluluk ayarlarıyla izole workerd Request testi eklendi. `manual` media ve revizyon GET, genel flag değişikliği yok. Tarihsel istisna logu saklanmadığı için canlı tekrar kabulü ayrı.
+
 
 ## 03.12.2026 — İşNet tekrar üretilen PDF / arşiv orijinali mutabakatı
 

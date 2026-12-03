@@ -1,6 +1,6 @@
 // @ts-nocheck
 import {originalChecks,type ArchiveOriginalChecks} from "./isnet-archive-original-proof.ts";
-import {archiveProofStep,readBoundedGoogleOriginal,verifyPreservedOfficePdf} from "./isnet-archive-pdf-readback.ts";
+import {readBoundedGoogleOriginal,verifyPreservedOfficePdf} from "./isnet-archive-pdf-readback.ts";
 import { VIEWER_MAX_BYTES, viewerSizeAllowed } from "./desen-viewer-core.ts";
 import type { Context, Hono } from "hono";
 import { getAuthenticatedUser } from "./auth-cloud";
@@ -1965,7 +1965,7 @@ export async function archiveVerifiedIsnetGoogleOriginal(c:Context<AppEnv>,slug:
     // reader handles legitimate redirects without leaking bearer credentials.
     const result=await verifyPreservedOfficePdf({
       drive:found,sourceBytes:bytes,connectionId,assetId:existingOriginal.assetId,providerId:id,loadIndex,
-      listRevisions:async()=>{const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);try{return await providerJson("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(id)+"/revisions?"+new URLSearchParams({fields:"nextPageToken,revisions(id,mimeType,modifiedTime,md5Checksum,size)",pageSize:"100"}),accessToken,{signal:controller.signal,redirect:"error"})}finally{clearTimeout(timer)}},
+      listRevisions:async()=>{const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);try{return await providerJson("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(id)+"/revisions?"+new URLSearchParams({fields:"nextPageToken,revisions(id,mimeType,modifiedTime,md5Checksum,size)",pageSize:"100"}),accessToken,{signal:controller.signal,redirect:"manual"})}finally{clearTimeout(timer)}},
       readBytes:()=>readBoundedGoogleOriginal(id,accessToken,Number(found.size)),
       recheck:()=>unique(parent,parts.fileName,false),stage:options?.stage,
     });
@@ -1977,7 +1977,7 @@ export async function archiveVerifiedIsnetGoogleOriginal(c:Context<AppEnv>,slug:
   if(/^[a-f0-9]{64}$/.test(providerSha)){
     if(providerSha!==expectedSha)throw Error("ARCHIVE_ORIGINAL_SHA256_MISMATCH");
   }else{
-  const response=await fetch("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(id)+"?alt=media",{headers:{Authorization:"Bearer "+accessToken},redirect:"error",signal:AbortSignal.timeout(20000)});
+  const response=await fetch("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(id)+"?alt=media",{headers:{Authorization:"Bearer "+accessToken},redirect:"manual",signal:AbortSignal.timeout(20000)});
   if(!response.ok||!response.body)throw Error("ARCHIVE_READBACK_FAILED");
   const reader=response.body.getReader(),chunks:Uint8Array[]=[];size=0;
   try{while(true){const r=await reader.read();if(r.done)break;size+=r.value.byteLength;if(size>bytes.byteLength){await reader.cancel();throw Error("ARCHIVE_ORIGINAL_CONFLICT")}chunks.push(r.value)}}finally{reader.releaseLock()}

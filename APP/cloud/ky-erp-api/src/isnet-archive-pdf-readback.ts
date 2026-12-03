@@ -22,7 +22,8 @@ function safeGoogleReadUrl(url:URL){
  return url.protocol==="https:"&&!url.username&&!url.password&&!url.port&&
  (url.origin===GOOGLE_API||url.hostname==="drive.usercontent.google.com"||url.hostname.endsWith(".googleusercontent.com")||url.hostname==="googleusercontent.com");
 }
-// Cloudflare redirect:error aborts a legitimate Drive media redirect. Do not
+// Workers compatibility 2026-07-11 does not support redirect:error (flag absent),
+// even before any HTTP request. Do not
 // switch to unconditional follow: Workers may forward Authorization to another
 // origin. Follow only Google's approved HTTPS media hosts, with no bearer on
 // a different origin, a bounded hop count and an end-to-end timeout.
