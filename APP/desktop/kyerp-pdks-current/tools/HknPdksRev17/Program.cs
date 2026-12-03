@@ -6,8 +6,13 @@ namespace QuickDataTool;
 internal static class Program
 {
 	[STAThread]
-	private static void Main()
+	private static int Main(string[] args)
 	{
+		if (args.Length == 1 && args[0] == "--rev27-selftest")
+		{
+			try { MainForm.RunMonthlyReviewSelfTest(); return 0; }
+			catch { return 27; }
+		}
 		string[] array = new string[6] { "KY_PDKS_DB_PATH", "KY_PDKS_DB_HOST", "KY_PDKS_DB_PORT", "KY_PDKS_DB_USER", "KY_PDKS_DB_PASSWORD", "KY_PDKS_DB_CHARSET" };
 		foreach (string variable in array)
 		{
@@ -26,9 +31,10 @@ internal static class Program
 		{
 			if (passwordGateForm.ShowDialog() != DialogResult.OK)
 			{
-				return;
+				return 0;
 			}
 		}
 		Application.Run(new MainForm());
+		return 0;
 	}
 }

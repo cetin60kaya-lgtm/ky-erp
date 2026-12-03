@@ -85,4 +85,27 @@ public sealed partial class MainForm
         html.Append("<p class='muted'>HKN Hedef REV27 · ").Append(H(DateTime.Now.ToString("dd.MM.yyyy HH:mm", tr))).Append(" · Yerel inceleme belgesi, bordro değildir.</p></body></html>");
         return html.ToString();
     }
+    internal static void RunMonthlyReviewSelfTest()
+    {
+        var day = new DateTime(2026, 11, 2);
+        var request = new AuditRequest("synthetic", new DateTime(2026, 11, 1), new DateTime(2026, 12, 1), "00001", new TnfFormat(), true);
+        var person = new EmploymentRule("00001", "TEST <person>", day.AddYears(-1), null, true);
+        var people = new Dictionary<string, EmploymentRule> { ["00001"] = person };
+        var moves = new List<DbMovement> { new(1, "00001", day, "Giriş", "08:30", ""), new(1, "00001", day, "Çıkış", "19:00", "E") };
+        var line = request.Format.Build("00001", day, "08:30");
+        if (line != "00001,08:30,021126,1,001" || !request.Format.TryParse(line, 0, out var parsed)) throw new InvalidOperationException("FORMAT");
+        var terminal = new List<TnfMovement> { parsed };
+        var table = SyncEngine.CompareExact(moves, terminal, people, CancellationToken.None);
+        if (table.AsEnumerable().Any(x => x.Field<string>("İşlem") != "YOK")) throw new InvalidOperationException("MATCH");
+        var snap = new AuditSnapshot(request, table, moves, people, [line], Encoding.UTF8, "", "", 0, 0, 0);
+        var output = MonthlyReviewHtml(snap, person.Name, person.Card, true, 0);
+        if (!output.Contains("TEST &lt;person&gt;") || !output.Contains("E: manuel") || !output.Contains("Kayıt yok") || !output.Contains("Personel tarih / imza"))
+            throw new InvalidOperationException("FORM");
+        terminal.Add(parsed with { Index = 1 });
+        var mismatch = SyncEngine.CompareExact(moves, terminal, people, CancellationToken.None);
+        if (!mismatch.AsEnumerable().Any(x => x.Field<string>("İşlem") == "İNCELE")) throw new InvalidOperationException("DUPLICATE");
+        var blocked = MonthlyReviewHtml(snap, person.Name, person.Card, false, 1);
+        if (blocked.Contains("Personel tarih / imza") || !blocked.Contains("İMZA / KESİNLEŞTİRME YOK")) throw new InvalidOperationException("SIGN_GATE");
+    }
+
 }

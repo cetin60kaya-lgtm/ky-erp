@@ -19,3 +19,5 @@ Temel rev: dc9fe9e27c2b08bfb7bd8d282f3ab2ea757cdbf5. REV27 yalnız kaynak adayı
 - Seçili kişi/ay için GDB ve doğru yıllık TNF yeniden okunur, gerçek hareketler gün gün (E açık işaretli) yerel yazdırılabilir HTML olarak gösterilir. Fark veya normal veri yoksa yalnız kontrol listesi üretilir; imza bölümü yok. Eşleşme çalışma süresini tek başına kanıtlamaz; kişi gerçek beyanını ayrıca yazıp imzalar.
 - Mükerrer saatlerin iki kaynakta da aynı olması yanlış biçimde tam kabul sayılmaz. Bağlantı, bordro şeması veya vardiya saat politikası gerektirmez.
 - Canlı yazma/otomatik TNF yeniden oluşturma kapalı; bu aday bir inceleme ve gerçek beyan aracı olarak değerlendirilir.
+
+- İzole `--rev27-selftest` gerçek DB, TNF veya parola açmadan yalnız sentetik biçim, E ayrımı, mükerrerlik, HTML kaçış ve imza kapısını denetler. Normal çalıştırmada mevcut parola kapısı korunur.
