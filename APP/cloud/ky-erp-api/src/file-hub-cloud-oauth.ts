@@ -1,4 +1,5 @@
 // @ts-nocheck
+import {originalChecks,preservedPdfRevision,type ArchiveOriginalChecks} from "./isnet-archive-original-proof.ts";
 import { VIEWER_MAX_BYTES, viewerSizeAllowed } from "./desen-viewer-core.ts";
 import type { Context, Hono } from "hono";
 import { getAuthenticatedUser } from "./auth-cloud";
@@ -1917,7 +1918,7 @@ export function registerFileHubCloudOauthRoutes(app: Hono<AppEnv>) {
 // Office-agent originals are written only to the caller's validated existing Drive
 // binding; no R2 duplicate. Exact names and bytes are checked, never overwritten.
 // Only server-owned caller paths, not an exposed generic upload endpoint.
-export async function archiveVerifiedIsnetGoogleOriginal(c:Context<AppEnv>,slug:string,connectionId:string,boundRoot:string,relativePath:string,mimeType:string,bytes:ArrayBuffer,existingOriginal?:{assetId:string;providerFileId:string}){
+export async function archiveVerifiedIsnetGoogleOriginal(c:Context<AppEnv>,slug:string,connectionId:string,boundRoot:string,relativePath:string,mimeType:string,bytes:ArrayBuffer,existingOriginal?:{assetId:string;providerFileId:string},options?:{priorVerifiedPdf?:boolean;report?:(checks:ArchiveOriginalChecks)=>void}){
   if(existingOriginal&&(!existingOriginal.assetId||!existingOriginal.providerFileId))throw Error("ARCHIVE_ORIGINAL_ID_REQUIRED");
   if(!["application/xml","application/pdf"].includes(mimeType)||bytes.byteLength<20||bytes.byteLength>8*1024*1024)throw Error("ARCHIVE_FILE_INVALID");
   const {link,accessToken}=await connectionAccount(c,slug,connectionId);
@@ -1927,7 +1928,7 @@ export async function archiveVerifiedIsnetGoogleOriginal(c:Context<AppEnv>,slug:
   const parts=archiveParts(relativePath,""),all=[...parts.folders,parts.fileName];if(all.some(p=>!p||p==="."||p===".."||/[\x00-\x1f/\\]/.test(p)))throw Error("ARCHIVE_PATH_INVALID");
   const unique=async(parent:string,name:string,folder:boolean)=>{
     const q="'"+googleQueryValue(parent)+"' in parents and name='"+googleQueryValue(name)+"' and trashed=false";
-    const raw=await providerJson("https://www.googleapis.com/drive/v3/files?"+new URLSearchParams({q,fields:"nextPageToken,files(id,name,mimeType,webViewLink,size,modifiedTime,md5Checksum,sha256Checksum)",pageSize:"100",spaces:"drive"}),accessToken);
+    const raw=await providerJson("https://www.googleapis.com/drive/v3/files?"+new URLSearchParams({q,fields:"nextPageToken,files(id,name,mimeType,webViewLink,size,createdTime,modifiedTime,headRevisionId,md5Checksum,sha256Checksum)",pageSize:"100",spaces:"drive"}),accessToken);
     const found=Array.isArray(raw.files)?raw.files.filter((x:Row)=>text(x.name)===name):[];
     if(raw.nextPageToken||found.length>1||found.some((x:Row)=>(x.mimeType==="application/vnd.google-apps.folder")!==folder))throw Error("ARCHIVE_NAME_COLLISION");
     return found[0]||null;
@@ -1943,13 +1944,42 @@ export async function archiveVerifiedIsnetGoogleOriginal(c:Context<AppEnv>,slug:
   let found=await unique(parent,parts.fileName,false);
   if(existingOriginal&&(!found||text(found.id)!==existingOriginal.providerFileId))throw Error("ARCHIVE_EXISTING_XML_ID_MISMATCH");
   if(!found){await googleUpload(accessToken,parent,parts.fileName,mimeType,bytes,true);found=await unique(parent,parts.fileName,false)}
-  const id=text(found?.id);if(!id||Number(found?.size)!==bytes.byteLength||text(found?.mimeType)!==mimeType)throw Error("ARCHIVE_ORIGINAL_CONFLICT");
+  const id=text(found?.id);if(!id)throw Error("ARCHIVE_ORIGINAL_ID_MISSING");
   const h=async(v:ArrayBuffer)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",v)),n=>n.toString(16).padStart(2,"0")).join("");
   const providerSha=text(found?.sha256Checksum).toLowerCase();
   const expectedSha=await h(bytes);
+  const checks=originalChecks(found,mimeType,bytes.byteLength,expectedSha);
+  options?.report?.({...checks});
+  if(checks.mime!=="MATCH")throw Error("ARCHIVE_ORIGINAL_MIME_MISMATCH");
+  // The only exception to equality with a freshly generated provider PDF
+  // is a previously verified, already indexed original from this recovery.
+  // The exact original XML and tenant/ETTN have been verified by the caller.
+  if(existingOriginal&&options?.priorVerifiedPdf===true&&mimeType==="application/pdf"&&(checks.size==="MISMATCH"||checks.sha256==="MISMATCH")){
+    const records=(await c.env.DB.prepare(`SELECT a.id asset_id,a.logical_key,a.status,a.extension,a.mime_type,a.size_bytes,a.created_at,a.updated_at,l.created_at location_created_at,l.provider_modified_at,l.provider_file_id,
+      json_extract(CASE WHEN json_valid(a.metadata) THEN a.metadata ELSE '{}' END,'$.checksum') checksum,
+      json_extract(CASE WHEN json_valid(a.metadata) THEN a.metadata ELSE '{}' END,'$.providerSha256') provider_sha256
+      FROM file_hub_assets a JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug
+      WHERE a.main_company_slug=? AND a.id=? AND l.storage_connection_id=? AND l.relative_path=? AND l.provider_file_id=? AND l.is_available=1 LIMIT 2`).bind(slug,existingOriginal.assetId,connectionId,relativePath,id).all<Row>()).results;
+    if(records.length!==1)throw Error("PDF_PRESERVED_INDEX_UNVERIFIED");
+    const revisions=await providerJson("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(id)+"/revisions?"+new URLSearchParams({fields:"nextPageToken,revisions(id,mimeType,modifiedTime,md5Checksum,size)",pageSize:"100"}),accessToken);
+    if(!preservedPdfRevision(records[0]!,found,revisions,connectionId,existingOriginal.assetId,id))throw Error("PDF_PRESERVED_REVISION_UNVERIFIED");
+    const response=await fetch("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(id)+"?alt=media",{headers:{Authorization:"Bearer "+accessToken},redirect:"error",signal:AbortSignal.timeout(20000)});
+    if(!response.ok||!response.body)throw Error("ARCHIVE_READBACK_FAILED");
+    const expectedSize=Number(found.size),reader=response.body.getReader(),chunks:Uint8Array[]=[];let got=0;
+    try{while(true){const chunk=await reader.read();if(chunk.done)break;got+=chunk.value.byteLength;if(got>expectedSize){await reader.cancel();throw Error("PDF_PRESERVED_SIZE_MISMATCH")}chunks.push(chunk.value)}}finally{reader.releaseLock()}
+    if(got!==expectedSize)throw Error("PDF_PRESERVED_SIZE_MISMATCH");
+    const actual=new Uint8Array(got);let offset=0;for(const chunk of chunks){actual.set(chunk,offset);offset+=chunk.length}
+    if(!/^%PDF-\d\.\d/.test(new TextDecoder().decode(actual.subarray(0,8)))||await h(actual.buffer)!==providerSha)throw Error("PDF_PRESERVED_SHA256_MISMATCH");
+    // Recheck revision after reading; no upload or metadata change.
+    const after=await unique(parent,parts.fileName,false);
+    if(!after||after.id!==id||after.headRevisionId!==found.headRevisionId||after.sha256Checksum!==found.sha256Checksum||after.modifiedTime!==found.modifiedTime||Number(after.size)!==expectedSize)throw Error("PDF_PRESERVED_REVISION_CHANGED");
+    options?.report?.({...checks,proof:"PRESERVED_REVISION"});
+    return existingOriginal.assetId;
+  }
+  if(checks.size!=="MATCH")throw Error("ARCHIVE_ORIGINAL_SIZE_MISMATCH");
   let size=bytes.byteLength;
   if(/^[a-f0-9]{64}$/.test(providerSha)){
-    if(providerSha!==expectedSha)throw Error("ARCHIVE_ORIGINAL_CONFLICT");
+    if(providerSha!==expectedSha)throw Error("ARCHIVE_ORIGINAL_SHA256_MISMATCH");
   }else{
   const response=await fetch("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(id)+"?alt=media",{headers:{Authorization:"Bearer "+accessToken},redirect:"error",signal:AbortSignal.timeout(20000)});
   if(!response.ok||!response.body)throw Error("ARCHIVE_READBACK_FAILED");
@@ -1957,8 +1987,9 @@ export async function archiveVerifiedIsnetGoogleOriginal(c:Context<AppEnv>,slug:
   try{while(true){const r=await reader.read();if(r.done)break;size+=r.value.byteLength;if(size>bytes.byteLength){await reader.cancel();throw Error("ARCHIVE_ORIGINAL_CONFLICT")}chunks.push(r.value)}}finally{reader.releaseLock()}
   if(size!==bytes.byteLength)throw Error("ARCHIVE_ORIGINAL_CONFLICT");
   const actual=new Uint8Array(size);let offset=0;for(const chunk of chunks){actual.set(chunk,offset);offset+=chunk.length}
-  if(await h(actual.buffer)!==await h(bytes))throw Error("ARCHIVE_ORIGINAL_CONFLICT");
+  if(await h(actual.buffer)!==await h(bytes)){options?.report?.({...checks,sha256:"MISMATCH"});throw Error("ARCHIVE_ORIGINAL_SHA256_MISMATCH")}
   }
+  options?.report?.({...checks,sha256:"MATCH",proof:"EXACT"});
   let indexStage="ARCHIVE_INDEX_LOOKUP_FAILED";
   try{
   const indexed=(await c.env.DB.prepare("SELECT provider_file_id,file_asset_id FROM file_hub_locations WHERE main_company_slug=? AND storage_connection_id=? AND relative_path=? AND is_available=1 LIMIT 2").bind(slug,connectionId,relativePath).all<Row>()).results;
@@ -1969,7 +2000,7 @@ export async function archiveVerifiedIsnetGoogleOriginal(c:Context<AppEnv>,slug:
     return existingOriginal.assetId;
   }
   indexStage="ARCHIVE_INDEX_WRITE_FAILED";
-  const asset=await upsertCloudFile(c,slug,connectionId,"GOOGLE_DRIVE",{id,name:parts.fileName,mimeType,size,modifiedAt:text(found.modifiedTime),webUrl:text(found.webViewLink),checksum:text(found.md5Checksum)},relativePath,now());
+  const asset=await upsertCloudFile(c,slug,connectionId,"GOOGLE_DRIVE",{id,name:parts.fileName,mimeType,size,modifiedAt:text(found.modifiedTime),webUrl:text(found.webViewLink),checksum:text(found.md5Checksum),sha256:expectedSha,createdAt:text(found.createdTime)},relativePath,now());
   if(!asset.assetId)throw Error("ARCHIVE_INDEX_UNVERIFIED");return asset.assetId;
   }catch(e){const code=String((e as Error).message||"");if(/^ARCHIVE_[A-Z0-9_]+$/.test(code))throw e;throw Error(indexStage)}
 }
