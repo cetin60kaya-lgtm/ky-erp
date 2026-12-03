@@ -92,10 +92,10 @@ internal sealed partial class DbTnfSyncControl : UserControl
             (group ?? checkBar).Controls.Add(button);
         }
         Button("KONTROL ET", () => RunAuditAsync(month.SelectedIndex == 0), 145);
-        Button("TEK ATIŞ KONTROL + DÜZELT", OneClickExactSyncAsync, 280, Color.LightGreen, personBar);
+        // REV27 review candidate deliberately exposes no archive write action.
         personBar.Controls.Add(new Label
         {
-            Text = "DB ANA KAYNAK • Tümü = tüm yıl • Eksik eklenir • Fazla/mükerrer/bozuk silinir • E TNF'ye yazılmaz",
+            Text = "Salt okunur kontrol • Eksik/fazla/saat farkı incelemeye alınır • E ayrı gösterilir",
             AutoSize = true,
             Padding = new Padding(10, 9, 0, 0),
             ForeColor = Color.DarkGreen,
@@ -158,7 +158,7 @@ internal sealed partial class DbTnfSyncControl : UserControl
         comparison.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
         comparison.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
         comparison.Controls.Add(GridPanel("DB — ANA KAYNAK", dbGrid), 0, 0);
-        comparison.Controls.Add(GridPanel("TNF — DB İLE EŞİTLENECEK", tnfGrid), 1, 0);
+        comparison.Controls.Add(GridPanel("TNF — GERÇEK ARŞİV", tnfGrid), 1, 0);
         var tabs = new TabControl { Dock = DockStyle.Fill };
         var tnfPage = new TabPage("DB / TNF — AYNI HİZADA");
         tnfPage.Controls.Add(comparison);
@@ -313,11 +313,9 @@ internal sealed partial class DbTnfSyncControl : UserControl
     {
         var path = RequireTnfPath();
         var selectedYear = (int)year.Value;
-        if (full)
-        {
-            var match = Regex.Match(Path.GetFileNameWithoutExtension(path), @"(?<!\d)(20\d{2})(?!\d)");
-            if (match.Success) selectedYear = int.Parse(match.Value);
-        }
+        var match = Regex.Match(Path.GetFileNameWithoutExtension(path), @"^TR(20\d{2})$", RegexOptions.IgnoreCase);
+        if (match.Success && int.Parse(match.Groups[1].Value) != selectedYear)
+            throw new InvalidOperationException("Seçilen TNF yılı ile kontrol yılı farklı. Doğru yılın arşivini seçin.");
         if (!full && month.SelectedIndex == 0) throw new InvalidOperationException("Aylık kontrol için tek bir ay seçin.");
         var start = new DateTime(selectedYear, full || month.SelectedIndex == 0 ? 1 : month.SelectedIndex, 1);
         var end = full || month.SelectedIndex == 0 ? start.AddYears(1) : start.AddMonths(1);

@@ -226,7 +226,7 @@ public sealed partial class MainForm : Form
 
 	public MainForm()
 	{
-		Text = "HKN PDKS REV26 — Hızlı Veri";
+		Text = "HKN Hedef Veri Düzenleyici — REV27 (inceleme adayı)";
 		base.StartPosition = FormStartPosition.CenterScreen;
 		base.Width = 1380;
 		base.Height = 820;
@@ -247,6 +247,14 @@ public sealed partial class MainForm : Form
 			DetectSources();
 		};
 		ioYear.Value = DateTime.Today.Year;
+		eHistoryYear.Value = DateTime.Today.Year;
+		ioYear.ValueChanged += (_, _) => ioGrid.DataSource = null;
+		ioMonthNo.SelectedIndexChanged += (_, _) => ioGrid.DataSource = null;
+		ioPerson.SelectedIndexChanged += (_, _) => ioGrid.DataSource = null;
+		eHistoryYear.ValueChanged += (_, _) => eHistoryGrid.DataSource = null;
+		eHistoryMonth.SelectedIndexChanged += (_, _) => eHistoryGrid.DataSource = null;
+		eHistoryPerson.SelectedIndexChanged += (_, _) => eHistoryGrid.DataSource = null;
+		dbPath.TextChanged += (_, _) => { db = null; options = null; peopleGrid.DataSource = null; ioGrid.DataSource = null; eHistoryGrid.DataSource = null; };
 		var previousMonth = DateTime.Today.AddMonths(-1);
 		payrollYear.Value = previousMonth.Year;
 		payrollMonthNo.SelectedIndex = previousMonth.Month;
@@ -297,13 +305,12 @@ public sealed partial class MainForm : Form
 
 		// REV25: Tek ana menü sahibi vardır. Runtime injector / ikinci sekme ağacı yoktur.
 		// Kullanıcı yalnız gerçek iş akışlarını görür; eski Toplu İşlem ve eski Audit ekranları üretim menüsünden çıkarılmıştır.
-		tabs.TabPages.Add(Page("Personel", BuildPeople()));
-		tabs.TabPages.Add(Page("Giriş-Çıkış", BuildIo()));
-		tabs.TabPages.Add(Page("Kayıt Düzenleme", new DbRecordControl(this)));
-		tabs.TabPages.Add(Page("E İşlemleri", new EOperationsControl(this)));
-		tabs.TabPages.Add(Page("Bordro", BuildPayroll()));
-		tabs.TabPages.Add(Page("Ödeme / Avans", new PaymentOperationsControl(this)));
-		tabs.TabPages.Add(Page("DB - TNF Eşitle", new DbTnfSyncControl(this)));
+		// REV27 scope: Hedef review only. Bulk inferred times, E redistribution,
+		// payroll schema and automatic archive rewrites are not exposed.
+		tabs.TabPages.Add(Page("Aylık Personel İnceleme", BuildIo()));
+		tabs.TabPages.Add(Page("Personel Kaynağı", BuildPeople()));
+		tabs.TabPages.Add(Page("Manuel E Kayıtları", BuildEHistory()));
+		tabs.TabPages.Add(Page("DB - TNF Mutabakat", new DbTnfSyncControl(this)));
 
 		tableLayoutPanel.Controls.Add(tabs, 0, 1);
 		base.Controls.Add(tableLayoutPanel);
@@ -402,7 +409,7 @@ public sealed partial class MainForm : Form
 		});
 		flowLayoutPanel.Controls.Add(personFilter);
 		flowLayoutPanel.Controls.Add(Btn("Yenile", LoadPeople));
-		flowLayoutPanel.Controls.Add(WideBtn("Seçili Personeli Düzenle", EditSelectedPerson, 185));
+		// Read-only personnel source in the review candidate.
 		flowLayoutPanel.Controls.Add(personSummary);
 		obj.Controls.Add(peopleGrid);
 		obj.Controls.Add(flowLayoutPanel);
@@ -564,7 +571,7 @@ public sealed partial class MainForm : Form
 		});
 		flowLayoutPanel.Controls.Add(eHistoryPerson);
 		flowLayoutPanel.Controls.Add(Btn("Listele", LoadEHistory));
-		flowLayoutPanel.Controls.Add(Btn("İmza CSV", ExportEHistoryCsv));
+		flowLayoutPanel.Controls.Add(new Label { AutoSize = true, Text = "İnceleme listesi; mutabakat ve gerçek doğrulama olmadan kesin imza yok.", Padding = new Padding(5, 8, 0, 0) });
 		obj.Controls.Add(eHistoryGrid);
 		obj.Controls.Add(flowLayoutPanel);
 		return obj;
@@ -921,13 +928,13 @@ public sealed partial class MainForm : Form
 				// Önce yalnız okunur sağlık kontrolü: yanlış/eksik DB üzerinde şema değişikliği yapılmaz.
 				var policy = await Task.Run(() => WorkTimePolicy.Read(database!, CancellationToken.None));
 				var readiness = await Task.Run(() => SystemReadinessService.Validate(database!, tnfPath.Text, policy));
-				// Temel Hedef şeması doğrulandıktan sonra yalnız REV25'e ait bordro koruma şeması hazırlanır.
-				await Task.Run(() => PayrollOverrideService.EnsureSchema(database!));
+				// No schema creation or migration when connecting to Hedef.
 				if (!IsDisposed && ReferenceEquals(db, database))
 				{
 					SetWorkHours(policy);
-					sourceStatus.Text = readiness.Summary + "   |   " + policy.Information;
+					sourceStatus.Text = readiness.Summary + "   |   Salt okunur inceleme";
 					sourceStatus.ForeColor = Color.DarkGreen;
+					LoadPeople();
 				}
 			}
 			catch (Exception ex)
@@ -959,15 +966,15 @@ public sealed partial class MainForm : Form
 			int num = Convert.ToInt32(db.Scalar("select count(*) from KIMLIK where ICTARIH is null or ICTARIH>=@TODAY", new FbParameter("@TODAY", DateTime.Today)) ?? ((object)0));
 			int num2 = Convert.ToInt32(db.Scalar("select count(*) from KIMLIK where ICTARIH is not null and ICTARIH<@TODAY", new FbParameter("@TODAY", DateTime.Today)) ?? ((object)0));
 			personSummary.Text = $"Aktif: {num}   Pasif: {num2}   Toplam: {num + num2}";
-			DataTable dataTable = db.Query("select PKNO,AD,SOYAD from KIMLIK where (ICTARIH is null or ICTARIH>=@TODAY) order by PKNO", new FbParameter("@TODAY", DateTime.Today));
+			DataTable dataTable = db.Query("select PKNO,AD,SOYAD from KIMLIK order by PKNO");
 			if (peopleGrid.Columns.Contains("ICTARIH"))
 			{
 				peopleGrid.Columns["ICTARIH"].HeaderText = "İşten Çıkış";
 			}
 			HashSet<string> hashSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
 			{
-				"PKNO", "SICILNO", "AD", "SOYAD", "IGTARIH", "ICTARIH", "DURUM", "MAAS", "NSUCRET", "MSUCRET",
-				"BOLUM", "GOREV", "BHNO", "GSM"
+				"PKNO", "SICILNO", "AD", "SOYAD", "IGTARIH", "ICTARIH", "DURUM",
+				"BOLUM", "GOREV"
 			};
 			foreach (DataGridViewColumn column in peopleGrid.Columns)
 			{
@@ -1008,7 +1015,7 @@ public sealed partial class MainForm : Form
 					peopleGrid.Columns[item2.Key].HeaderText = item2.Value;
 				}
 			}
-			ComboBox[] array2 = new ComboBox[2] { ioPerson, payrollPerson };
+			ComboBox[] array2 = new ComboBox[] { ioPerson, eHistoryPerson };
 			foreach (ComboBox comboBox in array2)
 			{
 				string? text5 = comboBox.SelectedItem?.ToString();
@@ -1665,12 +1672,12 @@ public sealed partial class MainForm : Form
 		}
 		foreach (DataRow row in dataTable.Rows)
 		{
-			if (Convert.ToString(row["GTUR"]) == "E" && row["GTARIH"] != DBNull.Value)
+			if (Convert.ToString(row["GTUR"]) == "E" && row["GTARIH"] != DBNull.Value && Convert.ToDateTime(row["GTARIH"]) >= dateTime && Convert.ToDateTime(row["GTARIH"]) < dateTime2)
 			{
 				DateTime dateTime3 = Convert.ToDateTime(row["GTARIH"]);
 				dataTable2.Rows.Add(row["PKNO"], $"{row["AD"]} {row["SOYAD"]}", dateTime3.ToString("dd.MM.yyyy"), dateTime3.ToString("dddd", new CultureInfo("tr-TR")), "Giriş", row["GSAAT"], "Sabah", "");
 			}
-			if (Convert.ToString(row["CTUR"]) == "E" && row["CTARIH"] != DBNull.Value)
+			if (Convert.ToString(row["CTUR"]) == "E" && row["CTARIH"] != DBNull.Value && Convert.ToDateTime(row["CTARIH"]) >= dateTime && Convert.ToDateTime(row["CTARIH"]) < dateTime2)
 			{
 				DateTime dateTime4 = Convert.ToDateTime(row["CTARIH"]);
 				dataTable2.Rows.Add(row["PKNO"], $"{row["AD"]} {row["SOYAD"]}", dateTime4.ToString("dd.MM.yyyy"), dateTime4.ToString("dddd", new CultureInfo("tr-TR")), "Çıkış", row["CSAAT"], "Akşam", "");
