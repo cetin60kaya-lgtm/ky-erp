@@ -21,7 +21,8 @@ function fixture(o:Options={}){
   return {bind(...args:any[]){
    if(q.includes("FROM json_store")){assert.equal(args[2],tenant);return{first:async()=>({data:JSON.stringify(p),updated_at:"same"})};}
    assert.deepEqual(args.slice(0,2),[tenant,"connection"]);
-   if(q.includes("substr("))return {all:async()=>({results:[index]})};
+   if(q.includes("CASE WHEN UPPER(a.extension)"))return {all:async()=>({results:[index]})};
+   if(args[2]===newPath)assert.deepEqual(args,[tenant,"connection",newPath,"new-id",root.length+1,root+"/"]);
    assert.match(q,/active_pointers/);assert.match(q,/r\.main_company_slug=l\.main_company_slug/);
    return {all:async()=>({results:args[2]===oldPath?(++oldReads>1&&o.staleRows?[{...index,relations:2}]:o.duplicateLocation?[index,index]:[{...index,indexed_provider_sha:hash}]):o.candidateRows??[]})};
   }};
@@ -46,6 +47,10 @@ test("compares both real byte hashes and safe relation counts without disclosing
  assert.equal(v.status,"EXACT_BYTES_ONLY");assert.equal(v.identity,"DIFFERENT");assert.deepEqual(v.oldUsage,{relations:1,activePointers:1});assert.equal(v.candidateUsage,null);
  assert.deepEqual(f.media,["new-id","old-id"]);
  assert.doesNotMatch(JSON.stringify(v),new RegExp("old-id|new-id|old-asset|private-proof|"+hash));
+});
+test("candidate usage includes an earlier same-identity in-scope index location",async()=>{
+ const f=fixture({candidateRows:[{...index,relative_path:newFolder+"/earlier.pdf",provider_file_id:"new-id",asset_id:"candidate-asset",relations:2,active_pointers:1}]});
+ assert.deepEqual((await f.run()).candidateUsage,{relations:2,activePointers:1});
 });
 test("equal indexed SHA never substitutes for old original bytes; provider 404 is ambiguous",async()=>{
  for(const [oldMeta,providerStatus] of [[null,"INSUFFICIENT"],[{id:"old-id",trashed:true},"TRASHED"],[file("old-id","outside"),"AVAILABLE"]] as const){
