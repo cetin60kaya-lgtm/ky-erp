@@ -1,5 +1,5 @@
 import test from "node:test";import assert from "node:assert/strict";import {DatabaseSync} from "node:sqlite";
-import {queueOfficeReadJob,getOfficeReadJob,officeReadTick,validateOfficeReadRange,completedOfficeReadManifest,getOfficeAutoArchiveCandidate,settleOfficeAutoArchive,getOfficeAutomation,saveOfficeAutomation,maybeQueueOfficeScheduledRead,officeAutomationRange} from "./isnet-office-read-jobs.ts";
+import {queueOfficeReadJob,getOfficeReadJob,officeReadTick,validateOfficeReadRange,completedOfficeReadManifest,getOfficeAutoArchiveCandidate,settleOfficeAutoArchive,getOfficeAutomation,saveOfficeAutomation,maybeQueueOfficeScheduledRead,officeAutomationRange,resumePartialOfficeRead} from "./isnet-office-read-jobs.ts";
 import {authorizeOfficeDevice,heartbeatOfficeDevice,officeRegistry} from "./isnet-office-coordinator.ts";
 class DB{sql=new DatabaseSync(":memory:");constructor(){this.sql.exec("CREATE TABLE json_store(id TEXT PRIMARY KEY,scope TEXT,main_company_slug TEXT,file_name TEXT,data TEXT,created_at TEXT,updated_at TEXT); CREATE TABLE main_companies(slug TEXT,tax_number TEXT,is_active INTEGER); INSERT INTO main_companies VALUES('firm-a','1234567890',1),('firm-b','2345678901',1); CREATE TABLE accounting_documents(main_company_slug TEXT,uuid TEXT,direction TEXT,document_type TEXT,deleted_at TEXT,xml_file_asset_id TEXT,pdf_file_asset_id TEXT,posted_at TEXT);");}prepare(q:string){return{bind:(...a:any[])=>({run:async()=>({meta:{changes:this.sql.prepare(q).run(...a).changes}}),first:async()=>this.sql.prepare(q).get(...a)||null,all:async()=>({results:this.sql.prepare(q).all(...a)})})}}}
 const sha=async(s:string)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(s))),n=>n.toString(16).padStart(2,"0")).join("");
@@ -47,4 +47,50 @@ test("enabled archive consent starts a single scheduled read, never an archive d
  const job=await maybeQueueOfficeScheduledRead(db,"firm-a",null,now);
  assert.equal(job?.state,"QUEUED");assert.equal(job?.autoArchive,true);assert.equal(job?.companyVerified,false);
  assert.equal(await maybeQueueOfficeScheduledRead(db,"firm-a",null,now),null);
+});
+
+test("timeout and provider 5xx retry same page with durable backoff; duplicate reports cannot add or skip records",async()=>{
+ const{db,lease,now}=await fixture();
+ await queueOfficeReadJob(db,"firm-a",{from:"2026-11-21",to:"2026-12-04",sources:["INVOICE_OUT"]},now);
+ const first=(await officeReadTick(db,lease,null,now))!;
+ const page1=(await officeReadTick(db,lease,{...first,ok:true,companyVerified:true},now))!;
+ const ids=Array.from({length:70},()=>crypto.randomUUID());
+ const page2=(await officeReadTick(db,lease,{...page1,ok:true,total:70,ids:ids.slice(0,20)},now))!;
+ assert.equal(page2.page,2);
+ const failed={...page2,ok:false,error:"NETWORK_TIMEOUT",diagnostic:{phase:"SOAP_HTTP",unexpectedSecret:"never retained"}};
+ assert.equal(await officeReadTick(db,lease,failed,now),null);
+ assert.equal(await officeReadTick(db,lease,failed,now+1),null);
+ let pub=(await getOfficeReadJob(db,"firm-a",now+1))!;assert.equal(pub.retry?.attempts,1);assert.equal(pub.counts[0]?.read,20);assert.doesNotMatch(JSON.stringify(pub),/unexpectedSecret|never retained/);
+ await assert.rejects(completedOfficeReadManifest(db,"firm-a",pub.id,now+1),/READ_MANIFEST_REQUIRED/);
+ const retry1=(await officeReadTick(db,lease,failed,now+11000))!;assert.equal(retry1.page,2);assert.notEqual(retry1.attemptId,page2.attemptId);
+ const repeated=(await officeReadTick(db,lease,failed,now+11001))!;assert.equal(repeated.attemptId,retry1.attemptId);
+ assert.equal(await officeReadTick(db,lease,{...retry1,ok:false,error:"NETWORK_HTTP_5XX",diagnostic:{httpStatus:503,phase:"SOAP_HTTP"}},now+11002),null);
+ pub=(await getOfficeReadJob(db,"firm-a",now+11003))!;assert.equal(pub.retry?.attempts,2);assert.equal(pub.retry?.diagnostic?.httpStatus,503);
+ const retry2=(await officeReadTick(db,lease,null,now+32000))!;assert.equal(retry2.page,2);
+ const p3=(await officeReadTick(db,lease,{...retry2,ok:true,total:70,ids:ids.slice(20,40)},now+32001))!;
+ const p4=(await officeReadTick(db,lease,{...p3,ok:true,total:70,ids:ids.slice(40,60)},now+32002))!;
+ assert.equal(await officeReadTick(db,lease,{...p4,ok:true,total:70,ids:ids.slice(60)},now+32003),null);
+ pub=(await getOfficeReadJob(db,"firm-a",now+32004))!;assert.equal(pub.state,"COMPLETE");assert.equal(pub.counts[0]?.read,70);assert.equal(pub.retry,null);
+ const manifest=await completedOfficeReadManifest(db,"firm-a",pub.id,now+32004);assert.equal(new Set(manifest.entries.map(x=>x.ettn)).size,70);
+});
+test("legacy 20 of 70 partial read resumes only failed source, keeps four completed types, no auto archive",async()=>{
+ const{db,sql,lease,now}=await fixture();await queueOfficeReadJob(db,"firm-a",{from:"2026-11-21",to:"2026-12-04"},now);
+ const row=sql.prepare("SELECT data FROM json_store WHERE scope='ISNET_OFFICE_READ_V1'").get()!,job=JSON.parse(String(row.data));
+ const ids=Array.from({length:70},()=>crypto.randomUUID());
+ job.companyVerified=true;job.state="REVIEW_REQUIRED";job.index=5;job.counts=job.counts.map((c:any)=>c.source==="INVOICE_OUT"?{...c,total:70,seen:ids.slice(0,20),missingIds:ids.slice(0,20),error:"PROVIDER_READ_FAILED"}:{...c,total:1,seen:[crypto.randomUUID()],complete:true});for(const c of job.counts)if(c.complete)c.missingIds=[...c.seen];
+ sql.prepare("UPDATE json_store SET data=? WHERE scope='ISNET_OFFICE_READ_V1'").run(JSON.stringify(job));
+ const kept=JSON.stringify(job.counts.filter((c:any)=>c.complete));
+ const resumed=await resumePartialOfficeRead(db,lease,now+1);assert.equal(resumed?.id,job.id);assert.equal(resumed?.autoArchive,false);
+ const company=(await officeReadTick(db,lease,null,now+2))!;assert.equal(company.source,"COMPANY");
+ let page=(await officeReadTick(db,lease,{...company,ok:true,companyVerified:true},now+3))!;
+ for(let i=0;i<4;i++){assert.equal(page.source,"INVOICE_OUT");assert.equal(page.page,i+1);page=(await officeReadTick(db,lease,{...page,ok:true,total:70,ids:ids.slice(i*20,(i+1)*20)},now+4+i))!}
+ const final=(await getOfficeReadJob(db,"firm-a",now+10))!;assert.equal(final.state,"COMPLETE");assert.equal(final.counts.find(c=>c.source==="INVOICE_OUT")?.read,70);
+ const saved=JSON.parse(String(sql.prepare("SELECT data FROM json_store WHERE scope='ISNET_OFFICE_READ_V1'").get()!.data));assert.equal(JSON.stringify(saved.counts.filter((c:any)=>c.source!=="INVOICE_OUT")),kept);
+ assert.equal(await getOfficeAutoArchiveCandidate(db,"firm-a",now+10),null);assert.equal(await resumePartialOfficeRead(db,lease,now+10),null);
+});
+test("permanent provider authorization failure is not retried; incomplete result cannot be archived",async()=>{
+ const{db,lease,now}=await fixture();await queueOfficeReadJob(db,"firm-a",{from:"2026-11-21",to:"2026-12-04",sources:["INVOICE_OUT"]},now);
+ const first=(await officeReadTick(db,lease,null,now))!,page=(await officeReadTick(db,lease,{...first,ok:true,companyVerified:true},now))!;
+ assert.equal(await officeReadTick(db,lease,{...page,ok:false,error:"NETWORK_HTTP_ERROR",diagnostic:{httpStatus:403,phase:"SOAP_HTTP"}},now),null);
+ const result=(await getOfficeReadJob(db,"firm-a",now))!;assert.equal(result.state,"REVIEW_REQUIRED");assert.equal(result.retry,null);await assert.rejects(completedOfficeReadManifest(db,"firm-a",result.id,now));
 });
