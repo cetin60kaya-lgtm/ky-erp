@@ -11,9 +11,9 @@ function diagnostic(error, phase){
  return {code:phase==="START"?"ISNET_XML_START_REJECTED":"ISNET_XML_STATUS_REJECTED",blocked:true};
 }
 
-export async function awaitIsnetXmlRead({start,read,onProgress,onTransport=()=>{},alive,delay,maxPolls=50,windowMs=90_000,now=Date.now}){
+export async function awaitIsnetXmlRead({start,read,knownJob=null,onProgress,onTransport=()=>{},alive,delay,maxPolls=50,windowMs=90_000,now=Date.now}){
  const deadline=now()+windowMs;
- let job=null, transport=null;
+ let job=knownJob, transport=null;
  const show=(next)=>{transport=next;if(alive())onTransport(next)};
  try{if(start)job=await start()}catch(error){
   show(diagnostic(error,"START"));

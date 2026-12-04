@@ -78,6 +78,7 @@ function OfficeWorkspace({slug,openModule}){
     if(!resume)setXmlCheck(null);
     setXmlTransport({proofId,code:resume?"ISNET_XML_STATUS_PENDING":"AWAITING_RECEIPT"});
     const outcome=await awaitIsnetXmlRead({
+      knownJob:resume&&xmlCheck?.proofId===proofId&&xmlCheck?.id?xmlCheck:null,
       start:resume?null:async()=>unpack(await apiPost("/isnet/office/archive-job",{mainCompanySlug:slug,action:"VERIFY_SCOPE_XML",proofId,requestId},{timeoutMs:8000})),
       read:async()=>unpack(await apiGet("/isnet/office/archive-xml-proof",{mainCompanySlug:slug,proofId},{forceFresh:true,timeoutMs:4000})),
       alive:()=>Boolean(token?.live),delay:()=>new Promise(resolve=>setTimeout(resolve,1500)),

@@ -37,3 +37,10 @@ test("wall time is bounded and unauthorised status never solicits more reads",as
  const blocked=await awaitIsnetXmlRead({...options,start:null,read:async()=>{calls++;throw Object.assign(Error("private"),{status:403})}});
  assert.equal(calls,1);assert.equal(blocked.transport.code,"ISNET_XML_STATUS_AUTH_REQUIRED");assert.equal(blocked.transport.blocked,true);
 });
+
+test("a second disconnected GET-only window retains the original confirmed receipt",async()=>{
+ const prior=ack("RUNNING","DRIVE_ORIGINAL");
+ const outcome=await awaitIsnetXmlRead({...options,start:null,knownJob:prior,read:async()=>{throw timeout()},maxPolls:3});
+ assert.equal(outcome.job,prior);
+ assert.equal(outcome.transport.code,"ISNET_XML_STATUS_PENDING");
+});
