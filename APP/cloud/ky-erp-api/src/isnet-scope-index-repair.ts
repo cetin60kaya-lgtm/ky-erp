@@ -77,7 +77,7 @@ async function applyOne(db:DB,tenant:string,p:ScopeProof,source:RepairSource,ite
  ]);
  if(result.some(x=>Number(x.meta.changes)!==1))throw Error("DRIVE_SCOPE_REPAIR_RACE");
 }
-// One candidate per explicit POST. Never invent a new XML asset, change an ERP
+// One candidate per verified native leader slice after owner approval. Never invent a new XML asset, change an ERP
 // relation, move a Drive original, or silently mark the proof READY.
 export type ScopeRepairRequest={proofId:string;expectedMissingPdf?:number;expectedPathDiff?:number;resumeOnly?:boolean;lease?:OfficeFence};
 const sameItem=(a:ScopeCandidate,b:ScopeCandidate)=>a.kind===b.kind&&a.oldPath===b.oldPath&&JSON.stringify(a.node)===JSON.stringify(b.node);
@@ -99,6 +99,7 @@ export async function repairScopeIndexStep(db:DB,tenant:string,source:RepairSour
   if(!await replaceScopeRecord(db,tenant,record.data,p))throw Error("DRIVE_SCOPE_REPAIR_RACE");
   record={data:JSON.stringify(p)};
  }
+ if(!input.resumeOnly)return {scope:scopeView(p),remaining:plan.candidates.length,repaired:0};
  try{
   if(plan.candidates.some(x=>!p.repair!.items.some(y=>sameItem(x,y))))throw Error("DRIVE_SCOPE_REPAIR_PLAN_CHANGED");
   const item=plan.candidates[0];
