@@ -16,6 +16,21 @@ const xmlCodes={
  ISNET_XML_READ_UNAVAILABLE:"Kaynak okuma tamamlanamadı.",
  ISNET_XML_PROOF_CHANGED:"Tarama veya kaynak değişti; yeniden doğrulama gerekiyor.",
 };
+const xmlStatusMessages={
+ ISNET_XML_RECEIPT_DELAYED:"Başlangıç yanıtı gecikti; kayıt okunuyor.",
+ ISNET_XML_STATUS_TIMEOUT:"Durum okuması gecikti; yalnız durum okunmaya devam ediyor.",
+ ISNET_XML_STATUS_NOT_AVAILABLE:"Durum ekranı geçici olarak erişilemiyor; belgeye dokunulmadı.",
+ ISNET_XML_STATUS_UNAVAILABLE:"Durum geçici olarak okunamadı.",
+ ISNET_XML_STATUS_AUTH_REQUIRED:"Yetkili oturum doğrulanamadı; yeniden giriş gerekiyor.",
+ ISNET_XML_RECEIPT_UNCONFIRMED:"İsteğin kaydı henüz doğrulanmadı. Yeniden göndermeden durumu okuyabilirsin.",
+ ISNET_XML_STATUS_PENDING:"Kayıt bulundu. Sonuç henüz kesinleşmedi; yalnız durum okunabilir.",
+ ISNET_XML_START_REJECTED:"Doğrulama isteği kabul edilmedi.",
+ ISNET_XML_STATUS_REJECTED:"Doğrulama durumu okunamadı.",
+ ISNET_ADAPTER_INACTIVE:"Bu firmanın İşNet bağlantısı etkin değil.",
+ ISNET_XML_SCOPE_NOT_READY:"Bu arşiv taraması XML doğrulamasına hazır değil.",
+ ISNET_XML_INPUT_INVALID:"Doğrulama isteğinin kapsamı geçersiz.",
+ ISNET_XML_READ_BUSY:"Başka bir XML doğrulaması sürüyor.",
+};
 const states={QUEUED:"Sırada",RUNNING:"Devam ediyor",COMPLETE:"Tamamlandı",REVIEW_REQUIRED:"Kontrol gerekli",EXPIRED:"Süre doldu"};
 const stageNames={XML_ARCHIVE_INDEX:"XML Drive yazma / hash / indeks",PDF_ARCHIVE_INDEX:"PDF Drive yazma / hash / indeks",VALIDATE_SOURCE:"İşNet orijinal doğrulaması",PDF_SOURCE:"İşNet PDF kaynağı"};
 const running=j=>["QUEUED","RUNNING"].includes(j?.state);
@@ -30,6 +45,7 @@ function OfficeWorkspace({slug,openModule}){
  const [scopeProof,setScopeProof]=useState(null),[scopeBusy,setScopeBusy]=useState(false),[scopeError,setScopeError]=useState(""),[scopeKnown,setScopeKnown]=useState(false);
  const [xmlCheck,setXmlCheck]=useState(null);
  const xmlIntent=useRef(null);
+ const [xmlTransport,setXmlTransport]=useState(null);
  const scopeResponse=r=>{const v=r?.ok===true?r.data:r;if(v?.mainCompanySlug!==slug||!("scope" in v))throw Error("Arşiv durumu doğrulanamadı.");return v.scope};
  async function verifyScope(){
   if(scopeLock.current||busy||running(archive)||running(archive?.recovery)||started.current)return;
@@ -56,23 +72,26 @@ function OfficeWorkspace({slug,openModule}){
     if(v?.state!=="LINKED")throw Error("XML bağlantı sonucu okunamadı.");
     if(token?.live)setXmlCheck({...v,proofId});
    }else{
-    const prior=xmlIntent.current;
-    const requestId=prior?.proofId===proofId&&!prior.done?prior.requestId:crypto.randomUUID();
+    const prior=xmlIntent.current,resume=prior?.proofId===proofId&&!prior.done;
+    const requestId=resume?prior.requestId:crypto.randomUUID();
     xmlIntent.current={proofId,requestId,done:false};
-    setXmlCheck({proofId,state:"QUEUED",stage:"SCOPE_CANDIDATE"});
-    const result=await awaitIsnetXmlRead({
-      start:async()=>unpack(await apiPost("/isnet/office/archive-job",{mainCompanySlug:slug,action:"VERIFY_SCOPE_XML",proofId,requestId},{timeoutMs:8000})),
-      read:async()=>unpack(await apiGet("/isnet/office/archive-xml-proof",{mainCompanySlug:slug,proofId},{forceFresh:true,timeoutMs:8000})),
-      alive:()=>Boolean(token?.live),delay:()=>new Promise(resolve=>setTimeout(resolve,1250)),
+    if(!resume)setXmlCheck(null);
+    setXmlTransport({proofId,code:resume?"ISNET_XML_STATUS_PENDING":"AWAITING_RECEIPT"});
+    const outcome=await awaitIsnetXmlRead({
+      knownJob:resume&&xmlCheck?.proofId===proofId&&xmlCheck?.id?xmlCheck:null,
+      start:resume?null:async()=>unpack(await apiPost("/isnet/office/archive-job",{mainCompanySlug:slug,action:"VERIFY_SCOPE_XML",proofId,requestId},{timeoutMs:8000})),
+      read:async()=>unpack(await apiGet("/isnet/office/archive-xml-proof",{mainCompanySlug:slug,proofId},{forceFresh:true,timeoutMs:4000})),
+      alive:()=>Boolean(token?.live),delay:()=>new Promise(resolve=>setTimeout(resolve,1500)),
       onProgress:q=>{if(token?.live&&q?.proofId===proofId)setXmlCheck({...q,...q.result})},
+      onTransport:status=>{if(token?.live)setXmlTransport(status?{...status,proofId}:null)},
     });
-    if(token?.live&&result?.proofId===proofId){
-     const done=result.state==="VERIFIED"||result.state==="REVIEW_REQUIRED";
-     xmlIntent.current={proofId,requestId:result.id,done};
-     if(!done)setScopeError("Doğrulama kaydedildi; aynı işlem güvenli biçimde sürdürülebilir.");
+    if(token?.live&&outcome){
+     const result=outcome.job;
+     const done=result?.state==="VERIFIED"||result?.state==="REVIEW_REQUIRED";
+     xmlIntent.current={proofId,requestId:result?.id||requestId,done};
     }
    }
-  }catch(e){if(token?.live){if(!link)setXmlCheck(null);setScopeError(e.message||"XML doğrulaması tamamlanamadı.")}}
+  }catch(e){if(token?.live){if(!link)setXmlTransport({proofId,code:"ISNET_XML_STATUS_UNAVAILABLE"});else setScopeError(e.message||"XML bağlantı sonucu okunamadı.")}}
   finally{scopeLock.current=false;if(token?.live)setScopeBusy(false)}
  }
  const readAutomation=r=>{const v=r?.ok===true?r.data:r;if(v?.mainCompanySlug!==slug||typeof v.automation?.enabled!=="boolean"||typeof v.automation?.autoArchive!=="boolean")throw Error("Otomasyon ayarı doğrulanamadı.");return v.automation};
@@ -130,7 +149,8 @@ function OfficeWorkspace({slug,openModule}){
  {usedQuery&&!active&&archive?.state==="REVIEW_REQUIRED"&&<div className="io-alert" role="alert">Aktarımda kontrol gereken kayıt var. Mevcut orijinal korunuyor.</div>}
  {currentArchive&&archivePanel}
  <div className="io-alert" role="status"><strong>Bağımsız e-Belge Drive doğrulaması</strong><span>Yalnız bağlı e-Belge kökü okunur. Diğer bölümlerin dosyaları ve ortak tarama hatası değiştirilmez. Aktarım öncesi tüm dosya kimlikleri ve XML ilişkileri kontrol edilir.</span><button type="button" disabled={busy||scopeBusy||running(archive)||running(archive?.recovery)||uncertain||scopeProof?.repair?.state==="ACTIVE"} onClick={()=>void verifyScope()}>{scopeBusy?"e-Belge kökü doğrulanıyor…":scopeProof?.state==="SCANNING"?"e-Belge doğrulamasını sürdür":"e-Belge Drive arşivini doğrula"}</button>{scopeProof&&<small>{scopeProof.state==="READY"?"Kök doğrulandı; aktarım öncesi yeniden değişiklik kontrolü yapılır.":scopeProof.state==="SCANNING"?"Tarama sürüyor":scopeProof.error||"Kontrol gerekli"} · {scopeProof.files} dosya · {scopeProof.folders} klasör · {scopeProof.pages} sayfa · {scopeProof.pendingFolders} bekleyen klasör</small>}{scopeProof?.retry&&<small role="status">Geçici hata: {scopeProof.retry.code} · Deneme {scopeProof.retry.attempts}/4 · Kalıcı ilerleme korunuyor.</small>}{scopeProof?.diff&&<small>Eksik PDF dizini {scopeProof.diff.missingPdf} · Yol farkı {scopeProof.diff.pathDiff} · Diğer eksik {scopeProof.diff.missingOther} · Çakışma {scopeProof.diff.conflicts} · Bağlantısız XML {scopeProof.diff.unlinkedXml}</small>}{scopeProof?.repair?.state==="ACTIVE"&&<small role="status">Onaylı dizin planı ofis ajanında işlenecek; ekranı açık tutmanız gerekmez.</small>}{scopeProof?.repair?.error&&<small role="alert">{scopeProof.repair.error}</small>}{scopeProof?.state==="REVIEW_REQUIRED"&&!scopeProof.repair&&scopeProof.diff&&(scopeProof.diff.missingPdf+scopeProof.diff.pathDiff>0)&&<button type="button" disabled={locked||uncertain} onClick={()=>void repairScope()}>Yalnız PDF dizini ve yol kaydını mutabıkla</button>}{scopeProof?.state==="REVIEW_REQUIRED"&&scopeProof.error==="DRIVE_SCOPE_UNLINKED_XML"&&scopeProof.diff?.unlinkedXml===1&&!(xmlCheck?.state==="LINKED"&&xmlCheck.proofId===scopeProof.proofId)&&
-  <button type="button" disabled={locked||uncertain} onClick={()=>void checkScopeXml(false)}>Tek bağlantısız XML'i doğrula</button>}
+  <button type="button" disabled={locked||uncertain} onClick={()=>void checkScopeXml(false)}>{xmlIntent.current?.proofId===scopeProof.proofId&&!xmlIntent.current.done?"Mevcut XML doğrulama durumunu oku":"Tek bağlantısız XML'i doğrula"}</button>}
+ {xmlTransport?.proofId===scopeProof?.proofId&&<small role="status">{xmlTransport.code==="AWAITING_RECEIPT"?"XML doğrulama isteğinin kaydı bekleniyor.":(xmlStatusMessages[xmlTransport.code]||"XML durumu okunamadı.")+" ("+xmlTransport.code+")"}</small>}
  {xmlCheck?.proofId===scopeProof?.proofId&&["QUEUED","RUNNING","REVIEW_REQUIRED"].includes(xmlCheck?.state)&&<small role="status">
   XML doğrulaması · {xmlStages[xmlCheck.stage]} · {xmlCheck.code?(xmlCodes[xmlCheck.code]||"Kontrol gerekli.")+" ("+xmlCheck.code+")":"İşlem sürüyor"}
   {xmlCheck.candidate&&<span> · Drive adayı: {xmlCheck.candidate.name} · {xmlCheck.candidate.path} · ETTN {xmlCheck.candidate.ettn} · ERP bağı doğrulanmadı</span>}</small>}

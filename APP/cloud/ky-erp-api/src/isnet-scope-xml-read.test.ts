@@ -93,3 +93,19 @@ test("private XML job scope is denied by the generic JSON store reader",async()=
  assert.deepEqual([...index.matchAll(/app\.(get|post|put|patch|delete|all)\("(\/api\/json-store[^"]*)"/g)].map(m=>[m[1],m[2]]),[["get","/api/json-store"],["get","/api/json-store/:scope/*"]]);
  assert.match(index,/async function jsonStoreGet[\s\S]*?if \(isInternalScopeXmlRead\(scope\)\) return null/);
 });
+
+test("adapter is rechecked only under the acquired background stage; pause stops all provider reads",async()=>{
+ const f=fixture();try{
+  await f.start();let checks=0;
+  f.steps.beforeStage=async()=>{checks++;throw Error("ISNET_ADAPTER_INACTIVE")};
+  await Promise.all([f.tick(),f.tick()]);assert.equal(checks,1);assert.deepEqual(f.calls,[]);
+  const q=await f.get();assert.equal(q?.state,"REVIEW_REQUIRED");assert.equal(q?.code,"ISNET_ADAPTER_INACTIVE");
+ }finally{f.sql.close()}
+});
+test("the exact status route reads the private job without a preceding adapter selection round trip",async()=>{
+ const fs=await import("node:fs/promises"),file=await fs.readFile(new URL("./isnet-office-routes.ts",import.meta.url),"utf8");
+ const from=file.indexOf('app.get("/api/isnet/office/archive-xml-proof"'), to=file.indexOf('app.post("/api/isnet/office/archive-job"',from);
+ const route=file.slice(from,to);
+ assert.match(route,/canManageOwnCompanyStorage/);assert.match(route,/getScopeXmlRead/);assert.match(route,/waitUntil\(runXmlRead/);
+ assert.doesNotMatch(route,/await selections\(/);assert.match(file,/beforeStage:async\(\)=>[\s\S]*?await selections\(c,tenant\)/);
+});
