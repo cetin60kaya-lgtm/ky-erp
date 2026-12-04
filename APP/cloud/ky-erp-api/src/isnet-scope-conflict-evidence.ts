@@ -14,13 +14,13 @@ const normalizedName=(path:string)=>basename(path).normalize("NFC").toLocaleLowe
 type ProviderStatus="NOT_CHECKED"|"INSUFFICIENT"|"TRASHED"|"AVAILABLE"|"CONTENT_DIFFERS"|"EXACT_BYTES_MATCH";
 type RelationStatus={relations:number;activePointers:number};
 function counters(r:Row):RelationStatus{return {relations:Number(r.relations),activePointers:Number(r.active_pointers)}}
-async function locations(db:DB,tenant:string,p:ScopeProof,path:string){
+async function locations(db:DB,tenant:string,p:ScopeProof,path:string,providerId?:string){
  return (await db.prepare(`SELECT l.id,l.provider_file_id,l.relative_path,l.provider_modified_at,l.updated_at,l.is_available,a.id asset_id,a.mime_type,a.size_bytes,a.status,a.updated_at asset_updated_at,a.sha256,
  CASE WHEN json_valid(a.metadata) THEN json_extract(a.metadata,'$.providerSha256') END indexed_provider_sha,
  (SELECT COUNT(*) FROM file_hub_relations r WHERE r.main_company_slug=l.main_company_slug AND r.file_asset_id=a.id) relations,
  (SELECT COUNT(*) FROM accounting_documents d WHERE d.main_company_slug=l.main_company_slug AND d.deleted_at IS NULL AND (d.file_asset_id=a.id OR d.xml_file_asset_id=a.id OR d.pdf_file_asset_id=a.id)) active_pointers
  FROM file_hub_locations l LEFT JOIN file_hub_assets a ON a.id=l.file_asset_id AND a.main_company_slug=l.main_company_slug
- WHERE l.main_company_slug=? AND l.storage_connection_id=? AND l.relative_path=? ORDER BY l.id LIMIT 2`).bind(tenant,p.config.connectionId,path).all<Row>()).results;
+ WHERE l.main_company_slug=? AND l.storage_connection_id=? AND (l.relative_path=?${providerId?" OR (l.provider_file_id=? AND substr(l.relative_path,1,?)=?)":""}) ORDER BY l.id LIMIT 2`).bind(tenant,p.config.connectionId,path,...(providerId?[providerId,p.config.root.length+1,p.config.root+"/"]:[])).all<Row>()).results;
 }
 const exactId=(id:unknown)=>typeof id==="string"&&/^[A-Za-z0-9_-]{1,250}$/.test(id);
 const metadataFingerprint=(f:Row)=>JSON.stringify([f.id,f.name,f.mimeType,f.parents,f.trashed,f.size,f.sha256Checksum,f.modifiedTime,f.headRevisionId]);
@@ -55,12 +55,12 @@ export async function readScopeConflictPdfEvidence(db:DB,tenant:string,proofId:s
  if(relativeCandidate.length>1024||relativeCandidate.split("/").some(n=>!n||n==="."||n===".."||/[\\\x00-\x1f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(n)))return {...base,status:"CANDIDATE_UNSUPPORTED"};
  base.candidatePath=relativeCandidate;
  base.identity=candidate[0]===old.provider_file_id?"SAME":"DIFFERENT";
- const currentRows=await locations(db,tenant,p,candidate[1]),current=currentRows[0];
+ const currentRows=await locations(db,tenant,p,candidate[1],candidate[0]),current=currentRows[0];
  if(currentRows.length>1||current&&(current.provider_file_id!==candidate[0]||!current.asset_id||Number(current.is_available)!==1||current.status!=="AVAILABLE"||!validRelations(current)))return {...base,status:"INDEX_AMBIGUOUS"};
  if(current)base.candidateUsage=counters(current);
  const verifyRows=async()=>{
   await loadAgain();
-  const [prev,next]=await Promise.all([locations(db,tenant,p,oldPath),locations(db,tenant,p,candidate[1])]);
+  const [prev,next]=await Promise.all([locations(db,tenant,p,oldPath),locations(db,tenant,p,candidate[1],candidate[0])]);
   if(JSON.stringify(prev)!==JSON.stringify(oldRows)||JSON.stringify(next)!==JSON.stringify(currentRows))throw Error("DRIVE_SCOPE_DIAGNOSTIC_STALE");
   await loadAgain();
  };
