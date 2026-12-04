@@ -31,6 +31,16 @@ const xmlStatusMessages={
  ISNET_XML_INPUT_INVALID:"Doğrulama isteğinin kapsamı geçersiz.",
  ISNET_XML_READ_BUSY:"Başka bir XML doğrulaması sürüyor.",
 };
+const indexConflictReasons={
+ MULTIPLE_AT_PATH:"Aynı yola birden fazla dizin kaydı bağlı.",
+ MULTIPLE_FOR_IDENTITY:"Aynı dosya kimliğine birden fazla dizin kaydı bağlı.",
+ PATH_POINTS_TO_OTHER_FILE:"Bu yol dizinde başka bir dosyayı gösteriyor.",
+ INDEX_UNAVAILABLE:"Dizin kaydı kullanılabilir durumda değil.",
+ INDEX_ASSET_MISMATCH:"Dizindeki dosya varlığı eksik veya uyuşmuyor.",
+ INDEX_PATH_OUTSIDE_SCOPE:"Önceki dizin yolu bu e-Belge kökünün dışında.",
+ INDEX_PATH_OCCUPIED:"Önceki dizin yolunu başka bir dosya veya klasör kullanıyor.",
+ INDEX_FILE_NOT_IN_PROOF:"Dizinde açık görünen dosya kayıtlı Drive taramasında yok.",
+};
 const states={QUEUED:"Sırada",RUNNING:"Devam ediyor",COMPLETE:"Tamamlandı",REVIEW_REQUIRED:"Kontrol gerekli",EXPIRED:"Süre doldu"};
 const stageNames={XML_ARCHIVE_INDEX:"XML Drive yazma / hash / indeks",PDF_ARCHIVE_INDEX:"PDF Drive yazma / hash / indeks",VALIDATE_SOURCE:"İşNet orijinal doğrulaması",PDF_SOURCE:"İşNet PDF kaynağı"};
 const running=j=>["QUEUED","RUNNING"].includes(j?.state);
@@ -43,9 +53,21 @@ function OfficeWorkspace({slug,openModule}){
  const automationLock=useRef(false),pendingRecovery=useRef(null),scopeLock=useRef(false),scopeLife=useRef(null);
  useEffect(()=>{const token={live:true};scopeLife.current=token;return()=>{token.live=false}},[]);
  const [scopeProof,setScopeProof]=useState(null),[scopeBusy,setScopeBusy]=useState(false),[scopeError,setScopeError]=useState(""),[scopeKnown,setScopeKnown]=useState(false);
+ const [conflictDetails,setConflictDetails]=useState(null);
  const [xmlCheck,setXmlCheck]=useState(null);
  const xmlIntent=useRef(null);
  const [xmlTransport,setXmlTransport]=useState(null);
+ async function inspectScopeConflict(){
+  const proofId=scopeProof?.proofId,token=scopeLife.current;
+  if(!proofId||scopeProof.error!=="DRIVE_SCOPE_INDEX_MISMATCH"||!(scopeProof.diff?.conflicts>0)||conflictDetails?.busy)return;
+  setConflictDetails({proofId,busy:true});
+  try{
+   const r=await apiGet("/isnet/office/archive-scope",{mainCompanySlug:slug,conflictProofId:proofId},{forceFresh:true});
+   const v=r?.ok===true?r.data:r;
+   if(v?.mainCompanySlug!==slug||v.diagnostic?.proofId!==proofId||v.diagnostic.basis!=="STORED_SCOPE_CHECKPOINT"||!Array.isArray(v.diagnostic.items))throw Error("Dizin çakışması doğrulanamadı.");
+   if(token?.live)setConflictDetails({proofId,diagnostic:v.diagnostic});
+  }catch(e){if(token?.live)setConflictDetails({proofId,error:e.message||"Dizin çakışması okunamadı."})}
+ }
  const scopeResponse=r=>{const v=r?.ok===true?r.data:r;if(v?.mainCompanySlug!==slug||!("scope" in v))throw Error("Arşiv durumu doğrulanamadı.");return v.scope};
  async function verifyScope(){
   if(scopeLock.current||busy||running(archive)||running(archive?.recovery)||started.current)return;
@@ -150,6 +172,15 @@ function OfficeWorkspace({slug,openModule}){
  {currentArchive&&archivePanel}
  <div className="io-alert" role="status"><strong>Bağımsız e-Belge Drive doğrulaması</strong><span>Yalnız bağlı e-Belge kökü okunur. Diğer bölümlerin dosyaları ve ortak tarama hatası değiştirilmez. Aktarım öncesi tüm dosya kimlikleri ve XML ilişkileri kontrol edilir.</span><button type="button" disabled={busy||scopeBusy||running(archive)||running(archive?.recovery)||uncertain||scopeProof?.repair?.state==="ACTIVE"} onClick={()=>void verifyScope()}>{scopeBusy?"e-Belge kökü doğrulanıyor…":scopeProof?.state==="SCANNING"?"e-Belge doğrulamasını sürdür":"e-Belge Drive arşivini doğrula"}</button>{scopeProof&&<small>{scopeProof.state==="READY"?"Kök doğrulandı; aktarım öncesi yeniden değişiklik kontrolü yapılır.":scopeProof.state==="SCANNING"?"Tarama sürüyor":scopeProof.error||"Kontrol gerekli"} · {scopeProof.files} dosya · {scopeProof.folders} klasör · {scopeProof.pages} sayfa · {scopeProof.pendingFolders} bekleyen klasör</small>}{scopeProof?.retry&&<small role="status">Geçici hata: {scopeProof.retry.code} · Deneme {scopeProof.retry.attempts}/4 · Kalıcı ilerleme korunuyor.</small>}{scopeProof?.diff&&<small>Eksik PDF dizini {scopeProof.diff.missingPdf} · Yol farkı {scopeProof.diff.pathDiff} · Diğer eksik {scopeProof.diff.missingOther} · Çakışma {scopeProof.diff.conflicts} · Bağlantısız XML {scopeProof.diff.unlinkedXml}</small>}{scopeProof?.repair?.state==="ACTIVE"&&<small role="status">Onaylı dizin planı ofis ajanında işlenecek; ekranı açık tutmanız gerekmez.</small>}{scopeProof?.repair?.error&&<small role="alert">{scopeProof.repair.error}</small>}{scopeProof?.state==="REVIEW_REQUIRED"&&!scopeProof.repair&&scopeProof.diff&&(scopeProof.diff.missingPdf+scopeProof.diff.pathDiff>0)&&<button type="button" disabled={locked||uncertain} onClick={()=>void repairScope()}>Yalnız PDF dizini ve yol kaydını mutabıkla</button>}{scopeProof?.state==="REVIEW_REQUIRED"&&scopeProof.error==="DRIVE_SCOPE_UNLINKED_XML"&&scopeProof.diff?.unlinkedXml===1&&!(xmlCheck?.state==="LINKED"&&xmlCheck.proofId===scopeProof.proofId)&&
   <button type="button" disabled={locked||uncertain} onClick={()=>void checkScopeXml(false)}>{xmlIntent.current?.proofId===scopeProof.proofId&&!xmlIntent.current.done?"Mevcut XML doğrulama durumunu oku":"Tek bağlantısız XML'i doğrula"}</button>}
+ {scopeProof?.proofId&&scopeProof.state==="REVIEW_REQUIRED"&&scopeProof.error==="DRIVE_SCOPE_INDEX_MISMATCH"&&scopeProof.diff?.conflicts>0&&<div>
+  <button type="button" disabled={scopeBusy||conflictDetails?.busy} onClick={()=>void inspectScopeConflict()}>{conflictDetails?.busy?"Dizin çakışması okunuyor…":"Dizin çakışmasını yalnız oku"}</button>
+  {conflictDetails?.proofId===scopeProof.proofId&&conflictDetails.error&&<small role="alert">{conflictDetails.error}</small>}
+  {conflictDetails?.proofId===scopeProof.proofId&&conflictDetails.diagnostic&&<div role="status">
+   <small>Yalnız kayıtlı tarama ile dizin karşılaştırıldı. Canlı Drive yeniden taranmadı, hiçbir kayıt değiştirilmedi.</small>
+   <ul>{conflictDetails.diagnostic.items.map((item,i)=><li key={i}>{indexConflictReasons[item.code]||"Dizin çakışması"} {item.path&&<code>{item.path}</code>}</li>)}</ul>
+   {conflictDetails.diagnostic.truncated&&<small>Toplam {conflictDetails.diagnostic.total} çakışma. İlk kayıtlar gösteriliyor.</small>}
+  </div>}
+ </div>}
  {xmlTransport&&scopeProof?.proofId&&xmlTransport.proofId===scopeProof.proofId&&<small role="status">{xmlTransport.code==="AWAITING_RECEIPT"?"XML doğrulama isteğinin kaydı bekleniyor.":(xmlStatusMessages[xmlTransport.code]||"XML durumu okunamadı.")+" ("+xmlTransport.code+")"}</small>}
  {xmlCheck&&scopeProof?.proofId&&xmlCheck.proofId===scopeProof.proofId&&["QUEUED","RUNNING","REVIEW_REQUIRED"].includes(xmlCheck?.state)&&<small role="status">
   XML doğrulaması · {xmlStages[xmlCheck.stage]} · {xmlCheck.code?(xmlCodes[xmlCheck.code]||"Kontrol gerekli.")+" ("+xmlCheck.code+")":"İşlem sürüyor"}

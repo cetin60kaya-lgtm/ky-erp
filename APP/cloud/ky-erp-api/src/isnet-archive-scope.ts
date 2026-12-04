@@ -66,9 +66,19 @@ export function assertScopeIndex(p:ScopeProof,rows:Row[]){
 }
 // Classification is read-only. An ambiguous path/identity never becomes a
 // repair candidate. A missing XML or missing XML relation remains a blocker.
-export function classifyScopeIndex(p:ScopeProof,rows:Row[]){
+type IndexConflictCode="MULTIPLE_AT_PATH"|"MULTIPLE_FOR_IDENTITY"|"PATH_POINTS_TO_OTHER_FILE"|"INDEX_UNAVAILABLE"|"INDEX_ASSET_MISMATCH"|"INDEX_PATH_OUTSIDE_SCOPE"|"INDEX_PATH_OCCUPIED"|"INDEX_FILE_NOT_IN_PROOF";
+type IndexConflict={code:IndexConflictCode;path:string|null};
+const CONFLICT_DETAIL_LIMIT=10,CONFLICT_PATH_LIMIT=1024,EXACT_DIAGNOSTIC_ROOT="MUHASEBE/e-Belgeler";
+export function classifyScopeIndex(p:ScopeProof,rows:Row[],includeConflictDetails=false){
  const diff:ScopeDiff={missingPdf:0,pathDiff:0,missingOther:0,conflicts:0,unlinkedXml:0};
- const candidates:ScopeCandidate[]=[], unlinkedXmlNodes:ScopeNode[]=[];
+ const candidates:ScopeCandidate[]=[], unlinkedXmlNodes:ScopeNode[]=[], conflicts:IndexConflict[]=[];
+ const conflict=(code:IndexConflictCode,path:unknown)=>{
+  diff.conflicts++;
+  if(!includeConflictDetails||conflicts.length>=CONFLICT_DETAIL_LIMIT)return;
+  const prefix=p.config.root+"/";
+  const relative=typeof path==="string"&&path.startsWith(prefix)?path.slice(prefix.length):"";
+  conflicts.push({code,path:relative.length<=CONFLICT_PATH_LIMIT&&!/[\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(relative)&&relative.split("/").every(part)?relative:null});
+ };
  const files=p.nodes.filter(n=>!isFolder(n)),pathNodes=new Map(p.nodes.map(n=>[fold(n[1]),n]));
  const byPath=new Map<string,Row[]>(),byId=new Map<string,Row[]>();
  const add=(map:Map<string,Row[]>,k:string,row:Row)=>{const found=map.get(k)||[];found.push(row);map.set(k,found)};
@@ -76,31 +86,50 @@ export function classifyScopeIndex(p:ScopeProof,rows:Row[]){
  const ids=new Set(files.map(n=>n[0]));
  for(const n of files){
   const [id,path,mime]=n,at=byPath.get(fold(path))||[],sameId=byId.get(id)||[];
-  const valid=(row:Row)=>Number(row.is_available)===1&&row.status==="AVAILABLE"&&!!row.file_asset_id&&row.asset_id===row.file_asset_id;
   const xml=(/\.xml$/i.test(path)||mime==="application/xml"||mime==="text/xml"||String(sameId[0]?.extension||"").toUpperCase()==="XML")&&!/(?:^|\/)(?:_inceleme|_durum|_uygulama)(?:\/|$)/i.test(path.slice(p.config.root.length+1));
   if(xml&&(sameId.length!==1||Number(sameId[0]?.xml_links)!==1)){diff.unlinkedXml++;unlinkedXmlNodes.push(n);}
-  if(at.length>1||sameId.length>1||at.some(x=>x.provider_file_id!==id)){diff.conflicts++;continue}
+  if(at.length>1){conflict("MULTIPLE_AT_PATH",path);continue}
+  if(sameId.length>1){conflict("MULTIPLE_FOR_IDENTITY",path);continue}
+  if(at.some(x=>x.provider_file_id!==id)){conflict("PATH_POINTS_TO_OTHER_FILE",path);continue}
   if(sameId.length===1){
    const old=sameId[0]!;
-   if(!valid(old)){diff.conflicts++;continue}
+   if(Number(old.is_available)!==1||old.status!=="AVAILABLE"){conflict("INDEX_UNAVAILABLE",path);continue}
+   if(!old.file_asset_id||old.asset_id!==old.file_asset_id){conflict("INDEX_ASSET_MISMATCH",path);continue}
    if(old.relative_path===path)continue;
    const other=pathNodes.get(fold(String(old.relative_path||"")));
-   if(other&&other[0]!==id||!String(old.relative_path||"").startsWith(p.config.root+"/")){diff.conflicts++;continue}
+   if(!String(old.relative_path||"").startsWith(p.config.root+"/")){conflict("INDEX_PATH_OUTSIDE_SCOPE",path);continue}
+   if(other&&other[0]!==id){conflict("INDEX_PATH_OCCUPIED",path);continue}
    diff.pathDiff++;candidates.push({kind:"PATH_ONLY",node:n,oldPath:String(old.relative_path)});continue;
   }
-  if(at.length){diff.conflicts++;continue}
   if(mime==="application/pdf"&&/\.pdf$/i.test(path)){diff.missingPdf++;candidates.push({kind:"PDF_INDEX",node:n})}
   else diff.missingOther++;
  }
- for(const row of rows)if(Number(row.is_available)===1&&!ids.has(String(row.provider_file_id||"")))diff.conflicts++;
+ for(const row of rows)if(Number(row.is_available)===1&&!ids.has(String(row.provider_file_id||"")))conflict("INDEX_FILE_NOT_IN_PROOF",row.relative_path);
  candidates.sort((a,b)=>(a.kind==="PDF_INDEX"?0:1)-(b.kind==="PDF_INDEX"?0:1)||a.node[1].localeCompare(b.node[1]));
- return {diff,candidates,unlinkedXmlNodes};
+ return {diff,candidates,unlinkedXmlNodes,conflicts};
 }
 export async function readScopeIndexRows(db:DB,tenant:string,p:ScopeProof){
  const prefix=p.config.root+"/";
  const rows=await db.prepare("SELECT l.relative_path,l.provider_file_id,l.file_asset_id,l.is_available,a.id asset_id,a.status,a.extension, CASE WHEN UPPER(a.extension)='XML' OR LOWER(l.relative_path) LIKE '%.xml' THEN (SELECT COUNT(*) FROM file_hub_relations r JOIN accounting_documents d ON d.main_company_slug=r.main_company_slug AND d.id=r.entity_id AND d.deleted_at IS NULL AND d.xml_file_asset_id=l.file_asset_id WHERE r.main_company_slug=l.main_company_slug AND r.file_asset_id=l.file_asset_id AND r.entity_type='DOCUMENT' AND r.relation_type='XML') ELSE 0 END xml_links FROM file_hub_locations l LEFT JOIN file_hub_assets a ON a.id=l.file_asset_id AND a.main_company_slug=l.main_company_slug WHERE l.main_company_slug=? AND l.storage_connection_id=? AND substr(l.relative_path,1,?)=? LIMIT 24001").bind(tenant,p.config.connectionId,prefix.length,prefix).all<Row>();
  if(rows.results.length>=24001)throw Error("DRIVE_SCOPE_LIMIT");
  return rows.results;
+}
+// Explicit diagnostic only: compare the stored Drive checkpoint with the
+// current index. This does not reopen Drive or establish a new READY proof.
+export async function getScopeIndexConflictDetails(db:DB,tenant:string,proofId:string,now=Date.now()){
+ if(!/^[a-f0-9-]{36}$/i.test(proofId))throw Error("DRIVE_SCOPE_DIAGNOSTIC_INPUT_INVALID");
+ const before=await loadScopeRecord(db,tenant);
+ if(!before)throw Error("DRIVE_SCOPE_DIAGNOSTIC_STALE");
+ const p=JSON.parse(before.data) as ScopeProof;
+ if(p.id!==proofId||p.config.root!==EXACT_DIAGNOSTIC_ROOT||p.state!=="REVIEW_REQUIRED"||
+    p.error!=="DRIVE_SCOPE_INDEX_MISMATCH"||p.queue.length||!p.chain.length||!p.pages||
+    !p.diff?.conflicts||p.repair?.state==="ACTIVE"||p.retry||
+    !Number.isSafeInteger(p.startedAt)||p.startedAt>now||now-p.startedAt>SCAN_TTL)throw Error("DRIVE_SCOPE_DIAGNOSTIC_STALE");
+ const result=classifyScopeIndex(p,await readScopeIndexRows(db,tenant,p),true);
+ const after=await loadScopeRecord(db,tenant);
+ if(!after||after.data!==before.data||after.updated_at!==before.updated_at||
+    (Object.keys(result.diff) as (keyof ScopeDiff)[]).some(k=>result.diff[k]!==p.diff![k]))throw Error("DRIVE_SCOPE_DIAGNOSTIC_STALE");
+ return {proofId,total:result.diff.conflicts,items:result.conflicts,truncated:result.diff.conflicts>result.conflicts.length,basis:"STORED_SCOPE_CHECKPOINT" as const};
 }
 async function inventory(db:DB,tenant:string,p:ScopeProof){
  const rows=await readScopeIndexRows(db,tenant,p);p.diff=classifyScopeIndex(p,rows).diff;
