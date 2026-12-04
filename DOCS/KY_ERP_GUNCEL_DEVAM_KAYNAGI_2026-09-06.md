@@ -1,5 +1,10 @@
 # KY ERP — GÜNCEL DEVAM + YAPILAN İŞLER ANA KAYNAĞI
 
+## 04.12.2026 — İşNet #745 sonrası dar kapsamlı dizin mutabakatı ve ofis proof yenileme
+
+Yalnız MUHASEBE/e-Belgeler: bağımsız tam traversal proof içindeki eksik PDF indeksleri, aynı provider ID yol farkları, diğer eksikler, çakışma ve bağlantısız XML ayrı sayılır. Firma sahibi açık işlemiyle tek aday başına metadata doğrulaması, mevcut binding/tenant/failed proof/idle archive atomik SQL kapısı; PDF indeks için yeni Drive dosyası değil yalnız File Hub asset+location; yol farkında aynı ID, eski indeks hash/boyut/MIME, XML ise gerçek byte SHA + UBL ETTN/belge no/firma/date ve mevcut tek ERP ilişkisi gerekir. XML/ERP ilişkisi değiştirilmez. Bağımsız tarama yeniden READY olmadan arşiv açılmaz. Yetkili boşta lider heartbeat mevcut proof'u tarayıcı olmadan devam ettirir/yeniler; otomatik mutasyon veya finans/gönderim yetkisi eklenmez. Canlı D1 ve yetkili ERP erişimi bu oturumda yok; bildirilen aday sayılarına müdahale edilmedi, canlı kabul ve Cari/Kasa pilotu açık. CI/yayın ayrı kanıtlanır.
+
+
 ## 03.12.2026 — İşNet #744 sonrası bağımsız e-Belge Drive kök doğrulaması
 
 #744 tek belge kabulü tamamlandı; mevcut PDF/XML ve mutabakat koduna dokunulmadı. Ortak Drive ERROR/CLOUD_PATH_IDENTITY_CONFLICT başka modüldeki taramayı durdurdu; D1 e-Belge kökünde mevcut XML ilişkileri var fakat indeks tek başına tam tarama kanıtı değil. Yeni salt okunur scope proof: sunucu tarafı tek binding + OAuth + gerçek root zinciri, bütün Drive sayfaları, tekil yol/kimlik, D1 birebir dosya envanteri, resmî XML tek ERP ilişkisi, başlangıçtan ve kabulden itibaren Drive değişiklik kontrolü. Ayrı json_store checkpoint; merkezi cursor/status/last_error, dosya/asset/ilişki değişmez. Eksik/çakışan scope fail-closed, yeni değişiklik eski proof'u geçersiz kılar; sağlıklı mevcut genel indeks yolu korunur. Manuel arşiv ve auto handoff aynı kapıda. Arşiv kuyruğuna atomik proof kimliği koşulu; 500 limit korunur. UI ayrı doğrulama butonu; Dot yalnız canlı kabul ve eksik aktarım yapacak. CI ve yayın ayrı kanıtlanır.
