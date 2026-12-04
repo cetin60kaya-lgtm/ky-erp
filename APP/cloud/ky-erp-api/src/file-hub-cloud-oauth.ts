@@ -1958,13 +1958,15 @@ export async function maintainIsnetDriveScope(c:Context<AppEnv>,slug:string,arch
  if(lease&&p.state==="REVIEW_REQUIRED"&&p.repair?.state==="ACTIVE"&&Date.now()-p.startedAt<2*60*60*1000)return repairScopeIndexStep(c.env.DB,slug,await isnetScopeSource(c,slug),{proofId:p.id,resumeOnly:true,lease});
  const decision=scopeRefreshDecision(p,Date.now(),archiveCompletedAt);
  if(decision==="NONE")return;
- return stepScopeProof(c.env.DB,slug,await isnetScopeSource(c,slug),decision==="RESTART");
+ return verifyIsnetDriveScopeStep(c,slug,decision==="RESTART");
 }
 export async function requestIsnetDriveScope(c:Context<AppEnv>,slug:string,input:{requestId:string;expectedProofId:string|null;restart:boolean}){
  return queueScopeVerification(c.env.DB,slug,await isnetScopeBinding(c,slug),input);
 }
 export async function verifyIsnetDriveScopeStep(c:Context<AppEnv>,slug:string,restart:boolean){
- return stepScopeProof(c.env.DB,slug,await isnetScopeSource(c,slug),restart);
+ let source:RepairSource;
+ try{source=await isnetScopeSource(c,slug)}catch(e){const v=e as {name?:string;status?:number;message?:string};console.info(JSON.stringify({event:"ISNET_SCOPE_STEP",phase:"SOURCE_PREPARE_FAILED",httpStatus:Number.isInteger(v?.status)?v.status:null,kind:v?.name==="TimeoutError"||v?.name==="AbortError"?"TIMEOUT":"PROVIDER_OR_BINDING"}));throw Error("DRIVE_SCOPE_PROVIDER_UNAVAILABLE")}
+ return stepScopeProof(c.env.DB,slug,source,restart);
 }
 export async function requireIsnetDriveScope(c:Context<AppEnv>,slug:string,binding:{connectionId:string;root:string},globalReady:boolean){
  // Healthy legacy readiness is retained only if no independent attempt exists.

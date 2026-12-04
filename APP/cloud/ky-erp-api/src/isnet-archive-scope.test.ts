@@ -63,3 +63,11 @@ test("legacy checkpoint adopts timestamp; stale continuation cannot overwrite ne
  const [a,b]=await Promise.all([stepScopeProof(f.db,"tenant",f.source,false,()=>now),stepScopeProof(f.db,"tenant",f.source,false,()=>now)]);
  assert.equal(a?.proofId,"proof");assert.equal(b?.proofId,"proof");const final=await stepScopeProof(f.db,"tenant",f.source,false,()=>now+1);assert.equal(final?.state,"READY");assert.equal(final?.pages,2);assert.equal(final?.files,2);
  }finally{f.sql.close()}});
+
+test("explicit resume of transient failed proof preserves existing folder cursor",async()=>{const f=fixture();try{
+ const now=Date.now(),p={...initial(),startedAt:now,state:"REVIEW_REQUIRED" as const,error:"DRIVE_SCOPE_PROVIDER_UNAVAILABLE"};
+ f.sql.prepare("INSERT INTO json_store VALUES(?,?,?,?,?,?,?)").run("ISNET_EBELGE_ROOT_PROOF_V1:tenant","ISNET_EBELGE_ROOT_PROOF_V1","tenant","proof",JSON.stringify(p),"","legacy");
+ const resumed=await queueScopeVerification(f.db,"tenant",config,{requestId:crypto.randomUUID(),expectedProofId:"proof",restart:true},now);
+ assert.equal(resumed?.proofId,"proof");assert.equal(resumed?.pendingFolders,1);assert.equal(resumed?.state,"SCANNING");
+ assert.equal((await stepScopeProof(f.db,"tenant",f.source,false,()=>now))?.state,"READY");
+ }finally{f.sql.close()}});

@@ -165,7 +165,13 @@ export async function queueScopeVerification(db:DB,tenant:string,config:BindingC
   if(!sameBinding(p.config,config))throw Error("DRIVE_SCOPE_ROOT_UNVERIFIED");
   return scopeView(p);
  }
- if(!input.restart||input.expectedProofId!==(p?.id??null)||p?.repair?.state==="ACTIVE")throw Error("DRIVE_SCOPE_REFRESH_REQUIRED");
+ if(input.expectedProofId!==(p?.id??null)||p?.repair?.state==="ACTIVE")throw Error("DRIVE_SCOPE_REFRESH_REQUIRED");
+ if(p&&p.state==="REVIEW_REQUIRED"&&!p.repair&&p.chain.length&&p.queue.length&&now-p.startedAt<=SCAN_TTL&&sameBinding(p.config,config)&&["DRIVE_SCOPE_TIMEOUT","DRIVE_SCOPE_HTTP_RETRY","DRIVE_SCOPE_PROVIDER_UNAVAILABLE"].includes(p.error||"")){
+  p.state="SCANNING";p.requestId=input.requestId;delete p.retry;delete p.error;
+  if(!await replaceScopeRecord(db,tenant,before!.data,p,before!.updated_at))return getScopeProofView(db,tenant);
+  scopeTrace(p,"RESUME_COMMITTED");return scopeView(p);
+ }
+ if(!input.restart)throw Error("DRIVE_SCOPE_REFRESH_REQUIRED");
  const next:ScopeProof={id:crypto.randomUUID(),requestId:input.requestId,config:{...config,baseId:"",driveId:""},state:"SCANNING",startedAt:now,lastProgressAt:now,queue:[],nodes:[],chain:[],changeToken:"",pages:0};
  if(!await replaceScopeRecord(db,tenant,before?.data??null,next,before?.updated_at))return getScopeProofView(db,tenant);
  scopeTrace(next,"REQUEST_COMMITTED");return scopeView(next);
@@ -177,7 +183,7 @@ export function scopeRefreshDecision(p:ScopeProof|null,now:number,archiveComplet
  if(p.state==="SCANNING")return now-p.startedAt>SCAN_TTL?"RESTART":p.retry&&p.retry.nextAt>now?"NONE":"CONTINUE";
  if(p.state==="READY"&&(!p.completedAt||now-p.completedAt>TTL-5*60000||archiveCompletedAt>p.completedAt))return "RESTART";
  if(p.state==="REVIEW_REQUIRED"&&!p.repair&&!p.diff&&["DRIVE_SCOPE_INDEX_MISMATCH","DRIVE_SCOPE_UNLINKED_XML"].includes(p.error||"")&&now-p.startedAt>5*60000)return "RESTART";
- if(p.state==="REVIEW_REQUIRED"&&!p.repair&&["DRIVE_SCOPE_CHANGED","DRIVE_SCOPE_PROVIDER_UNAVAILABLE","DRIVE_SCOPE_INCOMPLETE"].includes(p.error||"")&&now-p.startedAt>5*60000)return "RESTART";
+ if(p.state==="REVIEW_REQUIRED"&&!p.repair&&["DRIVE_SCOPE_CHANGED","DRIVE_SCOPE_INCOMPLETE"].includes(p.error||"")&&now-p.startedAt>5*60000)return "RESTART";
  return "NONE";
 }
 export async function assertScopeSnapshotCurrent(p:ScopeProof,source:ScopeSource,clock=Date.now){
@@ -194,7 +200,6 @@ export async function stepScopeProof(db:DB,tenant:string,source:ScopeSource,rest
  const pending=p&&p.state==="SCANNING"&&!p.config.baseId&&!p.pages&&!p.chain.length&&sameBinding(p.config,source.config);
  if(!p||(!same(p.config,source.config)&&!pending)||p.state!=="SCANNING"||started-p.startedAt>SCAN_TTL){
   if(!restart)return scopeView(p);
-  if(p?.repair?.state==="ACTIVE"&&!restart)return scopeView(p);
   p={id:crypto.randomUUID(),config:source.config,state:"SCANNING",startedAt:started,lastProgressAt:started,queue:[],nodes:[],chain:[],changeToken:"",pages:0};
   if(!await replaceScopeRecord(db,tenant,before?.data??null,p,before?.updated_at))return currentView();
   before={data:JSON.stringify(p),updated_at:""};
@@ -212,7 +217,7 @@ export async function stepScopeProof(db:DB,tenant:string,source:ScopeSource,rest
    const root=await source.resolve();
    if(!root.chain.length||!root.token||!root.chain.at(-1)?.id)throw Error("DRIVE_SCOPE_ROOT_UNVERIFIED");
    p.config=source.config;p.chain=root.chain;p.changeToken=root.token;p.queue=[{id:root.chain.at(-1)!.id,path:source.config.root,token:""}];
-   p.lastProgressAt=clock();delete p.retry;
+   p.lastProgressAt=clock();delete p.retry;delete p.error;
    if(!await commit())return currentView();
   }
   // Persist EACH successfully validated page; a timeout on the next page
@@ -227,7 +232,7 @@ export async function stepScopeProof(db:DB,tenant:string,source:ScopeSource,rest
   }
   if(!p.queue.length&&clock()-started<=6000){
    phase="DRIVE_CHANGES";
-   const done=await advanceChanges(p,source);p.lastProgressAt=clock();delete p.retry;
+   const done=await advanceChanges(p,source);p.lastProgressAt=clock();delete p.retry;delete p.error;
    if(!await commit())return currentView();
    if(done){phase="D1_INVENTORY";await inventory(db,tenant,p);p.state="READY";p.completedAt=clock();delete p.error;if(!await commit())return currentView()}
   }

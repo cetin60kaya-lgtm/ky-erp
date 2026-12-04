@@ -10,7 +10,7 @@ type DB=Cloudflare.Env["DB"];
 type ReadDiagnostic={phase?:string;httpStatus?:number;providerResult?:string;providerCode?:string};
 type ReadRetry={source:Source|"COMPANY";page:number;attempts:number;nextAt:number;code:string;diagnostic?:ReadDiagnostic};
 type Counts={source:Source;total:number|null;seen:string[];missingIds?:string[];repairPdfIds?:string[];matched:number;withXml:number;withPdf:number;posted:number;complete:boolean;error?:string;diagnostic?:ReadDiagnostic;retryExhausted?:boolean};
-type Job={id:string;from:string;to:string;expiresAt:number;state:"QUEUED"|"RUNNING"|"COMPLETE"|"REVIEW_REQUIRED";taxHash:string;companyVerified:boolean;index:number;page:number;counts:Counts[];updatedAt:number;error?:string;autoArchive?:boolean;autoArchiveState?:"WAITING"|"QUEUED"|"NOTHING"|"REVIEW";autoArchiveError?:string;autoArchiveNextAt?:number;retry?:ReadRetry;inflight?:{id:string;source:Source|"COMPANY";page:number};resumedAt?:number};
+type Job={id:string;from:string;to:string;expiresAt:number;state:"QUEUED"|"RUNNING"|"COMPLETE"|"REVIEW_REQUIRED";taxHash:string;companyVerified:boolean;index:number;page:number;counts:Counts[];updatedAt:number;error?:string;autoArchive?:boolean;autoArchiveState?:"WAITING"|"QUEUED"|"NOTHING"|"REVIEW";autoArchiveError?:string;autoArchiveNextAt?:number;retry?:ReadRetry;inflight?:{id:string;source:Source|"COMPANY";page:number};resumedAt?:number;resumeRequiresFreshManifest?:boolean};
 type Task={jobId:string;source:Source|"COMPANY";page:number;from:string;to:string;taxCode:string;fence:string;attemptId:string};
 const key=(tenant:string)=>SCOPE+":"+tenant;
 const date=(v:unknown)=>{if(typeof v!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(v))throw Error("DATE_INVALID");const n=Date.parse(v+"T00:00:00Z");if(!Number.isFinite(n)||new Date(n).toISOString().slice(0,10)!==v)throw Error("DATE_INVALID");return n};
@@ -19,7 +19,7 @@ const sha=async(s:string)=>Array.from(new Uint8Array(await crypto.subtle.digest(
 async function taxOf(db:DB,tenant:string){const r=await db.prepare("SELECT tax_number FROM main_companies WHERE slug=? AND is_active=1 LIMIT 2").bind(tenant).all<{tax_number:string}>();if(r.results.length!==1||!/^\d{10,11}$/.test(r.results[0]!.tax_number||""))throw Error("COMPANY_TAX_REQUIRED");return r.results[0]!.tax_number}
 async function current(db:DB,tenant:string){const row=await db.prepare("SELECT data FROM json_store WHERE id=? AND scope=? AND main_company_slug=?").bind(key(tenant),SCOPE,tenant).first<{data:string}>();if(!row)return null;return {raw:row.data,job:JSON.parse(row.data) as Job}}
 const active=(job:Job,now:number)=>["QUEUED","RUNNING"].includes(job.state)&&job.expiresAt>now;
-export function publicOfficeReadJob(job:Job|null,now=Date.now()){if(!job)return null;const handoffExpired=job.state==="COMPLETE"&&job.autoArchiveState==="WAITING"&&(now-job.updatedAt>TTL||now<job.updatedAt);return {id:job.id,from:job.from,to:job.to,companyVerified:job.companyVerified,state:["QUEUED","RUNNING"].includes(job.state)&&job.expiresAt<=now?"EXPIRED":job.state,updatedAt:job.updatedAt,error:job.error||null,autoArchive:job.autoArchive===true,autoArchiveState:handoffExpired?"REVIEW":job.autoArchiveState||null,autoArchiveError:handoffExpired?"READ_MANIFEST_REQUIRED":job.autoArchiveError||null,retry:job.retry||null,resumedAt:job.resumedAt||null,counts:job.counts.map(({seen,missingIds:_missingIds,repairPdfIds,...c})=>({...c,read:seen.length,missing:seen.length-c.matched,missingXml:c.matched-c.withXml,missingPdf:c.matched-c.withPdf,unposted:c.matched-c.posted,repairPdf:repairPdfIds?.length??0}))}}
+export function publicOfficeReadJob(job:Job|null,now=Date.now()){if(!job)return null;const handoffExpired=job.state==="COMPLETE"&&job.autoArchiveState==="WAITING"&&(now-job.updatedAt>TTL||now<job.updatedAt);return {id:job.id,from:job.from,to:job.to,companyVerified:job.companyVerified,state:["QUEUED","RUNNING"].includes(job.state)&&job.expiresAt<=now?"EXPIRED":job.state,updatedAt:job.updatedAt,error:job.error||null,autoArchive:job.autoArchive===true,autoArchiveState:handoffExpired?"REVIEW":job.autoArchiveState||null,autoArchiveError:handoffExpired?"READ_MANIFEST_REQUIRED":job.autoArchiveError||null,retry:job.retry||null,resumedAt:job.resumedAt||null,resumeRequiresFreshManifest:job.resumeRequiresFreshManifest===true,counts:job.counts.map(({seen,missingIds:_missingIds,repairPdfIds,...c})=>({...c,read:seen.length,missing:seen.length-c.matched,missingXml:c.matched-c.withXml,missingPdf:c.matched-c.withPdf,unposted:c.matched-c.posted,repairPdf:repairPdfIds?.length??0}))}}
 export async function getOfficeReadJob(db:DB,tenant:string,now=Date.now()){return publicOfficeReadJob((await current(db,tenant))?.job||null,now)}
 export async function queueOfficeReadJob(db:DB,tenant:string,input:{from:unknown;to:unknown;sources?:unknown;autoArchive?:boolean},now=Date.now()){
  const range=validateOfficeReadRange(input.from,input.to),sources=input.sources??READ_SOURCES;
@@ -72,7 +72,7 @@ async function matchedPage(db:DB,tenant:string,source:Source,ids:string[]){
  */
 export async function officeReadTick(db:DB,lease:OfficeFence,report:unknown,now=Date.now()):Promise<Task|null>{
  const tenant=lease.tenant,stored=await current(db,tenant);if(!stored||!active(stored.job,now))return null;
- const job=stored.job,tax=await taxOf(db,tenant),guard=officeFenceCondition(lease,tenant,now);
+ const job=stored.job,tax=await taxOf(db,tenant),guard=officeFenceCondition(lease,tenant,now);let validatedPage:{source:Source|"COMPANY";page:number;total:number;received:number;read:number}|undefined;
  if(await sha(tax)!==job.taxHash){job.state="REVIEW_REQUIRED";job.error="COMPANY_IDENTITY_CHANGED";}
  else {
   // Backoff is durable. A replayed failure cannot consume another retry while
@@ -104,7 +104,7 @@ export async function officeReadTick(db:DB,lease:OfficeFence,report:unknown,now=
      delete job.retry;delete c.error;delete c.diagnostic;delete c.retryExhausted;
      c.total=r.total!;c.seen.push(...ids);(c.missingIds??=[]).push(...ids.filter(id=>!m.matchedIds.includes(id)));(c.repairPdfIds??=[]).push(...m.repairPdfIds);
      c.matched+=m.matched;c.withXml+=m.withXml;c.withPdf+=m.withPdf;c.posted+=m.posted;
-     logRead(job,"PAGE_COMMITTED",r.source,r.page,{total:r.total,received:ids.length,read:c.seen.length});
+     validatedPage={source:r.source,page:r.page,total:r.total!,received:ids.length,read:c.seen.length};
      if(job.counts.reduce((n,x)=>n+x.seen.length,0)>MAX){job.state="REVIEW_REQUIRED";job.error="PAGING_JOB_LIMIT";}
      else if(c.seen.length===c.total){c.complete=true;job.index++;job.page=1;skipCompleted(job);}else job.page++;
     }
@@ -117,7 +117,9 @@ export async function officeReadTick(db:DB,lease:OfficeFence,report:unknown,now=
  if(sendTask&&(!job.inflight||job.inflight.source!==source||job.inflight.page!==job.page))job.inflight={id:crypto.randomUUID(),source:source!,page:job.page};
  job.updatedAt=now;
  const changed=await db.prepare("UPDATE json_store SET data=?,updated_at=? WHERE id=? AND scope=? AND main_company_slug=? AND data=?"+guard.sql).bind(JSON.stringify(job),new Date(now).toISOString(),key(tenant),SCOPE,tenant,stored.raw,...guard.args).run();
- if(Number(changed.meta.changes)!==1||!sendTask||!source||!job.inflight)return null;
+ if(Number(changed.meta.changes)!==1)return null;
+ if(validatedPage)logRead(job,"PAGE_COMMITTED",validatedPage.source,validatedPage.page,{total:validatedPage.total,received:validatedPage.received,read:validatedPage.read});
+ if(!sendTask||!source||!job.inflight)return null;
  return{jobId:job.id,source,page:job.page,from:job.from,to:job.to,taxCode:tax,fence:lease.fence,attemptId:job.inflight.id};
 }
 
@@ -128,10 +130,11 @@ export async function officeReadTick(db:DB,lease:OfficeFence,report:unknown,now=
 export async function resumePartialOfficeRead(db:DB,lease:OfficeFence,now=Date.now()){
  const tenant=lease.tenant,stored=await current(db,tenant);if(!stored)return null;
  const j=stored.job;
- if(j.state!=="REVIEW_REQUIRED"||j.autoArchive===true||j.resumedAt||!j.companyVerified||j.error||now-j.updatedAt>TTL||now<j.updatedAt)return null;
+ if(j.state!=="REVIEW_REQUIRED"||j.autoArchive===true||j.resumedAt||!j.companyVerified||j.error||now-j.updatedAt>2*60*60*1000||now<j.updatedAt)return null;
  const incomplete=j.counts.filter(c=>!c.complete);
- if(!incomplete.length||!j.counts.some(c=>c.complete)||incomplete.some(c=>!retryableOfficeReadError(c.error)||c.retryExhausted))return null;
+ if(!incomplete.length||!j.counts.some(c=>c.complete)||incomplete.some(c=>!retryableOfficeReadError(c.error)||c.retryExhausted!==undefined))return null;
  if(await sha(await taxOf(db,tenant))!==j.taxHash)return null;
+ j.resumeRequiresFreshManifest=now-j.updatedAt>TTL;
  j.counts=j.counts.map(c=>c.complete?c:{source:c.source,total:null,seen:[],missingIds:[],repairPdfIds:[],matched:0,withXml:0,withPdf:0,posted:0,complete:false});
  j.index=0;skipCompleted(j);j.page=1;j.companyVerified=false;j.state="QUEUED";j.updatedAt=now;j.expiresAt=now+TTL;j.resumedAt=now;j.autoArchive=false;delete j.autoArchiveState;delete j.autoArchiveError;delete j.autoArchiveNextAt;delete j.retry;delete j.inflight;
  const guard=officeFenceCondition(lease,tenant,now);
@@ -142,7 +145,7 @@ export async function resumePartialOfficeRead(db:DB,lease:OfficeFence,now=Date.n
 }
 
 export async function completedOfficeReadManifest(db:DB,tenant:string,jobId:string,now=Date.now()){
- const saved=await current(db,tenant),job=saved?.job;if(!job||job.id!==jobId||job.state!=="COMPLETE"||!job.companyVerified||now-job.updatedAt>30*60*1000||now<job.updatedAt)throw Error("READ_MANIFEST_REQUIRED");
+ const saved=await current(db,tenant),job=saved?.job;if(!job||job.id!==jobId||job.state!=="COMPLETE"||!job.companyVerified||job.resumeRequiresFreshManifest||now-job.updatedAt>30*60*1000||now<job.updatedAt)throw Error("READ_MANIFEST_REQUIRED");
  if(await sha(await taxOf(db,tenant))!==job.taxHash)throw Error("COMPANY_IDENTITY_CHANGED");
  if(job.counts.some(c=>!c.complete||c.error||c.total!==c.seen.length||!Array.isArray(c.missingIds)||c.missingIds.length!==c.seen.length-c.matched||!Array.isArray(c.repairPdfIds)))throw Error("READ_MANIFEST_REQUIRED");
  const entries=job.counts.flatMap(c=>[...(c.missingIds||[]).map(ettn=>({source:c.source,ettn})),...(c.repairPdfIds||[]).map(ettn=>({source:c.source,ettn}))]);
@@ -190,7 +193,10 @@ export async function maybeQueueOfficeScheduledRead(db:DB,tenant:string,archive:
  const config=await getOfficeAutomation(db,tenant);if(!config.enabled)return null;
  if(archive&&["QUEUED","RUNNING"].includes(archive.state||""))return null;
  const prior=await current(db,tenant);
- if(lease&&prior?.job.state==="REVIEW_REQUIRED"&&prior.job.autoArchive!==true){const resumed=await resumePartialOfficeRead(db,lease,now);if(resumed)return resumed;}
+ if(prior?.job.state==="REVIEW_REQUIRED"&&prior.job.autoArchive!==true&&prior.job.counts.some(c=>c.complete)&&prior.job.counts.some(c=>!c.complete)){
+  if(lease){const resumed=await resumePartialOfficeRead(db,lease,now);if(resumed)return resumed;}
+  return null; // Preserve partial receipts until explicit new query.
+ }
  if(prior&&(active(prior.job,now)||now-prior.job.updatedAt<AUTO_INTERVAL))return null;
  const archiveBlocked=archive?.state==="REVIEW_REQUIRED"||archive?.state==="EXPIRED";
  return await queueOfficeReadJob(db,tenant,{...officeAutomationRange(now),autoArchive:config.autoArchive&&!archiveBlocked},now);
