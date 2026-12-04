@@ -9,9 +9,10 @@ import {getOfficeArchiveJob,queueOfficeArchiveJob,queueOfficeArchiveRecovery,off
 import {getOfficeReadJob,queueOfficeReadJob,officeReadTick,getOfficeAutomation,saveOfficeAutomation,maybeQueueOfficeScheduledRead} from "./isnet-office-read-jobs.ts";
 import {LIVE_ENDPOINTS,LIVE_NOT_BEFORE,normalizeLiveProbe} from "./isnet-live-contract.ts";
 import {requestIsnetDriveScope,verifyIsnetDriveScopeStep,requireIsnetDriveScope,repairIsnetDriveScopeStep,maintainIsnetDriveScope,reconcileIsnetScopeXml,isnetScopeXmlReadSteps} from "./file-hub-cloud-oauth.ts";
-import {getScopeProofView} from "./isnet-archive-scope.ts";
+import {getScopeIndexConflictDetails,getScopeProofView} from "./isnet-archive-scope.ts";
 import {getScopeXmlRead,queueScopeXmlRead,stepScopeXmlRead} from "./isnet-scope-xml-read.ts";
 import {canManageOwnCompanyStorage} from "./file-hub-company-owner-access";
+import {canReadScopeConflictDetails} from "./isnet-scope-conflict-access.ts";
 type Env={Bindings:Cloudflare.Env & {ISNET_OFFICE_REGISTRY_JSON?:string};Variables:{requestId:string}};
 export const OFFICE_HEARTBEAT_PATH="/api/isnet/office/heartbeat";
 export function isOfficeHeartbeatRequest(path:string,method:string){return path===OFFICE_HEARTBEAT_PATH&&method==="POST";}
@@ -70,6 +71,18 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
   c.header("Cache-Control","no-store");c.header("X-KYERP-ISNET-Scope","root-proof-v3");
   const user=await getAuthenticatedUser(c),tenants=accountingTenantCandidates(c.req.query("mainCompanySlug")||"",c.req.header("X-KYERP-Tenant-Slug")||"",{});
   if(tenants.length!==1||!user||!accountingTenantReadAllowed(user,tenants[0]!)||!accountingAccess(user,"GET",c.req.path))return c.json(error("FORBIDDEN"),403);
+  const conflictProofId=c.req.query("conflictProofId");
+  if(conflictProofId!==undefined){
+   const tenant=tenants[0]!;
+   if(!canReadScopeConflictDetails(user,tenant))return c.json(error("FORBIDDEN"),403);
+   try{return c.json({ok:true,data:{mainCompanySlug:tenant,diagnostic:await getScopeIndexConflictDetails(c.env.DB,tenant,conflictProofId)}})}
+   catch(e){
+    const code=(e as Error).message;
+    if(code==="DRIVE_SCOPE_DIAGNOSTIC_INPUT_INVALID")return c.json({ok:false,error:{code,message:"Tarama kimliği geçersiz."}},400);
+    if(code==="DRIVE_SCOPE_DIAGNOSTIC_STALE")return c.json({ok:false,error:{code,message:"Bu tarama veya dizin durumu değişti. Güncel tarama durumunu okuyun."}},409);
+    return c.json({ok:false,error:{code:"DRIVE_SCOPE_DIAGNOSTIC_UNAVAILABLE",message:"Dizin çakışması geçici olarak okunamadı."}},503);
+   }
+  }
   const requestId=c.get("requestId")||crypto.randomUUID();
   try{return c.json({ok:true,data:{mainCompanySlug:tenants[0],scope:await getScopeProofView(c.env.DB,tenants[0]!),requestId}})}catch{scopeLog("SCOPE_STATUS_FAILED",requestId,"DRIVE_SCOPE_STATUS_UNAVAILABLE");return c.json({ok:false,error:{code:"DRIVE_SCOPE_STATUS_UNAVAILABLE",message:"Son tarama durumu geçici olarak okunamadı. Yeni tarama başlatılmadı."},requestId},503)}
  });
