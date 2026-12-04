@@ -68,7 +68,7 @@ export function assertScopeIndex(p:ScopeProof,rows:Row[]){
 // repair candidate. A missing XML or missing XML relation remains a blocker.
 export function classifyScopeIndex(p:ScopeProof,rows:Row[]){
  const diff:ScopeDiff={missingPdf:0,pathDiff:0,missingOther:0,conflicts:0,unlinkedXml:0};
- const candidates:ScopeCandidate[]=[];
+ const candidates:ScopeCandidate[]=[], unlinkedXmlNodes:ScopeNode[]=[];
  const files=p.nodes.filter(n=>!isFolder(n)),pathNodes=new Map(p.nodes.map(n=>[fold(n[1]),n]));
  const byPath=new Map<string,Row[]>(),byId=new Map<string,Row[]>();
  const add=(map:Map<string,Row[]>,k:string,row:Row)=>{const found=map.get(k)||[];found.push(row);map.set(k,found)};
@@ -78,7 +78,7 @@ export function classifyScopeIndex(p:ScopeProof,rows:Row[]){
   const [id,path,mime]=n,at=byPath.get(fold(path))||[],sameId=byId.get(id)||[];
   const valid=(row:Row)=>Number(row.is_available)===1&&row.status==="AVAILABLE"&&!!row.file_asset_id&&row.asset_id===row.file_asset_id;
   const xml=(/\.xml$/i.test(path)||mime==="application/xml"||mime==="text/xml"||String(sameId[0]?.extension||"").toUpperCase()==="XML")&&!/(?:^|\/)(?:_inceleme|_durum|_uygulama)(?:\/|$)/i.test(path.slice(p.config.root.length+1));
-  if(xml&&(sameId.length!==1||Number(sameId[0]?.xml_links)!==1))diff.unlinkedXml++;
+  if(xml&&(sameId.length!==1||Number(sameId[0]?.xml_links)!==1)){diff.unlinkedXml++;unlinkedXmlNodes.push(n);}
   if(at.length>1||sameId.length>1||at.some(x=>x.provider_file_id!==id)){diff.conflicts++;continue}
   if(sameId.length===1){
    const old=sameId[0]!;
@@ -94,7 +94,7 @@ export function classifyScopeIndex(p:ScopeProof,rows:Row[]){
  }
  for(const row of rows)if(Number(row.is_available)===1&&!ids.has(String(row.provider_file_id||"")))diff.conflicts++;
  candidates.sort((a,b)=>(a.kind==="PDF_INDEX"?0:1)-(b.kind==="PDF_INDEX"?0:1)||a.node[1].localeCompare(b.node[1]));
- return {diff,candidates};
+ return {diff,candidates,unlinkedXmlNodes};
 }
 export async function readScopeIndexRows(db:DB,tenant:string,p:ScopeProof){
  const prefix=p.config.root+"/";

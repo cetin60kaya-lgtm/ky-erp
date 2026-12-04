@@ -4,8 +4,18 @@ import {recoveryRequestFor,submitRecoveryIntent} from "../../../utils/isnetRecov
 import "./isnetOfficeReadWorkspace.css";
 import {officeTransferRangeError} from "./isnetOfficeTransferRange.js";
 import {submitScopeRequest} from "../../../utils/isnetScopeRequest.js";
+import {awaitIsnetXmlRead} from "../../../utils/isnetXmlRead.js";
 const sources=[["INVOICE_IN","Gelen e-Fatura"],["INVOICE_OUT","Giden e-Fatura"],["ARCHIVE_OUT","Giden e-Arşiv"],["DISPATCH_IN","Gelen e-İrsaliye"],["DISPATCH_OUT","Giden e-İrsaliye"]];
 const day=()=>new Intl.DateTimeFormat("sv-SE",{timeZone:"Europe/Istanbul",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
+const xmlStages={SCOPE_CANDIDATE:"Arşiv adayı",DRIVE_ORIGINAL:"Drive özgünü",ERP_STAGING:"ERP özgünü ve bütünlük"};
+const xmlCodes={
+ ISNET_XML_UNSUPPORTED_SOURCE:"Belirlenen kaynak XML dosya biçimiyle uyumlu değil.",
+ ISNET_XML_STAGING_UNAVAILABLE:"ERP’de kayıtlı özgün XML okunamadı.",
+ ISNET_XML_BYTES_MISMATCH:"İki kaynağın dosya içeriği veya boyutu eşleşmiyor.",
+ ISNET_XML_READ_TIMEOUT:"Bu adım zamanında tamamlanamadı.",
+ ISNET_XML_READ_UNAVAILABLE:"Kaynak okuma tamamlanamadı.",
+ ISNET_XML_PROOF_CHANGED:"Tarama veya kaynak değişti; yeniden doğrulama gerekiyor.",
+};
 const states={QUEUED:"Sırada",RUNNING:"Devam ediyor",COMPLETE:"Tamamlandı",REVIEW_REQUIRED:"Kontrol gerekli",EXPIRED:"Süre doldu"};
 const stageNames={XML_ARCHIVE_INDEX:"XML Drive yazma / hash / indeks",PDF_ARCHIVE_INDEX:"PDF Drive yazma / hash / indeks",VALIDATE_SOURCE:"İşNet orijinal doğrulaması",PDF_SOURCE:"İşNet PDF kaynağı"};
 const running=j=>["QUEUED","RUNNING"].includes(j?.state);
@@ -19,6 +29,7 @@ function OfficeWorkspace({slug,openModule}){
  useEffect(()=>{const token={live:true};scopeLife.current=token;return()=>{token.live=false}},[]);
  const [scopeProof,setScopeProof]=useState(null),[scopeBusy,setScopeBusy]=useState(false),[scopeError,setScopeError]=useState(""),[scopeKnown,setScopeKnown]=useState(false);
  const [xmlCheck,setXmlCheck]=useState(null);
+ const xmlIntent=useRef(null);
  const scopeResponse=r=>{const v=r?.ok===true?r.data:r;if(v?.mainCompanySlug!==slug||!("scope" in v))throw Error("Arşiv durumu doğrulanamadı.");return v.scope};
  async function verifyScope(){
   if(scopeLock.current||busy||running(archive)||running(archive?.recovery)||started.current)return;
@@ -35,13 +46,33 @@ function OfficeWorkspace({slug,openModule}){
   const proofId=scopeProof.proofId;
   if(link&&(xmlCheck?.state!=="VERIFIED"||xmlCheck.proofId!==proofId))return;
   scopeLock.current=true;setScopeBusy(true);setScopeError("");const token=scopeLife.current;
-  if(!link)setXmlCheck(null);
+  const unpack=r=>{const v=r?.ok===true?r.data:r;
+   if(v?.mainCompanySlug!==slug||!Object.hasOwn(v,"xml"))throw Error("XML doğrulama sonucu okunamadı.");
+   return v.xml;
+  };
   try{
-   const r=await apiPost("/isnet/office/archive-job",{mainCompanySlug:slug,action:link?"LINK_SCOPE_XML":"VERIFY_SCOPE_XML",proofId,...(link?{confirmDigest:xmlCheck.proofDigest}:{})},{timeoutMs:30000});
-   const v=r?.ok===true?r.data:r;
-   if(v?.mainCompanySlug!==slug||v.xml?.state!==(link?"LINKED":"VERIFIED"))throw Error("XML doğrulama sonucu okunamadı.");
-   if(token?.live)setXmlCheck({...v.xml,proofId});
-  }catch(e){if(token?.live)setScopeError(e.message||"XML doğrulaması tamamlanamadı.")}
+   if(link){
+    const v=unpack(await apiPost("/isnet/office/archive-job",{mainCompanySlug:slug,action:"LINK_SCOPE_XML",proofId,confirmDigest:xmlCheck.proofDigest},{timeoutMs:30000}));
+    if(v?.state!=="LINKED")throw Error("XML bağlantı sonucu okunamadı.");
+    if(token?.live)setXmlCheck({...v,proofId});
+   }else{
+    const prior=xmlIntent.current;
+    const requestId=prior?.proofId===proofId&&!prior.done?prior.requestId:crypto.randomUUID();
+    xmlIntent.current={proofId,requestId,done:false};
+    setXmlCheck({proofId,state:"QUEUED",stage:"SCOPE_CANDIDATE"});
+    const result=await awaitIsnetXmlRead({
+      start:async()=>unpack(await apiPost("/isnet/office/archive-job",{mainCompanySlug:slug,action:"VERIFY_SCOPE_XML",proofId,requestId},{timeoutMs:8000})),
+      read:async()=>unpack(await apiGet("/isnet/office/archive-xml-proof",{mainCompanySlug:slug,proofId},{forceFresh:true,timeoutMs:8000})),
+      alive:()=>Boolean(token?.live),delay:()=>new Promise(resolve=>setTimeout(resolve,1250)),
+      onProgress:q=>{if(token?.live&&q?.proofId===proofId)setXmlCheck({...q,...q.result})},
+    });
+    if(token?.live&&result?.proofId===proofId){
+     const done=result.state==="VERIFIED"||result.state==="REVIEW_REQUIRED";
+     xmlIntent.current={proofId,requestId:result.id,done};
+     if(!done)setScopeError("Doğrulama kaydedildi; aynı işlem güvenli biçimde sürdürülebilir.");
+    }
+   }
+  }catch(e){if(token?.live){if(!link)setXmlCheck(null);setScopeError(e.message||"XML doğrulaması tamamlanamadı.")}}
   finally{scopeLock.current=false;if(token?.live)setScopeBusy(false)}
  }
  const readAutomation=r=>{const v=r?.ok===true?r.data:r;if(v?.mainCompanySlug!==slug||typeof v.automation?.enabled!=="boolean"||typeof v.automation?.autoArchive!=="boolean")throw Error("Otomasyon ayarı doğrulanamadı.");return v.automation};
@@ -100,6 +131,9 @@ function OfficeWorkspace({slug,openModule}){
  {currentArchive&&archivePanel}
  <div className="io-alert" role="status"><strong>Bağımsız e-Belge Drive doğrulaması</strong><span>Yalnız bağlı e-Belge kökü okunur. Diğer bölümlerin dosyaları ve ortak tarama hatası değiştirilmez. Aktarım öncesi tüm dosya kimlikleri ve XML ilişkileri kontrol edilir.</span><button type="button" disabled={busy||scopeBusy||running(archive)||running(archive?.recovery)||uncertain||scopeProof?.repair?.state==="ACTIVE"} onClick={()=>void verifyScope()}>{scopeBusy?"e-Belge kökü doğrulanıyor…":scopeProof?.state==="SCANNING"?"e-Belge doğrulamasını sürdür":"e-Belge Drive arşivini doğrula"}</button>{scopeProof&&<small>{scopeProof.state==="READY"?"Kök doğrulandı; aktarım öncesi yeniden değişiklik kontrolü yapılır.":scopeProof.state==="SCANNING"?"Tarama sürüyor":scopeProof.error||"Kontrol gerekli"} · {scopeProof.files} dosya · {scopeProof.folders} klasör · {scopeProof.pages} sayfa · {scopeProof.pendingFolders} bekleyen klasör</small>}{scopeProof?.retry&&<small role="status">Geçici hata: {scopeProof.retry.code} · Deneme {scopeProof.retry.attempts}/4 · Kalıcı ilerleme korunuyor.</small>}{scopeProof?.diff&&<small>Eksik PDF dizini {scopeProof.diff.missingPdf} · Yol farkı {scopeProof.diff.pathDiff} · Diğer eksik {scopeProof.diff.missingOther} · Çakışma {scopeProof.diff.conflicts} · Bağlantısız XML {scopeProof.diff.unlinkedXml}</small>}{scopeProof?.repair?.state==="ACTIVE"&&<small role="status">Onaylı dizin planı ofis ajanında işlenecek; ekranı açık tutmanız gerekmez.</small>}{scopeProof?.repair?.error&&<small role="alert">{scopeProof.repair.error}</small>}{scopeProof?.state==="REVIEW_REQUIRED"&&!scopeProof.repair&&scopeProof.diff&&(scopeProof.diff.missingPdf+scopeProof.diff.pathDiff>0)&&<button type="button" disabled={locked||uncertain} onClick={()=>void repairScope()}>Yalnız PDF dizini ve yol kaydını mutabıkla</button>}{scopeProof?.state==="REVIEW_REQUIRED"&&scopeProof.error==="DRIVE_SCOPE_UNLINKED_XML"&&scopeProof.diff?.unlinkedXml===1&&!(xmlCheck?.state==="LINKED"&&xmlCheck.proofId===scopeProof.proofId)&&
   <button type="button" disabled={locked||uncertain} onClick={()=>void checkScopeXml(false)}>Tek bağlantısız XML'i doğrula</button>}
+ {xmlCheck?.proofId===scopeProof?.proofId&&["QUEUED","RUNNING","REVIEW_REQUIRED"].includes(xmlCheck?.state)&&<small role="status">
+  XML doğrulaması · {xmlStages[xmlCheck.stage]} · {xmlCheck.code?(xmlCodes[xmlCheck.code]||"Kontrol gerekli.")+" ("+xmlCheck.code+")":"İşlem sürüyor"}
+  {xmlCheck.candidate&&<span> · Drive adayı: {xmlCheck.candidate.name} · {xmlCheck.candidate.path} · ETTN {xmlCheck.candidate.ettn} · ERP bağı doğrulanmadı</span>}</small>}
  {xmlCheck?.state==="VERIFIED"&&xmlCheck.proofId===scopeProof?.proofId&&<div><small>{xmlCheck.documentNo} · Orijinal dosyalar birebir eşleşiyor · {xmlCheck.sizeBytes} bayt · SHA-256: {xmlCheck.sha256}</small>
  <button type="button" disabled={locked||uncertain} onClick={()=>void checkScopeXml(true)}>Bu tek XML bağlantısını onayla</button></div>}
  {xmlCheck?.state==="LINKED"&&<small role="status">{xmlCheck.documentNo} bağlantısı doğrulandı. Aktarımdan önce e-Belge Drive arşivini yeniden doğrulayın.</small>}
