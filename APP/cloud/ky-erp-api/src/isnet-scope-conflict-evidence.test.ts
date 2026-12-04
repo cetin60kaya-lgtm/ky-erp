@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {readFileSync} from "node:fs";
+import {DatabaseSync} from "node:sqlite";
 import {classifyScopeIndex,GOOGLE_FOLDER,type ScopeProof,type ScopeNode} from "./isnet-archive-scope.ts";
 import {readScopeConflictPdfEvidence} from "./isnet-scope-conflict-evidence.ts";
 import type {RepairSource} from "./isnet-scope-index-repair.ts";
@@ -89,4 +90,27 @@ test("canonical route uses same-owner read gate and provider proof mode does not
  assert.match(oauth,/if\(!allowRefresh\)throw Error\("DRIVE_SCOPE_DIAGNOSTIC_TOKEN_UNAVAILABLE"\)[\s\S]*account = await refreshProviderToken/);
  assert.match(oauth,/connectionAccount\(c,slug,selected.connectionId,!diagnosticSignal\)/);
  assert.match(oauth,/isnetScopeSource\(c,slug,AbortSignal.timeout\(12000\)\)/);
+});
+
+test("production migration SQL reads exact tenant and all three active ERP pointers",async()=>{
+ const sql=new DatabaseSync(":memory:");
+ try{
+  for(const name of ["0030_file_hub_multistorage.sql","0034_accounting_document_core.sql"])sql.exec(readFileSync(new URL("../migrations/"+name,import.meta.url),"utf8"));
+  sql.exec("CREATE TABLE json_store(id TEXT,scope TEXT,main_company_slug TEXT,data TEXT,updated_at TEXT)");
+  const scopedIndex={...index,file_asset_id:"asset",asset_id:"asset"};
+  const p:ScopeProof={id,config:{root,connectionId:"connection",remoteRootId:"base",accountId:"account",baseId:"base",driveId:"drive"},state:"REVIEW_REQUIRED",error:"DRIVE_SCOPE_INDEX_MISMATCH",startedAt:1000,queue:[],nodes:[candidate],chain:[{id:"root",name:"e-Belgeler",parentId:"base"}],pages:1,changeToken:"private"};
+  p.diff=classifyScopeIndex(p,[scopedIndex]).diff;
+  sql.prepare("INSERT INTO json_store VALUES(?,?,?,?,?)").run("ISNET_EBELGE_ROOT_PROOF_V1:"+tenant,"ISNET_EBELGE_ROOT_PROOF_V1",tenant,JSON.stringify(p),"now");
+  sql.prepare("INSERT INTO file_hub_connections(id,main_company_slug,provider_type,name,created_at,updated_at) VALUES(?,?,?,?,?,?)").run("connection",tenant,"GOOGLE_DRIVE","Fixture","now","now");
+  sql.prepare("INSERT INTO file_hub_assets(id,main_company_slug,file_name,mime_type,size_bytes,sha256,status,source_type,first_seen_at,last_seen_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)").run("asset",tenant,"doc.pdf","application/pdf",bytes.byteLength,hash,"AVAILABLE","CLOUD_API","now","now","now","now");
+  sql.prepare("INSERT INTO file_hub_locations(id,main_company_slug,file_asset_id,storage_connection_id,provider_file_id,relative_path,location_role,is_available,provider_modified_at,last_seen_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)").run("location",tenant,"asset","connection","old-id",oldPath,"PRIMARY",1,"now","now","now","now");
+  const doc=sql.prepare("INSERT INTO accounting_documents(id,main_company_slug,file_asset_id,xml_file_asset_id,pdf_file_asset_id,created_at,updated_at,deleted_at) VALUES(?,?,?,?,?,?,?,?)");
+  doc.run("primary",tenant,"asset",null,null,"now","now",null);doc.run("xml",tenant,null,"asset",null,"now","now",null);doc.run("pdf",tenant,null,null,"asset","now","now",null);
+  doc.run("other-tenant","other",null,null,"asset","now","now",null);doc.run("deleted",tenant,null,null,"asset","now","now","now");
+  const rel=sql.prepare("INSERT INTO file_hub_relations(id,main_company_slug,file_asset_id,entity_type,entity_id,relation_type,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)");
+  rel.run("own",tenant,"asset","DOCUMENT","pdf","PDF","now","now");rel.run("other","other","asset","DOCUMENT","other-tenant","PDF","now","now");
+  const db={prepare(q:string){assert.match(q,/^SELECT /);return{bind(...a:any[]){const stmt=sql.prepare(q);return{first:async()=>stmt.get(...a)??null,all:async()=>({results:stmt.all(...a)})};}};}} as unknown as Cloudflare.Env["DB"];
+  const r=await readScopeConflictPdfEvidence(db,tenant,id,async()=>{throw Error("token unavailable");},()=>2000);
+  assert.deepEqual(r.oldUsage,{relations:1,activePointers:3});assert.equal(r.status,"INSUFFICIENT");
+ }finally{sql.close();}
 });
