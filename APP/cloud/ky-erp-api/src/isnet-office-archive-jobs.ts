@@ -58,7 +58,7 @@ async function bindingOf(db:DB,tenant:string,requireIndex:boolean,scopeGate?:Sco
    }
   }else if(!row.last_sync_at)globalReady=false;
   if(scopeGate)await scopeGate({connectionId,root,companyFolder},globalReady);
-  else if(!globalReady)throw Error("DRIVE_INDEX_NOT_READY");
+  else if(!globalReady||root==="MUHASEBE/e-Belgeler")throw Error("DRIVE_INDEX_NOT_READY");
   // Any unlinked official-looking original under this archive must be reconciled first.
   const pending=await db.prepare("SELECT COUNT(*) n FROM file_hub_locations l JOIN file_hub_assets a ON a.id=l.file_asset_id AND a.main_company_slug=l.main_company_slug WHERE l.main_company_slug=? AND l.storage_connection_id=? AND l.is_available=1 AND a.status='AVAILABLE' AND UPPER(a.extension)='XML' AND substr(l.relative_path,1,?)=? AND (substr(substr(l.relative_path,?),1,instr(substr(l.relative_path,?),'/')-1) IN ("+directionPlaceholders+")) AND instr(lower(l.relative_path),'/_inceleme/')=0 AND instr(lower(l.relative_path),'/_durum/')=0 AND instr(lower(l.relative_path),'/_uygulama/')=0 AND NOT EXISTS(SELECT 1 FROM file_hub_relations x JOIN accounting_documents d ON d.id=x.entity_id AND d.main_company_slug=x.main_company_slug AND d.deleted_at IS NULL WHERE x.main_company_slug=l.main_company_slug AND x.file_asset_id=l.file_asset_id AND x.entity_type='DOCUMENT' AND x.relation_type='XML')").bind(tenant,connectionId,prefix.length,prefix,prefix.length+1,prefix.length+1,...acceptedArchiveDirectionFolders).first<{n:number}>();
   if(Number(pending?.n||0)>0)throw Error("DRIVE_INDEX_NOT_READY");

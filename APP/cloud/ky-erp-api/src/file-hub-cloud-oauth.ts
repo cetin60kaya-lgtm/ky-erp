@@ -10,7 +10,8 @@ import { selectCloudModelBinding, canUseModelImageFolder, classifyDesignSourcePa
 import { prioritizeGoogleScanQueue } from "./file-hub-google-priority";
 import { cloudRemovalRequiresFullReconciliation } from "./file-hub-delta-removal";
 import {stepScopeProof,requireScopeProof,type ScopeSource,SCOPE_PROOF,loadScopeRecord,scopeRefreshDecision,type ScopeProof} from "./isnet-archive-scope.ts";
-import {repairScopeIndexStep,type RepairSource} from "./isnet-scope-index-repair.ts";
+import {repairScopeIndexStep,type RepairSource,type ScopeRepairRequest} from "./isnet-scope-index-repair.ts";
+import type {OfficeFence} from "./isnet-office-coordinator.ts";
 
 type Bindings = Cloudflare.Env & {
   GOOGLE_DRIVE_CLIENT_ID?: string;
@@ -1947,10 +1948,12 @@ async function isnetScopeSource(c:Context<AppEnv>,slug:string):Promise<RepairSou
  },children:async(id,token)=>get("files",{...driveParams,q:"'"+googleQueryValue(id)+"' in parents and trashed=false",fields:"nextPageToken,incompleteSearch,files(id,name,mimeType,parents,trashed)",pageSize:"500",spaces:"drive",...(token?{pageToken:token}:{})}),
  changes:async(token)=>get("changes",{...changeParams,pageToken:token,pageSize:"200",spaces:"drive",fields:"nextPageToken,newStartPageToken,changes(fileId,removed,file(id,name,parents,trashed))"})};
 }
-export async function repairIsnetDriveScopeStep(c:Context<AppEnv>,slug:string,proofId:string){return repairScopeIndexStep(c.env.DB,slug,await isnetScopeSource(c,slug),proofId)}
-export async function maintainIsnetDriveScope(c:Context<AppEnv>,slug:string,archiveCompletedAt=0){
+export async function repairIsnetDriveScopeStep(c:Context<AppEnv>,slug:string,input:ScopeRepairRequest){return repairScopeIndexStep(c.env.DB,slug,await isnetScopeSource(c,slug),input)}
+export async function maintainIsnetDriveScope(c:Context<AppEnv>,slug:string,archiveCompletedAt=0,lease?:OfficeFence){
  const record=await loadScopeRecord(c.env.DB,slug);if(!record)return;
- const p=JSON.parse(record.data) as ScopeProof,decision=scopeRefreshDecision(p,Date.now(),archiveCompletedAt);
+ const p=JSON.parse(record.data) as ScopeProof;
+ if(lease&&p.state==="REVIEW_REQUIRED"&&p.repair?.state==="ACTIVE"&&Date.now()-p.startedAt<2*60*60*1000)return repairScopeIndexStep(c.env.DB,slug,await isnetScopeSource(c,slug),{proofId:p.id,resumeOnly:true,lease});
+ const decision=scopeRefreshDecision(p,Date.now(),archiveCompletedAt);
  if(decision==="NONE")return;
  return stepScopeProof(c.env.DB,slug,await isnetScopeSource(c,slug),decision==="RESTART");
 }
@@ -1960,7 +1963,7 @@ export async function verifyIsnetDriveScopeStep(c:Context<AppEnv>,slug:string,re
 export async function requireIsnetDriveScope(c:Context<AppEnv>,slug:string,binding:{connectionId:string;root:string},globalReady:boolean){
  // Healthy legacy readiness is retained only if no independent attempt exists.
  const existing=await c.env.DB.prepare("SELECT 1 present FROM json_store WHERE id=? AND scope=? AND main_company_slug=?").bind(SCOPE_PROOF+":"+slug,SCOPE_PROOF,slug).first();
- if(!existing){if(globalReady)return null;throw Error("DRIVE_INDEX_NOT_READY")}
+ if(!existing){if(globalReady&&binding.root!=="MUHASEBE/e-Belgeler")return null;throw Error("DRIVE_INDEX_NOT_READY")}
  let source:ScopeSource;try{source=await isnetScopeSource(c,slug)}catch(e){if(/^DRIVE_SCOPE_[A-Z_]+$/.test(String(e?.message)))throw e;throw Error("DRIVE_SCOPE_PROVIDER_UNAVAILABLE")}
  if(source.config.connectionId!==binding.connectionId||source.config.root!==binding.root)throw Error("DRIVE_SCOPE_NOT_READY");
  return requireScopeProof(c.env.DB,slug,source,globalReady);

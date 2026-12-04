@@ -12,14 +12,14 @@ export type ScopeDiff={missingPdf:number;pathDiff:number;missingOther:number;con
 export type ScopeCandidate={kind:"PDF_INDEX"|"PATH_ONLY";node:ScopeNode;oldPath?:string};
 type Folder={id:string;path:string;token:string};
 type Chain={id:string;parentId:string;name:string};
-export type ScopeProof={id:string;config:ScopeConfig;state:"SCANNING"|"READY"|"REVIEW_REQUIRED";startedAt:number;completedAt?:number;queue:Folder[];nodes:Node[];chain:Chain[];changeToken:string;pages:number;error?:string;diff?:ScopeDiff};
+export type ScopeProof={id:string;config:ScopeConfig;state:"SCANNING"|"READY"|"REVIEW_REQUIRED";startedAt:number;completedAt?:number;queue:Folder[];nodes:Node[];chain:Chain[];changeToken:string;pages:number;error?:string;diff?:ScopeDiff;repair?:{id:string;state:"ACTIVE"|"REVIEW_REQUIRED";items:ScopeCandidate[];authorizedAt:number;error?:string}};
 export type ScopeSource={config:ScopeConfig;resolve:()=>Promise<{chain:Chain[];token:string}>;children:(id:string,token:string)=>Promise<{files:Row[];nextPageToken?:string;incompleteSearch?:boolean}>;changes:(token:string)=>Promise<{changes:Row[];nextPageToken?:string;newStartPageToken?:string}>};
 const key=(tenant:string)=>SCOPE_PROOF+":"+tenant;
 const fold=(s:string)=>s.normalize("NFC").toLocaleLowerCase("en-US");
 const part=(s:unknown):s is string=>typeof s==="string"&&s.length>0&&s.length<=250&&s===s.trim()&&!/[\\/\x00-\x1f]/.test(s)&&s!=="."&&s!=="..";
 const same=(a:ScopeConfig,b:ScopeConfig)=>a.connectionId===b.connectionId&&a.root===b.root&&a.remoteRootId===b.remoteRootId&&a.accountId===b.accountId&&a.baseId===b.baseId&&a.driveId===b.driveId;
 const isFolder=(n:Node)=>n[2]===GOOGLE_FOLDER;
-export const scopeView=(p:ScopeProof|null)=>p?{state:p.state,root:p.config.root,files:p.nodes.filter(n=>!isFolder(n)).length,folders:p.nodes.filter(isFolder).length,pages:p.pages,pendingFolders:p.queue.length,completedAt:p.completedAt||null,error:p.error||null,unlinkedXml:p.state==="READY"?0:p.diff?.unlinkedXml??null,proofId:p.id,diff:p.diff??null}:null;
+export const scopeView=(p:ScopeProof|null)=>p?{state:p.state,root:p.config.root,files:p.nodes.filter(n=>!isFolder(n)).length,folders:p.nodes.filter(isFolder).length,pages:p.pages,pendingFolders:p.queue.length,completedAt:p.completedAt||null,error:p.error||null,unlinkedXml:p.state==="READY"?0:p.diff?.unlinkedXml??null,proofId:p.id,diff:p.diff??null,repair:p.repair?{state:p.repair.state,error:p.repair.error||null}:null}:null;
 export function addScopePage(p:ScopeProof,raw:{files:Row[];nextPageToken?:string;incompleteSearch?:boolean}){
  const folder=p.queue[0];if(!folder||raw.incompleteSearch||!Array.isArray(raw.files))throw Error("DRIVE_SCOPE_INCOMPLETE");
  const paths=new Set(p.nodes.map(n=>fold(n[1]))),ids=new Set([p.config.baseId,...p.chain.map(x=>x.id),...p.nodes.map(n=>n[0])]);
@@ -136,7 +136,8 @@ export function scopeRefreshDecision(p:ScopeProof|null,now:number,archiveComplet
  if(!p)return "NONE";
  if(p.state==="SCANNING")return now-p.startedAt>SCAN_TTL?"RESTART":"CONTINUE";
  if(p.state==="READY"&&(!p.completedAt||now-p.completedAt>TTL-5*60000||archiveCompletedAt>p.completedAt))return "RESTART";
- if(p.state==="REVIEW_REQUIRED"&&["DRIVE_SCOPE_CHANGED","DRIVE_SCOPE_PROVIDER_UNAVAILABLE","DRIVE_SCOPE_INCOMPLETE"].includes(p.error||"")&&now-p.startedAt>5*60000)return "RESTART";
+ if(p.state==="REVIEW_REQUIRED"&&!p.repair&&!p.diff&&["DRIVE_SCOPE_INDEX_MISMATCH","DRIVE_SCOPE_UNLINKED_XML"].includes(p.error||"")&&now-p.startedAt>5*60000)return "RESTART";
+ if(p.state==="REVIEW_REQUIRED"&&!p.repair&&["DRIVE_SCOPE_CHANGED","DRIVE_SCOPE_PROVIDER_UNAVAILABLE","DRIVE_SCOPE_INCOMPLETE"].includes(p.error||"")&&now-p.startedAt>5*60000)return "RESTART";
  return "NONE";
 }
 export async function assertScopeSnapshotCurrent(p:ScopeProof,source:ScopeSource,clock=Date.now){
@@ -180,7 +181,7 @@ export async function stepScopeProof(db:DB,tenant:string,source:ScopeSource,rest
 }
 // In the SAME SQL statement as archive admission, fence the proof against
 // concurrent restart/invalidation, including the healthy-legacy/no-proof race.
-export const SCOPE_QUEUE_SQL="((? IS NULL AND NOT EXISTS(SELECT 1 FROM json_store q WHERE q.id=? AND q.scope=? AND q.main_company_slug=?)) OR EXISTS(SELECT 1 FROM json_store q WHERE q.id=? AND q.scope=? AND q.main_company_slug=? AND json_extract(q.data,\'$.id\')=? AND json_extract(q.data,\'$.state\')=\'READY\' AND json_extract(q.data,\'$.config.connectionId\')=? AND json_extract(q.data,\'$.config.root\')=? AND CAST(json_extract(q.data,\'$.completedAt\') AS INTEGER) BETWEEN ? AND ?))";
+export const SCOPE_QUEUE_SQL="((? IS NULL AND NOT EXISTS(SELECT 1 FROM json_store q WHERE q.id=? AND q.scope=? AND q.main_company_slug=?)) OR EXISTS(SELECT 1 FROM json_store q WHERE q.id=? AND q.scope=? AND q.main_company_slug=? AND json_extract(q.data,\'$.id\')=? AND json_extract(q.data,\'$.state\')=\'READY\' AND json_array_length(q.data,\'$.queue\')=0 AND COALESCE(json_extract(q.data,\'$.diff.unlinkedXml\'),0)=0 AND json_extract(q.data,\'$.config.connectionId\')=? AND json_extract(q.data,\'$.config.root\')=? AND CAST(json_extract(q.data,\'$.completedAt\') AS INTEGER) BETWEEN ? AND ?))";
 export const scopeQueueArgs=(tenant:string,proofId:string|null,binding:{connectionId:string;root:string},now:number)=>[proofId,key(tenant),SCOPE_PROOF,tenant,key(tenant),SCOPE_PROOF,tenant,proofId,binding.connectionId,binding.root,now-TTL,now];
 export async function requireScopeProof(db:DB,tenant:string,source:ScopeSource,globalReady:boolean,clock=Date.now):Promise<string|null>{
  const row=await loadScopeRecord(db,tenant);

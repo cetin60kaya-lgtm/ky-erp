@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
 import {classifyScopeIndex,scopeRefreshDecision,type ScopeProof} from "./isnet-archive-scope.ts";
-import {validateScopeRepairMetadata,assertSameIndexedBytes,REPAIR_GATE,repairGateArgs} from "./isnet-scope-index-repair.ts";
+import {validateScopeRepairMetadata,assertSameIndexedBytes,REPAIR_GATE,repairGateArgs,repairScopeIndexStep,type RepairSource} from "./isnet-scope-index-repair.ts";
 const root="MUHASEBE/e-Belgeler",dir=root+"/Gelen e-Fatura",hash="a".repeat(64),md5="b".repeat(32);
 const config={connectionId:"c",root,remoteRootId:"root",accountId:"acct",baseId:"base",driveId:""};
 const p:ScopeProof={id:"proof",config,state:"REVIEW_REQUIRED",error:"DRIVE_SCOPE_INDEX_MISMATCH",startedAt:1000,queue:[],chain:[{id:"root-e",name:"e-Belgeler",parentId:"m"}],nodes:[["dir",dir,"application/vnd.google-apps.folder"],["p1",dir+"/new.pdf","application/pdf"],["p2",dir+"/move.pdf","application/pdf"],["x1",dir+"/doc.xml","application/xml"]],changeToken:"token",pages:2};
@@ -14,9 +14,46 @@ test("path correction requires identical immutable indexed content and never fal
 test("idle office refresh only renews existing authorized proof, never waives index or identity errors",()=>{assert.equal(scopeRefreshDecision(null,10000),"NONE");assert.equal(scopeRefreshDecision(p,10000),"NONE");assert.equal(scopeRefreshDecision({...p,state:"SCANNING"},10000),"CONTINUE");const ready={...p,state:"READY" as const,completedAt:10000};assert.equal(scopeRefreshDecision(ready,11000),"NONE");assert.equal(scopeRefreshDecision(ready,11000,10500),"RESTART");assert.equal(scopeRefreshDecision(ready,10000+31*60000),"RESTART")});
 test("atomic SQL gate rejects another tenant, changed root, missing proof, active read and uncertain archive",()=>{const sql=new DatabaseSync(":memory:");try{
  sql.exec("CREATE TABLE json_store(id TEXT PRIMARY KEY,scope TEXT,main_company_slug TEXT,data TEXT); CREATE TABLE file_hub_connections(id TEXT,main_company_slug TEXT,is_active INTEGER,provider_type TEXT,sync_mode TEXT,remote_root_id TEXT); CREATE TABLE file_hub_cloud_connection_accounts(connection_id TEXT,main_company_slug TEXT,oauth_account_id TEXT); CREATE TABLE file_hub_bindings(main_company_slug TEXT,storage_connection_id TEXT,root_path TEXT,module_code TEXT,purpose_code TEXT,read_enabled INTEGER,write_enabled INTEGER,sync_enabled INTEGER); INSERT INTO file_hub_connections VALUES('c','tenant',1,'GOOGLE_DRIVE','CLOUD_API','root'); INSERT INTO file_hub_cloud_connection_accounts VALUES('c','tenant','acct'); INSERT INTO file_hub_bindings VALUES('tenant','c','MUHASEBE/e-Belgeler','E_BELGE','E_DOCUMENT',1,1,1);");
- const put=(scope:string,v:unknown)=>sql.prepare("INSERT OR REPLACE INTO json_store VALUES(?,?,?,?)").run(scope+":tenant",scope,"tenant",JSON.stringify(v));put("ISNET_EBELGE_ROOT_PROOF_V1",p);const now=10000,check=(tenant="tenant",proof=p)=>Number(sql.prepare("SELECT "+REPAIR_GATE+" n").get(...repairGateArgs(tenant,proof,now))?.n);
- assert.equal(check(),1);assert.equal(check("other"),0);assert.equal(check("tenant",{...p,id:"other"}),0);
+ const put=(scope:string,v:unknown)=>sql.prepare("INSERT OR REPLACE INTO json_store VALUES(?,?,?,?)").run(scope+":tenant",scope,"tenant",JSON.stringify(v));const authorized:ScopeProof={...p,repair:{id:"repair",state:"ACTIVE",items:[],authorizedAt:1000}};put("ISNET_EBELGE_ROOT_PROOF_V1",authorized);const now=10000,check=(tenant="tenant",proof=authorized)=>Number(sql.prepare("SELECT "+REPAIR_GATE+" n").get(...repairGateArgs(tenant,proof,now))?.n);
+ assert.equal(check(),1);assert.equal(check("other"),0);assert.equal(check("tenant",{...authorized,id:"other"}),0);
  put("ISNET_OFFICE_READ_V1",{state:"RUNNING",expiresAt:now+100});assert.equal(check(),0);put("ISNET_OFFICE_READ_V1",{state:"COMPLETE"});
  put("ISNET_OFFICE_ARCHIVE_V1",{state:"REVIEW_REQUIRED",error:"ARCHIVE_RESULT_UNCERTAIN"});assert.equal(check(),0);put("ISNET_OFFICE_ARCHIVE_V1",{state:"COMPLETE"});assert.equal(check(),1);
  sql.exec("UPDATE file_hub_bindings SET root_path='DESEN'");assert.equal(check(),0);
  }finally{sql.close()}});
+
+function repairFixture(){
+ const sql=new DatabaseSync(":memory:");
+ sql.exec("CREATE TABLE json_store(id TEXT PRIMARY KEY,scope TEXT,main_company_slug TEXT,file_name TEXT,data TEXT,created_at TEXT,updated_at TEXT); CREATE TABLE file_hub_connections(id TEXT,main_company_slug TEXT,is_active INTEGER,provider_type TEXT,sync_mode TEXT,remote_root_id TEXT,last_error TEXT); CREATE TABLE file_hub_cloud_connection_accounts(connection_id TEXT,main_company_slug TEXT,oauth_account_id TEXT); CREATE TABLE file_hub_bindings(main_company_slug TEXT,storage_connection_id TEXT,root_path TEXT,module_code TEXT,purpose_code TEXT,read_enabled INTEGER,write_enabled INTEGER,sync_enabled INTEGER); INSERT INTO file_hub_connections VALUES('c','tenant',1,'GOOGLE_DRIVE','CLOUD_API','root','CLOUD_PATH_IDENTITY_CONFLICT'); INSERT INTO file_hub_cloud_connection_accounts VALUES('c','tenant','acct'); INSERT INTO file_hub_bindings VALUES('tenant','c','MUHASEBE/e-Belgeler','E_BELGE','E_DOCUMENT',1,1,1); CREATE TABLE file_hub_assets(id TEXT PRIMARY KEY,main_company_slug TEXT,logical_key TEXT,file_name TEXT,extension TEXT,mime_type TEXT,size_bytes INTEGER,status TEXT,source_type TEXT,preview_status TEXT,metadata TEXT,first_seen_at TEXT,last_seen_at TEXT,created_at TEXT,updated_at TEXT,UNIQUE(main_company_slug,logical_key)); CREATE TABLE file_hub_locations(id TEXT PRIMARY KEY,main_company_slug TEXT,file_asset_id TEXT,storage_connection_id TEXT,provider_file_id TEXT,relative_path TEXT,location_role TEXT,is_available INTEGER,provider_modified_at TEXT,last_seen_at TEXT,created_at TEXT,updated_at TEXT,UNIQUE(main_company_slug,storage_connection_id,provider_file_id),UNIQUE(main_company_slug,storage_connection_id,relative_path)); CREATE TABLE file_hub_relations(main_company_slug TEXT,file_asset_id TEXT,entity_type TEXT,entity_id TEXT,relation_type TEXT); CREATE TABLE accounting_documents(id TEXT,main_company_slug TEXT,deleted_at TEXT,xml_file_asset_id TEXT);");
+ const proof:ScopeProof={...p,startedAt:Date.now(),nodes:p.nodes.map(n=>[...n])};
+ sql.prepare("INSERT INTO json_store VALUES(?,?,?,?,?,?,?)").run("ISNET_EBELGE_ROOT_PROOF_V1:tenant","ISNET_EBELGE_ROOT_PROOF_V1","tenant","proof",JSON.stringify(proof),"","");
+ const add=(id:string,path:string,mime:string,ext:string)=>{sql.prepare("INSERT INTO file_hub_assets(id,main_company_slug,logical_key,file_name,extension,mime_type,size_bytes,status,metadata) VALUES(?,?,?,?,?,?,?,?,?)").run("a"+id,"tenant","GOOGLE_DRIVE:c:"+id,path.split("/").at(-1),ext,mime,100,"AVAILABLE",JSON.stringify({providerSha256:hash,checksum:md5}));sql.prepare("INSERT INTO file_hub_locations(id,main_company_slug,file_asset_id,storage_connection_id,provider_file_id,relative_path,is_available) VALUES(?,?,?,?,?,?,1)").run("l"+id,"tenant","a"+id,"c",id,path)};
+ add("p2",dir+"/old.pdf","application/pdf","PDF");add("x1",dir+"/doc.xml","application/xml","XML");sql.exec("INSERT INTO accounting_documents VALUES('doc','tenant',NULL,'ax1'); INSERT INTO file_hub_relations VALUES('tenant','ax1','DOCUMENT','doc','XML');");
+ const db={
+  prepare(q:string){return{bind(...args:any[]){return{q,args,async first(){return sql.prepare(q).get(...args)??null},async all(){return{results:sql.prepare(q).all(...args)}},async run(){return{meta:{changes:sql.prepare(q).run(...args).changes}}}}}}},
+  async batch(statements:any[]){sql.exec("BEGIN IMMEDIATE");try{const out=statements.map(st=>({meta:{changes:sql.prepare(st.q).run(...st.args).changes}}));sql.exec("COMMIT");return out}catch(e){sql.exec("ROLLBACK");throw e}}
+ } as unknown as Cloudflare.Env["DB"];
+ const file=(id:string)=>{const n=proof.nodes.find(v=>v[0]===id)!;return{id,name:n[1].split("/").at(-1),mimeType:n[2],parents:[id==="dir"?"root-e":"dir"],size:100,sha256Checksum:hash,md5Checksum:md5,modifiedTime:"2026-12-01T00:00:00Z"}};
+ const source:RepairSource={config,resolve:async()=>({chain:proof.chain,token:"token"}),children:async(id)=>({files:id==="root-e"?[file("dir")]:["p1","p2","x1"].map(file)}),changes:async()=>({changes:[],newStartPageToken:"next"}),file:async(id)=>file(id),bytes:async()=>{throw Error("unexpected media read")}};
+ const count=(table:string)=>Number(sql.prepare("SELECT COUNT(*) n FROM "+table).get()?.n);
+ return{sql,db,source,proof,add,count};
+}
+test("real SQLite repair inserts one PDF index, corrects only same-ID path, and requires new complete READY scan",async()=>{const f=repairFixture();try{
+ const request={proofId:f.proof.id,expectedMissingPdf:1,expectedPathDiff:1};
+ await assert.rejects(repairScopeIndexStep(f.db,"tenant",f.source,{...request,expectedMissingPdf:2}),/CONFIRM_REQUIRED/);
+ const a=await repairScopeIndexStep(f.db,"tenant",f.source,request);assert.equal(a.repaired,1);assert.equal(a.remaining,1);assert.equal(f.count("file_hub_assets"),3);assert.equal(f.count("file_hub_locations"),3);assert.equal(a.scope?.state,"REVIEW_REQUIRED");
+ const b=await repairScopeIndexStep(f.db,"tenant",f.source,request);assert.equal(b.repaired,1);assert.equal(b.remaining,0);const l=f.sql.prepare("SELECT file_asset_id,provider_file_id,relative_path FROM file_hub_locations WHERE id='lp2'").get();assert.equal(l?.file_asset_id,"ap2");assert.equal(l?.provider_file_id,"p2");assert.equal(l?.relative_path,dir+"/move.pdf");
+ const c=await repairScopeIndexStep(f.db,"tenant",f.source,request);assert.equal(c.scope?.state,"READY");assert.equal(c.scope?.unlinkedXml,0);assert.equal(c.scope?.pendingFolders,0);
+ await assert.rejects(repairScopeIndexStep(f.db,"tenant",f.source,request),/NOT_READY/);assert.equal(f.count("file_hub_assets"),3);assert.equal(f.count("file_hub_relations"),1);assert.equal(f.count("accounting_documents"),1);assert.equal(f.sql.prepare("SELECT last_error FROM file_hub_connections").get()?.last_error,"CLOUD_PATH_IDENTITY_CONFLICT");
+ }finally{f.sql.close()}});
+test("same provider identity indexed outside authorized root is never imported or moved",async()=>{const f=repairFixture();try{
+ f.add("p1","DESEN/Giden Desenler/untouched.pdf","application/pdf","PDF");
+ await assert.rejects(repairScopeIndexStep(f.db,"tenant",f.source,{proofId:f.proof.id,expectedMissingPdf:1,expectedPathDiff:1}),/EXISTING_CONFLICT/);
+ assert.equal(f.count("file_hub_assets"),3);assert.equal(f.sql.prepare("SELECT relative_path FROM file_hub_locations WHERE id='lp1'").get()?.relative_path,"DESEN/Giden Desenler/untouched.pdf");assert.equal(f.count("file_hub_relations"),1);
+ }finally{f.sql.close()}});
+test("new mismatch cannot expand an already approved plan",async()=>{const f=repairFixture();try{
+ const request={proofId:f.proof.id,expectedMissingPdf:1,expectedPathDiff:1};await repairScopeIndexStep(f.db,"tenant",f.source,request);
+ // Simulate an unrelated index regression while the approved repair is running.
+ f.sql.exec("UPDATE file_hub_locations SET relative_path='MUHASEBE/e-Belgeler/Gelen e-Fatura/unapproved.xml' WHERE id='lx1'");
+ await assert.rejects(repairScopeIndexStep(f.db,"tenant",f.source,request),/PLAN_CHANGED/);
+ assert.equal(f.sql.prepare("SELECT relative_path FROM file_hub_locations WHERE id='lp2'").get()?.relative_path,dir+"/old.pdf");
+ }finally{f.sql.close()}});
