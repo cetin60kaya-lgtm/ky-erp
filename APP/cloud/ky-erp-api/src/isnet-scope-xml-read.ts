@@ -7,6 +7,7 @@ type Verified={documentNo:string;sha256:string;sizeBytes:number;proofDigest:stri
 type Job={id:string;actor:string;proofId:string;stage:Stage;state:"QUEUED"|"RUNNING"|"VERIFIED"|"REVIEW_REQUIRED";createdAt:number;
  attempts:number;leaseUntil?:number;selection?:XmlSelection;drive?:XmlDriveEvidence;result?:Verified;code?:string};
 export type XmlReadSteps={
+ beforeStage?:()=>Promise<void>;
  select:(proofId:string)=>Promise<XmlSelection>;
  drive:(proofId:string,sel:XmlSelection)=>Promise<XmlDriveEvidence>;
  finish:(proofId:string,sel:XmlSelection,drive:XmlDriveEvidence)=>Promise<Verified>;
@@ -19,6 +20,7 @@ const key=(tenant:string)=>SC+":"+tenant;
 const stages=["SCOPE_CANDIDATE","DRIVE_ORIGINAL","ERP_STAGING"];
 const busy=(q:Job)=>q.state==="QUEUED"||q.state==="RUNNING";
 const terminal=new Set([
+ "ISNET_ADAPTER_INACTIVE",
  "ISNET_XML_SCOPE_NOT_READY","ISNET_XML_UNSUPPORTED_SOURCE","ISNET_XML_UNSUPPORTED_DOCUMENT","ISNET_XML_BYTES_MISMATCH",
  "ISNET_XML_STAGING_UNAVAILABLE","ISNET_XML_UBL_IDENTITY","ISNET_XML_PROOF_CHANGED","ISNET_XML_CONFLICT","ISNET_XML_SOURCE_CHANGED",
  "DRIVE_SCOPE_NOT_READY","DRIVE_SCOPE_CHANGED","DRIVE_SCOPE_INCOMPLETE","DRIVE_SCOPE_REPAIR_METADATA_MISMATCH","DRIVE_SCOPE_REPAIR_EXISTING_CONFLICT",
@@ -90,6 +92,7 @@ export async function stepScopeXmlRead(db:DB,tenant:string,actor:string,id:strin
  if(!await cas(db,tenant,old.raw,q))return;
  const next:Job={...q,state:"QUEUED",attempts:0,leaseUntil:undefined,code:undefined};
  try{
+  await steps.beforeStage?.();
   if(q.stage==="SCOPE_CANDIDATE"){next.selection=await steps.select(q.proofId);next.stage="DRIVE_ORIGINAL"}
   else if(q.stage==="DRIVE_ORIGINAL"&&q.selection){next.drive=await steps.drive(q.proofId,q.selection);next.stage="ERP_STAGING"}
   else if(q.stage==="ERP_STAGING"&&q.selection&&q.drive){next.result=await steps.finish(q.proofId,q.selection,q.drive);next.state="VERIFIED"}

@@ -73,18 +73,28 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
   const requestId=c.get("requestId")||crypto.randomUUID();
   try{return c.json({ok:true,data:{mainCompanySlug:tenants[0],scope:await getScopeProofView(c.env.DB,tenants[0]!),requestId}})}catch{scopeLog("SCOPE_STATUS_FAILED",requestId,"DRIVE_SCOPE_STATUS_UNAVAILABLE");return c.json({ok:false,error:{code:"DRIVE_SCOPE_STATUS_UNAVAILABLE",message:"Son tarama durumu geçici olarak okunamadı. Yeni tarama başlatılmadı."},requestId},503)}
  });
+ // Re-read the current adapter only after acquiring the stage lease; the
+ // signed owner status GET itself reads no provider configuration.
+ const runXmlRead=(c:Context<Env>,tenant:string,actor:string,id:string)=>stepScopeXmlRead(c.env.DB,tenant,actor,id,{
+  ...isnetScopeXmlReadSteps(c,tenant,actor),
+  beforeStage:async()=>{
+   const current=await selections(c,tenant);
+   if(current.selected.ISNET!==true||current.enabled.ISNET!==true)throw Error("ISNET_ADAPTER_INACTIVE");
+  },
+ });
  app.get("/api/isnet/office/archive-xml-proof",async c=>{
   c.header("Cache-Control","no-store");
   const user=await getAuthenticatedUser(c),tenants=accountingTenantCandidates(c.req.query("mainCompanySlug")||"",c.req.header("X-KYERP-Tenant-Slug")||"",{});
   if(tenants.length!==1||!user||!canManageOwnCompanyStorage(user,tenants[0]!)||!accountingAccess(user,"GET",c.req.path)||!accountingAccess(user,"PUT","/api/isnet/office/archive-job"))return c.json(error("FORBIDDEN"),403);
   const tenant=tenants[0]!,actor=String(user.id);
   try{
-   const enabled=await selections(c,tenant);
-   if(enabled.selected.ISNET!==true||enabled.enabled.ISNET!==true)return c.json(error("ISNET_ADAPTER_INACTIVE"),409);
    const xml=await getScopeXmlRead(c.env.DB,tenant,actor,c.req.query("proofId")||"");
-   if(xml&&(xml.state==="QUEUED"||xml.state==="RUNNING"))c.executionCtx.waitUntil(stepScopeXmlRead(c.env.DB,tenant,actor,xml.id,isnetScopeXmlReadSteps(c,tenant,actor)).catch(()=>{}));
+   if(xml&&(xml.state==="QUEUED"||xml.state==="RUNNING"))c.executionCtx.waitUntil(runXmlRead(c,tenant,actor,xml.id).catch(()=>{}));
    return c.json({ok:true,data:{mainCompanySlug:tenant,xml}});
-  }catch(e){return c.json(error((e as Error).message==="ISNET_XML_INPUT_INVALID"?"ISNET_XML_INPUT_INVALID":"ISNET_XML_READ_UNAVAILABLE"),409)}
+  }catch(e){
+   if((e as Error).message==="ISNET_XML_INPUT_INVALID")return c.json(error("ISNET_XML_INPUT_INVALID"),400);
+   return c.json({ok:false,error:{code:"ISNET_XML_READ_UNAVAILABLE",message:"Kaydedilmiş XML doğrulama durumu geçici olarak okunamadı."}},503);
+  }
  });
  app.post("/api/isnet/office/archive-job",async c=>{
   c.header("Cache-Control","no-store");c.header("X-KYERP-ISNET-Scope","root-proof-v3");
@@ -107,7 +117,7 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
      const actor=String(user.id);
      try{
       const xml=await queueScopeXmlRead(c.env.DB,tenant,actor,body.proofId,body.requestId);
-      if(xml.state==="QUEUED"||xml.state==="RUNNING")c.executionCtx.waitUntil(stepScopeXmlRead(c.env.DB,tenant,actor,xml.id,isnetScopeXmlReadSteps(c,tenant,actor)).catch(()=>{}));
+      if(xml.state==="QUEUED"||xml.state==="RUNNING")c.executionCtx.waitUntil(runXmlRead(c,tenant,actor,xml.id).catch(()=>{}));
       return c.json({ok:true,data:{mainCompanySlug:tenant,xml}},202);
      }catch(e){
       const m=String((e as Error).message||"");
