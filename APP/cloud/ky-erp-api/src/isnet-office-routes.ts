@@ -8,8 +8,9 @@ import {authorizeOfficeDevice,heartbeatOfficeDevice,officeRegistry,officeStatus,
 import {getOfficeArchiveJob,queueOfficeArchiveJob,queueOfficeArchiveRecovery,officeArchiveTick,maybeQueueOfficeAutoArchive,acceptOfficeArchiveDocument,OFFICE_ARCHIVE_MAX_BYTES} from "./isnet-office-archive-jobs.ts";
 import {getOfficeReadJob,queueOfficeReadJob,officeReadTick,getOfficeAutomation,saveOfficeAutomation,maybeQueueOfficeScheduledRead} from "./isnet-office-read-jobs.ts";
 import {LIVE_ENDPOINTS,LIVE_NOT_BEFORE,normalizeLiveProbe} from "./isnet-live-contract.ts";
-import {requestIsnetDriveScope,verifyIsnetDriveScopeStep,requireIsnetDriveScope,repairIsnetDriveScopeStep,maintainIsnetDriveScope,reconcileIsnetScopeXml} from "./file-hub-cloud-oauth.ts";
+import {requestIsnetDriveScope,verifyIsnetDriveScopeStep,requireIsnetDriveScope,repairIsnetDriveScopeStep,maintainIsnetDriveScope,reconcileIsnetScopeXml,isnetScopeXmlReadSteps} from "./file-hub-cloud-oauth.ts";
 import {getScopeProofView} from "./isnet-archive-scope.ts";
+import {getScopeXmlRead,queueScopeXmlRead,stepScopeXmlRead} from "./isnet-scope-xml-read.ts";
 import {canManageOwnCompanyStorage} from "./file-hub-company-owner-access";
 type Env={Bindings:Cloudflare.Env & {ISNET_OFFICE_REGISTRY_JSON?:string};Variables:{requestId:string}};
 export const OFFICE_HEARTBEAT_PATH="/api/isnet/office/heartbeat";
@@ -72,6 +73,19 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
   const requestId=c.get("requestId")||crypto.randomUUID();
   try{return c.json({ok:true,data:{mainCompanySlug:tenants[0],scope:await getScopeProofView(c.env.DB,tenants[0]!),requestId}})}catch{scopeLog("SCOPE_STATUS_FAILED",requestId,"DRIVE_SCOPE_STATUS_UNAVAILABLE");return c.json({ok:false,error:{code:"DRIVE_SCOPE_STATUS_UNAVAILABLE",message:"Son tarama durumu geçici olarak okunamadı. Yeni tarama başlatılmadı."},requestId},503)}
  });
+ app.get("/api/isnet/office/archive-xml-proof",async c=>{
+  c.header("Cache-Control","no-store");
+  const user=await getAuthenticatedUser(c),tenants=accountingTenantCandidates(c.req.query("mainCompanySlug")||"",c.req.header("X-KYERP-Tenant-Slug")||"",{});
+  if(tenants.length!==1||!user||!canManageOwnCompanyStorage(user,tenants[0]!)||!accountingAccess(user,"GET",c.req.path)||!accountingAccess(user,"PUT","/api/isnet/office/archive-job"))return c.json(error("FORBIDDEN"),403);
+  const tenant=tenants[0]!,actor=String(user.id);
+  try{
+   const enabled=await selections(c,tenant);
+   if(enabled.selected.ISNET!==true||enabled.enabled.ISNET!==true)return c.json(error("ISNET_ADAPTER_INACTIVE"),409);
+   const xml=await getScopeXmlRead(c.env.DB,tenant,actor,c.req.query("proofId")||"");
+   if(xml&&(xml.state==="QUEUED"||xml.state==="RUNNING"))c.executionCtx.waitUntil(stepScopeXmlRead(c.env.DB,tenant,actor,xml.id,isnetScopeXmlReadSteps(c,tenant,actor)).catch(()=>{}));
+   return c.json({ok:true,data:{mainCompanySlug:tenant,xml}});
+  }catch(e){return c.json(error((e as Error).message==="ISNET_XML_INPUT_INVALID"?"ISNET_XML_INPUT_INVALID":"ISNET_XML_READ_UNAVAILABLE"),409)}
+ });
  app.post("/api/isnet/office/archive-job",async c=>{
   c.header("Cache-Control","no-store");c.header("X-KYERP-ISNET-Scope","root-proof-v3");
   const routeStart=Date.now(),serverRequestId=c.get("requestId")||crypto.randomUUID();
@@ -88,10 +102,22 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
     if(!canManageOwnCompanyStorage(user,tenant)||!accountingAccess(user,"PUT",c.req.path))return c.json(error("FORBIDDEN"),403);
     const enabled=await selections(c,tenant);
     if(enabled.selected.ISNET!==true||enabled.enabled.ISNET!==true)return c.json(error("ISNET_ADAPTER_INACTIVE"),409);
-    const linking=body.action==="LINK_SCOPE_XML";
-    if(typeof body.proofId!=="string"||(linking&&typeof body.confirmDigest!=="string"))return c.json(error("ISNET_XML_INPUT_INVALID"),400);
+    if(body.action==="VERIFY_SCOPE_XML"){
+     if(typeof body.proofId!=="string"||typeof body.requestId!=="string")return c.json(error("ISNET_XML_INPUT_INVALID"),400);
+     const actor=String(user.id);
+     try{
+      const xml=await queueScopeXmlRead(c.env.DB,tenant,actor,body.proofId,body.requestId);
+      if(xml.state==="QUEUED"||xml.state==="RUNNING")c.executionCtx.waitUntil(stepScopeXmlRead(c.env.DB,tenant,actor,xml.id,isnetScopeXmlReadSteps(c,tenant,actor)).catch(()=>{}));
+      return c.json({ok:true,data:{mainCompanySlug:tenant,xml}},202);
+     }catch(e){
+      const m=String((e as Error).message||"");
+      const code=["ISNET_XML_INPUT_INVALID","ISNET_XML_READ_BUSY","ISNET_XML_SCOPE_NOT_READY"].includes(m)?m:"ISNET_XML_READ_UNAVAILABLE";
+      return c.json({ok:false,error:{code,message:"XML doğrulama isteği başlatılamadı. Belge veya dosya değiştirilmedi."}},409);
+     }
+    }
+    if(typeof body.proofId!=="string"||typeof body.confirmDigest!=="string")return c.json(error("ISNET_XML_INPUT_INVALID"),400);
     try{
-     const xml=await reconcileIsnetScopeXml(c,tenant,String(user.id),{proofId:body.proofId,...(linking?{confirmDigest:body.confirmDigest}:{})});
+     const xml=await reconcileIsnetScopeXml(c,tenant,String(user.id),{proofId:body.proofId,confirmDigest:body.confirmDigest});
      return c.json({ok:true,data:{mainCompanySlug:tenant,xml}});
     }catch(e){
      const raw=String((e as Error)?.message||"");

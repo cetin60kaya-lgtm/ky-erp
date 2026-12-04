@@ -1,5 +1,5 @@
 // @ts-nocheck
-import {reconcileExistingScopeXml} from "./isnet-scope-xml-link.ts";
+import {reconcileExistingScopeXml,selectScopeXmlCandidate,readScopeXmlDriveEvidence,finishScopeXmlEvidence} from "./isnet-scope-xml-link.ts";
 import {originalChecks,type ArchiveOriginalChecks} from "./isnet-archive-original-proof.ts";
 import {readBoundedGoogleOriginal,verifyPreservedOfficePdf} from "./isnet-archive-pdf-readback.ts";
 import { VIEWER_MAX_BYTES, viewerSizeAllowed } from "./desen-viewer-core.ts";
@@ -1951,6 +1951,16 @@ async function isnetScopeSource(c:Context<AppEnv>,slug:string):Promise<RepairSou
   return {chain,token:text(baseline.startPageToken)};
  },children:async(id,token)=>get("files",{...driveParams,q:"'"+googleQueryValue(id)+"' in parents and trashed=false",fields:"nextPageToken,incompleteSearch,files(id,name,mimeType,parents,trashed)",pageSize:"500",spaces:"drive",...(token?{pageToken:token}:{})}),
  changes:async(token)=>get("changes",{...changeParams,pageToken:token,pageSize:"200",spaces:"drive",fields:"nextPageToken,newStartPageToken,changes(fileId,removed,file(id,name,parents,trashed))"})};
+}
+export function isnetScopeXmlReadSteps(c:Context<AppEnv>,slug:string,actor:string){
+ return {
+  select:(proofId:string)=>selectScopeXmlCandidate(c.env.DB,slug,proofId),
+  drive:async(proofId:string,sel:Awaited<ReturnType<typeof selectScopeXmlCandidate>>)=>readScopeXmlDriveEvidence(c.env.DB,slug,await isnetScopeSource(c,slug),proofId,sel),
+  finish:async(proofId:string,sel:Awaited<ReturnType<typeof selectScopeXmlCandidate>>,candidate:Awaited<ReturnType<typeof readScopeXmlDriveEvidence>>)=>{
+   const {d,evidence,proofDigest}=await finishScopeXmlEvidence(c.env.DB,c.env.FILES,slug,actor,await isnetScopeSource(c,slug),proofId,sel,candidate);
+   return {documentNo:String(d.document_no),...evidence,proofDigest};
+  },
+ };
 }
 export async function reconcileIsnetScopeXml(c:Context<AppEnv>,slug:string,actor:string,input:{proofId:string;confirmDigest?:string}){
  return reconcileExistingScopeXml(c.env.DB,c.env.FILES,slug,actor,await isnetScopeSource(c,slug),input);

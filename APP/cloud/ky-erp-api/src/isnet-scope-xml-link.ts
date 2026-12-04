@@ -1,5 +1,5 @@
 import { archiveDirectionFolder } from "./e-belge-archive-folders.ts";
-import { assertScopeSnapshotCurrent, classifyScopeIndex, loadScopeRecord, readScopeIndexRows, SCOPE_PROOF, type ScopeProof } from "./isnet-archive-scope.ts";
+import { assertScopeSnapshotCurrent, classifyScopeIndex, loadScopeRecord, readScopeIndexRows, SCOPE_PROOF, type ScopeProof, type ScopeNode } from "./isnet-archive-scope.ts";
 import { OFFICE_ARCHIVE_MAX_BYTES, validateOfficeArchiveXml } from "./isnet-office-archive-identity.ts";
 import { parseSoapXml } from "./isnet-soap-read.ts";
 import { assertSameIndexedBytes, validateScopeRepairMetadata, type RepairSource } from "./isnet-scope-index-repair.ts";
@@ -26,12 +26,17 @@ const taxId = (root: UblNode, name: string) => scalar(only(child(child(root,A,na
   .filter(n=>n.uri===A&&n.local==="PartyIdentification")
   .flatMap(n=>n.children.filter(y=>y.uri===B&&y.local==="ID"&&["VKN","TCKN"].includes(y.attrs.schemeID))),"UBL_IDENTITY"));
 
-export async function proveExistingInvoiceBytes(drive: ArrayBuffer, erp: ArrayBuffer, providerSha: string, expected: {
+type ExpectedInvoice = {
   source: "INVOICE_IN" | "INVOICE_OUT" | "ARCHIVE_OUT"; ettn: string; documentNo: string; date: string; tenantTax: string; partyTax: string;
   currency: string; amount: number;
-}) {
+}
+export async function proveExistingInvoiceBytes(drive: ArrayBuffer, erp: ArrayBuffer, providerSha: string, expected: ExpectedInvoice) {
   const [driveSha,erpSha]=await Promise.all([sha(drive),sha(erp)]);
   if(driveSha!==providerSha||driveSha!==erpSha) halt("BYTES_MISMATCH");
+  verifyInvoiceIdentity(drive,expected);
+  return {sha256:driveSha, sizeBytes:drive.byteLength};
+}
+function verifyInvoiceIdentity(drive:ArrayBuffer, expected:ExpectedInvoice){
   const ident = validateOfficeArchiveXml(drive, expected, expected.tenantTax, expected.date, expected.date);
   const root:UblNode = parseSoapXml(new TextDecoder("utf-8",{fatal:true}).decode(drive));
   const supplier=taxId(root,"AccountingSupplierParty"), customer=taxId(root,"AccountingCustomerParty");
@@ -42,7 +47,6 @@ export async function proveExistingInvoiceBytes(drive: ArrayBuffer, erp: ArrayBu
     ||!/^-?\d{1,15}(?:\.\d{1,6})?$/.test(amount)||!Number.isFinite(expected.amount)||Number(amount)!==expected.amount
     ||!/^\d{10,11}$/.test(expected.partyTax)||(incoming?supplier:customer)!==expected.partyTax
     ||supplier===customer) halt("UBL_IDENTITY");
-  return {sha256:driveSha, sizeBytes:drive.byteLength};
 }
 
 const fromDate = (s: unknown) => txt(s).slice(0,10);
@@ -96,6 +100,70 @@ export const LINK_EXISTING_SCOPE_XML_SQL = `UPDATE accounting_documents AS d SET
  AND (json_extract(q.data,'$.state') IN ('QUEUED','RUNNING') OR json_extract(q.data,'$.recovery.state') IN ('QUEUED','RUNNING') OR json_extract(q.data,'$.claim.id') IS NOT NULL OR json_extract(q.data,'$.error')='ARCHIVE_RESULT_UNCERTAIN'))
  RETURNING id`;
 
+export type XmlSelection={at:string;node:ScopeNode};
+export type XmlDriveEvidence={ ettn:string; first:ReturnType<typeof validateScopeRepairMetadata> };
+async function xmlScope(db:DB,tenant:string,proofId:string){
+  const rec=await loadScopeRecord(db,tenant);
+  if(!rec) return halt("SCOPE_NOT_READY");
+  const p=JSON.parse(rec.data) as ScopeProof;
+  if(p.id!==proofId||p.config.root!==exactRoot||p.state!=="REVIEW_REQUIRED"||p.error!=="DRIVE_SCOPE_UNLINKED_XML"||p.repair?.state==="ACTIVE"
+    ||p.diff?.unlinkedXml!==1||p.diff.missingPdf||p.diff.pathDiff||p.diff.missingOther||p.diff.conflicts) halt("SCOPE_NOT_READY");
+  return {rec,p};
+}
+export async function selectScopeXmlCandidate(db:DB,tenant:string,proofId:string):Promise<XmlSelection>{
+  const {rec,p}=await xmlScope(db,tenant,proofId);
+  const {diff,unlinkedXmlNodes}=classifyScopeIndex(p,await readScopeIndexRows(db,tenant,p));
+  if(diff.unlinkedXml!==1||diff.missingPdf||diff.pathDiff||diff.missingOther||diff.conflicts) halt("SCOPE_NOT_READY");
+  const node=only(unlinkedXmlNodes,"CONFLICT");
+  if(!typeOk(node[2])||!/\.xml$/i.test(node[1])) halt("UNSUPPORTED_SOURCE");
+  return {at:rec.updated_at,node};
+}
+export async function readScopeXmlDriveEvidence(db:DB,tenant:string,source:RepairSource,proofId:string,sel:XmlSelection):Promise<XmlDriveEvidence>{
+  const {rec,p}=await xmlScope(db,tenant,proofId);
+  if(rec.updated_at!==sel.at) halt("PROOF_CHANGED");
+  await assertScopeSnapshotCurrent(p,source);
+  const [id,path]=sel.node;
+  const item={kind:"PATH_ONLY" as const,node:sel.node,oldPath:path};
+  const first=validateScopeRepairMetadata(p,item,await source.file(id));
+  if(first.size>OFFICE_ARCHIVE_MAX_BYTES) halt("BYTES_MISMATCH");
+  const drive=await source.bytes(id,first.size);
+  if(drive.byteLength!==first.size||await sha(drive)!==first.sha) halt("BYTES_MISMATCH");
+  const ettn=scalar(child(parseSoapXml(new TextDecoder("utf-8",{fatal:true}).decode(drive)),B,"UUID")).toLowerCase();
+  if(!uuid.test(ettn)) halt("UBL_IDENTITY");
+  return {ettn,first};
+}
+export async function finishScopeXmlEvidence(db:DB,files:Files,tenant:string,actor:string,source:RepairSource,proofId:string,sel:XmlSelection,found:XmlDriveEvidence){
+  const {rec,p}=await xmlScope(db,tenant,proofId);
+  if(rec.updated_at!==sel.at) halt("PROOF_CHANGED");
+  const [id,path]=sel.node,{ettn,first}=found;
+  if(first.id!==id||first.path!==path) halt("PROOF_CHANGED");
+  const folder=path.slice(exactRoot.length+1).split("/")[0];
+  const kind=(["INVOICE_IN","INVOICE_OUT","ARCHIVE_OUT"] as const).find(k=>archiveDirectionFolder(exactRoot,k)===folder);
+  if(!kind) return halt("UNSUPPORTED_DOCUMENT");
+  const item={kind:"PATH_ONLY" as const,node:sel.node,oldPath:path};
+  const d=only((await db.prepare(locateCandidate).bind(ettn,tenant,p.config.connectionId,id,path).all<Row>()).results,"CONFLICT");
+  assertSameIndexedBytes({...d,provider_file_id:id},first);
+  const tenantRow=only((await db.prepare("SELECT tax_number FROM main_companies WHERE slug=? AND is_active=1 LIMIT 2").bind(tenant).all<Row>()).results,"CONFLICT");
+  const stageKey=txt(d.staging_key);
+  if(!stageKey.startsWith("accounting-intake/"+tenant+"/")||!d.staging_size) halt("STAGING_UNAVAILABLE");
+  const date=fromDate(d.issue_date),sourceDirection=kind==="INVOICE_IN"?"INCOMING":"OUTGOING";
+  if(d.direction!==sourceDirection||!/FATURA|INVOICE/.test(txt(d.document_type))) halt("CONFLICT");
+  if(Number(d.staging_size)!==first.size) halt("BYTES_MISMATCH");
+  const object=await files.get(stageKey);
+  if(!object||object.size!==first.size||!object.version||!object.etag) return halt("STAGING_UNAVAILABLE");
+  const staged=await object.arrayBuffer();
+  if(staged.byteLength!==first.size||await sha(staged)!==first.sha) halt("BYTES_MISMATCH");
+  verifyInvoiceIdentity(staged,{
+    source:kind,ettn,documentNo:txt(d.document_no),date,tenantTax:txt(tenantRow.tax_number),partyTax:txt(d.party_tax_no),currency:txt(d.currency),amount:Number(d.payable_total),
+  });
+  const evidence={sha256:first.sha,sizeBytes:first.size};
+  const [last,head]=await Promise.all([source.file(id).then(x=>validateScopeRepairMetadata(p,item,x)),files.head(stageKey)]);
+  if(JSON.stringify(last)!==JSON.stringify(first)||head?.version!==object.version||head?.etag!==object.etag) halt("SOURCE_CHANGED");
+  await assertScopeSnapshotCurrent(p,source);
+  const proofDigest=await digest([tenant,actor,proofId,rec.updated_at,d,first,object.version,object.etag,evidence]);
+  return {p,rec,d,id,path,ettn,tenantRow,stageKey,first,evidence,proofDigest};
+}
+
 export async function reconcileExistingScopeXml(db: DB, files: Files, tenant: string, actor: string, source: RepairSource, input: Input) {
   if(!uuid.test(input.proofId)||input.confirmDigest!==undefined&&!hex.test(input.confirmDigest)) halt("INPUT_INVALID");
   if(input.confirmDigest!==undefined){
@@ -107,45 +175,9 @@ export async function reconcileExistingScopeXml(db: DB, files: Files, tenant: st
     if(replay.results.length===1) return {state:"LINKED",documentNo:replay.results[0]!.document_no,requiredScopeRefresh:true,idempotent:true};
     if(replay.results.length>1) halt("CONFLICT");
   }
-  const rec=await loadScopeRecord(db,tenant);
-  if(!rec) return halt("SCOPE_NOT_READY");
-  const p=JSON.parse(rec.data) as ScopeProof;
-  if(p.id!==input.proofId||p.config.root!==exactRoot||p.state!=="REVIEW_REQUIRED"||p.error!=="DRIVE_SCOPE_UNLINKED_XML"||p.repair?.state==="ACTIVE"
-    ||p.diff?.unlinkedXml!==1||p.diff.missingPdf||p.diff.pathDiff||p.diff.missingOther||p.diff.conflicts) halt("SCOPE_NOT_READY");
-  await assertScopeSnapshotCurrent(p,source);
-  const indexed=await readScopeIndexRows(db,tenant,p), diff=classifyScopeIndex(p,indexed).diff;
-  if(diff.unlinkedXml!==1||diff.missingPdf||diff.pathDiff||diff.missingOther||diff.conflicts) halt("SCOPE_NOT_READY");
-  const byId=new Map(indexed.map(r=>[r.provider_file_id,r]));
-  const node=only(p.nodes.filter(([,path,mime])=>typeOk(mime)&&/\.xml$/i.test(path)&&!/(?:^|\/)(?:_inceleme|_durum|_uygulama)(?:\/|$)/i.test(path))
-    .filter(([id,path])=>{const x=byId.get(id);return x?.relative_path===path&&Number(x.xml_links)!==1}),"CONFLICT");
-  const [id,path]=node;
-  const folder=path.slice(exactRoot.length+1).split("/")[0];
-  const kind=(["INVOICE_IN","INVOICE_OUT","ARCHIVE_OUT"] as const).find(k=>archiveDirectionFolder(exactRoot,k)===folder);
-  if(!kind) return halt("UNSUPPORTED_DOCUMENT");
-  const item={kind:"PATH_ONLY" as const,node,oldPath:path};
-  const first=validateScopeRepairMetadata(p,item,await source.file(id));
-  if(first.size>OFFICE_ARCHIVE_MAX_BYTES) halt("BYTES_MISMATCH");
-  const drive=await source.bytes(id,first.size);
-  if(drive.byteLength!==first.size||await sha(drive)!==first.sha) halt("BYTES_MISMATCH");
-  const ettn=scalar(child(parseSoapXml(new TextDecoder("utf-8",{fatal:true}).decode(drive)),B,"UUID")).toLowerCase();
-  if(!uuid.test(ettn)) halt("UBL_IDENTITY");
-  const d=only((await db.prepare(locateCandidate).bind(ettn,tenant,p.config.connectionId,id,path).all<Row>()).results,"CONFLICT");
-  assertSameIndexedBytes({...d,provider_file_id:id},first);
-  const tenantRow=only((await db.prepare("SELECT tax_number FROM main_companies WHERE slug=? AND is_active=1 LIMIT 2").bind(tenant).all<Row>()).results,"CONFLICT");
-  const stageKey=txt(d.staging_key);
-  if(!stageKey.startsWith("accounting-intake/"+tenant+"/")||!d.staging_size) halt("STAGING_UNAVAILABLE");
-  const date=fromDate(d.issue_date),sourceDirection=kind==="INVOICE_IN"?"INCOMING":"OUTGOING";
-  if(d.direction!==sourceDirection||!/FATURA|INVOICE/.test(txt(d.document_type))) halt("CONFLICT");
-  if(Number(d.staging_size)!==first.size) halt("BYTES_MISMATCH");
-  const object=await files.get(stageKey);
-  if(!object||object.size!==first.size||!object.version||!object.etag) return halt("STAGING_UNAVAILABLE");
-  const evidence=await proveExistingInvoiceBytes(drive,await object.arrayBuffer(),first.sha,{
-    source:kind,ettn,documentNo:txt(d.document_no),date,tenantTax:txt(tenantRow.tax_number),partyTax:txt(d.party_tax_no),currency:txt(d.currency),amount:Number(d.payable_total),
-  });
-  const [last,head]=await Promise.all([source.file(id).then(x=>validateScopeRepairMetadata(p,item,x)),files.head(stageKey)]);
-  if(JSON.stringify(last)!==JSON.stringify(first)||head?.version!==object.version||head?.etag!==object.etag) halt("SOURCE_CHANGED");
-  await assertScopeSnapshotCurrent(p,source);
-  const proofDigest=await digest([tenant,actor,input.proofId,rec.updated_at,d,first,object.version,object.etag,evidence]);
+  const sel=await selectScopeXmlCandidate(db,tenant,input.proofId);
+  const found=await readScopeXmlDriveEvidence(db,tenant,source,input.proofId,sel);
+  const {p,rec,d,id,path,ettn,tenantRow,stageKey,first,evidence,proofDigest}=await finishScopeXmlEvidence(db,files,tenant,actor,source,input.proofId,sel,found);
   if(input.confirmDigest===undefined) return {state:"VERIFIED",documentNo:d.document_no,...evidence,proofDigest};
   if(proofDigest!==input.confirmDigest) halt("PROOF_CHANGED");
   const stamp=new Date().toISOString(), operation=crypto.randomUUID(), receipt=JSON.stringify({operation,proofId:p.id,digest:proofDigest,actor,at:stamp,sha256:evidence.sha256,providerModifiedAt:first.modified,oldAssetId:d.xml_file_asset_id,newAssetId:d.asset_id});
