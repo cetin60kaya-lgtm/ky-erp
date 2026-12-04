@@ -12,14 +12,14 @@ export type ScopeDiff={missingPdf:number;pathDiff:number;missingOther:number;con
 export type ScopeCandidate={kind:"PDF_INDEX"|"PATH_ONLY";node:ScopeNode;oldPath?:string};
 type Folder={id:string;path:string;token:string};
 type Chain={id:string;parentId:string;name:string};
-export type ScopeProof={id:string;config:ScopeConfig;state:"SCANNING"|"READY"|"REVIEW_REQUIRED";startedAt:number;completedAt?:number;queue:Folder[];nodes:Node[];chain:Chain[];changeToken:string;pages:number;error?:string;diff?:ScopeDiff;repair?:{id:string;state:"ACTIVE"|"REVIEW_REQUIRED";items:ScopeCandidate[];authorizedAt:number;error?:string}};
+export type ScopeProof={id:string;config:ScopeConfig;state:"SCANNING"|"READY"|"REVIEW_REQUIRED";startedAt:number;completedAt?:number;queue:Folder[];nodes:Node[];chain:Chain[];changeToken:string;pages:number;error?:string;diff?:ScopeDiff;checkpoint?:string;requestId?:string;lastProgressAt?:number;retry?:{attempts:number;nextAt:number;phase:string;code:string;httpStatus?:number};repair?:{id:string;state:"ACTIVE"|"REVIEW_REQUIRED";items:ScopeCandidate[];authorizedAt:number;error?:string}};
 export type ScopeSource={config:ScopeConfig;resolve:()=>Promise<{chain:Chain[];token:string}>;children:(id:string,token:string)=>Promise<{files:Row[];nextPageToken?:string;incompleteSearch?:boolean}>;changes:(token:string)=>Promise<{changes:Row[];nextPageToken?:string;newStartPageToken?:string}>};
 const key=(tenant:string)=>SCOPE_PROOF+":"+tenant;
 const fold=(s:string)=>s.normalize("NFC").toLocaleLowerCase("en-US");
 const part=(s:unknown):s is string=>typeof s==="string"&&s.length>0&&s.length<=250&&s===s.trim()&&!/[\\/\x00-\x1f]/.test(s)&&s!=="."&&s!=="..";
 const same=(a:ScopeConfig,b:ScopeConfig)=>a.connectionId===b.connectionId&&a.root===b.root&&a.remoteRootId===b.remoteRootId&&a.accountId===b.accountId&&a.baseId===b.baseId&&a.driveId===b.driveId;
 const isFolder=(n:Node)=>n[2]===GOOGLE_FOLDER;
-export const scopeView=(p:ScopeProof|null)=>p?{state:p.state,root:p.config.root,files:p.nodes.filter(n=>!isFolder(n)).length,folders:p.nodes.filter(isFolder).length,pages:p.pages,pendingFolders:p.queue.length,completedAt:p.completedAt||null,error:p.error||null,unlinkedXml:p.state==="READY"?0:p.diff?.unlinkedXml??null,proofId:p.id,diff:p.diff??null,repair:p.repair?{state:p.repair.state,error:p.repair.error||null}:null}:null;
+export const scopeView=(p:ScopeProof|null)=>p?{state:p.state,root:p.config.root,files:p.nodes.filter(n=>!isFolder(n)).length,folders:p.nodes.filter(isFolder).length,pages:p.pages,pendingFolders:p.queue.length,completedAt:p.completedAt||null,error:p.error||null,unlinkedXml:p.state==="READY"?0:p.diff?.unlinkedXml??null,proofId:p.id,diff:p.diff??null,requestId:p.requestId||null,retry:p.retry||null,lastProgressAt:p.lastProgressAt||p.startedAt,repair:p.repair?{state:p.repair.state,error:p.repair.error||null}:null}:null;
 export function addScopePage(p:ScopeProof,raw:{files:Row[];nextPageToken?:string;incompleteSearch?:boolean}){
  const folder=p.queue[0];if(!folder||raw.incompleteSearch||!Array.isArray(raw.files))throw Error("DRIVE_SCOPE_INCOMPLETE");
  const paths=new Set(p.nodes.map(n=>fold(n[1]))),ids=new Set([p.config.baseId,...p.chain.map(x=>x.id),...p.nodes.map(n=>n[0])]);
@@ -112,13 +112,29 @@ async function inventory(db:DB,tenant:string,p:ScopeProof){
  assertScopeIndex(p,rows);
 }
 export const safeScopeError=(e:unknown)=>{const message=String((e as Error)?.message||"");return /^DRIVE_SCOPE_[A-Z_]{1,55}$/.test(message)?message:"DRIVE_SCOPE_PROVIDER_UNAVAILABLE"};
-export async function loadScopeRecord(db:DB,tenant:string){return db.prepare("SELECT data FROM json_store WHERE id=? AND scope=? AND main_company_slug=?").bind(key(tenant),SCOPE_PROOF,tenant).first<{data:string}>()}
-export async function replaceScopeRecord(db:DB,tenant:string,before:string|null,p:ScopeProof){
- const data=JSON.stringify(p);if(new TextEncoder().encode(data).byteLength>MAX_BYTES)throw Error("DRIVE_SCOPE_LIMIT");
+export async function loadScopeRecord(db:DB,tenant:string){return db.prepare("SELECT data,updated_at FROM json_store WHERE id=? AND scope=? AND main_company_slug=?").bind(key(tenant),SCOPE_PROOF,tenant).first<{data:string;updated_at:string}>()}
+// A compact CAS receipt avoids binding the entire old JSON inventory together
+// with the new one. The legacy row is adopted using its observed D1 timestamp
+// and proof identity; every later write is fenced by a fresh checkpoint UUID.
+export async function replaceScopeRecord(db:DB,tenant:string,before:string|null,p:ScopeProof,legacyUpdatedAt?:string){
+ const previous=before===null?null:JSON.parse(before) as ScopeProof;
+ const checkpoint=crypto.randomUUID(),data=JSON.stringify({...p,checkpoint});
+ if(new TextEncoder().encode(data).byteLength>MAX_BYTES)throw Error("DRIVE_SCOPE_LIMIT");
  const stamp=new Date().toISOString(),id=key(tenant);
+ if(previous&&!previous.checkpoint&&legacyUpdatedAt===undefined)throw Error("DRIVE_SCOPE_CHECKPOINT_REQUIRED");
  const q=before===null?await db.prepare("INSERT OR IGNORE INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) VALUES(?,?,?,?,?,?,?)").bind(id,SCOPE_PROOF,tenant,id,data,stamp,stamp).run():
- await db.prepare("UPDATE json_store SET data=?,updated_at=? WHERE id=? AND scope=? AND main_company_slug=? AND data=?").bind(data,stamp,id,SCOPE_PROOF,tenant,before).run();
- return Number(q.meta.changes)===1;
+ await db.prepare("UPDATE json_store SET data=?,updated_at=? WHERE id=? AND scope=? AND main_company_slug=? AND json_extract(data,'$.id')=? AND COALESCE(json_extract(data,'$.checkpoint'),'')=? AND (?<>'' OR updated_at=?)").bind(data,stamp,id,SCOPE_PROOF,tenant,previous!.id,previous!.checkpoint||"",previous!.checkpoint||"",legacyUpdatedAt??"").run();
+ const changed=Number(q.meta.changes)===1;if(changed)p.checkpoint=checkpoint;return changed;
+}
+export function scopeFailure(e:unknown,phase:string){
+ const err=e as {message?:string;name?:string;code?:string;status?:number}|null;
+ const http=Number(err?.status),httpStatus=Number.isInteger(http)&&http>=100&&http<=599?http:undefined;
+ const transient=err?.name==="AbortError"||err?.name==="TimeoutError"||err?.name==="TypeError"||http===429||http>=500&&http<=599;
+ const code=transient?(err?.name==="AbortError"||err?.name==="TimeoutError"?"DRIVE_SCOPE_TIMEOUT":httpStatus?"DRIVE_SCOPE_HTTP_RETRY":"DRIVE_SCOPE_PROVIDER_UNAVAILABLE"):safeScopeError(e);
+ return {code,transient,phase,httpStatus};
+}
+function scopeTrace(p:ScopeProof,phase:string,extra:Record<string,unknown>={}){
+ console.info(JSON.stringify({event:"ISNET_SCOPE_STEP",proofId:p.id,requestId:p.requestId||null,phase,pages:p.pages,pending:p.queue.length,files:p.nodes.filter(n=>!isFolder(n)).length,...extra}));
 }
 async function advanceChanges(p:ScopeProof,source:ScopeSource){
  const raw=await source.changes(p.changeToken);
@@ -127,17 +143,47 @@ async function advanceChanges(p:ScopeProof,source:ScopeSource){
  if(!raw.newStartPageToken)throw Error("DRIVE_SCOPE_INCOMPLETE");
  p.changeToken=raw.newStartPageToken;return true;
 }
+// Status is a small projection. A multi-megabyte inventory is never sent
+// through the D1 response just to render the control screen.
 export async function getScopeProofView(db:DB,tenant:string){
- const r=await loadScopeRecord(db,tenant);return scopeView(r?JSON.parse(r.data):null);
+ const row=await db.prepare("SELECT json_extract(data,'$.id') proofId,json_extract(data,'$.state') state,json_extract(data,'$.config.root') root,json_array_length(data,'$.nodes') nodes,(SELECT COUNT(*) FROM json_each(json_store.data,'$.nodes') WHERE json_extract(value,'$[2]')=?) folders,json_extract(data,'$.pages') pages,json_array_length(data,'$.queue') pendingFolders,json_extract(data,'$.completedAt') completedAt,json_extract(data,'$.error') error,json_extract(data,'$.diff') diff,json_extract(data,'$.requestId') requestId,json_extract(data,'$.retry') retry,json_extract(data,'$.lastProgressAt') lastProgressAt,json_extract(data,'$.startedAt') startedAt,json_extract(data,'$.repair.state') repairState,json_extract(data,'$.repair.error') repairError FROM json_store WHERE id=? AND scope=? AND main_company_slug=?").bind(GOOGLE_FOLDER,key(tenant),SCOPE_PROOF,tenant).first<Row>();
+ if(!row)return null;
+ if(!row.proofId||!["SCANNING","READY","REVIEW_REQUIRED"].includes(row.state)||typeof row.nodes!=="number"||typeof row.pendingFolders!=="number")throw Error("DRIVE_SCOPE_STATUS_INVALID");
+ const diff=row.diff?JSON.parse(row.diff):null;
+ return {proofId:row.proofId,state:row.state,root:row.root,files:row.nodes-Number(row.folders),folders:Number(row.folders),pages:Number(row.pages||0),pendingFolders:row.pendingFolders,completedAt:row.completedAt||null,error:row.error||null,diff,unlinkedXml:row.state==="READY"?0:diff?.unlinkedXml??null,requestId:row.requestId||null,retry:row.retry?JSON.parse(row.retry):null,lastProgressAt:row.lastProgressAt||row.startedAt,repair:row.repairState?{state:row.repairState,error:row.repairError||null}:null};
+}
+type BindingConfig=Omit<ScopeConfig,"baseId"|"driveId">;
+const sameBinding=(a:BindingConfig,b:BindingConfig)=>a.connectionId===b.connectionId&&a.root===b.root&&a.remoteRootId===b.remoteRootId&&a.accountId===b.accountId;
+const uuid=(v:unknown)=>typeof v==="string"&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(v);
+// Durable, idempotent request. No Drive request is executed in the POST.
+// Active traversals are never replaced by a lost or repeated response.
+export async function queueScopeVerification(db:DB,tenant:string,config:BindingConfig,input:{requestId:string;expectedProofId:string|null;restart:boolean},now=Date.now()){
+ if(!uuid(input.requestId))throw Error("DRIVE_SCOPE_REQUEST_REQUIRED");
+ const before=await loadScopeRecord(db,tenant),p=before?JSON.parse(before.data) as ScopeProof:null;
+ if(p&&p.requestId===input.requestId)return scopeView(p);
+ if(p&&p.state==="SCANNING"&&now-p.startedAt<=SCAN_TTL){
+  if(!sameBinding(p.config,config))throw Error("DRIVE_SCOPE_ROOT_UNVERIFIED");
+  return scopeView(p);
+ }
+ if(input.expectedProofId!==(p?.id??null)||p?.repair?.state==="ACTIVE")throw Error("DRIVE_SCOPE_REFRESH_REQUIRED");
+ if(p&&p.state==="REVIEW_REQUIRED"&&!p.repair&&p.chain.length&&p.queue.length&&now-p.startedAt<=SCAN_TTL&&sameBinding(p.config,config)&&["DRIVE_SCOPE_TIMEOUT","DRIVE_SCOPE_HTTP_RETRY","DRIVE_SCOPE_PROVIDER_UNAVAILABLE"].includes(p.error||"")){
+  p.state="SCANNING";p.requestId=input.requestId;delete p.retry;delete p.error;
+  if(!await replaceScopeRecord(db,tenant,before!.data,p,before!.updated_at))return getScopeProofView(db,tenant);
+  scopeTrace(p,"RESUME_COMMITTED");return scopeView(p);
+ }
+ if(!input.restart)throw Error("DRIVE_SCOPE_REFRESH_REQUIRED");
+ const next:ScopeProof={id:crypto.randomUUID(),requestId:input.requestId,config:{...config,baseId:"",driveId:""},state:"SCANNING",startedAt:now,lastProgressAt:now,queue:[],nodes:[],chain:[],changeToken:"",pages:0};
+ if(!await replaceScopeRecord(db,tenant,before?.data??null,next,before?.updated_at))return getScopeProofView(db,tenant);
+ scopeTrace(next,"REQUEST_COMMITTED");return scopeView(next);
 }
 // A native leader may finish an already authorized traversal or renew an expired
 // proof. An index/identity mismatch is never automatically waived or repaired.
 export function scopeRefreshDecision(p:ScopeProof|null,now:number,archiveCompletedAt=0){
  if(!p)return "NONE";
- if(p.state==="SCANNING")return now-p.startedAt>SCAN_TTL?"RESTART":"CONTINUE";
+ if(p.state==="SCANNING")return now-p.startedAt>SCAN_TTL?"RESTART":p.retry&&p.retry.nextAt>now?"NONE":"CONTINUE";
  if(p.state==="READY"&&(!p.completedAt||now-p.completedAt>TTL-5*60000||archiveCompletedAt>p.completedAt))return "RESTART";
  if(p.state==="REVIEW_REQUIRED"&&!p.repair&&!p.diff&&["DRIVE_SCOPE_INDEX_MISMATCH","DRIVE_SCOPE_UNLINKED_XML"].includes(p.error||"")&&now-p.startedAt>5*60000)return "RESTART";
- if(p.state==="REVIEW_REQUIRED"&&!p.repair&&["DRIVE_SCOPE_CHANGED","DRIVE_SCOPE_PROVIDER_UNAVAILABLE","DRIVE_SCOPE_INCOMPLETE"].includes(p.error||"")&&now-p.startedAt>5*60000)return "RESTART";
+ if(p.state==="REVIEW_REQUIRED"&&!p.repair&&["DRIVE_SCOPE_CHANGED","DRIVE_SCOPE_INCOMPLETE"].includes(p.error||"")&&now-p.startedAt>5*60000)return "RESTART";
  return "NONE";
 }
 export async function assertScopeSnapshotCurrent(p:ScopeProof,source:ScopeSource,clock=Date.now){
@@ -150,33 +196,70 @@ export async function assertScopeSnapshotCurrent(p:ScopeProof,source:ScopeSource
 export async function stepScopeProof(db:DB,tenant:string,source:ScopeSource,restart:boolean,clock=Date.now){
  let before=await loadScopeRecord(db,tenant),p=before?JSON.parse(before.data) as ScopeProof:null;
  const started=clock();
- const currentView=async()=>{const row=await loadScopeRecord(db,tenant);return scopeView(row?JSON.parse(row.data):null)};
- if(!p||!same(p.config,source.config)||p.state!=="SCANNING"||started-p.startedAt>SCAN_TTL){
+ const currentView=async()=>getScopeProofView(db,tenant);
+ const pending=p&&p.state==="SCANNING"&&!p.config.baseId&&!p.pages&&!p.chain.length&&sameBinding(p.config,source.config);
+ if(!p||(!same(p.config,source.config)&&!pending)||p.state!=="SCANNING"||started-p.startedAt>SCAN_TTL){
   if(!restart)return scopeView(p);
-  p={id:crypto.randomUUID(),config:source.config,state:"SCANNING",startedAt:started,queue:[],nodes:[],chain:[],changeToken:"",pages:0};
-  // Invalidate any earlier proof BEFORE starting provider work, even if it fails.
-  if(!await replaceScopeRecord(db,tenant,before?.data??null,p))return currentView();
-  before={data:JSON.stringify(p)};
+  p={id:crypto.randomUUID(),config:source.config,state:"SCANNING",startedAt:started,lastProgressAt:started,queue:[],nodes:[],chain:[],changeToken:"",pages:0};
+  if(!await replaceScopeRecord(db,tenant,before?.data??null,p,before?.updated_at))return currentView();
+  before={data:JSON.stringify(p),updated_at:""};
  }
+ if(p.retry&&p.retry.nextAt>started)return scopeView(p);
+ let phase="ROOT";
+ const commit=async()=>{
+  let ok:boolean;try{ok=await replaceScopeRecord(db,tenant,before?.data??null,p!,before?.updated_at)}catch(e){if(safeScopeError(e)==="DRIVE_SCOPE_LIMIT")throw e;scopeTrace(p!,"D1_CHECKPOINT_FAILED",{code:"DRIVE_SCOPE_STORAGE_UNAVAILABLE"});throw Error("DRIVE_SCOPE_STORAGE_UNAVAILABLE")}if(!ok)return false;
+  before={data:JSON.stringify(p),updated_at:""};
+  scopeTrace(p!,"CHECKPOINT_COMMITTED",{step:phase});
+  return true;
+ };
  try{
   if(!p.chain.length){
    const root=await source.resolve();
    if(!root.chain.length||!root.token||!root.chain.at(-1)?.id)throw Error("DRIVE_SCOPE_ROOT_UNVERIFIED");
-   p.chain=root.chain;p.changeToken=root.token;p.queue=[{id:root.chain.at(-1)!.id,path:source.config.root,token:""}];
+   p.config=source.config;p.chain=root.chain;p.changeToken=root.token;p.queue=[{id:root.chain.at(-1)!.id,path:source.config.root,token:""}];
+   p.lastProgressAt=clock();delete p.retry;delete p.error;
+   if(!await commit())return currentView();
   }
-  for(let i=0;i<6&&p.queue.length;i++){
+  // Persist EACH successfully validated page; a timeout on the next page
+  // cannot discard earlier progress. The full previous JSON is not a bind.
+  phase="DRIVE_PAGE";
+  for(let i=0;i<3&&p.queue.length;i++){
    if(clock()-started>3500)break;
-   const folder=p.queue[0]!;addScopePage(p,await source.children(folder.id,folder.token));
+   const folder=p.queue[0]!,next:ScopeProof=JSON.parse(JSON.stringify(p));
+   addScopePage(next,await source.children(folder.id,folder.token));
+   next.lastProgressAt=clock();delete next.retry;delete next.error;p=next;
+   if(!await commit())return currentView();
   }
   if(!p.queue.length&&clock()-started<=6000){
-   // All pages complete; the provider change feed must confirm the snapshot.
-   if(await advanceChanges(p,source)){
-    await inventory(db,tenant,p);p.state="READY";p.completedAt=clock();delete p.error;
+   phase="DRIVE_CHANGES";
+   const done=await advanceChanges(p,source);p.lastProgressAt=clock();delete p.retry;delete p.error;
+   if(!await commit())return currentView();
+   if(done){phase="D1_INVENTORY";await inventory(db,tenant,p);p.state="READY";p.completedAt=clock();delete p.error;if(!await commit())return currentView()}
+  }
+ }catch(e){
+  // A storage exception is not a provider error. Do not claim that the
+  // uncommitted page is durable; read the last committed cursor instead.
+  if((e as Error)?.message==="DRIVE_SCOPE_STORAGE_UNAVAILABLE")throw e;
+  if(phase==="D1_INVENTORY"){
+   const code=safeScopeError(e);
+   if(code==="DRIVE_SCOPE_PROVIDER_UNAVAILABLE"){
+    scopeTrace(p,"D1_INVENTORY_FAILED",{code:"DRIVE_SCOPE_STORAGE_UNAVAILABLE"});
+    throw Error("DRIVE_SCOPE_STORAGE_UNAVAILABLE");
    }
   }
-  if(new TextEncoder().encode(JSON.stringify(p)).byteLength>MAX_BYTES)throw Error("DRIVE_SCOPE_LIMIT");
- }catch(e){p.state="REVIEW_REQUIRED";p.error=safeScopeError(e);if(p.error==="DRIVE_SCOPE_LIMIT"){p.nodes=[];p.queue=[]}}
- if(!await replaceScopeRecord(db,tenant,before?.data??null,p))return currentView();
+  const failure=scopeFailure(e,phase);
+  // Restore the last durable state if a page or checkpoint write failed.
+  const durable=await loadScopeRecord(db,tenant);
+  if(durable&&durable.data!==before?.data)return currentView();
+  if(durable&&phase!=="D1_INVENTORY")p=JSON.parse(durable.data) as ScopeProof;
+  const attempts=(p.retry?.attempts||0)+1;
+  if(failure.transient&&attempts<=4){
+   p.retry={attempts,nextAt:clock()+Math.min(120000,10000*2**(attempts-1)),phase,code:failure.code,...(failure.httpStatus?{httpStatus:failure.httpStatus}:{})};
+   p.error=failure.code;p.state="SCANNING";
+  }else{p.state="REVIEW_REQUIRED";p.error=failure.code;delete p.retry}
+  scopeTrace(p,"STEP_FAILED",{...failure,attempts});
+  if(!await replaceScopeRecord(db,tenant,durable?.data??before?.data??null,p,durable?.updated_at??before?.updated_at))return currentView();
+ }
  return scopeView(p);
 }
 // In the SAME SQL statement as archive admission, fence the proof against
@@ -193,6 +276,6 @@ export async function requireScopeProof(db:DB,tenant:string,source:ScopeSource,g
   const started=clock();for(let i=0;i<4&&clock()-started<5000;i++)if(await advanceChanges(p,source))return p.id;
   throw Error("DRIVE_SCOPE_INCOMPLETE");
  }catch(e){
-  const code=safeScopeError(e);p.state="REVIEW_REQUIRED";p.error=code;await replaceScopeRecord(db,tenant,row.data,p).catch(()=>false);throw Error(code);
+  const code=safeScopeError(e);p.state="REVIEW_REQUIRED";p.error=code;await replaceScopeRecord(db,tenant,row.data,p,row.updated_at).catch(()=>false);throw Error(code);
  }
 }

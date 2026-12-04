@@ -96,8 +96,8 @@ export async function repairScopeIndexStep(db:DB,tenant:string,source:RepairSour
   if(!Number.isSafeInteger(input.expectedMissingPdf)||!Number.isSafeInteger(input.expectedPathDiff)||input.expectedMissingPdf!==plan.diff.missingPdf||input.expectedPathDiff!==plan.diff.pathDiff||plan.candidates.length<1)throw Error("DRIVE_SCOPE_REPAIR_CONFIRM_REQUIRED");
   if(plan.candidates.length>MAX_REPAIRS)throw Error("DRIVE_SCOPE_LIMIT");
   p.repair={id:crypto.randomUUID(),state:"ACTIVE",items:plan.candidates,authorizedAt:Date.now()};
-  if(!await replaceScopeRecord(db,tenant,record.data,p))throw Error("DRIVE_SCOPE_REPAIR_RACE");
-  record={data:JSON.stringify(p)};
+  if(!await replaceScopeRecord(db,tenant,record.data,p,record.updated_at))throw Error("DRIVE_SCOPE_REPAIR_RACE");
+  record={data:JSON.stringify(p),updated_at:""};
  }
  if(!input.resumeOnly)return {scope:scopeView(p),remaining:plan.candidates.length,repaired:0};
  try{
@@ -110,7 +110,7 @@ export async function repairScopeIndexStep(db:DB,tenant:string,source:RepairSour
   }
   await applyOne(db,tenant,p,source,item,input.lease);
   const next=classifyScopeIndex(p,await readScopeIndexRows(db,tenant,p));p.diff=next.diff;
-  if(!await replaceScopeRecord(db,tenant,record.data,p)){
+  if(!await replaceScopeRecord(db,tenant,record.data,p,record.updated_at)){
    const current=await loadScopeRecord(db,tenant);return {scope:scopeView(current?JSON.parse(current.data):null),remaining:0,repaired:1};
   }
   return {scope:scopeView(p),remaining:next.candidates.length,repaired:1};
@@ -119,7 +119,7 @@ export async function repairScopeIndexStep(db:DB,tenant:string,source:RepairSour
   // idle heartbeat. A fresh explicit verification is required.
   const msg=String((e as Error)?.message||"");
   p.repair.state="REVIEW_REQUIRED";p.repair.error=/^DRIVE_SCOPE_[A-Z_]{1,55}$/.test(msg)?msg:"DRIVE_SCOPE_PROVIDER_UNAVAILABLE";
-  await replaceScopeRecord(db,tenant,record.data,p).catch(()=>false);
+  await replaceScopeRecord(db,tenant,record.data,p,record.updated_at).catch(()=>false);
   throw Error(p.repair.error);
  }
 }

@@ -1,7 +1,7 @@
 // Fixed production read methods. Never sends or modifies official documents.
 // XML parser shared by extraction from existing bounded SOAP implementation.
 import {LIVE_ENDPOINTS,LIVE_NOT_BEFORE} from "./live-wsdl-probe.mjs";
-const fail=code=>{throw Object.assign(Error(code),{code})};
+const fail=(code,details={})=>{throw Object.assign(Error(code),{code,...details})};
 const esc=s=>String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&apos;");
 function unescape(s){return s.replace(/&(?:amp|lt|gt|quot|apos|#\d+|#x[\da-fA-F]+);/g,m=>{const named={"&amp;":"&","&lt;":"<","&gt;":">","&quot;":'"',"&apos;":"'"};if(named[m])return named[m];const n=m.startsWith("&#x")?parseInt(m.slice(3,-1),16):Number(m.slice(2,-1));if(!Number.isInteger(n)||n<1||n>0x10ffff)fail("XML_ENTITY");return String.fromCodePoint(n);});}
 export function parseSoapXml(xml){
@@ -33,7 +33,7 @@ const scalar=(n,l,u)=>{const a=one(n,l,u);if(a.children.length)fail("SOAP_SCALAR
 const descendants=(n,l,u)=>[...nodes(n,l,u),...n.children.flatMap(c=>descendants(c,l,u))];
 const qlocal=s=>String(s||"").split(":").at(-1);
 function boundedDate(s){if(typeof s!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(s)||new Date(s+"T00:00:00Z").toISOString().slice(0,10)!==s)fail("DATE_INVALID");return Date.parse(s+"T00:00:00Z")}
-async function responseText(response,limit){if(response.status!==200||!response.body)fail("NETWORK_HTTP_ERROR");const reader=response.body.getReader();const parts=[];let size=0;try{while(true){const r=await reader.read();if(r.done)break;size+=r.value.byteLength;if(size>limit){await reader.cancel();fail("SIZE_LIMIT")}parts.push(Buffer.from(r.value))}}finally{reader.releaseLock()}return new TextDecoder("utf-8",{fatal:true}).decode(Buffer.concat(parts))}
+async function responseText(response,limit){if(response.status!==200||!response.body)fail(response.status===429?"NETWORK_RATE_LIMIT":response.status>=500?"NETWORK_HTTP_5XX":"NETWORK_HTTP_ERROR",{httpStatus:response.status,phase:"SOAP_HTTP"});const reader=response.body.getReader();const parts=[];let size=0;try{while(true){const r=await reader.read();if(r.done)break;size+=r.value.byteLength;if(size>limit){await reader.cancel();fail("SIZE_LIMIT")}parts.push(Buffer.from(r.value))}}finally{reader.releaseLock()}return new TextDecoder("utf-8",{fatal:true}).decode(Buffer.concat(parts))}
 let cached=null,cachedAt=0;
 async function contract(fetcher){if(cached&&Date.now()-cachedAt<600000)return cached;const xml=await responseText(await fetcher(LIVE_ENDPOINTS.InvoiceService+"?singleWsdl",{method:"GET",redirect:"error",signal:AbortSignal.timeout(15000)}),4000000);const root=parseSoapXml(xml);if(root.local!=="definitions"||root.uri!==W)fail("WSDL_INVALID");cached=root;cachedAt=Date.now();return root}
 function verifyOperation(root,op,fields){
@@ -52,16 +52,42 @@ function verifyOperation(root,op,fields){
 }
 function envelope(op,body){return '<s:Envelope xmlns:s="'+S+'"><s:Body><'+op+' xmlns="'+T+'"><request xmlns:a="'+M+'">'+body+'</request></'+op+'></s:Body></s:Envelope>'}
 const el=(k,v)=>"<a:"+k+">"+esc(v)+"</a:"+k+">";
-async function soap(fetcher,op,body,limit=4000000){const r=await fetcher(LIVE_ENDPOINTS.InvoiceService,{method:"POST",redirect:"error",signal:AbortSignal.timeout(20000),headers:{"Content-Type":"text/xml; charset=utf-8",SOAPAction:'"'+T+'IInvoiceService/'+op+'"'},body:envelope(op,body)});const root=parseSoapXml(await responseText(r,limit));if(root.local!=="Envelope"||root.uri!==S)fail("SOAP_ENVELOPE_INVALID");const bodyNode=one(root,"Body",S);if(bodyNode.children.length!==1)fail("SOAP_BODY_INVALID");const result=one(one(bodyNode,op+"Response",T),op+"Result",T);if(scalar(result,"Result",M)!=="Success")fail("PROVIDER_READ_FAILED");return result}
+async function soap(fetcher,op,body,limit=4000000){
+ let r;
+ try{r=await fetcher(LIVE_ENDPOINTS.InvoiceService,{method:"POST",redirect:"error",signal:AbortSignal.timeout(20000),headers:{"Content-Type":"text/xml; charset=utf-8",SOAPAction:'"'+T+'IInvoiceService/'+op+'"'},body:envelope(op,body)})}
+ catch(e){fail(e?.name==="TimeoutError"||e?.name==="AbortError"?"NETWORK_TIMEOUT":"NETWORK_UNAVAILABLE",{phase:"SOAP_HTTP"})}
+ const root=parseSoapXml(await responseText(r,limit));
+ if(root.local!=="Envelope"||root.uri!==S)fail("SOAP_ENVELOPE_INVALID",{phase:"SOAP_ENVELOPE",httpStatus:r.status});
+ const bodyNode=one(root,"Body",S);
+ if(bodyNode.children.length!==1)fail("SOAP_BODY_INVALID",{phase:"SOAP_ENVELOPE",httpStatus:r.status});
+ const fault=nodes(bodyNode,"Fault",S)[0];
+ if(fault){const faultCode=nodes(fault,"faultcode")[0]?.text?.trim()||"",server=/(?:^|:)Server$/.test(faultCode);fail(server?"SOAP_SERVER_FAULT":"SOAP_CLIENT_FAULT",{phase:"SOAP_RESULT",httpStatus:r.status,providerResult:server?"SERVER_FAULT":"CLIENT_FAULT"})}
+ const result=one(one(bodyNode,op+"Response",T),op+"Result",T),providerResult=scalar(result,"Result",M);
+ if(providerResult!=="Success"){
+  const status=["Error","Failure","Failed"].includes(providerResult)?providerResult.toUpperCase():"NON_SUCCESS";
+  const numeric=nodes(result,"ErrorCode",M)[0]?.text?.trim()||nodes(result,"ResultCode",M)[0]?.text?.trim()||"";
+  fail("PROVIDER_RESULT_REJECTED",{phase:"SOAP_RESULT",httpStatus:r.status,providerResult:status,...(/^\d{1,6}$/.test(numeric)?{providerCode:numeric}:{})});
+ }
+ return result;
+}
+export function officeReadFailure(e,phase="READ"){
+ const raw=String(e?.code||e?.message||"");
+ const code=e?.name==="TimeoutError"||e?.name==="AbortError"?"NETWORK_TIMEOUT":e?.name==="TypeError"?"NETWORK_UNAVAILABLE":/^(?:PROVIDER|SOAP|WSDL|PAGING|XML|DATE|COMPANY|DOCUMENT|NETWORK|SIZE|SOURCE|IDENTITY|RESPONSE)_[A-Z0-9_]{1,60}$/.test(raw)?raw:"PROVIDER_READ_FAILED";
+ const diagnostic={phase:e?.phase||phase};
+ if(Number.isInteger(e?.httpStatus)&&e.httpStatus>=100&&e.httpStatus<=599)diagnostic.httpStatus=e.httpStatus;
+ if(["FAILURE","ERROR","FAILED","NON_SUCCESS","SERVER_FAULT","CLIENT_FAULT"].includes(e?.providerResult))diagnostic.providerResult=e.providerResult;
+ if(typeof e?.providerCode==="string"&&/^\d{1,6}$/.test(e.providerCode))diagnostic.providerCode=e.providerCode;
+ return {error:code,diagnostic};
+}
 export async function readOfficeTask(task,fetcher=fetch){
- const {jobId,source,page,from,to,taxCode,fence}=task||{};
- const out={jobId,source,page,fence,ok:false};
+ const {jobId,source,page,from,to,taxCode,fence,attemptId}=task||{};
+ const out={jobId,source,page,fence,...(typeof attemptId==="string"&&UUID.test(attemptId)?{attemptId}:{}),ok:false};let phase="IDENTITY";
  try{
   if(Date.now()<LIVE_NOT_BEFORE||!UUID.test(jobId||"")||!UUID.test(fence||"")||!/^\d{10,11}$/.test(taxCode||"")||!Number.isInteger(page)||page<1||page>250||boundedDate(to)-boundedDate(from)<0||boundedDate(to)-boundedDate(from)>30*86400000)fail("SOURCE_INVALID");
-  const wsdl=await contract(fetcher);
+  phase="WSDL";const wsdl=await contract(fetcher);
   if(source==="COMPANY"){
    verifyOperation(wsdl,"GetCompany",["CompanyTaxCode"]);
-   const r=await soap(fetcher,"GetCompany",el("CompanyTaxCode",taxCode));
+   phase="SOAP_RESULT";const r=await soap(fetcher,"GetCompany",el("CompanyTaxCode",taxCode));phase="IDENTITY";
    if(scalar(r,"VknTckn",M)!==taxCode)fail("COMPANY_IDENTITY_UNVERIFIED");
    return {...out,ok:true,companyVerified:true};
   }
@@ -69,7 +95,7 @@ export async function readOfficeTask(task,fetcher=fetch){
   const [op,base,direction,listName,dateName]=d,dir=base+"Direction",max="Max"+base+"Date",min="Min"+base+"Date";
   verifyOperation(wsdl,op,["CompanyTaxCode",...(direction?[dir]:[]),max,min,"PagingRequest","ResultSet"]);
   const body=el("CompanyTaxCode",taxCode)+(direction?el(dir,direction):"")+el(max,to+"T23:59:59.999+03:00")+el(min,from+"T00:00:00+03:00")+"<a:PagingRequest>"+el("PageNumber",page)+el("RecordsPerPage",20)+"</a:PagingRequest><a:ResultSet>"+el("IsPDFIncluded","false")+el("IsXMLIncluded","false")+"</a:ResultSet>";
-  const r=await soap(fetcher,op,body);
+  phase="SOAP_RESULT";const r=await soap(fetcher,op,body);phase="PAGING";
   // Some archive contracts use Invoices rather than ArchiveInvoices; no other fallback.
   const lists=r.children.filter(c=>c.uri===M&&[listName,...(source==="ARCHIVE_OUT"?["Invoices"]:[])].includes(c.local));
   if(lists.length!==1)fail("SOAP_LIST_INVALID");
@@ -82,7 +108,7 @@ export async function readOfficeTask(task,fetcher=fetch){
   const ids=rows.map(n=>{const id=scalar(n,"ETTN",M).toLowerCase(),date=scalar(n,dateName,M).slice(0,10);if(!UUID.test(id)||date<from||date>to)fail("DOCUMENT_IDENTITY_INVALID");return id;});
   if(new Set(ids).size!==ids.length)fail("PAGING_DUPLICATE");
   return {...out,ok:true,total,ids};
- }catch(e){const code=String(e?.code||e?.message||"");return {...out,error:/^(?:PROVIDER|SOAP|WSDL|PAGING|XML|DATE|COMPANY|DOCUMENT|NETWORK|SIZE|SOURCE|IDENTITY|RESPONSE)_[A-Z0-9_]{1,60}$/.test(code)?code:"PROVIDER_READ_FAILED"}}
+ }catch(e){return {...out,...officeReadFailure(e,phase)}}
 }
 
 function decodeFile(value){if(typeof value!=="string"||!value.length)return null;const s=value.replace(/\s/g,"");if(s.length>11000000||!(/^[A-Za-z0-9+/]*={0,2}$/.test(s))||s.length%4!==0)fail("DOCUMENT_ENCODING_INVALID");const b=Buffer.from(s,"base64");if(b.toString("base64")!==s)fail("DOCUMENT_ENCODING_INVALID");return b}
