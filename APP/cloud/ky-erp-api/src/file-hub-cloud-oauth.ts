@@ -1,4 +1,5 @@
 // @ts-nocheck
+import {reconcileExistingScopeXml} from "./isnet-scope-xml-link.ts";
 import {originalChecks,type ArchiveOriginalChecks} from "./isnet-archive-original-proof.ts";
 import {readBoundedGoogleOriginal,verifyPreservedOfficePdf} from "./isnet-archive-pdf-readback.ts";
 import { VIEWER_MAX_BYTES, viewerSizeAllowed } from "./desen-viewer-core.ts";
@@ -1950,6 +1951,9 @@ async function isnetScopeSource(c:Context<AppEnv>,slug:string):Promise<RepairSou
   return {chain,token:text(baseline.startPageToken)};
  },children:async(id,token)=>get("files",{...driveParams,q:"'"+googleQueryValue(id)+"' in parents and trashed=false",fields:"nextPageToken,incompleteSearch,files(id,name,mimeType,parents,trashed)",pageSize:"500",spaces:"drive",...(token?{pageToken:token}:{})}),
  changes:async(token)=>get("changes",{...changeParams,pageToken:token,pageSize:"200",spaces:"drive",fields:"nextPageToken,newStartPageToken,changes(fileId,removed,file(id,name,parents,trashed))"})};
+}
+export async function reconcileIsnetScopeXml(c:Context<AppEnv>,slug:string,actor:string,input:{proofId:string;confirmDigest?:string}){
+ return reconcileExistingScopeXml(c.env.DB,c.env.FILES,slug,actor,await isnetScopeSource(c,slug),input);
 }
 export async function repairIsnetDriveScopeStep(c:Context<AppEnv>,slug:string,input:ScopeRepairRequest){return repairScopeIndexStep(c.env.DB,slug,await isnetScopeSource(c,slug),input)}
 export async function maintainIsnetDriveScope(c:Context<AppEnv>,slug:string,archiveCompletedAt=0,lease?:OfficeFence){

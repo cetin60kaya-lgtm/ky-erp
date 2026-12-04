@@ -8,7 +8,7 @@ import {authorizeOfficeDevice,heartbeatOfficeDevice,officeRegistry,officeStatus,
 import {getOfficeArchiveJob,queueOfficeArchiveJob,queueOfficeArchiveRecovery,officeArchiveTick,maybeQueueOfficeAutoArchive,acceptOfficeArchiveDocument,OFFICE_ARCHIVE_MAX_BYTES} from "./isnet-office-archive-jobs.ts";
 import {getOfficeReadJob,queueOfficeReadJob,officeReadTick,getOfficeAutomation,saveOfficeAutomation,maybeQueueOfficeScheduledRead} from "./isnet-office-read-jobs.ts";
 import {LIVE_ENDPOINTS,LIVE_NOT_BEFORE,normalizeLiveProbe} from "./isnet-live-contract.ts";
-import {requestIsnetDriveScope,verifyIsnetDriveScopeStep,requireIsnetDriveScope,repairIsnetDriveScopeStep,maintainIsnetDriveScope} from "./file-hub-cloud-oauth.ts";
+import {requestIsnetDriveScope,verifyIsnetDriveScopeStep,requireIsnetDriveScope,repairIsnetDriveScopeStep,maintainIsnetDriveScope,reconcileIsnetScopeXml} from "./file-hub-cloud-oauth.ts";
 import {getScopeProofView} from "./isnet-archive-scope.ts";
 import {canManageOwnCompanyStorage} from "./file-hub-company-owner-access";
 type Env={Bindings:Cloudflare.Env & {ISNET_OFFICE_REGISTRY_JSON?:string};Variables:{requestId:string}};
@@ -84,6 +84,28 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
   const trace=(next:string,code?:string)=>{phase=next;if(reconcile)console.info(JSON.stringify({event:"ISNET_RECOVERY_QUEUE",requestId:serverRequestId,clientRequestId,phase,elapsedMs:Date.now()-routeStart,...(code?{code}:{})}))};
   try{
    trace("AUTHORIZED");
+   if(body?.action==="VERIFY_SCOPE_XML"||body?.action==="LINK_SCOPE_XML"){
+    if(!canManageOwnCompanyStorage(user,tenant)||!accountingAccess(user,"PUT",c.req.path))return c.json(error("FORBIDDEN"),403);
+    const enabled=await selections(c,tenant);
+    if(enabled.selected.ISNET!==true||enabled.enabled.ISNET!==true)return c.json(error("ISNET_ADAPTER_INACTIVE"),409);
+    const linking=body.action==="LINK_SCOPE_XML";
+    if(typeof body.proofId!=="string"||(linking&&typeof body.confirmDigest!=="string"))return c.json(error("ISNET_XML_INPUT_INVALID"),400);
+    try{
+     const xml=await reconcileIsnetScopeXml(c,tenant,String(user.id),{proofId:body.proofId,...(linking?{confirmDigest:body.confirmDigest}:{})});
+     return c.json({ok:true,data:{mainCompanySlug:tenant,xml}});
+    }catch(e){
+     const raw=String((e as Error)?.message||"");
+     const code=/^(?:ISNET_XML|DRIVE_SCOPE|UBL)_[A-Z_]{1,55}$/.test(raw)?raw:"ISNET_XML_READ_UNAVAILABLE";
+     const messages:Record<string,string>={
+      ISNET_XML_BYTES_MISMATCH:"Drive ve ERP kaynak XML dosyalarının boyutu veya SHA-256 değeri farklı. Bağlantı değiştirilmedi.",
+      ISNET_XML_STAGING_UNAVAILABLE:"ERP kaydındaki özgün XML içeriği okunamadı. Bağlantı değiştirilmedi.",
+      ISNET_XML_CONFLICT:"Tekil belge ve dosya bağı doğrulanamadı. Bağlantı değiştirilmedi.",
+      ISNET_XML_PROOF_CHANGED:"Önizleme kanıtı değişti. Önce yeniden doğrulayın.",
+      ISNET_XML_RESULT_UNCERTAIN:"Son okuma doğrulanamadı. Aynı kanıtla sonucu yeniden kontrol edin.",
+     };
+     return c.json({ok:false,error:{code,message:messages[code]||"XML kanıtı doğrulanamadı. Kaynakları ve e-Belge taramasını yeniden kontrol edin."}},409);
+    }
+   }
    if(body?.action==="REPAIR_SCOPE_INDEX"){if(!canManageOwnCompanyStorage(user,tenant)||!accountingAccess(user,"PUT",c.req.path))return c.json(error("FORBIDDEN"),403);const enabled=await selections(c,tenant);if(enabled.selected.ISNET!==true||enabled.enabled.ISNET!==true)return c.json(error("ISNET_ADAPTER_INACTIVE"),409);const repaired=await repairIsnetDriveScopeStep(c,tenant,{proofId:String(body?.proofId||""),expectedMissingPdf:body?.expectedMissingPdf,expectedPathDiff:body?.expectedPathDiff});return c.json({ok:true,data:{mainCompanySlug:tenant,...repaired}})}
    if(body?.action==="VERIFY_SCOPE"){
     scopeLog("AUTHORIZED",serverRequestId);

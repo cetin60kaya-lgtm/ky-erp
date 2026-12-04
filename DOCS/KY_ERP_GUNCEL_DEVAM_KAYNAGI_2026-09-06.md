@@ -1,5 +1,10 @@
 # KY ERP — GÜNCEL DEVAM + YAPILAN İŞLER ANA KAYNAĞI
 
+## 04.12.2026 — Tek bağlantısız e-Belge XML kanıtı
+
+Mevcut PDF/yol mutabakatından ayrı, yalnız bağımsız taramada tek bağlantısız XML kaldığında aynı firmadaki yetkili kullanıcı gerçek Drive ve ERP staging XML baytlarını salt okunur karşılaştırabilir. Kök, sürüm, SHA-256, UBL türü/yönü, ETTN, belge no, vergi kimlikleri, tarih, tutar ve para birimi uyuşur; ardından aynı kanıta bağlı açık onay, yalnız mevcut belge ve mevcut dosyanın atomik ilişkisini tamamlar. Kaynak dosyalar korunur; finans, resmî gönderim ve toplu aktarım değişmez. Tam yeni bağımsız tarama geçmeden READY kabul edilmez. Canlı doğrulama ayrı kabul adımıdır.
+
+
 ## 04.12.2026 — #746 sonrası Drive devam ve İşNet kısmi sayfa okuma
 
 Canlı kullanıcı bildirimi: 4.276 dosya/108 sayfa/22 klasör, timeout ve status hatası; giden e-Fatura 20/70 PROVIDER_READ_FAILED. DESEN remote canlı sorgusu cihaz yanıtı olmadan timeout; tarihsel Worker/D1 istisnası henüz kanıtlanmadı. Kodda kesin: durum GET arşiv ve büyük proof birlikte, UI all-or-nothing, devam POST uzun provider işi, önceki checkpoint tüm JSON CAS; provider başarısız sayfa türü atlıyor. Düzeltme: durable request/expected proof ID, hafif status projection, ayrı UI status ve timeout readback, sayfa başına checkpoint UUID CAS (eski kayıt timestamp), bounded background slice/backoff ve ayrı safe logs. İşNet sabit WSDL paging korunur; aynı page retry en çok 3, attempt ID, legacy read-only recent partial yalnız başarısız türleri baştan doğrular, tamamlanan türler korunur. SOAP HTTP/result/phase/numeric code safe diagnostics; yeni agent kaynak güncellemesi ayrı cihaz kabulü. Mevcut onaylı dizin planı, orijinaller, DESEN, finans ve resmi gönderim değiştirilmez. 44/7/1 ve iki XML canlı D1/Drive karşılaştırması doğrulanmadan mutasyon/aktarım yok. CI ve canlı yayın ayrı.
