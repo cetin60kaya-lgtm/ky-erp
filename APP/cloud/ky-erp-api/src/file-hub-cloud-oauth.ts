@@ -9,7 +9,8 @@ import { syncFileHubDesignModel } from "./file-hub-design-sync";
 import { selectCloudModelBinding, canUseModelImageFolder, classifyDesignSourcePath, matchExistingDesignModelNames, normalizeDesignModelKey, findUniqueMissingDesignImageModel, selectDesignFileModelCandidates } from "./file-hub-cloud-model-binding";
 import { prioritizeGoogleScanQueue } from "./file-hub-google-priority";
 import { cloudRemovalRequiresFullReconciliation } from "./file-hub-delta-removal";
-import {stepScopeProof,requireScopeProof,type ScopeSource,SCOPE_PROOF} from "./isnet-archive-scope.ts";
+import {stepScopeProof,requireScopeProof,type ScopeSource,SCOPE_PROOF,loadScopeRecord,scopeRefreshDecision,type ScopeProof} from "./isnet-archive-scope.ts";
+import {repairScopeIndexStep,type RepairSource} from "./isnet-scope-index-repair.ts";
 
 type Bindings = Cloudflare.Env & {
   GOOGLE_DRIVE_CLIENT_ID?: string;
@@ -1918,7 +1919,7 @@ export function registerFileHubCloudOauthRoutes(app: Hono<AppEnv>) {
 }
 
 // Server-owned binding only. No Drive write or shared-index mutation path.
-async function isnetScopeSource(c:Context<AppEnv>,slug:string):Promise<ScopeSource>{
+async function isnetScopeSource(c:Context<AppEnv>,slug:string):Promise<RepairSource>{
  const rows=(await c.env.DB.prepare("SELECT b.storage_connection_id,b.root_path,c.remote_root_id,x.oauth_account_id FROM file_hub_bindings b JOIN file_hub_connections c ON c.id=b.storage_connection_id AND c.main_company_slug=b.main_company_slug JOIN file_hub_cloud_connection_accounts x ON x.connection_id=c.id AND x.main_company_slug=c.main_company_slug WHERE b.main_company_slug=? AND b.module_code IN ('E_BELGE','EBELGE') AND b.purpose_code='E_DOCUMENT' AND b.read_enabled=1 AND b.write_enabled=1 AND b.sync_enabled=1 AND c.is_active=1 AND c.provider_type='GOOGLE_DRIVE' AND c.sync_mode='CLOUD_API' LIMIT 2").bind(slug).all<Row>()).results;
  if(rows.length!==1)throw Error("DRIVE_BINDING_REQUIRED");
  const row=rows[0],root=text(row.root_path).replace(/\\/g,"/").replace(/^\/+|\/+$/g,""),parts=root.split("/");
@@ -1932,7 +1933,7 @@ async function isnetScopeSource(c:Context<AppEnv>,slug:string):Promise<ScopeSour
  const driveId=text(base.driveId),config={...selected,baseId:text(base.id),driveId};
  const driveParams=driveId?{driveId,corpora:"drive",includeItemsFromAllDrives:"true",supportsAllDrives:"true"}:{supportsAllDrives:"true",includeItemsFromAllDrives:"true",corpora:"user"};
  const changeParams={supportsAllDrives:"true",includeItemsFromAllDrives:"true",includeRemoved:"true",...(driveId?{driveId}:{})};
- return {config,resolve:async()=>{
+ return {config,file:async(id)=>get("files/"+encodeURIComponent(id),{fields:"id,name,mimeType,parents,trashed,size,sha256Checksum,md5Checksum,modifiedTime,createdTime,webViewLink",supportsAllDrives:"true"}),bytes:(id,size)=>readBoundedGoogleOriginal(id,accessToken,size),resolve:async()=>{
   const baseline=await get("changes/startPageToken",{fields:"startPageToken",supportsAllDrives:"true",...(driveId?{driveId}:{})});
   const chain=[];let parent=config.baseId;
   for(const name of parts){
@@ -1945,6 +1946,13 @@ async function isnetScopeSource(c:Context<AppEnv>,slug:string):Promise<ScopeSour
   return {chain,token:text(baseline.startPageToken)};
  },children:async(id,token)=>get("files",{...driveParams,q:"'"+googleQueryValue(id)+"' in parents and trashed=false",fields:"nextPageToken,incompleteSearch,files(id,name,mimeType,parents,trashed)",pageSize:"500",spaces:"drive",...(token?{pageToken:token}:{})}),
  changes:async(token)=>get("changes",{...changeParams,pageToken:token,pageSize:"200",spaces:"drive",fields:"nextPageToken,newStartPageToken,changes(fileId,removed,file(id,name,parents,trashed))"})};
+}
+export async function repairIsnetDriveScopeStep(c:Context<AppEnv>,slug:string,proofId:string){return repairScopeIndexStep(c.env.DB,slug,await isnetScopeSource(c,slug),proofId)}
+export async function maintainIsnetDriveScope(c:Context<AppEnv>,slug:string,archiveCompletedAt=0){
+ const record=await loadScopeRecord(c.env.DB,slug);if(!record)return;
+ const p=JSON.parse(record.data) as ScopeProof,decision=scopeRefreshDecision(p,Date.now(),archiveCompletedAt);
+ if(decision==="NONE")return;
+ return stepScopeProof(c.env.DB,slug,await isnetScopeSource(c,slug),decision==="RESTART");
 }
 export async function verifyIsnetDriveScopeStep(c:Context<AppEnv>,slug:string,restart:boolean){
  return stepScopeProof(c.env.DB,slug,await isnetScopeSource(c,slug),restart);
