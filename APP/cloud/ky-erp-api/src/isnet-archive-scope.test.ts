@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
-import {addScopePage,assertScopeIndex,scopeChangeRelevant,stepScopeProof,requireScopeProof,GOOGLE_FOLDER,SCOPE_QUEUE_SQL,scopeQueueArgs,type ScopeProof,type ScopeSource} from "./isnet-archive-scope.ts";
+import {addScopePage,assertScopeIndex,scopeChangeRelevant,stepScopeProof,requireScopeProof,queueScopeVerification,getScopeProofView,GOOGLE_FOLDER,SCOPE_QUEUE_SQL,scopeQueueArgs,type ScopeProof,type ScopeSource} from "./isnet-archive-scope.ts";
 const root="MUHASEBE/e-Belgeler",config={connectionId:"conn",root,remoteRootId:"root",accountId:"account",baseId:"base",driveId:""},chain=[{id:"m",parentId:"base",name:"MUHASEBE"},{id:"e",parentId:"m",name:"e-Belgeler"}];
 const child=(id:string,name:string,mimeType:string,parent:string)=>({id,name,mimeType,parents:[parent]});
 const initial=():ScopeProof=>({id:"proof",config,state:"SCANNING",startedAt:1,queue:[{id:"e",path:root,token:""}],nodes:[],chain,changeToken:"start",pages:0});
@@ -41,4 +41,25 @@ test("atomic SQL proof gate rejects stale, missing, concurrent restart and wrong
  const later=stamp+31*60000;assert.equal(Number(f.sql.prepare("SELECT "+SCOPE_QUEUE_SQL+" n").get(...scopeQueueArgs("tenant",id,config,later))?.n),0);
  await stepScopeProof(f.db,"tenant",{...f.source,resolve:async()=>{throw Error("DRIVE_SCOPE_ROOT_UNVERIFIED")}},true,()=>stamp+1);
  assert.equal(allowed(id),0);assert.equal(allowed(null),0);
+ }finally{f.sql.close()}});
+
+test("durable scope request is replay safe and an existing scanning proof is never replaced",async()=>{const f=fixture();try{
+ const id=crypto.randomUUID(),now=Date.now(),input={requestId:id,expectedProofId:null,restart:true};
+ const one=await queueScopeVerification(f.db,"tenant",config,input,now),two=await queueScopeVerification(f.db,"tenant",config,input,now+1),three=await queueScopeVerification(f.db,"tenant",config,{...input,requestId:crypto.randomUUID()},now+2);
+ assert.equal(one?.proofId,two?.proofId);assert.equal(one?.proofId,three?.proofId);
+ assert.equal((await getScopeProofView(f.db,"tenant"))?.pendingFolders,0);
+ assert.equal((await stepScopeProof(f.db,"tenant",f.source,false,()=>now+3))?.state,"READY");
+ const stale=await queueScopeVerification(f.db,"tenant",config,input,now+4);assert.equal(stale?.proofId,one?.proofId);assert.equal(stale?.state,"READY");
+ }finally{f.sql.close()}});
+test("timeout and 5xx after a committed page retain cursor; retry completes without duplicate nodes",async()=>{const f=fixture();try{
+ const now=Date.now();let failures=0;const source={...f.source,children:async(id:string,token:string)=>{if(id==="f"&&failures++<2)throw Object.assign(Error("transient"),failures===1?{name:"TimeoutError"}:{status:503});return f.source.children(id,token)}};
+ const first=await stepScopeProof(f.db,"tenant",source,true,()=>now);assert.equal(first?.state,"SCANNING");assert.equal(first?.pages,1);assert.equal(first?.pendingFolders,1);assert.equal(first?.retry?.code,"DRIVE_SCOPE_TIMEOUT");
+ const early=await stepScopeProof(f.db,"tenant",source,false,()=>now+1);assert.equal(early?.pages,1);assert.equal(failures,1);
+ const second=await stepScopeProof(f.db,"tenant",source,false,()=>now+11000);assert.equal(second?.retry?.httpStatus,503);assert.equal(second?.pages,1);
+ const third=await stepScopeProof(f.db,"tenant",source,false,()=>now+33000);assert.equal(third?.state,"READY");assert.equal(third?.files,2);assert.equal(third?.pages,2);
+ }finally{f.sql.close()}});
+test("legacy checkpoint adopts timestamp; stale continuation cannot overwrite newer committed page",async()=>{const f=fixture();try{
+ const now=Date.now(),p={...initial(),startedAt:now};f.sql.prepare("INSERT INTO json_store VALUES(?,?,?,?,?,?,?)").run("ISNET_EBELGE_ROOT_PROOF_V1:tenant","ISNET_EBELGE_ROOT_PROOF_V1","tenant","proof",JSON.stringify(p),"","legacy");
+ const [a,b]=await Promise.all([stepScopeProof(f.db,"tenant",f.source,false,()=>now),stepScopeProof(f.db,"tenant",f.source,false,()=>now)]);
+ assert.equal(a?.proofId,"proof");assert.equal(b?.proofId,"proof");const final=await stepScopeProof(f.db,"tenant",f.source,false,()=>now+1);assert.equal(final?.state,"READY");assert.equal(final?.pages,2);assert.equal(final?.files,2);
  }finally{f.sql.close()}});

@@ -9,7 +9,7 @@ import { syncFileHubDesignModel } from "./file-hub-design-sync";
 import { selectCloudModelBinding, canUseModelImageFolder, classifyDesignSourcePath, matchExistingDesignModelNames, normalizeDesignModelKey, findUniqueMissingDesignImageModel, selectDesignFileModelCandidates } from "./file-hub-cloud-model-binding";
 import { prioritizeGoogleScanQueue } from "./file-hub-google-priority";
 import { cloudRemovalRequiresFullReconciliation } from "./file-hub-delta-removal";
-import {stepScopeProof,requireScopeProof,type ScopeSource,SCOPE_PROOF,loadScopeRecord,scopeRefreshDecision,type ScopeProof} from "./isnet-archive-scope.ts";
+import {stepScopeProof,requireScopeProof,type ScopeSource,SCOPE_PROOF,loadScopeRecord,scopeRefreshDecision,type ScopeProof,queueScopeVerification} from "./isnet-archive-scope.ts";
 import {repairScopeIndexStep,type RepairSource,type ScopeRepairRequest} from "./isnet-scope-index-repair.ts";
 import type {OfficeFence} from "./isnet-office-coordinator.ts";
 
@@ -1920,12 +1920,15 @@ export function registerFileHubCloudOauthRoutes(app: Hono<AppEnv>) {
 }
 
 // Server-owned binding only. No Drive write or shared-index mutation path.
-async function isnetScopeSource(c:Context<AppEnv>,slug:string):Promise<RepairSource>{
+async function isnetScopeBinding(c:Context<AppEnv>,slug:string){
  const rows=(await c.env.DB.prepare("SELECT b.storage_connection_id,b.root_path,c.remote_root_id,x.oauth_account_id FROM file_hub_bindings b JOIN file_hub_connections c ON c.id=b.storage_connection_id AND c.main_company_slug=b.main_company_slug JOIN file_hub_cloud_connection_accounts x ON x.connection_id=c.id AND x.main_company_slug=c.main_company_slug WHERE b.main_company_slug=? AND b.module_code IN ('E_BELGE','EBELGE') AND b.purpose_code='E_DOCUMENT' AND b.read_enabled=1 AND b.write_enabled=1 AND b.sync_enabled=1 AND c.is_active=1 AND c.provider_type='GOOGLE_DRIVE' AND c.sync_mode='CLOUD_API' LIMIT 2").bind(slug).all<Row>()).results;
  if(rows.length!==1)throw Error("DRIVE_BINDING_REQUIRED");
  const row=rows[0],root=text(row.root_path).replace(/\\/g,"/").replace(/^\/+|\/+$/g,""),parts=root.split("/");
  if(!root||parts.length>12||parts.some(p=>!p||p==="."||p===".."||/[\x00-\x1f]/.test(p)))throw Error("DRIVE_SCOPE_ROOT_UNVERIFIED");
- const selected={connectionId:text(row.storage_connection_id),root,remoteRootId:text(row.remote_root_id)||"root",accountId:text(row.oauth_account_id)};
+ return {connectionId:text(row.storage_connection_id),root,remoteRootId:text(row.remote_root_id)||"root",accountId:text(row.oauth_account_id)};
+}
+async function isnetScopeSource(c:Context<AppEnv>,slug:string):Promise<RepairSource>{
+ const selected=await isnetScopeBinding(c,slug),parts=selected.root.split("/");
  const {link,accessToken}=await connectionAccount(c,slug,selected.connectionId);
  if(text(link.oauth_account_id)!==selected.accountId||(text(link.remote_root_id)||"root")!==selected.remoteRootId||upper(link.provider_type)!=="GOOGLE_DRIVE"||Number(link.is_active)!==1)throw Error("DRIVE_SCOPE_NOT_READY");
  const get=(path:string,params:Record<string,string>)=>providerJson("https://www.googleapis.com/drive/v3/"+path+"?"+new URLSearchParams(params),accessToken,{method:"GET",redirect:"manual",signal:AbortSignal.timeout(5000)});
@@ -1956,6 +1959,9 @@ export async function maintainIsnetDriveScope(c:Context<AppEnv>,slug:string,arch
  const decision=scopeRefreshDecision(p,Date.now(),archiveCompletedAt);
  if(decision==="NONE")return;
  return stepScopeProof(c.env.DB,slug,await isnetScopeSource(c,slug),decision==="RESTART");
+}
+export async function requestIsnetDriveScope(c:Context<AppEnv>,slug:string,input:{requestId:string;expectedProofId:string|null;restart:boolean}){
+ return queueScopeVerification(c.env.DB,slug,await isnetScopeBinding(c,slug),input);
 }
 export async function verifyIsnetDriveScopeStep(c:Context<AppEnv>,slug:string,restart:boolean){
  return stepScopeProof(c.env.DB,slug,await isnetScopeSource(c,slug),restart);
