@@ -84,3 +84,15 @@ test("UBL incoming chemical: LOT, quantity, address and supplier contact extract
   assert.equal(result.rawMetadata.supplierDetails.phone,"02120000000");
   assert.match(result.rawMetadata.supplierDetails.address,/ÖRNEK CADDE/);
 });
+
+test("verified customer document accepts complete delimited model name only, never partial or ambiguous tokens",()=>{
+ const models=[{id:"a",model_name:"ORNEKMODEL",company_id:"c1"},{id:"b",model_name:"DIGERMODEL",company_id:"c2"}];
+ const input={models,companyId:"c1",allowEmbeddedExact:true,lines:[{description:"12345 / ORNEKMODEL / MAVI, 27Y"}]};
+ assert.equal(chooseCanonicalDocumentModels(input).models[0].source,"LINE_DELIMITED_EXACT");
+ assert.equal(chooseCanonicalDocumentModels(input).modelId,"a");
+ assert.equal(chooseCanonicalDocumentModels({...input,allowEmbeddedExact:false}).modelId,"");
+ assert.equal(chooseCanonicalDocumentModels({...input,lines:[{description:"12345 ORNEKMODELX"}]}).modelId,"");
+ assert.equal(chooseCanonicalDocumentModels({...input,lines:[{description:"12345 DIGERMODEL"}]}).modelId,"");
+ assert.equal(chooseCanonicalDocumentModels({...input,models:[...models,{id:"c",model_name:"ORNEKMODEL",company_id:"c2"}]}).status,"AMBIGUOUS");
+ assert.equal(chooseCanonicalDocumentModels({...input,lines:[{description:"ORNEKMODEL DIGERMODEL"}]}).status,"AMBIGUOUS");
+});

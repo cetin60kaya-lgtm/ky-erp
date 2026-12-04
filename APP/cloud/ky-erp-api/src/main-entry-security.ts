@@ -15,6 +15,7 @@ import { runScheduledDesignAiReview } from "./desen-workflow";
 import { runMicrosoftMailScheduledSync } from "./mail-microsoft-graph";
 import { runGmailMailScheduledSync } from "./mail-google-gmail";
 import { runFileHubAccountingDocumentIntake } from "./file-hub-accounting-intake.ts";
+import { runScheduledDocumentModelRecheck } from "./e-belge-center-cloud.ts";
 import { retryPhysicalOperations } from "./accounting-physical-journal";
 
 type Env = { Bindings: Cloudflare.Env };
@@ -119,6 +120,7 @@ export default {
     ctx.waitUntil((async()=>{
       await runFileHubCloudScheduledSync(env).catch(()=>console.error("FILE_HUB_CLOUD_CRON_FAILED"));
       await runFileHubAccountingDocumentIntake(env).catch(()=>console.error("ACCOUNTING_FILE_HUB_INTAKE_FAILED"));
+      await runScheduledDocumentModelRecheck(env).catch(()=>console.error("EBELGE_MODEL_RECHECK_CRON_FAILED"));
       await retryPhysicalOperations(env).then(result=>{
         if(result.processed || result.status!=="OK")console.log(JSON.stringify({
           code:"ACCOUNTING_PHYSICAL_RECOVERY",status:result.status,

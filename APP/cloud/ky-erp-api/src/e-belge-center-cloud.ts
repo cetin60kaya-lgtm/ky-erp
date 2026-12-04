@@ -173,7 +173,7 @@ async function linkDocumentCanonicalModels(c:Context<AppEnv>,slug:string,documen
   const list=lines.results||[],current=safeJson(doc.raw_metadata);
   const result=chooseCanonicalDocumentModels({models:models.results||[],lines:list,fileName,
     documentNo:text(doc.document_no),companyId:text(doc.party_company_id),
-    explicitModelName:text(current.modelName||current.modelAdi||current.documentModelName)});
+    explicitModelName:text(current.modelName||current.modelAdi||current.documentModelName),allowEmbeddedExact:current.ublVerified===true});
   if(result.status==="CONFLICT"||result.status==="AMBIGUOUS"){
     await addIssue(c,slug,documentId,"MODEL_MATCH_REVIEW","Belge model adı birden fazla kartla eşleşti veya kalemlerle çelişti.","ERROR","model");
     return;
@@ -193,6 +193,60 @@ async function linkDocumentCanonicalModels(c:Context<AppEnv>,slug:string,documen
       modelMatchStatus:result.status,modelIds:[...new Set(result.models.map((m:any)=>m.id).filter(Boolean))],
       fileModelHint:result.fileHint}),ts,documentId,slug).run();
   await resolveIssues(c,slug,documentId,["MODEL_NOT_FOUND","MODEL_MATCH_REVIEW"]);
+}
+
+// Bounded recovery of existing verified, unposted outgoing document lines.
+// No posting or stock mutations. The full original line set must match.
+export async function runScheduledDocumentModelRecheck(env:Cloudflare.Env){
+ const stamp=now();
+ const docs=(await env.DB.prepare(`SELECT d.id,d.main_company_slug,d.raw_metadata,d.updated_at,d.party_company_id,d.document_no,
+  COALESCE(a.file_name,'') file_name
+ FROM accounting_documents d
+ LEFT JOIN file_hub_assets a ON a.id=d.xml_file_asset_id AND a.main_company_slug=d.main_company_slug
+ WHERE d.deleted_at IS NULL AND d.posted_at IS NULL AND d.status='REVIEW_REQUIRED' AND d.direction='OUTGOING'
+ AND d.xml_file_asset_id IS NOT NULL AND json_extract(d.raw_metadata,'$.ublVerified')=1
+ AND EXISTS(SELECT 1 FROM companies c WHERE c.main_company_slug=d.main_company_slug AND c.id=d.party_company_id
+  AND c.deleted_at IS NULL AND c.is_active=1)
+ AND EXISTS(SELECT 1 FROM accounting_document_issues i WHERE i.main_company_slug=d.main_company_slug AND i.document_id=d.id
+ AND i.is_resolved=0 AND i.issue_code IN ('MODEL_NOT_FOUND','MODEL_MATCH_REVIEW'))
+ AND COALESCE(json_extract(d.raw_metadata,'$.modelRecheckAt'),'')<?
+ ORDER BY COALESCE(json_extract(d.raw_metadata,'$.modelRecheckAt'),''),d.issue_date,d.id LIMIT 2`)
+ .bind(new Date(Date.now()-60*60000).toISOString()).all<Row>()).results||[];
+ for(const d of docs){
+  const slug=text(d.main_company_slug),id=text(d.id),meta=safeJson(d.raw_metadata);
+  const [lineRows,modelRows]=await Promise.all([
+   env.DB.prepare("SELECT id,description,raw_metadata FROM accounting_document_lines WHERE main_company_slug=? AND document_id=? ORDER BY line_no").bind(slug,id).all<Row>(),
+   env.DB.prepare("SELECT id,model_name,model_code,company_id,customer_id,deleted_at FROM model_records WHERE main_company_slug=? AND deleted_at IS NULL LIMIT 10001").bind(slug).all<Row>()
+  ]);
+  const lines=lineRows.results||[],models=modelRows.results||[];
+  const existing=lines.some(l=>{const r=safeJson(l.raw_metadata);return Boolean(r.modelId||r.model_id||r.modelRecordId)});
+  const result=chooseCanonicalDocumentModels({models,lines,fileName:text(d.file_name),companyId:text(d.party_company_id),documentNo:text(d.document_no),explicitModelName:text(meta.modelName||meta.modelAdi||meta.documentModelName),allowEmbeddedExact:true});
+  const complete=lines.length>0&&lines.length<=20&&models.length<=10000&&!existing&&result.status!=="CONFLICT"&&result.status!=="AMBIGUOUS"&&result.models.every(m=>Boolean(m.id));
+  // Existing explicit line associations are authoritative. Do not overwrite.
+  const explicit=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='accounting_document_model_links'").first<Row>();
+  const hasExplicit=explicit?await env.DB.prepare("SELECT 1 n FROM accounting_document_model_links WHERE main_company_slug=? AND document_id=? LIMIT 1").bind(slug,id).first<Row>():null;
+  const guard=" AND status='REVIEW_REQUIRED' AND posted_at IS NULL AND deleted_at IS NULL AND updated_at=? AND raw_metadata=?";
+  if(!complete||hasExplicit){
+   await env.DB.prepare("UPDATE accounting_documents SET raw_metadata=json_set(raw_metadata,'$.modelRecheckAt',?) WHERE id=? AND main_company_slug=?"+guard).bind(stamp,id,slug,d.updated_at,d.raw_metadata).run();
+   continue;
+  }
+  // A single D1 batch uses a unique claim in document metadata. The claim is
+  // conditional on every line snapshot, current tenant, version and status.
+  const claim=crypto.randomUUID();
+  const checks=lines.map(()=>"EXISTS(SELECT 1 FROM accounting_document_lines l WHERE l.main_company_slug=? AND l.document_id=? AND l.id=? AND COALESCE(l.raw_metadata,'')=?)").join(" AND ");
+  const checkArgs=lines.flatMap(l=>[slug,id,l.id,text(l.raw_metadata)]);
+  const countGuard=" AND (SELECT count(*) FROM accounting_document_lines WHERE main_company_slug=? AND document_id=?)=?";
+  const explicitGuard=explicit?" AND NOT EXISTS(SELECT 1 FROM accounting_document_model_links x WHERE x.main_company_slug=accounting_documents.main_company_slug AND x.document_id=accounting_documents.id)":"";
+  const next=JSON.stringify({...meta,modelRecheckAt:stamp,modelRecheckClaim:claim,modelId:result.modelId||null,modelName:result.modelName||null,modelMatchStatus:result.status,modelIds:[...new Set(result.models.map(m=>m.id))],fileModelHint:result.fileHint});
+  const statements=[env.DB.prepare("UPDATE accounting_documents SET raw_metadata=?,updated_at=? WHERE id=? AND main_company_slug=?"+guard+countGuard+" AND "+checks+explicitGuard).bind(next,stamp,id,slug,d.updated_at,d.raw_metadata,slug,id,lines.length,...checkArgs)];
+  const claimGuard=" AND EXISTS(SELECT 1 FROM accounting_documents d WHERE d.id=? AND d.main_company_slug=? AND json_extract(d.raw_metadata,'$.modelRecheckClaim')=?)";
+  for(let i=0;i<lines.length;i++){
+   const l=lines[i],m=result.models[i];
+   statements.push(env.DB.prepare("UPDATE accounting_document_lines SET raw_metadata=?,updated_at=? WHERE id=? AND main_company_slug=? AND document_id=?"+claimGuard).bind(JSON.stringify({...safeJson(l.raw_metadata),modelId:m.id,modelName:m.name,modelMatchSource:m.source}),stamp,l.id,slug,id,id,slug,claim));
+  }
+  statements.push(env.DB.prepare("UPDATE accounting_document_issues SET is_resolved=1,resolved_at=? WHERE main_company_slug=? AND document_id=? AND is_resolved=0 AND issue_code IN ('MODEL_NOT_FOUND','MODEL_MATCH_REVIEW')"+claimGuard).bind(stamp,slug,id,id,slug,claim));
+  await env.DB.batch(statements);
+ }
 }
 
 async function stageFile(c:Context<AppEnv>,slug:string,file:File){const id=crypto.randomUUID(),ts=now(),safe=file.name.replace(/[^A-Za-z0-9._ÇĞİÖŞÜçğıöşü -]+/g,"_").slice(0,160),key=`accounting-intake/${slug}/${id}/${safe}`;await c.env.FILES.put(key,await file.arrayBuffer(),{httpMetadata:{contentType:file.type||"application/octet-stream"},customMetadata:{purpose:"TEMP_ACCOUNTING_INTAKE",originalName:file.name}});const ext=(file.name.split(".").pop()||"").toUpperCase();await c.env.DB.prepare(`INSERT INTO file_hub_assets(id,main_company_slug,logical_key,file_name,extension,mime_type,size_bytes,status,source_type,preview_status,preview_storage_key,metadata,first_seen_at,last_seen_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'AVAILABLE','ACCOUNTING_STAGING','READY',?,?,?,?,?,?)`).bind(id,slug,`accounting-staging:${id}`,file.name,ext,file.type||null,file.size,key,JSON.stringify({temporary:true,requiresCanonicalArchive:true,eBelge:true}),ts,ts,ts,ts).run();return{id,key,ext,fileName:file.name}}
