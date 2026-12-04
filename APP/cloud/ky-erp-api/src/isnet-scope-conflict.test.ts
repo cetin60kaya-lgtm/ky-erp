@@ -30,11 +30,11 @@ test("all conflict branches are explained without changing counters or repair ca
 });
 
 test("path output is bounded and outside-root, traversal and deceptive paths are redacted",()=>{
- const rows=Array.from({length:13},(_,i)=>index(i===0?"UNRELATED/private.pdf":i===1?root+"/../secret.pdf":i===2?root+"/\u202ereversed.pdf":i===3?root+"/"+("a/".repeat(513))+"long.pdf":root+"/safe-"+i+".pdf","other-"+i));
+ const rows=Array.from({length:13},(_,i)=>index(i===0?"UNRELATED/private.pdf":i===1?root+"/../secret.pdf":i===2?root+"/\u202ereversed.pdf":i===3?root+"/"+("a/".repeat(513))+"long.pdf":i===4?root+"/new\nline.pdf":i===5?root+"/nul\u0000.pdf":i===6?root+"/./hidden.pdf":root+"/safe-"+i+".pdf","other-"+i));
  const out=classifyScopeIndex(p,[index(),...rows],true);
  assert.equal(out.diff.conflicts,13);assert.equal(out.conflicts.length,10);
- assert.deepEqual(out.conflicts.slice(0,4).map(x=>x.path),[null,null,null,null]);
- assert.match(JSON.stringify(out.conflicts),/safe-4/);
+ assert.deepEqual(out.conflicts.slice(0,7).map(x=>x.path),[null,null,null,null,null,null,null]);
+ assert.match(JSON.stringify(out.conflicts),/safe-7/);
 });
 
 function fixture(rows:ReturnType<typeof index>[],patch:Partial<ScopeProof>={},changed=false){
