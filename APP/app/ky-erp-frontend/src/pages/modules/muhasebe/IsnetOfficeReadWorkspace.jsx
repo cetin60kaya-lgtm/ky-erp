@@ -41,6 +41,16 @@ const indexConflictReasons={
  INDEX_PATH_OCCUPIED:"Önceki dizin yolunu başka bir dosya veya klasör kullanıyor.",
  INDEX_FILE_NOT_IN_PROOF:"Dizinde açık görünen dosya kayıtlı Drive taramasında yok.",
 };
+const pdfEvidenceStatus={
+ NOT_SINGLE_PDF:"Bu taramada tek bir kayıp PDF dizin kaydı doğrulanamadı.",
+ INDEX_AMBIGUOUS:"Dizin kaydı veya mevcut ilişkiler tekil olarak doğrulanamadı.",
+ NO_CANDIDATE:"Kayıtlı e-Belge taramasında uygun aday yok.",
+ MULTIPLE_CANDIDATES:"Birden fazla aday bulundu; hiçbir dosya eşleştirilmedi.",
+ CANDIDATE_UNSUPPORTED:"Adayın adı veya biçimi doğrulanamadı.",
+ INSUFFICIENT:"İki özgün PDF’in içeriği karşılaştırılamadı. Değişiklik yapılamaz.",
+ CONTENT_DIFFERS:"İki özgün PDF’in SHA-256 değerleri farklı. Eşleştirme yapılamaz.",
+ EXACT_BYTES_ONLY:"İki özgün PDF’in baytları aynı. Bu, eski kaydı kaldırma veya bağlantıyı değiştirme onayı değildir.",
+};
 const states={QUEUED:"Sırada",RUNNING:"Devam ediyor",COMPLETE:"Tamamlandı",REVIEW_REQUIRED:"Kontrol gerekli",EXPIRED:"Süre doldu"};
 const stageNames={XML_ARCHIVE_INDEX:"XML Drive yazma / hash / indeks",PDF_ARCHIVE_INDEX:"PDF Drive yazma / hash / indeks",VALIDATE_SOURCE:"İşNet orijinal doğrulaması",PDF_SOURCE:"İşNet PDF kaynağı"};
 const running=j=>["QUEUED","RUNNING"].includes(j?.state);
@@ -54,6 +64,7 @@ function OfficeWorkspace({slug,openModule}){
  useEffect(()=>{const token={live:true};scopeLife.current=token;return()=>{token.live=false}},[]);
  const [scopeProof,setScopeProof]=useState(null),[scopeBusy,setScopeBusy]=useState(false),[scopeError,setScopeError]=useState(""),[scopeKnown,setScopeKnown]=useState(false);
  const [conflictDetails,setConflictDetails]=useState(null);
+ const [pdfEvidence,setPdfEvidence]=useState(null);
  const [xmlCheck,setXmlCheck]=useState(null);
  const xmlIntent=useRef(null);
  const [xmlTransport,setXmlTransport]=useState(null);
@@ -67,6 +78,17 @@ function OfficeWorkspace({slug,openModule}){
    if(v?.mainCompanySlug!==slug||v.diagnostic?.proofId!==proofId||v.diagnostic.basis!=="STORED_SCOPE_CHECKPOINT"||!Array.isArray(v.diagnostic.items))throw Error("Dizin çakışması doğrulanamadı.");
    if(token?.live)setConflictDetails({proofId,diagnostic:v.diagnostic});
   }catch(e){if(token?.live)setConflictDetails({proofId,error:e.message||"Dizin çakışması okunamadı."})}
+ }
+ async function inspectPdfEvidence(){
+  const proofId=scopeProof?.proofId,token=scopeLife.current;
+  if(!proofId||scopeProof.error!=="DRIVE_SCOPE_INDEX_MISMATCH"||scopeBusy||pdfEvidence?.busy)return;
+  setPdfEvidence({proofId,busy:true});
+  try{
+   const r=await apiGet("/isnet/office/archive-scope",{mainCompanySlug:slug,conflictProofId:proofId,pdfEvidence:"1"},{forceFresh:true,timeoutMs:18000});
+   const v=r?.ok===true?r.data:r;
+   if(v?.mainCompanySlug!==slug||v.pdfEvidence?.proofId!==proofId||v.pdfEvidence.basis!=="SINGLE_PDF_READ_ONLY")throw Error("Özgün PDF kanıtı doğrulanamadı.");
+   if(token?.live)setPdfEvidence({proofId,value:v.pdfEvidence});
+  }catch(e){if(token?.live)setPdfEvidence({proofId,error:e.message||"Özgün PDF kanıtı okunamadı."})}
  }
  const scopeResponse=r=>{const v=r?.ok===true?r.data:r;if(v?.mainCompanySlug!==slug||!("scope" in v))throw Error("Arşiv durumu doğrulanamadı.");return v.scope};
  async function verifyScope(){
@@ -179,6 +201,20 @@ function OfficeWorkspace({slug,openModule}){
    <small>Yalnız kayıtlı tarama ile dizin karşılaştırıldı. Canlı Drive yeniden taranmadı, hiçbir kayıt değiştirilmedi.</small>
    <ul>{conflictDetails.diagnostic.items.map((item,i)=><li key={i}>{indexConflictReasons[item.code]||"Dizin çakışması"} {item.path&&<code>{item.path}</code>}</li>)}</ul>
    {conflictDetails.diagnostic.truncated&&<small>Toplam {conflictDetails.diagnostic.total} çakışma. İlk kayıtlar gösteriliyor.</small>}
+   {conflictDetails.diagnostic.total===1&&conflictDetails.diagnostic.items[0]?.code==="INDEX_FILE_NOT_IN_PROOF"&&/\.pdf$/i.test(conflictDetails.diagnostic.items[0].path||"")&&<div>
+    <button type="button" disabled={scopeBusy||pdfEvidence?.busy} onClick={()=>void inspectPdfEvidence()}>{pdfEvidence?.busy?"PDF kanıtı okunuyor…":"Tek PDF kanıtını yalnız oku"}</button>
+    {pdfEvidence?.proofId===scopeProof.proofId&&pdfEvidence.error&&<small role="alert">{pdfEvidence.error}</small>}
+    {pdfEvidence?.proofId===scopeProof.proofId&&pdfEvidence.value&&<div role="status">
+     <small>{pdfEvidenceStatus[pdfEvidence.value.status]||"PDF kanıtı yetersiz."} Hiçbir dosya veya bağ değiştirilmedi.</small>
+     {pdfEvidence.value.candidatePath&&<small>Aday: <code>{pdfEvidence.value.candidatePath}</code></small>}
+     {pdfEvidence.value.identity==="DIFFERENT"&&<small>Drive dosya kimlikleri farklı.</small>}
+     {pdfEvidence.value.indexedSha==="MATCH"&&<small>Aday, kayıtlı dizin SHA-256 değeriyle eşleşiyor. Bu, eski özgünün baytlarını doğrulamaz.</small>}
+     {pdfEvidence.value.indexedSha==="DIFFERS"&&<small>Aday, kayıtlı dizin SHA-256 değerinden farklı.</small>}
+     {pdfEvidence.value.oldProvider==="TRASHED"&&<small>Eski Drive dosyası çöp kutusunda.</small>}
+     {pdfEvidence.value.oldUsage&&<small>Eski varlık: {pdfEvidence.value.oldUsage.relations} dosya ilişkisi, {pdfEvidence.value.oldUsage.activePointers} aktif ERP belge kaydı.</small>}
+     {pdfEvidence.value.candidateUsage&&<small>Aday varlık: {pdfEvidence.value.candidateUsage.relations} dosya ilişkisi, {pdfEvidence.value.candidateUsage.activePointers} aktif ERP belge kaydı.</small>}
+    </div>}
+   </div>}
   </div>}
  </div>}
  {xmlTransport&&scopeProof?.proofId&&xmlTransport.proofId===scopeProof.proofId&&<small role="status">{xmlTransport.code==="AWAITING_RECEIPT"?"XML doğrulama isteğinin kaydı bekleniyor.":(xmlStatusMessages[xmlTransport.code]||"XML durumu okunamadı.")+" ("+xmlTransport.code+")"}</small>}
