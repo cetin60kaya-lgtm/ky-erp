@@ -185,11 +185,14 @@ async function refreshProviderToken(c: Context<AppEnv>, account: Row) {
     .bind(accessCipher, refreshCipher || null, expiresAt, text(payload.scope || account.scopes) || null, now(), account.id).run();
   return { ...account, access_token_cipher: accessCipher, refresh_token_cipher: refreshCipher, token_expires_at: expiresAt, scopes: text(payload.scope || account.scopes) };
 }
-async function usableAccount(c: Context<AppEnv>, slug: string, accountId: string) {
+async function usableAccount(c: Context<AppEnv>, slug: string, accountId: string, allowRefresh=true) {
   let account = await c.env.DB.prepare(`SELECT * FROM file_hub_oauth_accounts WHERE id=? AND main_company_slug=? LIMIT 1`).bind(accountId, slug).first<Row>();
   if (!account) throw Object.assign(new Error("Bulut hesabı bulunamadı."), { code: "ACCOUNT_NOT_FOUND" });
   const expiry = Date.parse(text(account.token_expires_at));
-  if (!Number.isFinite(expiry) || expiry < Date.now() + 120000) account = await refreshProviderToken(c, account);
+  if (!Number.isFinite(expiry) || expiry < Date.now() + 120000) {
+    if(!allowRefresh)throw Error("DRIVE_SCOPE_DIAGNOSTIC_TOKEN_UNAVAILABLE");
+    account = await refreshProviderToken(c, account);
+  }
   return { account, accessToken: await decrypt(c, account.access_token_cipher) };
 }
 async function providerJson(url: string, token: string, init: RequestInit = {}) {
@@ -316,10 +319,10 @@ async function listMicrosoftChildren(token: string, parentId: string, driveId = 
   }));
 }
 
-async function connectionAccount(c: Context<AppEnv>, slug: string, connectionId: string) {
+async function connectionAccount(c: Context<AppEnv>, slug: string, connectionId: string, allowRefresh=true) {
   const link = await c.env.DB.prepare(`SELECT x.*,c.provider_type,c.remote_root_id,c.remote_root_name,c.name connection_name,c.is_active,c.sync_mode,c.metadata connection_metadata,a.account_email,a.display_name,a.provider_type account_provider,a.access_token_cipher,a.refresh_token_cipher,a.token_expires_at,a.scopes FROM file_hub_cloud_connection_accounts x JOIN file_hub_connections c ON c.id=x.connection_id AND c.main_company_slug=x.main_company_slug JOIN file_hub_oauth_accounts a ON a.id=x.oauth_account_id AND a.main_company_slug=x.main_company_slug WHERE x.connection_id=? AND x.main_company_slug=? LIMIT 1`).bind(connectionId, slug).first<Row>();
   if (!link) throw Object.assign(new Error("Bulut depolama bağlantısı bulunamadı."), { code: "CLOUD_CONNECTION_NOT_FOUND" });
-  const { account, accessToken } = await usableAccount(c, slug, text(link.oauth_account_id));
+  const { account, accessToken } = await usableAccount(c, slug, text(link.oauth_account_id),allowRefresh);
   return { link: { ...link, ...account }, accessToken };
 }
 // One bounded page lookup replaces up to twelve identical per-file reads.
@@ -1928,17 +1931,17 @@ async function isnetScopeBinding(c:Context<AppEnv>,slug:string){
  if(!root||parts.length>12||parts.some(p=>!p||p==="."||p===".."||/[\x00-\x1f]/.test(p)))throw Error("DRIVE_SCOPE_ROOT_UNVERIFIED");
  return {connectionId:text(row.storage_connection_id),root,remoteRootId:text(row.remote_root_id)||"root",accountId:text(row.oauth_account_id)};
 }
-async function isnetScopeSource(c:Context<AppEnv>,slug:string):Promise<RepairSource>{
+async function isnetScopeSource(c:Context<AppEnv>,slug:string,diagnosticSignal?:AbortSignal):Promise<RepairSource>{
  const selected=await isnetScopeBinding(c,slug),parts=selected.root.split("/");
- const {link,accessToken}=await connectionAccount(c,slug,selected.connectionId);
+ const {link,accessToken}=await connectionAccount(c,slug,selected.connectionId,!diagnosticSignal);
  if(text(link.oauth_account_id)!==selected.accountId||(text(link.remote_root_id)||"root")!==selected.remoteRootId||upper(link.provider_type)!=="GOOGLE_DRIVE"||Number(link.is_active)!==1)throw Error("DRIVE_SCOPE_NOT_READY");
- const get=(path:string,params:Record<string,string>)=>providerJson("https://www.googleapis.com/drive/v3/"+path+"?"+new URLSearchParams(params),accessToken,{method:"GET",redirect:"manual",signal:AbortSignal.timeout(5000)});
+ const get=(path:string,params:Record<string,string>)=>providerJson("https://www.googleapis.com/drive/v3/"+path+"?"+new URLSearchParams(params),accessToken,{method:"GET",redirect:"manual",signal:diagnosticSignal?AbortSignal.any([diagnosticSignal,AbortSignal.timeout(5000)]):AbortSignal.timeout(5000)});
  const base=await get("files/"+encodeURIComponent(selected.remoteRootId),{fields:"id,mimeType,trashed,driveId",supportsAllDrives:"true"});
  if(!base.id||base.trashed||base.mimeType!=="application/vnd.google-apps.folder")throw Error("DRIVE_SCOPE_ROOT_UNVERIFIED");
  const driveId=text(base.driveId),config={...selected,baseId:text(base.id),driveId};
  const driveParams=driveId?{driveId,corpora:"drive",includeItemsFromAllDrives:"true",supportsAllDrives:"true"}:{supportsAllDrives:"true",includeItemsFromAllDrives:"true",corpora:"user"};
  const changeParams={supportsAllDrives:"true",includeItemsFromAllDrives:"true",includeRemoved:"true",...(driveId?{driveId}:{})};
- return {config,file:async(id)=>get("files/"+encodeURIComponent(id),{fields:"id,name,mimeType,parents,trashed,size,sha256Checksum,md5Checksum,modifiedTime,createdTime,webViewLink",supportsAllDrives:"true"}),bytes:(id,size)=>readBoundedGoogleOriginal(id,accessToken,size),resolve:async()=>{
+ return {config,file:async(id)=>get("files/"+encodeURIComponent(id),{fields:"id,name,mimeType,parents,trashed,size,sha256Checksum,md5Checksum,modifiedTime,createdTime,headRevisionId,webViewLink",supportsAllDrives:"true"}),bytes:(id,size)=>readBoundedGoogleOriginal(id,accessToken,size,diagnosticSignal?(url,init)=>fetch(url,{...init,signal:AbortSignal.any([diagnosticSignal,init!.signal!])}):undefined),resolve:async()=>{
   const baseline=await get("changes/startPageToken",{fields:"startPageToken",supportsAllDrives:"true",...(driveId?{driveId}:{})});
   const chain=[];let parent=config.baseId;
   for(const name of parts){
@@ -1951,6 +1954,9 @@ async function isnetScopeSource(c:Context<AppEnv>,slug:string):Promise<RepairSou
   return {chain,token:text(baseline.startPageToken)};
  },children:async(id,token)=>get("files",{...driveParams,q:"'"+googleQueryValue(id)+"' in parents and trashed=false",fields:"nextPageToken,incompleteSearch,files(id,name,mimeType,parents,trashed)",pageSize:"500",spaces:"drive",...(token?{pageToken:token}:{})}),
  changes:async(token)=>get("changes",{...changeParams,pageToken:token,pageSize:"200",spaces:"drive",fields:"nextPageToken,newStartPageToken,changes(fileId,removed,file(id,name,parents,trashed))"})};
+}
+export function isnetScopeConflictEvidenceSource(c:Context<AppEnv>,slug:string){
+ return isnetScopeSource(c,slug,AbortSignal.timeout(12000));
 }
 export function isnetScopeXmlReadSteps(c:Context<AppEnv>,slug:string,actor:string){
  return {
