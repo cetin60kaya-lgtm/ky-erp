@@ -3,6 +3,7 @@
 // Existing File Hub cloud connection and explicit writable bindings only.
 // A file drop NEVER finalizes financial records or sends official documents.
 import type { Context, Hono } from "hono";
+import { folderCandidates, folderError, folderSnapshot, INSERT_SELECTED_FOLDER_RELATIONS, isInModelFolder, MAX_FOLDER_SELECTION, parseFolderSelection, selectedFolderRows } from "./model-folder-selection.ts";
 import { normalizeModelBoy, normalizeModelPrintArea } from "./model-file-boy";
 import { getAuthenticatedUser } from "./auth-cloud";
 import { archiveFileToCloudConnection, readFileHubAssetForMail } from "./file-hub-cloud-oauth";
@@ -237,66 +238,67 @@ async function list(c:Context<AppEnv>,id:string){
     relativePath:a.relative_path||"",variants:(()=>{try{return JSON.parse(a.relation_metadata||"{}").variants||[]}catch{return[]}})(),size:Number(a.size_bytes||0),documentId:a.document_id||null,
     documentNo:a.document_no||null,documentStatus:a.document_status||null,createdAt:a.created_at}));
 }
-/** Connect files already in Hakan Emp / modeller / MODEL[/subfolder] without copying or renaming.
- * Scans only existing File Hub index of a single enabled, readable DESEN/MODEL_SOURCE binding.
- */
+/** Attach only explicitly selected indexed assets from this exact model folder. */
 async function linkExistingModelFolder(c:Context<AppEnv>,id:string,preview=false){
   const {slug}=await scope(c,["DESEN"],!preview);
-  const m=await model(c,slug,id),name=safeName(m.model_name);
-  const bindingRows=(await c.env.DB.prepare(`SELECT b.storage_connection_id,b.root_path
+  const selection=preview?null:parseFolderSelection(await c.req.json().catch(()=>null));
+  const m=await model(c,slug,id),name=safeName(m.model_name),company=String(m.company_id||m.customer_id||"");
+  if(!name)throw folderError("MODEL_NAME_REQUIRED","Model adı boş.",422);
+  if(upper(m.status)==="ARCHIVE")throw folderError("ARCHIVED_MODEL","Arşiv modeline yeni dosya bağlamak için önce kartı etkinleştirin.");
+  const bindingRows=(await c.env.DB.prepare(`SELECT b.id,b.storage_connection_id,b.root_path
     FROM file_hub_bindings b JOIN file_hub_connections sc ON sc.id=b.storage_connection_id
       AND sc.main_company_slug=b.main_company_slug AND sc.is_active=1
     WHERE b.main_company_slug=? AND b.module_code='DESEN' AND b.purpose_code='MODEL_SOURCE'
-      AND b.read_enabled=1 AND b.sync_enabled=1 AND sc.sync_mode='CLOUD_API'`)
+      AND b.read_enabled=1 AND b.sync_enabled=1 AND sc.sync_mode='CLOUD_API' AND sc.provider_type='GOOGLE_DRIVE'`)
     .bind(slug).all<Row>()).results||[];
   if(bindingRows.length!==1||!text(bindingRows[0].root_path))
-    throw Object.assign(new Error("Mevcut Drive model kaynağı için tek etkin salt-okunur File Hub ataması gereklidir."),{code:"MODEL_FOLDER_BINDING_REQUIRED",status:409});
-  const root=text(bindingRows[0].root_path).replace(/\\/g,"/").replace(/^\/+|\/+$/g,"");
-  const prefix=root+"/"+name+"/";
-  let rows=(await c.env.DB.prepare(`SELECT a.id,a.file_name,a.extension,a.mime_type,a.size_bytes,l.storage_connection_id,l.relative_path
+    throw folderError("MODEL_FOLDER_BINDING_REQUIRED","Mevcut Drive model kaynağı için tek etkin salt-okunur File Hub ataması gereklidir.");
+  const b=bindingRows[0],connectionId=text(b.storage_connection_id);
+  const prefix=text(b.root_path).replace(/\\/g,"/").replace(/^\/+|\/+$/g,"")+"/"+name+"/";
+  const select=`SELECT a.id,a.file_name,a.extension,a.mime_type,a.size_bytes,a.updated_at asset_updated_at,
+      l.id location_id,l.relative_path,l.provider_file_id,l.provider_modified_at,l.updated_at location_updated_at,
+      EXISTS (SELECT 1 FROM file_hub_relations r WHERE r.main_company_slug=a.main_company_slug
+             AND r.file_asset_id=a.id AND r.entity_type='MODEL' AND r.entity_id=?) already_linked,
+      EXISTS (SELECT 1 FROM file_hub_relations r WHERE r.main_company_slug=a.main_company_slug AND r.file_asset_id=a.id
+             AND (r.entity_type='DOCUMENT' OR r.relation_type IN ('INVOICE','DELIVERY_NOTE'))) accounting_file
     FROM file_hub_locations l JOIN file_hub_assets a ON a.id=l.file_asset_id
       AND a.main_company_slug=l.main_company_slug AND a.status='AVAILABLE'
-    WHERE l.main_company_slug=? AND l.storage_connection_id=? AND l.is_available=1
-      AND LOWER(SUBSTR(REPLACE(l.relative_path,'\\','/'),1,LENGTH(?)))=LOWER(?)
-    ORDER BY l.relative_path LIMIT 501`)
-    .bind(slug,text(bindingRows[0].storage_connection_id),prefix,prefix).all<Row>()).results||[];
-  // SQLite LOWER() is ASCII-only. If a Turkish model folder (İ, Ş, Ğ, Ü ...)
-  // yields no direct hits, compare the actual indexed folder path with locale-aware JS.
-  // Only the exact model folder is accepted: not a fuzzy name/prefix match.
-  if(!rows.length){
-    const indexed=(await c.env.DB.prepare(`SELECT a.id,a.file_name,a.extension,a.mime_type,a.size_bytes,l.storage_connection_id,l.relative_path
-      FROM file_hub_locations l JOIN file_hub_assets a ON a.id=l.file_asset_id
-        AND a.main_company_slug=l.main_company_slug AND a.status='AVAILABLE'
-      WHERE l.main_company_slug=? AND l.storage_connection_id=? AND l.is_available=1
-      ORDER BY l.relative_path LIMIT 15001`)
-      .bind(slug,text(bindingRows[0].storage_connection_id)).all<Row>()).results||[];
-    if(indexed.length>15000)throw Object.assign(new Error("Model arşivi tarama sınırını aştı. File Hub indeksini daraltın."),{code:"MODEL_FOLDER_INDEX_TOO_LARGE",status:409});
-    const key=(v:string)=>v.replace(/\\/g,"/").normalize("NFKC").toLocaleUpperCase("tr-TR");
-    rows=indexed.filter(item=>key(text(item.relative_path)).startsWith(key(prefix))).slice(0,501);
+    WHERE l.main_company_slug=? AND l.storage_connection_id=? AND l.is_available=1`;
+  let rows=(await c.env.DB.prepare(select+`
+    AND LOWER(SUBSTR(LTRIM(REPLACE(TRIM(l.relative_path),CHAR(92),'/'),'/'),1,LENGTH(?)))=LOWER(?)
+    ORDER BY l.relative_path,l.id LIMIT 501`).bind(id,slug,connectionId,prefix,prefix).all<Row>()).results||[];
+  // SQLite LOWER is ASCII-only. Union the exact scoped unicode matches before
+  // deciding which rows actually belong to this model, not a filename guess.
+  if(!rows.length||/[^\x00-\x7f]/.test(prefix)){
+    const indexed=(await c.env.DB.prepare(select+" ORDER BY l.relative_path,l.id LIMIT 15001")
+      .bind(id,slug,connectionId).all<Row>()).results||[];
+    if(indexed.length>15000)throw folderError("MODEL_FOLDER_INDEX_TOO_LARGE","Model arşivi tarama sınırını aştı. File Hub indeksini daraltın.");
+    rows=indexed.filter(item=>isInModelFolder(item.relative_path,prefix)).slice(0,501);
   }
-    if(rows.length>500)throw Object.assign(new Error("Bu klasörde 500'den fazla dosya var; toplu bağlantı bölünmelidir."),{code:"MODEL_FOLDER_TOO_LARGE",status:409});
-  let linked=0,alreadyLinked=0;
-  for(const item of rows){
-    const existing=await c.env.DB.prepare("SELECT id FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='MODEL' AND entity_id=? LIMIT 1")
-      .bind(slug,item.id,id).first<Row>();
-    if(existing){alreadyLinked++;continue;}
-    if(preview){linked++;continue;}
-    const at=stamp();
-    await c.env.DB.prepare(`INSERT INTO file_hub_relations
-      (id,main_company_slug,file_asset_id,entity_type,entity_id,relation_type,is_primary,confidence,source,metadata,created_at,updated_at)
-      SELECT ?,?,?, 'MODEL',?,'MODEL_SOURCE',1,1,'EXISTING_DRIVE_FOLDER',?,?,?
-      WHERE NOT EXISTS (SELECT 1 FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='MODEL' AND entity_id=?)`)
-      .bind(crypto.randomUUID(),slug,item.id,id,
-        JSON.stringify({originalRelativePath:item.relative_path,folderPrefix:prefix,linkedFromExistingDrive:true}),at,at,
-        slug,item.id,id).run();
-    await syncFileHubDesignModel(c,{slug,modelName:text(m.model_name),fileAssetId:text(item.id),
-      purposeCode:"MODEL_SOURCE",extension:text(item.extension),fileName:text(item.file_name),
-      mimeType:text(item.mime_type),sizeBytes:Number(item.size_bytes||0),
-      providerType:"GOOGLE_DRIVE",storageConnectionId:text(item.storage_connection_id),
-      relativePath:text(item.relative_path)});
-    linked++;
+  if(rows.length>500)throw folderError("MODEL_FOLDER_TOO_LARGE","Bu klasörde 500'den fazla indeks satırı var.");
+  const candidates=folderCandidates(rows,prefix,name=>Boolean(archiveDocumentIdentity(name)));
+  const snapshot=await folderSnapshot([slug,id,company,String(m.model_name),upper(m.status),b.id,connectionId,b.root_path,prefix],candidates.fingerprint);
+  const base={found:candidates.files.length,folder:prefix,source:"FILE_HUB_EXISTING_DRIVE",copied:0,preview};
+  if(preview)return {...base,linked:0,alreadyLinked:candidates.files.filter(x=>x.alreadyLinked).length,
+    files:candidates.files,snapshot,selectionLimit:MAX_FOLDER_SELECTION};
+  const selected=selectedFolderRows(selection,snapshot,candidates);
+  const pending=selected.filter(x=>!x.candidate.alreadyLinked);
+  if(pending.length){
+    const approved=pending.map(({row,candidate})=>({
+      relationId:crypto.randomUUID(),assetId:candidate.id,locationId:row.location_id,
+      providerFileId:row.provider_file_id,relativePath:row.relative_path,fileName:row.file_name,
+      assetUpdatedAt:row.asset_updated_at??"",locationUpdatedAt:row.location_updated_at??"",
+      providerModifiedAt:row.provider_modified_at??"",
+      relationMetadata:JSON.stringify({originalRelativePath:row.relative_path,folderPrefix:prefix,linkedFromExistingDrive:true}),
+    }));
+    const result=await c.env.DB.prepare(INSERT_SELECTED_FOLDER_RELATIONS)
+      .bind(JSON.stringify(approved),slug,id,b.id,connectionId,b.root_path,String(m.model_name),company,stamp()).run();
+    if(Number(result.meta?.changes??0)!==pending.length)
+      throw folderError("MODEL_FOLDER_SNAPSHOT_CHANGED","Kaynak dosya veya klasör değişti. Yeniden tarayıp yalnız uygun dosyaları seçin.");
+    // ModelFilesPanel reads this canonical relation. Do not infer or rewrite a
+    // second DESEN workflow/model by name, nor mutate a File Hub asset or Drive.
   }
-  return {linked,alreadyLinked,found:rows.length,folder:prefix,source:"FILE_HUB_EXISTING_DRIVE",copied:0,preview,files:preview?rows.slice(0,50).map(x=>({fileName:x.file_name})):undefined};
+  return {...base,linked:pending.length,alreadyLinked:selected.length-pending.length};
 }
 
 async function outgoingBinding(c:Context<AppEnv>,slug:string){
@@ -367,6 +369,7 @@ export function registerModelFileTransferRoutes(app:Hono<AppEnv>){
     catch(e:any){return c.json(err(text(e.code)||"OUTGOING_LINK_FAILED",text(e.message)),Number(e.status)||409);}
   });
   app.get("/api/model-files/:modelId/folder-preview",async c=>{
+    c.header("Cache-Control","private,no-store");
     try{return c.json({ok:true,data:await linkExistingModelFolder(c,c.req.param("modelId"),true)});}
     catch(e:any){return c.json(err(text(e.code)||"MODEL_FOLDER_PREVIEW_FAILED",text(e.message)),Number(e.status)||409);}
   });
