@@ -14,7 +14,8 @@ export default function YerlesimKalipPage({activeMainCompany}){
  const [models,setModels]=useState([]),[mode,setMode]=useState(()=>new URLSearchParams(window.location.search).get("modelId")?"NEW":"OPEN"),[q,setQ]=useState(""),[company,setCompany]=useState(""),[modelId,setModelId]=useState(()=>new URLSearchParams(window.location.search).get("modelId")||""),[active,setActive]=useState(null),[page,setPage]=useState(0),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[message,setMessage]=useState(""),[pending,setPending]=useState(null);
  const seq=useRef(0);
  const load=useCallback(async()=>{const id=++seq.current;setLoading(true);setMessage("");try{const res=await getDesignModels(activeMainCompany);if(!Array.isArray(res?.rows))throw Error("Model listesi doğrulanamadı.");if(id===seq.current)setModels(res.rows);}catch(e){if(id===seq.current)setMessage(e.message||"Model listesi okunamadı.");}finally{if(id===seq.current)setLoading(false);}},[activeMainCompany]);
- useEffect(()=>{void load();return()=>{seq.current++;};},[load]);
+ const invalidateLoad=useCallback(()=>{seq.current++;},[]);
+ useEffect(()=>{void load();return invalidateLoad;},[load,invalidateLoad]);
  const companies=useMemo(()=>[...new Map(models.filter(m=>m.companyId).map(m=>[m.companyId,m.companyName||m.companyId])).entries()].sort((a,b)=>a[1].localeCompare(b[1],"tr")), [models]);
  const filtered=useMemo(()=>models.filter(m=>(!company||m.companyId===company)&&(!q.trim()||[m.modelName,m.modelCode,m.companyName].join(" ").toLocaleLowerCase("tr-TR").includes(q.trim().toLocaleLowerCase("tr-TR")))),[models,q,company]);
  const model=filtered.find(m=>m.id===modelId);
