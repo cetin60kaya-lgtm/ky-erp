@@ -1,0 +1,7 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {technicalPreviewName,isDesignCover,selectDesignCover,latestDesignFile} from "./desen-cover-policy.ts";
+const cover={id:"image",role:"MODEL_IMAGE",fileName:"SITORYA.jpg",previewUrl:"/api/file-hub/files/image/preview",contentType:"image/jpeg"};
+test("kalip varyantlari teknik dosyadir, model kapagi degil",()=>{for(const n of ["SITORYA K-BOY.jpg","SITORYA B-BOY.jpg","SOCUTE CEP K-B_BOY.jpg","MAYMUN 8 ARKA B_BOY.jpg","SITORYA KALIP.jpg"])assert.equal(technicalPreviewName(n),true,n);assert.equal(technicalPreviewName("SITORYA.jpg"),false);assert.equal(isDesignCover({...cover,fileName:"SITORYA.psd"}),false);assert.equal(isDesignCover({...cover,sourceFileName:"SITORYA.psd"}),false);assert.equal(isDesignCover({...cover,sourceRelativePath:"DESEN/Giden Desenler/SITORYA.jpg"}),false);});
+test("gecersiz ana gorsel veya kaynaksiz url kapak olamaz",()=>{assert.equal(selectDesignCover({files:[{...cover,fileName:"SITORYA K-BOY.jpg"},cover]}),cover);assert.equal(selectDesignCover({mainImage:{role:"MODEL_IMAGE",previewUrl:"/api/file-hub/files/p/preview"}}),null);});
+test("son dosya ekleme tarihi, modelin guncelleme tarihi degildir",()=>{const rows=[{...cover,createdAt:"2026-11-24T00:00:00Z",updatedAt:"2026-12-06T00:00:00Z"},{...cover,id:"p",fileName:"SITORYA.pdf",role:"PLACEMENT_PDF",createdAt:"2026-12-01T00:00:00Z"}];assert.equal(latestDesignFile({},rows).fileName,"SITORYA.pdf");});

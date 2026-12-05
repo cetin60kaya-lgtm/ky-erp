@@ -1,3 +1,4 @@
+import {technicalPreviewName} from "./desen-cover-policy.ts";
 /**
  * Drive dosyalarini canonical model kartina baglamak icin guvenli ve test edilebilir karar.
  * Genel firma koku, GENEL/IK/muhasebe klasorleri veya uzantisi uymayan dosyalar
@@ -37,7 +38,9 @@ export function selectCloudModelBinding(
     if (!modules.has(String(row.module_code ?? "").toUpperCase())) return false;
     const root = normalizeFileHubFolder(row.root_path);
     if (!root || !(filePath === root || filePath.startsWith(root + "/"))) return false;
-    const supported = extensionsByPurpose[String(row.purpose_code ?? "").toUpperCase()];
+    const purpose=String(row.purpose_code??"").toUpperCase();
+    if(purpose==="MODEL_IMAGE"&&technicalPreviewName(fileName))return false;
+    const supported = extensionsByPurpose[purpose];
     return Boolean(supported && supported.includes(extension));
   });
   matching.sort((a,b) => normalizeFileHubFolder(b.root_path).length - normalizeFileHubFolder(a.root_path).length);

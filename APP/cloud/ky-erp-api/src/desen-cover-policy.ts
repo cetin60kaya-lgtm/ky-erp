@@ -1,0 +1,31 @@
+type Row=Record<string,any>;
+const text=(v:unknown)=>String(v??"").trim();
+const rgb=/\.(?:jpe?g|png|webp)$/i;
+const normalize=(v:unknown)=>text(v).normalize("NFKD").replace(/[\u0300-\u036f]/g,"").replace(/[ıİ]/g,"I").toUpperCase();
+export function technicalPreviewName(value:unknown){
+ const name=normalize(value).replace(/\.[^.]+$/,"").replace(/[^A-Z0-9]+/g," ").trim();
+ return /(?:^| )(?:[KB](?: [KB])? BOY|[KB]BOY|KALIP|YERLESIM|PSD|PSB|RIP|KANAL|SEPARATION|SPOT)(?: |$)/.test(name);
+}
+export function isDesignCover(file:Row|null|undefined){
+ if(!file||file.role!=="MODEL_IMAGE"||file.isDtf===true)return false;
+ const name=text(file.fileName),path=text(file.sourceRelativePath).replace(/\\/g,"/");
+ if(!rgb.test(name)||technicalPreviewName(name)||technicalPreviewName(path.split("/").pop())||/(?:^|\/)(?:Giden Desenler|Yerleşim Dosyaları)(?:\/|$)/iu.test(path))return false;
+ const mime=text(file.contentType||file.mimeType).toLowerCase();
+ if(mime&&!["image/jpeg","image/png","image/webp"].includes(mime))return false;
+ const original=text(file.originalFileName||file.sourceFileName||file.derivedFromFileName||file.metadata?.sourceFileName||file.metadata?.derivedFromFileName);
+ if(/\.(?:psd|psb|tif|tiff)$/i.test(original)||technicalPreviewName(original))return false;
+ return !!(file.fileHubAssetId||file.storageKey||file.id)&&!!(file.previewUrl||file.thumbnailUrl||file.storageKey);
+}
+export function selectDesignCover(model:Row){
+ const files=Array.isArray(model.files)?model.files:[];
+ return files.find(isDesignCover)||(isDesignCover(model.mainImage)?model.mainImage:null);
+}
+export function latestDesignFile(model:Row,files:Row[]){
+ // File addition and provider dates are distinct from a model edit or repeated index scan.
+ const rows=files.filter(f=>!!text(f.id||f.fileHubAssetId)&&!!text(f.fileName)).map(f=>{
+ const stamp=text(f.firstLinkedAt||f.createdAt);
+ const ms=Date.parse(stamp);
+ return {fileName:text(f.fileName),role:text(f.role),addedAt:stamp,sourceModifiedAt:text(f.sourceModifiedAt),ms};
+ }).filter(f=>Number.isFinite(f.ms)).sort((a,b)=>b.ms-a.ms||a.fileName.localeCompare(b.fileName,"tr"));
+ return rows[0]||{fileName:"",role:"",addedAt:"",sourceModifiedAt:"",ms:0};
+}
