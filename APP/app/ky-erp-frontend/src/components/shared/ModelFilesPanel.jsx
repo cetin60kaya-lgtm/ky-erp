@@ -43,6 +43,11 @@ export default function ModelFilesPanel({ modelId, modelName = "", activeMainCom
   const [folderMode, setFolderMode] = useState(false);
   const [folderPreview, setFolderPreview] = useState(null);
   const [folderBusy, setFolderBusy] = useState(false);
+  const [selectedFolderIds, setSelectedFolderIds] = useState([]);
+  const folderScope = JSON.stringify([slug, String(modelId || "")]);
+  const currentFolderScope = useRef(folderScope);
+  currentFolderScope.current = folderScope;
+  const previewInScope = folderPreview?.scope === folderScope ? folderPreview : null;
   const [psdQuery, setPsdQuery] = useState("");
   const [psdItems, setPsdItems] = useState([]);
   const [selectedPsd, setSelectedPsd] = useState(null);
@@ -67,7 +72,7 @@ export default function ModelFilesPanel({ modelId, modelName = "", activeMainCom
       setError(err?.message || "Dosyalar listelenemedi.");
     } finally { setLoading(false); }
   }, [modelId, query, slug]);
-  useEffect(() => { setFiles([]); setIncoming([]); setError(""); setNotice(""); refresh(); }, [refresh]);
+  useEffect(() => { setFiles([]); setIncoming([]); setFolderPreview(null); setSelectedFolderIds([]); setError(""); setNotice(""); refresh(); }, [refresh]);
 
   const options = useMemo(() => {
     const list = [{ id: String(modelId), modelName: String(modelName || "") }, ...models];
@@ -92,25 +97,41 @@ export default function ModelFilesPanel({ modelId, modelName = "", activeMainCom
     setError(""); setNotice(""); setExpanded(true);
   };
   async function checkDriveFolder() {
-    if(!slug||!modelId||folderBusy)return;
-    setFolderBusy(true);setFolderPreview(null);setError("");setNotice("");
+    if(!slug||!modelId||folderBusy||readOnly)return;
+    const scope=folderScope;
+    setFolderBusy(true);setFolderPreview(null);setSelectedFolderIds([]);setError("");setNotice("");
     try{
       const result=await apiGet(`/model-files/${encodeURIComponent(modelId)}/folder-preview`,query,{forceFresh:true});
-      setFolderPreview(result?.data||result);
-    }catch(err){setError(err?.message||"Drive model klasörü kontrol edilemedi.");}
+      if(currentFolderScope.current===scope)setFolderPreview({...(result?.data||result),scope});
+    }catch(err){if(currentFolderScope.current===scope)setError(err?.message||"Drive model klasörü kontrol edilemedi.");}
     finally{setFolderBusy(false);}
   }
+  function toggleFolderSource(file,checked) {
+    if(folderBusy||readOnly||!previewInScope?.snapshot||!file.eligible||file.alreadyLinked)return;
+    const limit=Math.min(previewInScope.selectionLimit||30,30);
+    setSelectedFolderIds(prev=>checked?(prev.length<limit&& !prev.includes(file.id)?[...prev,file.id]:prev):prev.filter(id=>id!==file.id));
+  }
   async function linkDriveFolder() {
-    if(!folderPreview?.found||folderBusy||readOnly)return;
+    if(!previewInScope?.snapshot||!selectedFolderIds.length||folderBusy||readOnly)return;
+    const scope=folderScope;
+    const eligible=new Set((previewInScope.files||[]).filter(f=>f.eligible&&!f.alreadyLinked).map(f=>f.id));
+    if(selectedFolderIds.some(id=>!eligible.has(id)))return;
     setFolderBusy(true);setError("");setNotice("");
     try{
-      const result=await apiFetch(`/model-files/${encodeURIComponent(modelId)}/link-existing-folder`,{method:"POST",params:query});
+      const result=await apiFetch(`/model-files/${encodeURIComponent(modelId)}/link-existing-folder`,{
+        method:"POST",params:query,body:{snapshot:previewInScope.snapshot,selectedAssetIds:selectedFolderIds}
+      });
+      if(currentFolderScope.current!==scope)return;
       const info=result?.data||result;
       setNotice(`${info.linked||0} dosya bağlandı; ${info.alreadyLinked||0} dosya zaten bağlıydı. Drive orijinalleri değişmedi.`);
-      setFolderPreview(null);
+      setFolderPreview(null);setSelectedFolderIds([]);
       await refresh();onUploaded?.();
-    }catch(err){setError(err?.message||"Drive model klasörü bağlanamadı.");}
-    finally{setFolderBusy(false);}
+    }catch(err){
+      if(currentFolderScope.current===scope){
+        setFolderPreview(null);setSelectedFolderIds([]);
+        setError(err?.message||"Dosyalar bağlanamadı. Klasörü yeniden tarayın.");
+      }
+    }finally{setFolderBusy(false);}
   }
   async function searchExistingPsd() {
     if(psdQuery.trim().length<2 || psdBusy || readOnly)return;
@@ -220,12 +241,26 @@ export default function ModelFilesPanel({ modelId, modelName = "", activeMainCom
         <div className="ky-model-folder-import">
           <div><strong>Drive'daki mevcut model klasörü</strong><small>Örn. MAMBI klasöründeki MAMBI.pdf + MAMBI FT ÖLÇÜ.pdf — kaynaklar kopyalanmaz.</small></div>
           <button type="button" onClick={checkDriveFolder} disabled={folderBusy||busy}>{folderBusy?"Kontrol ediliyor…":"Drive Klasörünü Tara"}</button>
-          {folderPreview && <div className="ky-model-folder-preview">
-            <span>{folderPreview.found||0} dosya bulundu · {folderPreview.alreadyLinked||0} zaten bağlı · {folderPreview.linked||0} yeni bağlantı</span>
-            {folderPreview.files?.length>0 && <small>{folderPreview.files.slice(0,5).map((f)=>f.fileName).join(" · ")}{folderPreview.found>5?" …":""}</small>}
-            {folderPreview.found>0
-              ? <button type="button" onClick={linkDriveFolder} disabled={folderBusy}>Bu Klasörü Model Kartına Bağla</button>
-              : <small>Dosya bulunamadı. Drive File Hub taramasını ve klasör adının model adıyla eşleşmesini kontrol edin.</small>}
+          {previewInScope && <div className="ky-model-folder-preview">
+            <span>{previewInScope.found||0} dosya bulundu · {previewInScope.alreadyLinked||0} zaten bağlı</span>
+            <small>{previewInScope.folder}</small>
+            {previewInScope.files?.length ? <>
+              <fieldset disabled={folderBusy||busy}>
+                <legend>Yalnız bu modele ait kaynakları seçin (en çok {Math.min(previewInScope.selectionLimit||30,30)})</legend>
+                <ul>{previewInScope.files.map(file=><li key={file.id}>
+                  <label>
+                    <input type="checkbox" checked={selectedFolderIds.includes(file.id)}
+                      disabled={!previewInScope.snapshot||!file.eligible||file.alreadyLinked||(!selectedFolderIds.includes(file.id)&&selectedFolderIds.length>=Math.min(previewInScope.selectionLimit||30,30))}
+                      onChange={ev=>toggleFolderSource(file,ev.target.checked)} />
+                    {file.fileName} <small>{file.relativePath}</small>
+                    {file.alreadyLinked?" · Zaten bağlı":file.reason?" · "+file.reason:""}
+                  </label>
+                </li>)}</ul>
+              </fieldset>
+              <button type="button" onClick={linkDriveFolder} disabled={folderBusy||busy||!previewInScope.snapshot||selectedFolderIds.length===0}>
+                {selectedFolderIds.length} Seçili Dosyayı Bağla
+              </button>
+            </> : <small>Uygun klasör kaydı bulunamadı. Drive File Hub taramasını ve klasör adını kontrol edin.</small>}
           </div>}
         </div>
         <details className="ky-model-psd-existing">
