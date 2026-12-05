@@ -12,6 +12,8 @@ function parts(value:unknown){
   const path=clean(value).replace(/\\/g,"/").replace(/^\/+|\/+$/g,"").split("/");
   return path.every(p=>p&&p===p.trim()&&p!=="."&&p!==".."&&!/[\x00-\x1f\x7f]/.test(p))?path:[];
 }
+// Compare full paths, not basenames. Drive can store different IDs at the same path.
+const canonicalPath=(p:string[])=>p.map(part=>part.normalize("NFC").toUpperCase().normalize("NFC")).join("/");
 export function isInModelFolder(value:unknown,folder:string){
   const path=parts(value),root=parts(folder);
   return !!root.length&&path.length>root.length&&root.every((p,i)=>same(p,path[i]));
@@ -19,9 +21,12 @@ export function isInModelFolder(value:unknown,folder:string){
 type Candidate={id:string;fileName:string;relativePath:string;size:number;alreadyLinked:boolean;eligible:boolean;reason:string};
 export function folderCandidates(rows:Row[],folder:string,isDocument:(name:string)=>boolean){
   const evidence:[Row,Candidate][]=[];
+  const paths=new Map<string,number>();
   for(const row of rows){
     if(!isInModelFolder(row.relative_path,folder))continue;
     const path=parts(row.relative_path),fileName=clean(row.file_name),id=clean(row.id);
+    const pathKey=canonicalPath(path);
+    paths.set(pathKey,(paths.get(pathKey)||0)+1);
     if(!FILE_ID.test(id))continue;
     const ext=/\.([a-z0-9]+)$/i.exec(fileName)?.[1]?.toUpperCase()||"";
     let reason="";
@@ -42,6 +47,9 @@ export function folderCandidates(rows:Row[],folder:string,isDocument:(name:strin
   for(const [row,candidate] of evidence){
     if((assets.get(candidate.id)||0)>1||(providers.get(clean(row.provider_file_id))||0)>1){
       candidate.eligible=false;candidate.reason="Birden fazla indeks kaydı";
+    }
+    if((paths.get(canonicalPath(parts(row.relative_path)))||0)>1){
+      candidate.eligible=false;candidate.reason="Aynı Drive yolunda birden fazla kayıt";
     }
     if(!byId.has(candidate.id))byId.set(candidate.id,{row,candidate});
   }
@@ -99,6 +107,15 @@ WITH approved AS (
       AND l.relative_path=p.relative_path AND a.file_name=p.file_name
       AND COALESCE(a.updated_at,'')=p.asset_updated_at AND COALESCE(l.updated_at,'')=p.location_updated_at
       AND COALESCE(l.provider_modified_at,'')=p.provider_modified_at
+      -- SQLite NOCASE is ASCII-only. Detect same-path races within this insert,
+      -- while the freshly read preview handles NFC and Unicode case above.
+      AND NOT EXISTS (
+        SELECT 1 FROM file_hub_locations twin
+         WHERE twin.main_company_slug=?2 AND twin.storage_connection_id=?5
+           AND twin.is_available=1 AND twin.id<>p.location_id
+           AND TRIM(REPLACE(TRIM(twin.relative_path),CHAR(92),'/'),'/')
+               = TRIM(REPLACE(TRIM(p.relative_path),CHAR(92),'/'),'/') COLLATE NOCASE
+      )
       AND NOT EXISTS (SELECT 1 FROM file_hub_relations f WHERE f.main_company_slug=?2 AND f.file_asset_id=p.asset_id
                        AND (f.entity_type='DOCUMENT' OR f.relation_type IN ('INVOICE','DELIVERY_NOTE')))
 )
