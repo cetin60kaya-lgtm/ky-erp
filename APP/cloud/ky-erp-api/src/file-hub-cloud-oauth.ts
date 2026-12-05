@@ -10,7 +10,7 @@ import { syncFileHubDesignModel } from "./file-hub-design-sync";
 import { selectCloudModelBinding, canUseModelImageFolder, classifyDesignSourcePath, matchExistingDesignModelNames, normalizeDesignModelKey, findUniqueMissingDesignImageModel, selectDesignFileModelCandidates } from "./file-hub-cloud-model-binding";
 import { prioritizeGoogleScanQueue } from "./file-hub-google-priority";
 import { cloudRemovalRequiresFullReconciliation } from "./file-hub-delta-removal";
-import {stepScopeProof,requireScopeProof,type ScopeSource,SCOPE_PROOF,loadScopeRecord,scopeRefreshDecision,type ScopeProof,queueScopeVerification} from "./isnet-archive-scope.ts";
+import {stepScopeProof,requireScopeProof,type ScopeSource,SCOPE_PROOF,loadScopeRecord,scopeRefreshDecision,type ScopeProof,queueScopeVerification,expireScopeRepair,repairExpired} from "./isnet-archive-scope.ts";
 import {repairScopeIndexStep,type RepairSource,type ScopeRepairRequest} from "./isnet-scope-index-repair.ts";
 import type {OfficeFence} from "./isnet-office-coordinator.ts";
 
@@ -1971,11 +1971,15 @@ export function isnetScopeXmlReadSteps(c:Context<AppEnv>,slug:string,actor:strin
 export async function reconcileIsnetScopeXml(c:Context<AppEnv>,slug:string,actor:string,input:{proofId:string;confirmDigest?:string}){
  return reconcileExistingScopeXml(c.env.DB,c.env.FILES,slug,actor,await isnetScopeSource(c,slug),input);
 }
-export async function repairIsnetDriveScopeStep(c:Context<AppEnv>,slug:string,input:ScopeRepairRequest){return repairScopeIndexStep(c.env.DB,slug,await isnetScopeSource(c,slug),input)}
+export async function repairIsnetDriveScopeStep(c:Context<AppEnv>,slug:string,input:ScopeRepairRequest){return repairScopeIndexStep(c.env.DB,slug,()=>isnetScopeSource(c,slug),input)}
 export async function maintainIsnetDriveScope(c:Context<AppEnv>,slug:string,archiveCompletedAt=0,lease?:OfficeFence){
  const record=await loadScopeRecord(c.env.DB,slug);if(!record)return;
  const p=JSON.parse(record.data) as ScopeProof;
- if(lease&&p.state==="REVIEW_REQUIRED"&&p.repair?.state==="ACTIVE"&&Date.now()-p.startedAt<2*60*60*1000)return repairScopeIndexStep(c.env.DB,slug,await isnetScopeSource(c,slug),{proofId:p.id,resumeOnly:true,lease});
+ if(p.repair?.state==="ACTIVE"){
+  if(repairExpired(p)){await expireScopeRepair(c.env.DB,slug);return}
+  if(lease&&p.state==="REVIEW_REQUIRED")return repairScopeIndexStep(c.env.DB,slug,()=>isnetScopeSource(c,slug),{proofId:p.id,resumeOnly:true,lease});
+  return;
+ }
  const decision=scopeRefreshDecision(p,Date.now(),archiveCompletedAt);
  if(decision==="NONE")return;
  return verifyIsnetDriveScopeStep(c,slug,decision==="RESTART");
