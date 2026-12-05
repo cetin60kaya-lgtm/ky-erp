@@ -65,6 +65,7 @@ function OfficeWorkspace({slug,openModule}){
  const [scopeProof,setScopeProof]=useState(null),[scopeBusy,setScopeBusy]=useState(false),[scopeError,setScopeError]=useState(""),[scopeKnown,setScopeKnown]=useState(false);
  const [conflictDetails,setConflictDetails]=useState(null);
  const [pdfEvidence,setPdfEvidence]=useState(null);
+ const [retireState,setRetireState]=useState(null),retireLock=useRef(null);
  const [xmlCheck,setXmlCheck]=useState(null);
  const xmlIntent=useRef(null);
  const [xmlTransport,setXmlTransport]=useState(null);
@@ -89,6 +90,29 @@ function OfficeWorkspace({slug,openModule}){
    if(v?.mainCompanySlug!==slug||v.pdfEvidence?.proofId!==proofId||v.pdfEvidence.basis!=="SINGLE_PDF_READ_ONLY")throw Error("Özgün PDF kanıtı doğrulanamadı.");
    if(token?.live)setPdfEvidence({proofId,value:v.pdfEvidence});
   }catch(e){if(token?.live)setPdfEvidence({proofId,error:e.message||"Özgün PDF kanıtı okunamadı."})}
+ }
+ async function retireOldPdfLocation(){
+  const proofId=scopeProof?.proofId,token=scopeLife.current;
+  if(!proofId||scopeBusy||active||started.current||retireLock.current===proofId||pdfEvidence?.proofId!==proofId||pdfEvidence.value?.oldProvider!=="TRASHED")return;
+  retireLock.current=proofId;
+  scopeLock.current=true;
+  setScopeBusy(true);
+  setRetireState({proofId,busy:true});
+  let sent=false;
+  try{
+   const r=await apiGet("/isnet/office/archive-scope",{mainCompanySlug:slug,conflictProofId:proofId,retirePreview:"1"},{forceFresh:true,timeoutMs:24000});
+   const v=r?.ok===true?r.data:r;
+   if(!token?.live)return;
+   if(v?.mainCompanySlug!==slug||v.proofId!==proofId||!v.retirement)throw Error("Eski konumun pasife alınması için gerekli kanıt ve kullanım kontrolleri tamamlanmadı.");
+   if(!window.confirm("Yalnız eski, kullanılmayan PDF dizin konumu pasife alınacak. Drive dosyaları, mevcut ERP belgesi ve ilişkiler değişmeyecek. Onaylıyor musun?")){setRetireState(null);return;}
+   sent=true;
+   const {nonce,digest,expiresAt}=v.retirement;
+   const response=await apiPost("/isnet/office/archive-job",{mainCompanySlug:slug,action:"RETIRE_STALE_PDF_LOCATION",proofId,nonce,digest,expiresAt},{timeoutMs:28000});
+   const result=response?.ok===true?response.data:response;
+   if(result?.state!=="RETIRED"||result.mainCompanySlug!==slug||result.requiresNewScan!==true)throw Error("Sonuç doğrulanamadı.");
+   if(token?.live)setRetireState({proofId,done:true});
+  }catch(e){if(token?.live)setRetireState({proofId,error:sent?"İşlem sonucu doğrulanmadı. Tekrar göndermeden önce arşivi yeniden doğrula.":e.message||"Ön kontrol okunamadı.",sent})}
+  finally{scopeLock.current=false;if(!sent)retireLock.current=null;if(token?.live)setScopeBusy(false)}
  }
  const scopeResponse=r=>{const v=r?.ok===true?r.data:r;if(v?.mainCompanySlug!==slug||!("scope" in v))throw Error("Arşiv durumu doğrulanamadı.");return v.scope};
  async function verifyScope(){
@@ -213,6 +237,11 @@ function OfficeWorkspace({slug,openModule}){
      {pdfEvidence.value.oldProvider==="TRASHED"&&<small>Eski Drive dosyası çöp kutusunda.</small>}
      {pdfEvidence.value.oldUsage&&<small>Eski varlık: {pdfEvidence.value.oldUsage.relations} dosya ilişkisi, {pdfEvidence.value.oldUsage.activePointers} aktif ERP belge kaydı.</small>}
      {pdfEvidence.value.candidateUsage&&<small>Aday varlık: {pdfEvidence.value.candidateUsage.relations} dosya ilişkisi, {pdfEvidence.value.candidateUsage.activePointers} aktif ERP belge kaydı.</small>}
+     {pdfEvidence.value.oldProvider==="TRASHED"&&pdfEvidence.value.identity==="DIFFERENT"&&pdfEvidence.value.oldUsage?.relations===0&&pdfEvidence.value.oldUsage.activePointers===0&&pdfEvidence.value.candidateUsage?.relations===1&&pdfEvidence.value.candidateUsage.activePointers===1&&<div>
+      <button type="button" disabled={locked||uncertain||retireState?.proofId===scopeProof.proofId&&(retireState.busy||retireState.done||retireState.sent)} onClick={()=>void retireOldPdfLocation()}>Yalnız eski PDF dizin konumunu pasife al</button>
+      {retireState?.proofId===scopeProof.proofId&&retireState.error&&<small role="alert">{retireState.error}</small>}
+      {retireState?.proofId===scopeProof.proofId&&retireState.done&&<small role="status">Yalnız eski konum pasife alındı. Aktarım açılmadı; arşivi yeniden doğrula.</small>}
+     </div>}
     </div>}
    </div>}
   </div>}

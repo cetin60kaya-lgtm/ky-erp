@@ -14,6 +14,7 @@ import {getScopeXmlRead,queueScopeXmlRead,stepScopeXmlRead} from "./isnet-scope-
 import {canManageOwnCompanyStorage} from "./file-hub-company-owner-access";
 import {canReadScopeConflictDetails} from "./isnet-scope-conflict-access.ts";
 import {readScopeConflictPdfEvidence} from "./isnet-scope-conflict-evidence.ts";
+import {previewScopeLocationRetirement,retireScopeLocation} from "./isnet-scope-retire-location.ts";
 type Env={Bindings:Cloudflare.Env & {ISNET_OFFICE_REGISTRY_JSON?:string};Variables:{requestId:string}};
 export const OFFICE_HEARTBEAT_PATH="/api/isnet/office/heartbeat";
 export function isOfficeHeartbeatRequest(path:string,method:string){return path===OFFICE_HEARTBEAT_PATH&&method==="POST";}
@@ -77,6 +78,11 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
    const tenant=tenants[0]!;
    if(!canReadScopeConflictDetails(user,tenant))return c.json(error("FORBIDDEN"),403);
    try{
+    if(c.req.query("retirePreview")==="1"){
+     if(!accountingAccess(user,"PUT","/api/isnet/office/archive-job"))return c.json(error("FORBIDDEN"),403);
+     const retirement=await previewScopeLocationRetirement({db:c.env.DB,tenant,actor:String(user.id),proofId:conflictProofId,source:()=>isnetScopeConflictEvidenceSource(c,tenant)});
+     return c.json({ok:true,data:{mainCompanySlug:tenant,proofId:conflictProofId,retirement}});
+    }
     if(c.req.query("pdfEvidence")==="1")return c.json({ok:true,data:{mainCompanySlug:tenant,pdfEvidence:await readScopeConflictPdfEvidence(c.env.DB,tenant,conflictProofId,()=>isnetScopeConflictEvidenceSource(c,tenant))}});
     return c.json({ok:true,data:{mainCompanySlug:tenant,diagnostic:await getScopeIndexConflictDetails(c.env.DB,tenant,conflictProofId)}});
    }
@@ -120,6 +126,18 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
   const tenants=accountingTenantCandidates(c.req.query("mainCompanySlug")||"",c.req.header("X-KYERP-Tenant-Slug")||"",body||{});
   if(tenants.length!==1||!user||!accountingTenantReadAllowed(user,tenants[0]!)||!accountingAccess(user,"POST",c.req.path))return c.json(error("FORBIDDEN"),403);
   const tenant=tenants[0]!,reconcile=body?.action==="RECONCILE";
+  if(body?.action==="RETIRE_STALE_PDF_LOCATION"){
+   if(!canReadScopeConflictDetails(user,tenant)||!accountingAccess(user,"PUT",c.req.path))return c.json(error("FORBIDDEN"),403);
+   if(typeof body.proofId!=="string"||typeof body.nonce!=="string"||typeof body.digest!=="string"||typeof body.expiresAt!=="number")return c.json(error("ISNET_RETIRE_CONFIRMATION_REQUIRED"),400);
+   try{
+    const result=await retireScopeLocation({db:c.env.DB,tenant,actor:String(user.id),proofId:body.proofId,source:()=>isnetScopeConflictEvidenceSource(c,tenant)},{nonce:body.nonce,digest:body.digest,expiresAt:body.expiresAt});
+    return c.json({ok:true,data:{mainCompanySlug:tenant,...result}});
+   }catch(e){
+    const code=(e as Error).message;
+    if(["ISNET_RETIRE_CONFIRMATION_REQUIRED","ISNET_RETIRE_EVIDENCE_CHANGED","DRIVE_SCOPE_DIAGNOSTIC_STALE","DRIVE_SCOPE_DIAGNOSTIC_INPUT_INVALID"].includes(code))return c.json({ok:false,error:{code,message:"Onay veya tek PDF kanıtı değişti; konum pasife alınmadı."}},409);
+    return c.json({ok:false,error:{code:"ISNET_RETIRE_UNCONFIRMED",message:"Sonuç doğrulanamadı. Tekrar göndermeden önce yeni arşiv durumunu okuyun."}},503);
+   }
+  }
   const clientRequestId=reconcile&&typeof body?.requestId==="string"&&/^[a-f0-9-]{36}$/i.test(body.requestId)?body.requestId:"";
   let phase="AUTHORIZED";
   const trace=(next:string,code?:string)=>{phase=next;if(reconcile)console.info(JSON.stringify({event:"ISNET_RECOVERY_QUEUE",requestId:serverRequestId,clientRequestId,phase,elapsedMs:Date.now()-routeStart,...(code?{code}:{})}))};

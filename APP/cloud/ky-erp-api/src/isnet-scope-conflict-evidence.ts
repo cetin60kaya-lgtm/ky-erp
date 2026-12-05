@@ -15,7 +15,7 @@ type ProviderStatus="NOT_CHECKED"|"INSUFFICIENT"|"TRASHED"|"AVAILABLE"|"CONTENT_
 type RelationStatus={relations:number;activePointers:number};
 function counters(r:Row):RelationStatus{return {relations:Number(r.relations),activePointers:Number(r.active_pointers)}}
 async function locations(db:DB,tenant:string,p:ScopeProof,path:string,providerId?:string){
- return (await db.prepare(`SELECT l.id,l.provider_file_id,l.relative_path,l.provider_modified_at,l.updated_at,l.is_available,a.id asset_id,a.mime_type,a.size_bytes,a.status,a.updated_at asset_updated_at,a.sha256,
+ return (await db.prepare(`SELECT l.id,l.provider_file_id,l.relative_path,l.provider_modified_at,l.updated_at,l.location_role,l.is_available,a.id asset_id,a.mime_type,a.size_bytes,a.status,a.updated_at asset_updated_at,a.sha256,
  CASE WHEN json_valid(a.metadata) THEN json_extract(a.metadata,'$.providerSha256') END indexed_provider_sha,
  (SELECT COUNT(*) FROM file_hub_relations r WHERE r.main_company_slug=l.main_company_slug AND r.file_asset_id=a.id) relations,
  (SELECT COUNT(*) FROM accounting_documents d WHERE d.main_company_slug=l.main_company_slug AND d.deleted_at IS NULL AND (d.file_asset_id=a.id OR d.xml_file_asset_id=a.id OR d.pdf_file_asset_id=a.id)) active_pointers
@@ -28,7 +28,8 @@ function oldMetadata(m:Row,id:string,expectedName:string){
  return m.id===id&&m.name===expectedName&&m.mimeType===PDF&&m.trashed===false&&Array.isArray(m.parents)&&m.parents.length===1&&exactId(m.parents[0])&&typeof m.modifiedTime==="string"&&Boolean(m.modifiedTime)&&typeof m.headRevisionId==="string"&&Boolean(m.headRevisionId)&&shaPattern.test(String(m.sha256Checksum||""))&&Number.isSafeInteger(Number(m.size))&&Number(m.size)>0&&Number(m.size)<=MAX_BYTES;
 }
 function validRelations(r:Row){const c=counters(r);return Number.isSafeInteger(c.relations)&&c.relations>=0&&Number.isSafeInteger(c.activePointers)&&c.activePointers>=0;}
-export async function readScopeConflictPdfEvidence(db:DB,tenant:string,proofId:string,source:()=>Promise<RepairSource>,clock=Date.now){
+export type RetirePdfBasis={p:ScopeProof;old:Row;candidate:Row;oldFingerprint:string;candidateFingerprint:string};
+export async function readScopeConflictPdfEvidence(db:DB,tenant:string,proofId:string,source:()=>Promise<RepairSource>,clock=Date.now,onRetireBasis?:(value:RetirePdfBasis)=>void){
  const before=await loadScopeRecord(db,tenant);
  const detail=await getScopeIndexConflictDetails(db,tenant,proofId,clock());
  if(!before)throw Error("DRIVE_SCOPE_DIAGNOSTIC_STALE");
@@ -64,6 +65,7 @@ export async function readScopeConflictPdfEvidence(db:DB,tenant:string,proofId:s
   if(JSON.stringify(prev)!==JSON.stringify(oldRows)||JSON.stringify(next)!==JSON.stringify(currentRows))throw Error("DRIVE_SCOPE_DIAGNOSTIC_STALE");
   await loadAgain();
  };
+ let pinned:RetirePdfBasis|undefined;
  try{
   const provider=await source();
   if((["connectionId","root","remoteRootId","accountId","baseId","driveId"] as const).some(key=>provider.config[key]!==p.config[key]))throw Error("DRIVE_SCOPE_DIAGNOSTIC_STALE");
@@ -93,11 +95,18 @@ export async function readScopeConflictPdfEvidence(db:DB,tenant:string,proofId:s
   const candidateAgain=await provider.file(candidate[0]);
   if(metadataFingerprint(candidateAgain)!==metadataFingerprint(candidateMeta))throw Error("DRIVE_SCOPE_DIAGNOSTIC_STALE");
   await assertScopeSnapshotCurrent(p,provider,clock);
+  if(onRetireBasis&&base.oldProvider==="TRASHED"&&oldMeta&&counters(old).relations===0&&counters(old).activePointers===0&&
+     current&&current.relative_path===candidate[1]&&current.asset_id!==old.asset_id&&current.mime_type===PDF&&base.identity==="DIFFERENT"){
+   const trashAgain=await provider.file(old.provider_file_id);
+   if(trashAgain.trashed!==true||trashAgain.id!==old.provider_file_id||metadataFingerprint(trashAgain)!==metadataFingerprint(oldMeta))throw Error("DRIVE_SCOPE_DIAGNOSTIC_STALE");
+   pinned={p,old,candidate:current,oldFingerprint:metadataFingerprint(trashAgain),candidateFingerprint:metadataFingerprint(candidateAgain)};
+  }
  }catch(e){
   if(["DRIVE_SCOPE_DIAGNOSTIC_STALE","DRIVE_SCOPE_CHANGED","DRIVE_SCOPE_NOT_READY"].includes((e as Error).message))throw Error("DRIVE_SCOPE_DIAGNOSTIC_STALE");
   base.oldProvider="INSUFFICIENT";base.content="INSUFFICIENT";base.indexedSha="UNKNOWN";
  }
  await verifyRows();
+ if(pinned)onRetireBasis?.(pinned);
  // Even an indexed SHA hint is not two unavailable originals. No replacement
  // consent, relation plan, READY implication or action is produced here.
  return {...base,status:base.content==="EXACT_BYTES_MATCH"?"EXACT_BYTES_ONLY":base.content==="CONTENT_DIFFERS"?"CONTENT_DIFFERS":"INSUFFICIENT"};
