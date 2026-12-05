@@ -1,3 +1,4 @@
+import { PRINT_AREAS } from "./desenPrintAreas.js";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
@@ -43,24 +44,7 @@ import {
 
 export { DesenImage };
 
-export const PRINT_AREAS = [
-  ["FRONT", "Ön"],
-  ["BACK", "Arka"],
-  ["NECK", "Ense"],
-  ["NECK_LABEL", "Ense Etiket"],
-  ["LEFT_SLEEVE", "Sol Kol"],
-  ["RIGHT_SLEEVE", "Sağ Kol"],
-  ["LEFT_LEG", "Sol Paça"],
-  ["RIGHT_LEG", "Sağ Paça"],
-  ["POCKET", "Cep"],
-  ["COLLAR", "Yaka"],
-  ["FRONT_HEM", "Ön Etek"],
-  ["BACK_HEM", "Arka Etek"],
-  ["HOOD", "Kapüşon"],
-  ["SIDE_PANEL", "Yan Panel"],
-  ["STRIP", "Şerit"],
-  ["OTHER", "Diğer"],
-];
+export { PRINT_AREAS };
 
 export const CHANNEL_TYPES = [
   ["TRANSPARENT", "Şeffaf"],
