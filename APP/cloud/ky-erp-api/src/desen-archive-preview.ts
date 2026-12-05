@@ -37,7 +37,7 @@ export async function readDesenArchivePreview(c:Context<Env>,slug:string,model:R
     if(twins.length>100)throw Error("ARCHIVE_IMAGE_COLLISION_LIMIT");
     const imageTwins=twins.filter(t=>archiveRoleForPath(roots.filter(b=>b.storage_connection_id===t.storage_connection_id),text(t.relative_path),text(t.file_name))==="MODEL_IMAGE");
     const result=archiveCandidate(row,role,model,ownRoots,links,imageTwins,knownNames);
-    items.push({assetId:row.asset_id,fileName:row.file_name,relativePath:row.relative_path,role,providerFileId:row.provider_file_id,providerModifiedAt:row.provider_modified_at,sha256:row.provider_sha256,...result});
+    items.push({assetId:row.asset_id,locationId:row.location_id,fileName:row.file_name,relativePath:row.relative_path,role,providerFileId:row.provider_file_id,providerModifiedAt:row.provider_modified_at,sha256:row.provider_sha256,...result});
   }
   return {modelId:model.id,companyId:body.companyId,items,scanBasis:"FILE_HUB_INDEX_ONLY",scanned:Math.min(pageSize,scanned.length),nextOffset:scanned.length>pageSize?offset+pageSize:null,canBind:false};
 }

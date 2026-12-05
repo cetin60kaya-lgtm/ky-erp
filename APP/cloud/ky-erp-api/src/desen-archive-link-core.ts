@@ -1,0 +1,49 @@
+// One atomic, conditional insert. Existing relations and all business/source rows stay untouched.
+export const INSERT_ARCHIVE_REVIEW_RELATIONS=`
+WITH approved AS (
+ SELECT json_extract(value,'$.relationId') relation_id,json_extract(value,'$.assetId') asset_id,
+ json_extract(value,'$.locationId') location_id,json_extract(value,'$.connectionId') connection_id,
+ json_extract(value,'$.providerFileId') provider_file_id,json_extract(value,'$.relativePath') relative_path,
+ json_extract(value,'$.fileName') file_name,json_extract(value,'$.providerModifiedAt') modified_at,
+ json_extract(value,'$.sha256') sha256,json_extract(value,'$.sizeBytes') size_bytes,
+ json_extract(value,'$.assetUpdatedAt') asset_updated_at,json_extract(value,'$.locationUpdatedAt') location_updated_at,
+ json_extract(value,'$.bindingId') binding_id,json_extract(value,'$.rootPath') root_path,
+ json_extract(value,'$.role') role,json_extract(value,'$.metadata') relation_metadata
+ FROM json_each(?1)
+), eligible AS (
+ SELECT p.* FROM approved p
+ JOIN file_hub_assets a ON a.id=p.asset_id AND a.main_company_slug=?2 AND a.status='AVAILABLE'
+ JOIN file_hub_locations l ON l.id=p.location_id AND l.main_company_slug=?2 AND l.file_asset_id=a.id AND l.is_available=1
+ JOIN file_hub_connections s ON s.id=p.connection_id AND s.main_company_slug=?2 AND s.is_active=1 AND s.sync_mode='CLOUD_API' AND s.provider_type='GOOGLE_DRIVE'
+ JOIN file_hub_bindings b ON b.id=p.binding_id AND b.main_company_slug=?2 AND b.storage_connection_id=s.id AND b.module_code='DESEN' AND b.purpose_code=p.role AND b.root_path=p.root_path AND b.read_enabled=1 AND b.sync_enabled=1
+ WHERE l.storage_connection_id=s.id AND l.provider_file_id=p.provider_file_id AND l.relative_path=p.relative_path
+ AND l.provider_modified_at=p.modified_at AND l.updated_at=p.location_updated_at
+ AND a.updated_at=p.asset_updated_at AND a.file_name=p.file_name AND a.size_bytes=p.size_bytes
+ AND CASE WHEN json_valid(a.metadata) THEN lower(json_extract(a.metadata,'$.providerSha256')) END=p.sha256
+ AND (SELECT COUNT(*) FROM file_hub_locations t WHERE t.main_company_slug=?2 AND t.storage_connection_id=s.id AND t.provider_file_id=p.provider_file_id AND t.is_available=1)=1
+ AND NOT EXISTS(SELECT 1 FROM file_hub_relations r WHERE r.main_company_slug=?2 AND r.file_asset_id=a.id AND
+   (r.entity_type='DOCUMENT' OR r.relation_type IN ('INVOICE','DELIVERY_NOTE') OR (r.entity_type='MODEL' AND (r.entity_id<>?3 OR r.relation_type<>p.role))))
+ AND (p.role<>'MODEL_IMAGE' OR NOT EXISTS(SELECT 1 FROM file_hub_assets twin JOIN file_hub_locations tl ON tl.file_asset_id=twin.id AND tl.main_company_slug=twin.main_company_slug AND tl.is_available=1
+  JOIN file_hub_bindings tb ON tb.main_company_slug=?2 AND tb.storage_connection_id=tl.storage_connection_id AND tb.module_code='DESEN' AND tb.purpose_code='MODEL_IMAGE' AND tb.read_enabled=1 AND tb.sync_enabled=1
+  WHERE twin.main_company_slug=?2 AND twin.status='AVAILABLE' AND twin.id<>a.id AND lower(twin.file_name)=lower(a.file_name)
+  AND substr(lower(tl.relative_path),1,length(tb.root_path)+1)=lower(tb.root_path)||'/'
+  AND COALESCE(CASE WHEN json_valid(twin.metadata) THEN lower(json_extract(twin.metadata,'$.providerSha256')) END,'')<>p.sha256))
+)
+INSERT INTO file_hub_relations(id,main_company_slug,file_asset_id,entity_type,entity_id,relation_type,is_primary,confidence,source,metadata,created_at,updated_at)
+SELECT e.relation_id,?2,e.asset_id,'MODEL',?3,e.role,0,1,'DESEN_ARCHIVE_REVIEW',e.relation_metadata,?5,?5
+FROM eligible e
+WHERE (SELECT COUNT(*) FROM eligible)=(SELECT COUNT(*) FROM approved)
+AND EXISTS(SELECT 1 FROM model_records m JOIN companies c ON c.id=?4 AND c.main_company_slug=?2 AND c.deleted_at IS NULL AND COALESCE(c.is_active,1)=1
+ WHERE m.main_company_slug=?2 AND m.id=?3 AND m.deleted_at IS NULL AND COALESCE(NULLIF(m.company_id,''),m.customer_id,'')=?4
+ AND (COALESCE(m.company_id,'')='' OR COALESCE(m.customer_id,'')='' OR m.company_id=m.customer_id)
+ AND UPPER(COALESCE(m.status,'')) NOT IN ('ARCHIVE','ARCHIVED','CANCELLED','IPTAL'))
+AND NOT EXISTS(SELECT 1 FROM file_hub_relations r WHERE r.main_company_slug=?2 AND r.file_asset_id=e.asset_id AND r.entity_type='MODEL' AND r.entity_id=?3 AND r.relation_type=e.role)`;
+const text=(v:unknown)=>v==null?"":String(v).trim();
+const parts=new Set(["MODEL","FRONT","BACK","ARM","LEFT_SLEEVE","RIGHT_SLEEVE","NECK","NECK_LABEL","LEFT_LEG","RIGHT_LEG","POCKET","COLLAR","OTHER"]);
+export function archiveReviewFields(input:Record<string,any>,role:string){
+ const part=text(input.part),revision=text(input.designRevision),evidence=text(input.evidenceNote),boy=text(input.boy);
+ if(input.confirmedContent!==true||!parts.has(part)||!revision||revision.length>80||evidence.length<12||evidence.length>300||boy.length>80||
+   (role==="OUTGOING_DESIGN"&&(part==="MODEL"||part==="OTHER"||!boy)))throw Error("ARCHIVE_OPERATOR_EVIDENCE_REQUIRED");
+ return {part,designRevision:revision,evidenceNote:evidence,boy};
+}
+export const equalArchiveProof=(a:Record<string,any>,b:Record<string,any>)=>JSON.stringify(a)===JSON.stringify(b);
