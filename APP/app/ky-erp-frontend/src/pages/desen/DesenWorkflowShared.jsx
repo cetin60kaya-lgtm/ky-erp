@@ -1,3 +1,4 @@
+import DesenRegionPicker from "./DesenRegionPicker";
 import { finishManualDesignImage } from "./desenManualSave";
 import { PRINT_AREAS } from "./desenPrintAreas.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -375,7 +376,7 @@ export function ModelEditorModal({
 
   const applyQuickCombination = (codes) => {
     update({
-      operations: codes.map((code, index) =>
+      operations: [...new Set([...draft.operations.map(o=>o.printAreaCode),...codes])].map((code, index) =>
         draftOperation(
           draft.operations.find((item) => item.printAreaCode === code) || {
             printAreaCode: code,
@@ -731,7 +732,7 @@ export function ModelEditorModal({
           <div className="dsg-quick-combos">
             <span>Hızlı kombinasyon:</span>
             <button onClick={() => applyQuickCombination(["FRONT"])}>
-              Yalnız Ön
+              Ön ekle
             </button>
             <button onClick={() => applyQuickCombination(["FRONT", "NECK"])}>
               Ön + Ense
@@ -746,23 +747,9 @@ export function ModelEditorModal({
             >
               Ön + İki Kol
             </button>
-            <select
-              value=""
-              onChange={(event) =>
-                event.target.value && addArea(event.target.value)
-              }
-            >
-              <option value="">Bölge ekle…</option>
-              {PRINT_AREAS.filter(
-                ([code]) =>
-                  !draft.operations.some((item) => item.printAreaCode === code),
-              ).map(([code, label]) => (
-                <option key={code} value={code}>
-                  {label}
-                </option>
-              ))}
-            </select>
+
           </div>
+          <DesenRegionPicker operations={draft.operations} selectedCode={operation?.printAreaCode} onSelect={code=>{const i=draft.operations.findIndex(o=>o.printAreaCode===code);if(i>=0)setActiveOperationIndex(i);else addArea(code);}}/>
           <div className="dsg-area-cards">
             {draft.operations.map((item, index) => (
               <article

@@ -1,62 +1,50 @@
+import {useCallback,useEffect,useMemo,useRef,useState} from "react";
+import {FileImage,Filter,LoaderCircle,Pencil,RefreshCw,Upload} from "lucide-react";
+import DesenRegionPicker from "./DesenRegionPicker";
 import DesenPlacementPlan from "./DesenPlacementPlan";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { FileImage, Filter, Layers3, LoaderCircle, Pencil, RefreshCw, Ruler, Search, Upload } from "lucide-react";
 import DesenPlateFinder from "./DesenPlateFinder";
 import {openModel360Card} from "../../components/shared/model360Bridge";
-const technicalLabel={READY:"Yerleşim hazır",WAITING:"Teknik iş bekliyor",REVIEW:"Teknik kanıt eksik",REVISION_PENDING:"Revize bekliyor",ARCHIVE_CLOSED:"2026 arşiv · işlem kapalı"};
-import { getDesignCompanies, getDesignModels, updateDesignOperation, uploadDesignWorkflowFile } from "../../services/desenWorkflowApi";
-import { loadModuleData, moduleLoadMessage } from "../../utils/resilientDataLoader";
-import { DesenImage, EmptyState, ImagePreview, Pager, WideModal } from "./DesenWorkflowShared";
-
-export default function YerlesimKalipPage({ activeMainCompany }) {
-  const [models, setModels] = useState([]);
-  const [companies, setCompanies] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [message, setMessage] = useState("");
-  const [active, setActive] = useState(null);
-  const [page, setPage] = useState(0);
-  const [filters, setFilters] = useState({ q: "", companyId: "", placementStatus: "OPEN", moldType: "" });
-  const load = useCallback(async () => {
-    if (!activeMainCompany?.slug && !activeMainCompany?.id) return;
-    setLoading(true);
-    try {
-      const tenant = activeMainCompany?.slug || activeMainCompany?.id;
-      const result = await loadModuleData({
-        scope: `desen:${tenant}:yerlesim:${filters.q}:${filters.companyId}:${filters.placementStatus}`,
-        sources: {
-          models: { critical: true, load: () => getDesignModels(activeMainCompany, { q: filters.q, companyId: filters.companyId, placementStatus: "" }) },
-          companies: { fallback: [], load: () => getDesignCompanies(activeMainCompany) },
-        },
-      });
-      if (result.states.models.status !== "error") setModels(result.data.models?.rows || []);
-      if (result.states.companies.status !== "error") setCompanies(result.data.companies || []);
-      setMessage(moduleLoadMessage(result, "Yerleşim ana kuyruğu yüklenemedi; son başarılı kayıtlar korunuyor.", "Firma filtresi yenilenemedi; yerleşim kuyruğu kullanılabilir."));
-    } catch (error) { setMessage(error?.message || "Yerleşim kuyruğu yüklenemedi."); }
-    finally { setLoading(false); }
-  }, [activeMainCompany, filters.companyId, filters.placementStatus, filters.q]);
-  useEffect(() => { const timer = window.setTimeout(load, 200); return () => window.clearTimeout(timer); }, [activeMainCompany?.slug, filters.q, filters.companyId, filters.placementStatus, load]);
-  useEffect(() => { setPage(0); }, [filters.q, filters.companyId, filters.placementStatus, filters.moldType]);
-  const rows = useMemo(() => models.flatMap((model) => (Array.isArray(model.operations) ? model.operations : []).map((operation) => ({ model, operation }))).filter(({operation})=>(!filters.moldType||operation.moldType===filters.moldType)&&(!filters.placementStatus||(filters.placementStatus==="OPEN"?["WAITING","REVIEW","REVISION_PENDING"].includes(operation.placementEvidence||"REVIEW"):(operation.placementEvidence||"REVIEW")===filters.placementStatus))), [models, filters.moldType,filters.placementStatus]);
-  const pageCount = Math.ceil(rows.length / 100);
-  const visibleRows = rows.slice(page * 100, page * 100 + 100);
-  return <>
-    <section className="dsg-toolbar-card"><div className="dsg-filter-grid technical"><label className="dsg-search"><Search size={16} /><input value={filters.q} onChange={(event) => setFilters((current) => ({ ...current, q: event.target.value }))} placeholder="Model veya firma ara" /></label><select value={filters.companyId} onChange={(event) => setFilters((current) => ({ ...current, companyId: event.target.value }))}><option value="">Tüm firmalar</option>{companies.map((company) => <option key={company.id} value={company.id}>{company.name}</option>)}</select><select value={filters.placementStatus} onChange={(event) => setFilters((current) => ({ ...current, placementStatus: event.target.value }))}><option value="OPEN">Aktif yerleşim işleri</option><option value="">Tüm teknik kayıtlar</option><option value="ARCHIVE_CLOSED">2026 arşiv (işlem kapalı)</option><option value="REVIEW">Teknik kanıt eksik</option><option value="WAITING">Teknik iş bekliyor</option><option value="READY">Yerleşim Hazır</option><option value="REVISION_PENDING">Revize Bekliyor</option></select><select value={filters.moldType} onChange={(event) => setFilters((current) => ({ ...current, moldType: event.target.value }))}><option value="">Tüm kalıp tipleri</option><option value="K_BOY">K-Boy</option><option value="B_BOY">B-Boy</option><option value="SPECIAL">Özel</option><option value="UNDEFINED">Belirsiz</option></select><button className="dsg-btn" onClick={load}><RefreshCw size={16} /> Yenile</button></div></section>
-    <DesenPlateFinder activeMainCompany={activeMainCompany} query={filters.q} />
-    <section className="dsg-card"><p><strong>İş sırası:</strong> Baskı bölgesini seç → varsa mevcut yerleşim PDF’sini oku → beden/yaş, baskı ölçüsü ve konumu doğrula → dosya ile veya dosyasız manuel onayla. 2026 kapalı arşiv aktif kuyruğa girmez. Arşiv kapanışı üretim onayı değildir.</p></section>
-    {message && <div className="dsg-page-message">{message}</div>}
-    <section className="dsg-card"><header className="dsg-card-head"><div><h2>Teknik Yerleşim Kuyruğu</h2><p>Model ve firma bilgileri Desen kaydından gelir; yalnız baskı bölgesi bazlı teknik iş tamamlanır.</p></div><span>{rows.length} baskı bölgesi</span></header>{loading ? <div className="dsg-loading"><LoaderCircle className="spin" /> Teknik kuyruk yükleniyor…</div> : !rows.length ? <EmptyState icon={Filter} title="Bu filtrede teknik iş yok" text="Yerleşim bekleyen baskı bölgeleri burada listelenir." /> : <><div className="dsg-tech-list"><div className="dsg-tech-row head"><span>Görsel</span><span>Model</span><span>Firma</span><span>Baskı Bölgesi</span><span>Kalıp Tipi</span><span>Kanal / Kalıp</span><span>Yerleşim</span><span>Boyahane</span><span /></div>{visibleRows.map(({ model, operation }) => <button className="dsg-tech-row" key={operation.id} onClick={() => setActive({ model, operation })}><span className="dsg-row-thumb">{model.mainImage ? <DesenImage src={model.mainImage.thumbnailUrl || model.mainImage.previewUrl} alt="" /> : <FileImage />}</span><strong>{model.modelName}</strong><span>{model.companyName}</span><span>{operation.printAreaName}</span><span>{({K_BOY:"K-Boy",B_BOY:"B-Boy",SPECIAL:"Özel"})[operation.moldType]||"Belirsiz"}</span><span>{(operation.totals?.activeChannelCount || 0)} / {(operation.totals?.totalMoldCount || 0)}</span><span>{technicalLabel[operation.placementEvidence]||"Teknik kanıt eksik"}</span><span>{model.technicalEvidence?.dyehouseReady?"Hazır":operation.totals?.activeChannelCount?"Kontrol gerekli":"Kanal verisi yok"}</span><span className="dsg-btn compact"><Pencil size={15} /> Düzenle</span></button>)}</div><Pager index={page} count={pageCount} onPrevious={() => setPage((value) => Math.max(0, value - 1))} onNext={() => setPage((value) => Math.min(pageCount - 1, value + 1))} /></>}</section>
-    {active && <PlacementModal activeMainCompany={activeMainCompany} model={active.model} operation={active.operation} onClose={() => setActive(null)} onSaved={async () => { setActive(null); await load(); }} />}
-  </>;
+import {createDesignOperation,getDesignModel,getDesignModels,updateDesignOperation,uploadDesignWorkflowFile} from "../../services/desenWorkflowApi";
+import {DesenImage,EmptyState,ImagePreview,Pager,WideModal} from "./DesenWorkflowShared";
+const technicalLabel={READY:"Yerleşim hazır",WAITING:"Teknik iş bekliyor",REVIEW:"Teknik kanıt eksik",REVISION_PENDING:"Revize bekliyor",ARCHIVE_CLOSED:"Arşiv"};
+const OPEN=new Set(["WAITING","REVIEW","REVISION_PENDING"]);
+export default function YerlesimKalipPage({activeMainCompany}){
+ const [models,setModels]=useState([]),[mode,setMode]=useState("OPEN"),[q,setQ]=useState(""),[company,setCompany]=useState(""),[modelId,setModelId]=useState(""),[active,setActive]=useState(null),[page,setPage]=useState(0),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[message,setMessage]=useState(""),[pending,setPending]=useState(null);
+ const seq=useRef(0);
+ const load=useCallback(async()=>{const id=++seq.current;setLoading(true);setMessage("");try{const res=await getDesignModels(activeMainCompany);if(!Array.isArray(res?.rows))throw Error("Model listesi doğrulanamadı.");if(id===seq.current)setModels(res.rows);}catch(e){if(id===seq.current)setMessage(e.message||"Model listesi okunamadı.");}finally{if(id===seq.current)setLoading(false);}},[activeMainCompany]);
+ useEffect(()=>{void load();return()=>{seq.current++;};},[load]);
+ const companies=useMemo(()=>[...new Map(models.filter(m=>m.companyId).map(m=>[m.companyId,m.companyName||m.companyId])).entries()].sort((a,b)=>a[1].localeCompare(b[1],"tr")), [models]);
+ const filtered=useMemo(()=>models.filter(m=>(!company||m.companyId===company)&&(!q.trim()||[m.modelName,m.modelCode,m.companyName].join(" ").toLocaleLowerCase("tr-TR").includes(q.trim().toLocaleLowerCase("tr-TR")))),[models,q,company]);
+ const model=filtered.find(m=>m.id===modelId);
+ const operations=useMemo(()=>filtered.flatMap(m=>(m.operations||[]).map(o=>({model:m,operation:o}))),[filtered]);
+ const rows=operations.filter(({operation:o})=>mode==="OPEN"?OPEN.has(o.placementEvidence):mode==="ARCHIVE"?o.placementEvidence==="ARCHIVE_CLOSED":mode==="READY"?o.placementEvidence==="READY":true);
+ useEffect(()=>setPage(0),[mode,q,company]);
+ function choose(code,label){if(!model||loading||busy)return;const existing=model.operations.find(o=>o.printAreaCode===code);if(existing){setActive({model,operation:existing});return;}setPending({modelId:model.id,code,label});}
+ async function createRegion(){if(!pending||busy)return;setBusy(true);setMessage("");try{const current=await getDesignModel(activeMainCompany,pending.modelId);if(!current?.id)throw Error("Model doğrulanamadı.");let op=current.operations.find(o=>o.printAreaCode===pending.code);let saved=current;if(!op){try{saved=await createDesignOperation(activeMainCompany,current.id,{printAreaCode:pending.code,printAreaName:pending.label});}catch(e){if(e.code!=="OPERATION_EXISTS")throw e;saved=await getDesignModel(activeMainCompany,current.id);}op=saved.operations?.find(o=>o.printAreaCode===pending.code);}if(!op)throw Error("Baskı bölgesi kaydı doğrulanamadı.");setPending(null);setActive({model:saved,operation:op});setModels(old=>old.map(m=>m.id===saved.id?saved:m));}catch(e){setMessage(e.message||"Bölge oluşturulamadı.");}finally{setBusy(false);}}
+ const pageCount=Math.ceil(rows.length/50);
+ return <>
+ <section className="dsg-card"><header className="dsg-card-head"><div><h2>Yerleşim çalışma merkezi</h2><p>Modeli seçin, baskı bölgesini açın; ölçü, görsel ve PDF aynı teknik kartta.</p></div><button type="button" className="dsg-btn" onClick={load} disabled={loading}><RefreshCw size={16}/> Yenile</button></header>
+ <div className="dsg-work-tabs" role="group" aria-label="Yerleşim görünümü">{[["OPEN","Aktif işler"],["NEW","Yeni teknik giriş"],["READY","Hazır"],["ARCHIVE","2026 arşiv"],["ALL","Tüm kayıtlar"]].map(([v,l])=><button type="button" key={v} className="dsg-btn" aria-pressed={mode===v} onClick={()=>setMode(v)}>{l}{v==="OPEN"?" ("+operations.filter(({operation:o})=>OPEN.has(o.placementEvidence)).length+")":""}</button>)}</div>
+ <div className="dsg-work-select"><label><span>Model veya firma ara</span><input value={q} onChange={e=>{setQ(e.target.value);setModelId("");}} placeholder="Model adı"/></label><label><span>Firma</span><select value={company} onChange={e=>{setCompany(e.target.value);setModelId("");}}><option value="">Tüm firmalar</option>{companies.map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label></div>
+ {mode==="NEW"&&<><div className="dsg-work-select" style={{marginTop:10}}><label><span>Model kartı</span><select value={modelId} disabled={loading} onChange={e=>setModelId(e.target.value)}><option value="">Model seçin ({filtered.length})</option>{filtered.map(m=><option value={m.id} key={m.id}>{m.modelName} · {m.companyName}</option>)}</select></label></div>{model?<div className="dsg-work-model"><span className="dsg-row-thumb">{model.mainImage?<DesenImage src={model.mainImage.thumbnailUrl||model.mainImage.previewUrl} alt=""/>:<FileImage/>}</span><div><strong>{model.modelName}</strong><p>{model.companyName}</p></div><button type="button" className="dsg-btn" onClick={()=>openModel360Card({modelId:model.id,tab:"design",source:"desen"})}>Model 360</button></div>:<p className="dsg-work-note">Mevcut modeli seçin. İkinci model kartı oluşturulmaz.</p>}<DesenRegionPicker operations={model?.operations||[]} disabled={!model||loading||busy} onSelect={choose}/><p className="dsg-work-note">Ön orta ve göğüs, ön baskı kaydında ayrı desen parçaları ve referans mesafeleriyle tanımlanır.</p></>}
+ </section>
+ {message&&<p role="alert" className="dsg-page-message">{message}</p>}
+ {loading?<div className="dsg-loading"><LoaderCircle className="spin"/> Model listesi yükleniyor…</div>:mode!=="NEW"&&<section className="dsg-card"><header className="dsg-card-head"><div><h2>{mode==="ARCHIVE"?"Geçmiş yerleşim arşivi":"Baskı bölgesi kayıtları"}</h2><p>{mode==="ARCHIVE"?"Geçmiş kayıtlar üretim onayı değildir.":"Teknik kartı açarak yerleşimi tamamlayın."}</p></div><span>{rows.length} bölge</span></header>{!rows.length?<EmptyState icon={Filter} title={mode==="OPEN"?"Aktif teknik iş yok":"Bu filtrede kayıt yok"} text="Yeni bir teknik giriş başlatabilir veya arşivi inceleyebilirsiniz." action={<button type="button" className="dsg-btn primary" onClick={()=>setMode("NEW")}>Yeni teknik giriş</button>}/>:<><div className="dsg-table-wrap"><table className="dsg-table"><thead><tr><th>Görsel</th><th>Model / Firma</th><th>Baskı bölgesi</th><th>Yerleşim</th><th>İşlem</th></tr></thead><tbody>{rows.slice(page*50,page*50+50).map(({model:m,operation:o})=><tr key={m.id+":"+o.id}><td><span className="dsg-row-thumb">{m.mainImage?<DesenImage src={m.mainImage.thumbnailUrl||m.mainImage.previewUrl} alt=""/>:<FileImage/>}</span></td><td><strong>{m.modelName}</strong><br/><small>{m.companyName}</small></td><td>{o.printAreaName}</td><td>{technicalLabel[o.placementEvidence]||"Kontrol"}</td><td><button type="button" className="dsg-btn" onClick={()=>setActive({model:m,operation:o})}><Pencil size={14}/> Aç</button></td></tr>)}</tbody></table></div><Pager index={page} count={pageCount} onPrevious={()=>setPage(v=>Math.max(0,v-1))} onNext={()=>setPage(v=>Math.min(pageCount-1,v+1))}/></>}</section>}
+ {q.trim().length>=2&&<DesenPlateFinder activeMainCompany={activeMainCompany} query={q}/>}
+ {pending&&<WideModal size="small" title="Yeni baskı bölgesi" subtitle={pending.label} onClose={()=>{if(!busy)setPending(null);}} footer={<><button type="button" className="dsg-btn" disabled={busy} onClick={()=>setPending(null)}>Vazgeç</button><button type="button" className="dsg-btn primary" disabled={busy} onClick={createRegion}>Bölgeyi oluştur</button></>}><p>Mevcut model kartına yeni teknik bölge eklenir. Üretim onayı verilmez.</p>{message&&<p role="alert">{message}</p>}</WideModal>}
+ {active&&<PlacementModal key={active.operation.id} activeMainCompany={activeMainCompany} model={active.model} operation={active.operation} onClose={()=>setActive(null)} onSaved={()=>{setActive(null);void load();}}/>}
+ </>;
 }
-
 function PlacementModal({ activeMainCompany, model, operation, onClose, onSaved }) {
   const [draft, setDraft] = useState({ moldType: operation.moldType || "UNDEFINED", moldWidth: operation.moldWidth || "", moldHeight: operation.moldHeight || "", placementStatus: operation.placementStatus || "WAITING", productionReady: operation.productionReady || false, notes: operation.notes || "" });
   const [file, setFile] = useState(null);
+  const [linkedPlacement,setLinkedPlacement]=useState(operation.placementFileId||"");
+  const [uploaded,setUploaded]=useState(null);
   const [plan,setPlan]=useState(operation.placementPlan||[]);
   const [manualConfirmed,setManualConfirmed]=useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
-  const placement = (model.files || []).find((item) => item.id === operation.placementFileId);
+  const placement = (model.files || []).find((item) => item.id === linkedPlacement);
   const channelImage = (model.files || []).find((item) => item.id === operation.channelImageFileId);
   const localPreview = useMemo(() => file ? URL.createObjectURL(file) : "", [file]);
   useEffect(() => () => { if (localPreview) URL.revokeObjectURL(localPreview); }, [localPreview]);
@@ -83,9 +71,10 @@ function PlacementModal({ activeMainCompany, model, operation, onClose, onSaved 
     }
     setBusy(true); setMessage("");
     try {
-      let placementFileId = operation.placementFileId || "";
+      let placementFileId = linkedPlacement || "";
       if (file) {
-        const upload = await uploadDesignWorkflowFile(activeMainCompany, model.id, operation.id, file, "PLACEMENT_IMAGE");
+        const upload = uploaded?.source===file?uploaded.result:await uploadDesignWorkflowFile(activeMainCompany, model.id, operation.id, file, file.type==="application/pdf"?"PLACEMENT_PDF":"PLACEMENT_IMAGE");
+        setUploaded({source:file,result:upload});
         placementFileId = upload?.file?.id || "";
         if (!placementFileId) throw new Error("Yerleşim dosyası sunucudan doğrulanamadı; teknik kayıt tamamlanmadı.");
       }
@@ -105,6 +94,6 @@ function PlacementModal({ activeMainCompany, model, operation, onClose, onSaved 
     <div className="dsg-placement-summary"><div><ImagePreview src={model.mainImage?.previewUrl} /><strong>Model Görseli</strong></div><div><ImagePreview src={channelImage?.previewUrl} /><strong>Kanal Görseli</strong></div><div>{(file?.type==="application/pdf"||placement?.contentType==="application/pdf")?<span>Yerleşim PDF · dosyayı Model 360 veya yükleme kaydından açın.</span>:<ImagePreview src={localPreview || placement?.previewUrl} />}<strong>Yerleşim Görseli / PDF</strong></div></div>
     <div className="dsg-editor-summary compact"><div><span>Model</span><strong>{model.modelName}</strong></div><div><span>Firma</span><strong>{model.companyName}</strong></div><div><span>Baskı Bölgesi</span><strong>{operation.printAreaName}</strong></div><div><span>Kanal / Kalıp</span><strong>{(operation.totals?.activeChannelCount || 0)} / {(operation.totals?.totalMoldCount || 0)}</strong></div><div><span>Benzersiz Boya</span><strong>{(operation.totals?.uniqueColorCount || 0)}</strong></div></div>
     <div className="dsg-form-grid four placement-form"><label>Kalıp tipi<select value={draft.moldType} onChange={(event) => update("moldType", event.target.value)}><option value="UNDEFINED">Belirsiz</option><option value="K_BOY">K-Boy</option><option value="B_BOY">B-Boy</option><option value="SPECIAL">Özel</option></select></label><label>En (cm)<input type="number" step="0.1" value={draft.moldWidth} onChange={(event) => update("moldWidth", event.target.value)} /></label><label>Boy (cm)<input type="number" step="0.1" value={draft.moldHeight} onChange={(event) => update("moldHeight", event.target.value)} /></label><label>Kontrol durumu<select value={draft.placementStatus} onChange={(event) => update("placementStatus", event.target.value)}>{operation.placementStatus==="ARCHIVE_CLOSED"&&<option value="ARCHIVE_CLOSED">2026 arşiv · işlem kapalı</option>}<option value="WAITING">Yerleşim Bekliyor / yeniden aç</option><option value="READY">Hazır</option><option value="REVISION_PENDING">Revize Bekliyor</option></select></label><label className="dsg-file-input"><Upload size={18} /> Yerleşim Görseli / PDF<input type="file" accept=".jpg,.jpeg,.png,.webp,.pdf" onChange={(event) => setFile(event.target.files?.[0] || null)} /><span>{file?.name || placement?.originalFileName || "Dosya seçilmedi"}</span></label><label className="span-3">Teknik Not<textarea value={draft.notes} onChange={(event) => update("notes", event.target.value)} /></label><label className="dsg-check-label"><input type="checkbox" checked={draft.productionReady} onChange={(event) => update("productionReady", event.target.checked)} /> Üretime Hazır</label></div>
-    <DesenPlacementPlan activeMainCompany={activeMainCompany} model={model} operation={operation} file={file} rows={plan} onChange={value=>{setPlan(value);setManualConfirmed(false);}} confirmed={manualConfirmed} onConfirmed={setManualConfirmed}/>
+    <DesenPlacementPlan selectedPlacementId={linkedPlacement} onSelectPlacement={setLinkedPlacement} activeMainCompany={activeMainCompany} model={model} operation={operation} file={file} rows={plan} onChange={value=>{setPlan(value);setManualConfirmed(false);}} confirmed={manualConfirmed} onConfirmed={setManualConfirmed}/>
   </WideModal>;
 }
