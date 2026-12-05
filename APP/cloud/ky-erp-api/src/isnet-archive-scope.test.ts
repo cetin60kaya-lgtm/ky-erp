@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
-import {addScopePage,assertScopeIndex,scopeChangeRelevant,stepScopeProof,requireScopeProof,queueScopeVerification,getScopeProofView,GOOGLE_FOLDER,SCOPE_QUEUE_SQL,scopeQueueArgs,type ScopeProof,type ScopeSource} from "./isnet-archive-scope.ts";
+import {addScopePage,assertScopeIndex,scopeChangeRelevant,stepScopeProof,requireScopeProof,queueScopeVerification,getScopeProofView,expireScopeRepair,SCOPE_REPAIR_HISTORY,GOOGLE_FOLDER,SCOPE_QUEUE_SQL,scopeQueueArgs,type ScopeProof,type ScopeSource} from "./isnet-archive-scope.ts";
 const root="MUHASEBE/e-Belgeler",config={connectionId:"conn",root,remoteRootId:"root",accountId:"account",baseId:"base",driveId:""},chain=[{id:"m",parentId:"base",name:"MUHASEBE"},{id:"e",parentId:"m",name:"e-Belgeler"}];
 const child=(id:string,name:string,mimeType:string,parent:string)=>({id,name,mimeType,parents:[parent]});
 const initial=():ScopeProof=>({id:"proof",config,state:"SCANNING",startedAt:1,queue:[{id:"e",path:root,token:""}],nodes:[],chain,changeToken:"start",pages:0});
@@ -19,12 +19,14 @@ function fixture(){
   prepare(q:string){
    return {bind(...args:any[]){
     return {
+     q,args,
      async first(){return sql.prepare(q).get(...args)??null},
      async all(){return {results:sql.prepare(q).all(...args)}},
      async run(){return {meta:{changes:sql.prepare(q).run(...args).changes}}}
     };
    }};
-  }
+  },
+  async batch(statements:any[]){sql.exec("BEGIN IMMEDIATE");try{const out=statements.map(st=>({meta:{changes:sql.prepare(st.q).run(...st.args).changes}}));sql.exec("COMMIT");return out}catch(e){sql.exec("ROLLBACK");throw e}}
  } as unknown as Cloudflare.Env["DB"];
  let changes:any[]=[];const source:ScopeSource={config,resolve:async()=>({chain,token:"start"}),children:async(id)=>({files:id==="e"?[child("f","Gelen e-Fatura",GOOGLE_FOLDER,"e")]:[child("x","x.xml","application/xml","f"),child("p","x.pdf","application/pdf","f")]}),changes:async()=>({changes,newStartPageToken:"end"})};
  return{sql,db,source,setChanges:(v:any[])=>{changes=v}};
@@ -70,4 +72,18 @@ test("explicit resume of transient failed proof preserves existing folder cursor
  const resumed=await queueScopeVerification(f.db,"tenant",config,{requestId:crypto.randomUUID(),expectedProofId:"proof",restart:true},now);
  assert.equal(resumed?.proofId,"proof");assert.equal(resumed?.pendingFolders,1);assert.equal(resumed?.state,"SCANNING");
  assert.equal((await stepScopeProof(f.db,"tenant",f.source,false,()=>now))?.state,"READY");
+ }finally{f.sql.close()}});
+
+test("expired ACTIVE repair is fenced, archived intact and concurrent restart creates one independent proof",async()=>{const f=fixture();try{
+ const now=Date.now(),old:ScopeProof={...complete(),state:"REVIEW_REQUIRED",error:"DRIVE_SCOPE_INDEX_MISMATCH",startedAt:now-7200000,repair:{id:"repair",state:"ACTIVE",items:[{kind:"PDF_INDEX",node:["p",root+"/Gelen e-Fatura/x.pdf","application/pdf"]}],authorizedAt:now-1000,lastProgressAt:now-500,remaining:1}};
+ f.sql.prepare("INSERT INTO json_store VALUES(?,?,?,?,?,?,?)").run("ISNET_EBELGE_ROOT_PROOF_V1:tenant","ISNET_EBELGE_ROOT_PROOF_V1","tenant","proof",JSON.stringify(old),"","legacy");
+ await assert.rejects(queueScopeVerification(f.db,"tenant",config,{requestId:crypto.randomUUID(),expectedProofId:old.id,restart:true},now-1),/REFRESH_REQUIRED/);
+ assert.equal(await expireScopeRepair(f.db,"tenant",now),true);
+ assert.equal((await getScopeProofView(f.db,"tenant"))?.repair?.error,"DRIVE_SCOPE_REPAIR_EXPIRED");
+ const request=()=>queueScopeVerification(f.db,"tenant",config,{requestId:crypto.randomUUID(),expectedProofId:old.id,restart:true},now);
+ const [one,two]=await Promise.all([request(),request()]);assert.equal(one?.proofId,two?.proofId);assert.notEqual(one?.proofId,old.id);
+ const history=f.sql.prepare("SELECT data FROM json_store WHERE scope=?").all(SCOPE_REPAIR_HISTORY);assert.equal(history.length,1);
+ const archived=JSON.parse(String(history[0]?.data));assert.deepEqual(archived.repair.items,old.repair!.items);assert.equal(archived.repair.id,"repair");assert.equal(archived.repair.lastProgressAt,now-500);
+ await assert.rejects(requireScopeProof(f.db,"tenant",f.source,false),/NOT_READY/);
+ assert.equal((await stepScopeProof(f.db,"tenant",f.source,false,()=>now+1))?.state,"READY");
  }finally{f.sql.close()}});
