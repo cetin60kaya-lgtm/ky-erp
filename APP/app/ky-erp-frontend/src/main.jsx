@@ -232,6 +232,11 @@ async function renderMobileHost() {
   const path = String(window.location.pathname || "").toLowerCase();
 
   if(/^\/mobile\/desen(?:\/[A-Za-z0-9_-]{8,80})?\/?$/i.test(window.location.pathname)){
+    // Distinct install identity; no separate login, storage or offline private cache.
+    document.querySelector('link[rel="manifest"]')?.setAttribute("href","/ky-desen.webmanifest");
+    document.querySelector('link[rel="icon"]')?.setAttribute("href","/ky-desen-icon.svg");
+    document.querySelector('meta[name="apple-mobile-web-app-title"]')?.setAttribute("content","KY DESEN");
+    document.title="KY DESEN";
     await import("./mobile/mobile.css");
     const {default:DesignViewer}=await import("./mobile/DesignViewer.jsx");
     const modelId=window.location.pathname.split("/")[3]||"";

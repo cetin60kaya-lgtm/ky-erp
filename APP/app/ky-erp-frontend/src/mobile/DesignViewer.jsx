@@ -61,6 +61,7 @@ function DesignCatalog({device}){
   const initial=new URLSearchParams(window.location.search);
   const [q,setQ]=useState(()=>initial.get("q")||""),[companyId,setCompanyId]=useState(()=>initial.get("firma")||"");
   const [sort,setSort]=useState(()=>initial.get("sirala")==="name"?"name":"recent");
+  const [view,setView]=useState("list");
   const [page,setPage]=useState(0),[data,setData]=useState(null),[companies,setCompanies]=useState([]);
   const [loading,setLoading]=useState(true),[error,setError]=useState(""),[retry,setRetry]=useState(0);
   const [photoTerms,setPhotoTerms]=useState([]),[photoBusy,setPhotoBusy]=useState(false),[photoError,setPhotoError]=useState("");
@@ -108,14 +109,15 @@ function DesignCatalog({device}){
     {photoError?<p role="alert" className="kd-notice">{photoError}</p>:null}
     {photoTerms.length>0?<div className="kd-card"><strong>Fotoğrafa benzer adaylar</strong><p className="kd-sub">AI tarafından okunan ortak özelliklere göre sıralanır; kesin eşleşme değildir.</p><button type="button" onClick={clearPhoto}>Fotoğraf aramasını temizle</button></div>:null}
     <label className="kd-search-label">Müşteri firma<select value={companyId} onChange={e=>{setCompanyId(e.target.value);setPage(0);}}><option value="">Tüm firmalar</option>{companyId&&!companies.some(x=>x.id===companyId)?<option value={companyId}>Seçili firma</option>:null}{companies.map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
-    <div className="kd-catalog-sort"><button type="button" aria-pressed={sort==="recent"} onClick={()=>{setSort("recent");setPage(0);}}>Son eklenen / güncellenen</button><button type="button" aria-pressed={sort==="name"} onClick={()=>{setSort("name");setPage(0);}}>Model adına göre</button></div>
+    <div className="kd-catalog-sort"><button type="button" aria-pressed={sort==="recent"} onClick={()=>{setSort("recent");setPage(0);}}>Son eklenen dosyalar</button><button type="button" aria-pressed={sort==="name"} onClick={()=>{setSort("name");setPage(0);}}>Model adına göre</button></div>
     {loading?<p role="status">Modeller aranıyor…</p>:null}
     {error?<div role="alert" className="kd-notice">{error}<button type="button" onClick={()=>setRetry(x=>x+1)}>Tekrar dene</button></div>:null}
     {data?.models.length===0?<p>Aramaya uygun yayımlanmış model bulunamadı.</p>:null}
-    {data?.models.map(item=><a className="kd-catalog-card" key={item.modelId} href={catalogPath+"/"+encodeURIComponent(item.modelId)}>
+    <div className="kd-catalog-sort" aria-label="Görünüm"><button type="button" aria-pressed={view==="list"} onClick={()=>setView("list")}>Liste</button><button type="button" aria-pressed={view==="card"} onClick={()=>setView("card")}>Kart</button></div>
+    <div className={"kd-catalog-results kd-view-"+view}>{data?.models.map(item=><a className="kd-catalog-card" key={item.modelId} href={catalogPath+"/"+encodeURIComponent(item.modelId)}>
       {item.imageId?<CatalogImage item={item} device={device}/>:<span className="kd-catalog-image"><span>Yayımlanmış görsel yok</span></span>}
-      <span className="kd-catalog-info"><strong>{item.modelName}</strong><span>{item.companyName}</span>{item.modelCode?<span>{item.modelCode}</span>:null}{item.imageId?<><small>Görsel oluşturulma: {catalogDate(item.imageCreatedAt)}</small><small>Görsel güncelleme: {catalogDate(item.imageModifiedAt)}</small></>:null}<small>Drive dosya güncellemesi: {catalogDate(item.fileModifiedAt||item.imageModifiedAt)}</small>{!item.imageCreatedAt&&item.imageIndexedAt?<small>İlk indeks: {catalogDate(item.imageIndexedAt)}</small>:null}<b>Modeli aç ›</b></span>
-    </a>)}
+      <span className="kd-catalog-info"><strong>{item.modelName}</strong><span>{item.companyName}</span>{item.modelCode?<span>{item.modelCode}</span>:null}{item.imageId?<><small>Görsel oluşturulma: {catalogDate(item.imageCreatedAt)}</small><small>Görsel güncelleme: {catalogDate(item.imageModifiedAt)}</small></>:null}<small>Son eklenen dosya: {catalogDate(item.fileAddedAt)}</small><small>Drive dosya güncellemesi: {catalogDate(item.fileModifiedAt||item.imageModifiedAt)}</small><span className="kd-file-status"><span>Yerleşim: {Number.isInteger(item.placementCount)?item.placementCount>0?"Var":"Yayımlanmamış":"Bilinmiyor"}</span><span>Giden desen: {Number.isInteger(item.outgoingCount)?item.outgoingCount>0?"Var":"Yayımlanmamış":"Bilinmiyor"}</span></span>{!item.imageCreatedAt&&item.imageIndexedAt?<small>İlk indeks: {catalogDate(item.imageIndexedAt)}</small>:null}<b>Modeli aç ›</b></span>
+    </a>)}</div>
     {data&&(page>0||data.hasMore)?<div className="kd-catalog-sort"><button disabled={page===0} onClick={()=>setPage(p=>Math.max(0,p-1))}>Önceki</button><span>Sayfa {page+1}</span><button disabled={!data.hasMore} onClick={()=>setPage(p=>p+1)}>Sonraki</button></div>:null}
   </section>;
 }
