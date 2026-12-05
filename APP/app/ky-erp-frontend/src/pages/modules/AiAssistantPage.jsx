@@ -8,6 +8,7 @@ import {
   findDesignByImage, getAiConversations, getAiStatus, sendAiMessage,
 } from "../../services/aiApi";
 import { apiUrl } from "../../utils/api";
+import { useAuth } from "../../context/AuthContext";
 import { loadModuleData, moduleLoadMessage } from "../../utils/resilientDataLoader";
 import "./AiAssistantPage.css";
 
@@ -150,6 +151,10 @@ export default function AiAssistantPage({ activeMainCompany, moduleActionContext
   const imageInputRef = useRef(null);
   const messagesRef = useRef(null);
   const companySlug = activeMainCompany?.slug || activeMainCompany?.mainCompanySlug || "";
+  const {user}=useAuth();
+  const historyScope=JSON.stringify([companySlug,String(user?.id||"")]);
+  const historyScopeRef=useRef(historyScope);
+  historyScopeRef.current=historyScope;
 
   const pageContext = useMemo(() => ({
     module: moduleActionContext?.sourceModule || moduleActionContext?.module || "asistan",
@@ -161,12 +166,13 @@ export default function AiAssistantPage({ activeMainCompany, moduleActionContext
   const refreshSidebar = useCallback(async () => {
     try {
       const result = await loadModuleData({
-        scope: `ai:${companySlug || "main"}:sidebar`,
+        scope: `ai:${historyScope}:sidebar`,
         sources: {
-          conversations: { critical: true, load: () => getAiConversations() },
+          conversations: { critical: true, load: () => getAiConversations(companySlug) },
           status: { fallback: null, load: () => getAiStatus() },
         },
       });
+      if(historyScopeRef.current!==historyScope)return;
       if (result.states.status.status !== "error") setStatus(result.data.status);
       if (result.states.conversations.status !== "error") {
         setConversations(result.data.conversations?.conversations || []);
@@ -176,11 +182,16 @@ export default function AiAssistantPage({ activeMainCompany, moduleActionContext
         "Asistan konuşma geçmişi alınamadı; son başarılı geçmiş korunuyor.",
         "Asistan servis durumu geçici olarak yenilenemedi; konuşmalar kullanılabilir.",
       ));
-    } catch (requestError) { setError(requestError?.message || "Asistan durumu alınamadı."); }
-    finally { setHistoryLoading(false); }
-  }, [companySlug]);
+    } catch (requestError) { if(historyScopeRef.current===historyScope)setError(requestError?.message || "Asistan durumu alınamadı."); }
+    finally { if(historyScopeRef.current===historyScope)setHistoryLoading(false); }
+  }, [companySlug,historyScope]);
 
-  useEffect(() => { refreshSidebar(); }, [refreshSidebar]);
+  useEffect(() => {
+    abortRef.current?.abort();
+    setConversationId(""); setMessages([]); setConversations([]); setLoading(false);
+    setHistoryLoading(true);
+    refreshSidebar();
+  }, [refreshSidebar]);
   useEffect(() => {
     const container = messagesRef.current;
     if (container) container.scrollTo({ top: container.scrollHeight, behavior: "smooth" });
@@ -201,10 +212,12 @@ export default function AiAssistantPage({ activeMainCompany, moduleActionContext
   async function openConversation(id) {
     setError(""); setHistoryLoading(true);
     try {
-      const payload = await getAiConversation(id); setConversationId(id);
+      const payload = await getAiConversation(id, companySlug);
+      if(historyScopeRef.current!==historyScope)return;
+      setConversationId(id);
       setMessages((payload?.conversation?.messages || []).filter((row) => row.role !== "tool"));
-    } catch (requestError) { setError(requestError?.message || "Konuşma açılamadı."); }
-    finally { setHistoryLoading(false); }
+    } catch (requestError) { if(historyScopeRef.current===historyScope)setError(requestError?.message || "Konuşma açılamadı."); }
+    finally { if(historyScopeRef.current===historyScope)setHistoryLoading(false); }
   }
 
   function newConversation() { abortRef.current?.abort(); setConversationId(""); setMessages([]); setInput(""); setError(""); }
@@ -222,7 +235,7 @@ export default function AiAssistantPage({ activeMainCompany, moduleActionContext
 
   async function removeConversation(id) {
     if (!window.confirm("Bu konuşma geçmişi silinsin mi? ERP kayıtları etkilenmez.")) return;
-    try { await deleteAiConversation(id); if (id === conversationId) newConversation(); await refreshSidebar(); }
+    try { await deleteAiConversation(id, companySlug); if(historyScopeRef.current!==historyScope)return; if (id === conversationId) newConversation(); await refreshSidebar(); }
     catch (requestError) { setError(requestError?.message || "Konuşma silinemedi."); }
   }
 
@@ -257,12 +270,15 @@ export default function AiAssistantPage({ activeMainCompany, moduleActionContext
     const controller = new AbortController(); abortRef.current = controller;
     try {
       const response = await sendAiMessage({ message: text, conversationId: conversationId || undefined, pageContext, mainCompanySlug: companySlug }, controller.signal);
+      if(historyScopeRef.current!==historyScope)return;
       setConversationId(response.conversationId);
       setMessages((current) => [...current, { id: newLocalId(), role: "assistant", content: response.answer, actions: response.actions || [], sourceCount: response.sourceCount || 0, usage: response.usage }]);
       await refreshSidebar();
     } catch (requestError) {
-      if (requestError?.name !== "AbortError") setError(requestError?.message || "Mesaj gönderilemedi.");
-    } finally { setLoading(false); abortRef.current = null; }
+      if (historyScopeRef.current===historyScope&&requestError?.name !== "AbortError") setError(requestError?.message || "Mesaj gönderilemedi.");
+    } finally {
+      if(historyScopeRef.current===historyScope&&abortRef.current===controller){setLoading(false);abortRef.current=null;}
+    }
   }
 
   function stopGeneration() { abortRef.current?.abort(); setLoading(false); setError("Yanıt oluşturma kullanıcı tarafından durduruldu."); }
@@ -297,7 +313,7 @@ export default function AiAssistantPage({ activeMainCompany, moduleActionContext
         <button className="ai-new-chat" type="button" onClick={newConversation}><Sparkles size={16} /> Yeni sohbet</button>
         <div className="ai-history-list">
           {historyLoading && <span>Yükleniyor…</span>}
-          {!historyLoading && !conversations.length && <span>Henüz konuşma yok.</span>}
+          {!historyLoading && !conversations.length && <span>Henüz kişisel konuşma yok. Önceki kayıtlar silinmedi; burada yalnız hesabınıza ait doğrulanmış konuşmalar görünür.</span>}
           {conversations.map((row) => <div key={row.id} className={row.id === conversationId ? "active" : ""}><button type="button" onClick={() => openConversation(row.id)}><strong>{row.title}</strong><small>{row.messageCount} mesaj</small></button><button type="button" className="delete" onClick={() => removeConversation(row.id)} title="Konuşmayı sil"><Trash2 size={14} /></button></div>)}
         </div>
       </aside>
