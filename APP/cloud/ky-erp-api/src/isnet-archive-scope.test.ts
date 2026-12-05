@@ -12,8 +12,8 @@ test("same path different provider ID or repeated folder across pages fails",()=
 test("missing index, stale path, mismatched identity, unavailable or unlinked XML remain blocked",()=>{for(const bad of [rows.slice(0,1),[{...rows[0],provider_file_id:"other"},rows[1]],[{...rows[0],xml_links:0},rows[1]],[{...rows[0],xml_links:2},rows[1]],[{...rows[0],is_available:0},rows[1]],[...rows,{...rows[0],relative_path:root+"/extra.xml",provider_file_id:"z"}]])assert.throws(()=>assertScopeIndex(complete(),bad),/DRIVE_SCOPE_/);assert.doesNotThrow(()=>assertScopeIndex(complete(),rows))});
 test("known file removal, new child and ancestor replacement invalidate proof; unrelated removal does not",()=>{const p=complete();assert.equal(scopeChangeRelevant(p,{fileId:"x",removed:true}),true);assert.equal(scopeChangeRelevant(p,{fileId:"new",file:{name:"y",parents:["f"]}}),true);assert.equal(scopeChangeRelevant(p,{fileId:"new",file:{name:"MUHASEBE",parents:["base"]}}),true);assert.equal(scopeChangeRelevant(p,{fileId:"design",removed:true}),false);assert.equal(scopeChangeRelevant(p,{fileId:"unknown",file:{}}),true)});
 function fixture(){
- const sql=new DatabaseSync(":memory:");sql.exec("CREATE TABLE json_store(id TEXT PRIMARY KEY,scope TEXT,main_company_slug TEXT,file_name TEXT,data TEXT,created_at TEXT,updated_at TEXT); CREATE TABLE file_hub_locations(main_company_slug TEXT,storage_connection_id TEXT,relative_path TEXT,provider_file_id TEXT,file_asset_id TEXT,is_available INTEGER); CREATE TABLE file_hub_assets(id TEXT,main_company_slug TEXT,status TEXT,extension TEXT); CREATE TABLE file_hub_relations(main_company_slug TEXT,file_asset_id TEXT,entity_type TEXT,entity_id TEXT,relation_type TEXT); CREATE TABLE accounting_documents(id TEXT,main_company_slug TEXT,deleted_at TEXT,xml_file_asset_id TEXT); CREATE TABLE file_hub_connections(id TEXT,connection_status TEXT,last_error TEXT); INSERT INTO file_hub_connections VALUES('conn','ERROR','CLOUD_PATH_IDENTITY_CONFLICT');");
- for(const row of rows){sql.prepare("INSERT INTO file_hub_locations VALUES(?,?,?,?,?,?)").run("tenant","conn",row.relative_path,row.provider_file_id,row.file_asset_id,1);sql.prepare("INSERT INTO file_hub_assets VALUES(?,?,?,?)").run(row.asset_id,"tenant","AVAILABLE",row.extension)}
+ const sql=new DatabaseSync(":memory:");sql.exec("CREATE TABLE json_store(id TEXT PRIMARY KEY,scope TEXT,main_company_slug TEXT,file_name TEXT,data TEXT,created_at TEXT,updated_at TEXT); CREATE TABLE file_hub_locations(main_company_slug TEXT,storage_connection_id TEXT,relative_path TEXT,provider_file_id TEXT,file_asset_id TEXT,is_available INTEGER); CREATE TABLE file_hub_assets(id TEXT,main_company_slug TEXT,status TEXT,extension TEXT,mime_type TEXT,size_bytes INTEGER,metadata TEXT); CREATE TABLE file_hub_relations(main_company_slug TEXT,file_asset_id TEXT,entity_type TEXT,entity_id TEXT,relation_type TEXT); CREATE TABLE accounting_documents(id TEXT,main_company_slug TEXT,deleted_at TEXT,xml_file_asset_id TEXT); CREATE TABLE file_hub_connections(id TEXT,connection_status TEXT,last_error TEXT); INSERT INTO file_hub_connections VALUES('conn','ERROR','CLOUD_PATH_IDENTITY_CONFLICT');");
+ for(const row of rows){sql.prepare("INSERT INTO file_hub_locations VALUES(?,?,?,?,?,?)").run("tenant","conn",row.relative_path,row.provider_file_id,row.file_asset_id,1);sql.prepare("INSERT INTO file_hub_assets(id,main_company_slug,status,extension) VALUES(?,?,?,?)").run(row.asset_id,"tenant","AVAILABLE",row.extension)}
  sql.exec("INSERT INTO accounting_documents VALUES('doc','tenant',NULL,'ax'); INSERT INTO file_hub_relations VALUES('tenant','ax','DOCUMENT','doc','XML');");
  const db={
   prepare(q:string){
@@ -101,9 +101,10 @@ test("unchanged scoped change feed renews READY without listing folders or repla
 test("a relevant change or D1 mismatch cannot renew READY",async()=>{const f=fixture();try{
  const start=Date.now(),later=start+31*60000;await stepScopeProof(f.db,"tenant",f.source,true,()=>start);
  f.setChanges([{fileId:"p",removed:true}]);
- assert.equal(await refreshReadyScopeProof(f.db,"tenant",f.source,()=>later),"RESTART");
- f.setChanges([]);f.sql.exec("DELETE FROM file_hub_relations");
- assert.equal(await refreshReadyScopeProof(f.db,"tenant",f.source,()=>later),"RESTART");
+ assert.equal(await refreshReadyScopeProof(f.db,"tenant",f.source,()=>later),"REVIEW_REQUIRED");
+ assert.equal((await getScopeProofView(f.db,"tenant"))?.state,"REVIEW_REQUIRED");
+ f.setChanges([]);await stepScopeProof(f.db,"tenant",f.source,true,()=>start);f.sql.exec("DELETE FROM file_hub_relations");
+ assert.equal(await refreshReadyScopeProof(f.db,"tenant",f.source,()=>later),"REVIEW_REQUIRED");
  assert.equal((await getScopeProofView(f.db,"tenant"))?.completedAt,start);
  }finally{f.sql.close()}});
 
@@ -115,3 +116,49 @@ test("paged delta checkpoints the cursor without extending admission until its f
  assert.equal(await refreshReadyScopeProof(f.db,"tenant",source,()=>later),"RENEWED");
  assert.deepEqual(seen,["end","d1","d2","d3","d4"]);
  }finally{f.sql.close()}});
+
+const deltaSha="a".repeat(64);
+const pdfDelta=(id:string,name:string)=>({id,name,mimeType:"application/pdf",parents:["f"],size:"100",sha256Checksum:deltaSha,modifiedTime:"2026-12-05T10:00:00Z",headRevisionId:"rev1"});
+function indexedPdf(f:ReturnType<typeof fixture>,id:string,name:string){
+ const asset="a"+id;f.sql.prepare("INSERT INTO file_hub_assets(id,main_company_slug,status,extension,mime_type,size_bytes,metadata) VALUES(?,?,?,?,?,?,?)").run(asset,"tenant","AVAILABLE","PDF","application/pdf",100,JSON.stringify({providerSha256:deltaSha}));
+ f.sql.prepare("INSERT INTO file_hub_locations VALUES(?,?,?,?,?,?)").run("tenant","conn",root+"/Gelen e-Fatura/"+name,id,asset,1);
+}
+function deltaSource(f:ReturnType<typeof fixture>,file:ReturnType<typeof pdfDelta>){
+ const reads:string[]=[];const fail=async():Promise<never>=>{throw Error("UNEXPECTED_FULL_LIST")};
+ const source:ScopeSource={...f.source,resolve:fail,children:fail,file:async id=>{reads.push(id);return file},changes:async token=>token==="end"?{changes:[{fileId:file.id,file:{id:file.id,name:file.name,parents:file.parents}}],newStartPageToken:"delta"}:{changes:[],newStartPageToken:"stable"}};
+ return {source,reads};
+}
+test("one new independently indexed PDF updates only its proof node without folder traversal; replay is idempotent",async()=>{const f=fixture();try{
+ const now=Date.now(),later=now+31*60000,old=await stepScopeProof(f.db,"tenant",f.source,true,()=>now);
+ indexedPdf(f,"p2","new.pdf");const {source,reads}=deltaSource(f,pdfDelta("p2","new.pdf"));
+ const [a,b]=await Promise.all([refreshReadyScopeProof(f.db,"tenant",source,()=>later),refreshReadyScopeProof(f.db,"tenant",source,()=>later)]);
+ assert.ok([a,b].includes("RENEWED"));assert.ok([a,b].includes("UNCHANGED"));
+ const first=await getScopeProofView(f.db,"tenant");assert.equal(first?.state,"READY");assert.equal(first?.files,3);assert.notEqual(first?.proofId,old?.proofId);assert.ok(reads.every(id=>id==="p2"));
+ assert.equal(await refreshReadyScopeProof(f.db,"tenant",source,()=>later+1),"RENEWED");assert.equal((await getScopeProofView(f.db,"tenant"))?.files,3);
+ assert.equal(f.sql.prepare("SELECT COUNT(*) n FROM file_hub_locations").get()?.n,3);assert.equal(f.sql.prepare("SELECT COUNT(*) n FROM accounting_documents").get()?.n,1);
+ }finally{f.sql.close()}});
+test("one changed existing PDF with exact indexed SHA-256 renews without duplicates",async()=>{const f=fixture();try{
+ const now=Date.now();await stepScopeProof(f.db,"tenant",f.source,true,()=>now);
+ f.sql.prepare("UPDATE file_hub_assets SET mime_type=?,size_bytes=?,metadata=? WHERE id='ap'").run("application/pdf",100,JSON.stringify({providerSha256:deltaSha}));
+ const {source,reads}=deltaSource(f,pdfDelta("p","x.pdf"));assert.equal(await refreshReadyScopeProof(f.db,"tenant",source,()=>now+31*60000),"RENEWED");
+ assert.deepEqual(reads,["p","p"]);assert.equal((await getScopeProofView(f.db,"tenant"))?.files,2);
+ }finally{f.sql.close()}});
+test("unindexed PDF, changed SHA, moved file, mismatched identity, root change and expired cursor fail closed",async()=>{
+ for(const mode of ["unindexed","sha","move","identity","root","cursor","xml"]){
+  const f=fixture();try{
+   const now=Date.now();await stepScopeProof(f.db,"tenant",f.source,true,()=>now);
+   if(mode!=="unindexed")indexedPdf(f,"p2","new.pdf");
+   const m=pdfDelta("p2","new.pdf"),{source}=deltaSource(f,m);
+   if(mode==="sha")m.sha256Checksum="b".repeat(64);
+   if(mode==="move"){m.id="p";m.parents=["elsewhere"];}
+   if(mode==="identity")source.file=async()=>({...m,id:"different"});
+   if(mode==="root")source.config={...config,remoteRootId:"different"};
+   if(mode==="cursor")source.changes=async()=>{throw Object.assign(Error("expired"),{status:410})};
+   if(mode==="xml")m.mimeType="application/xml";
+   assert.equal(await refreshReadyScopeProof(f.db,"tenant",source,()=>now+31*60000),"REVIEW_REQUIRED",mode);
+   const view=await getScopeProofView(f.db,"tenant");assert.equal(view?.state,"REVIEW_REQUIRED",mode);assert.equal(view?.files,2,mode);
+   assert.equal(scopeRefreshDecision(JSON.parse(String(f.sql.prepare("SELECT data FROM json_store").get()?.data)),now+32*60000),"NONE",mode);
+   await assert.rejects(requireScopeProof(f.db,"tenant",source,false,()=>now+31*60000),/NOT_READY/);
+  }finally{f.sql.close()}
+ }
+});
