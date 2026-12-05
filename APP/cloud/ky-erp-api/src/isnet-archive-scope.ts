@@ -13,7 +13,7 @@ export type ScopeCandidate={kind:"PDF_INDEX"|"PATH_ONLY";node:ScopeNode;oldPath?
 type Folder={id:string;path:string;token:string};
 type Chain={id:string;parentId:string;name:string};
 export type ScopeProof={id:string;config:ScopeConfig;state:"SCANNING"|"READY"|"REVIEW_REQUIRED";startedAt:number;completedAt?:number;queue:Folder[];nodes:Node[];chain:Chain[];changeToken:string;pages:number;error?:string;diff?:ScopeDiff;checkpoint?:string;requestId?:string;lastProgressAt?:number;retry?:{attempts:number;nextAt:number;phase:string;code:string;httpStatus?:number};repair?:{id:string;state:"ACTIVE"|"REVIEW_REQUIRED";items:ScopeCandidate[];authorizedAt:number;error?:string;lastProgressAt?:number;endedAt?:number;remaining?:number;retry?:ScopeProof["retry"]}};
-export type ScopeSource={config:ScopeConfig;resolve:()=>Promise<{chain:Chain[];token:string}>;children:(id:string,token:string)=>Promise<{files:Row[];nextPageToken?:string;incompleteSearch?:boolean}>;changes:(token:string)=>Promise<{changes:Row[];nextPageToken?:string;newStartPageToken?:string}>};
+export type ScopeSource={config:ScopeConfig;file?:(id:string)=>Promise<Row>;resolve:()=>Promise<{chain:Chain[];token:string}>;children:(id:string,token:string)=>Promise<{files:Row[];nextPageToken?:string;incompleteSearch?:boolean}>;changes:(token:string)=>Promise<{changes:Row[];nextPageToken?:string;newStartPageToken?:string}>};
 const key=(tenant:string)=>SCOPE_PROOF+":"+tenant;
 const fold=(s:string)=>s.normalize("NFC").toLocaleLowerCase("en-US");
 const part=(s:unknown):s is string=>typeof s==="string"&&s.length>0&&s.length<=250&&s===s.trim()&&!/[\\/\x00-\x1f]/.test(s)&&s!=="."&&s!=="..";
@@ -243,26 +243,83 @@ export function scopeRefreshDecision(p:ScopeProof|null,now:number,archiveComplet
 }
 // Keep the independently established inventory when the scoped change feed
 // proves nothing relevant changed. Cursor checkpoints do not extend READY.
+// A single PDF can advance the existing inventory only when the trusted
+// index matches its exact provider identity, path, size and SHA-256.
+// This path never creates an asset, modifies an original or links an XML.
+async function verifySinglePdfDelta(db:DB,tenant:string,p:ScopeProof,source:ScopeSource,change:Row){
+ const fail=()=>{throw Error("DRIVE_SCOPE_DELTA_REVIEW")};
+ const id=change.fileId,event=change.file;
+ if(typeof id!=="string"||!id||!event||event.id!==id||change.removed||event.trashed||!source.file)return fail();
+ if(p.config.root!=="MUHASEBE/e-Belgeler"||id===p.config.baseId||p.chain.some(n=>n.id===id))return fail();
+ const old=p.nodes.filter(n=>n[0]===id);
+ if(old.length>1||old.some(isFolder))return fail();
+ const read=async()=>{
+  const m=await source.file!(id);
+  if(m.id!==id||m.trashed===true||m.mimeType!=="application/pdf"||!part(m.name)||!/\.pdf$/i.test(m.name)||!Array.isArray(m.parents)||m.parents.length!==1||typeof m.parents[0]!=="string"||!m.parents[0]||!Number.isSafeInteger(Number(m.size))||Number(m.size)<1||typeof m.sha256Checksum!=="string"||!/^[a-f0-9]{64}$/i.test(m.sha256Checksum)||typeof m.modifiedTime!=="string"||!m.modifiedTime)return fail();
+  const parent=m.parents[0],folders=p.nodes.filter(n=>isFolder(n)&&n[0]===parent);
+  if(folders.length>1)return fail();
+  const dir=parent===p.chain.at(-1)?.id?p.config.root:folders[0]?.[1];
+  if(!dir||!(dir===p.config.root||dir.startsWith(p.config.root+"/")))return fail();
+  const path=dir+"/"+m.name;
+  if(event.name!==m.name||!Array.isArray(event.parents)||event.parents.length!==1||event.parents[0]!==parent||old.some(n=>n[1]!==path||n[2]!==m.mimeType)||p.nodes.some(n=>n[0]!==id&&fold(n[1])===fold(path)))return fail();
+  return {id,path,mime:m.mimeType,size:Number(m.size),sha:m.sha256Checksum.toLowerCase(),modified:m.modifiedTime,revision:String(m.headRevisionId||"")};
+ };
+ const m=await read();
+ const rows=(await db.prepare("SELECT l.provider_file_id,l.relative_path,l.file_asset_id,l.is_available,a.id asset_id,a.status,a.mime_type,a.size_bytes,a.metadata FROM file_hub_locations l LEFT JOIN file_hub_assets a ON a.id=l.file_asset_id AND a.main_company_slug=l.main_company_slug WHERE l.main_company_slug=? AND l.storage_connection_id=? AND (l.provider_file_id=? OR lower(l.relative_path)=lower(?)) LIMIT 3").bind(tenant,p.config.connectionId,id,m.path).all<Row>()).results;
+ const row=rows[0];let meta:Row={};try{meta=JSON.parse(String(row?.metadata||"{}"))}catch{return fail()}
+ if(rows.length!==1||!row||row.provider_file_id!==id||row.relative_path!==m.path||!row.file_asset_id||row.asset_id!==row.file_asset_id||Number(row.is_available)!==1||row.status!=="AVAILABLE"||row.mime_type!==m.mime||Number(row.size_bytes)!==m.size||typeof meta?.providerSha256!=="string"||meta.providerSha256.toLowerCase()!==m.sha)return fail();
+ if(JSON.stringify(await read())!==JSON.stringify(m))return fail();
+ if(!old.length){if(p.nodes.length>=MAX_NODES)return fail();p.nodes.push([id,m.path,m.mime])}
+ return old.length?"UPDATED":"NEW";
+}
 export async function refreshReadyScopeProof(db:DB,tenant:string,source:ScopeSource,clock=Date.now){
  const record=await loadScopeRecord(db,tenant);if(!record)return "UNCHANGED";
  const p=JSON.parse(record.data) as ScopeProof;
  if(p.state!=="READY"||p.repair)return "UNCHANGED";
  const started=clock(),previousToken=p.changeToken;
- if(!same(p.config,source.config)||p.queue.length||!p.chain.length||!p.pages||!previousToken||!p.completedAt||p.completedAt>started)return "RESTART";
+ // Keep the prior inventory and cursor on failure. No partial delta can
+ // establish READY. Only an explicit independent verification can restart.
+ const review=async(code:string)=>{
+  const old=JSON.parse(record.data) as ScopeProof;old.state="REVIEW_REQUIRED";old.error=code;old.lastProgressAt=clock();
+  delete old.retry;
+  return await replaceScopeRecord(db,tenant,record.data,old,record.updated_at)?"REVIEW_REQUIRED":"UNCHANGED";
+ };
+ if(!same(p.config,source.config)||p.queue.length||!p.chain.length||!p.pages||!previousToken||!p.completedAt||p.completedAt>started)return review("DRIVE_SCOPE_DELTA_ROOT_REVIEW");
+ let relevantSeen=false;
  try{
   for(let i=0;i<4&&clock()-started<4500;i++){
-   if(await advanceChanges(p,source)){
-    // D1 links can change without a Drive event. Recheck before renewing.
+   const raw=await source.changes(p.changeToken);
+   if(!Array.isArray(raw.changes))return review("DRIVE_SCOPE_DELTA_REVIEW");
+   const relevant=raw.changes.filter(x=>scopeChangeRelevant(p,x));
+   if(relevant.length){
+    relevantSeen=true;
+    if(relevant.length!==1||raw.nextPageToken||!raw.newStartPageToken||raw.newStartPageToken===p.changeToken)return review("DRIVE_SCOPE_DELTA_REVIEW");
+    await verifySinglePdfDelta(db,tenant,p,source,relevant[0]!);
+    p.changeToken=raw.newStartPageToken;
+    const after=await source.changes(p.changeToken);
+    if(!Array.isArray(after.changes)||after.changes.some(x=>scopeChangeRelevant(p,x))||after.nextPageToken||!after.newStartPageToken)return review("DRIVE_SCOPE_DELTA_REVIEW");
+    p.changeToken=after.newStartPageToken;
     await inventory(db,tenant,p);
-    p.completedAt=clock();p.lastProgressAt=p.completedAt;
+    // Fence in-flight admissions against the previous proof identity.
+    p.id=crypto.randomUUID();p.completedAt=clock();p.lastProgressAt=p.completedAt;
     return await replaceScopeRecord(db,tenant,record.data,p,record.updated_at)?"RENEWED":"UNCHANGED";
    }
+   if(raw.nextPageToken){
+    if(raw.nextPageToken===p.changeToken)return review("DRIVE_SCOPE_DELTA_CURSOR_REVIEW");
+    p.changeToken=raw.nextPageToken;continue;
+   }
+   if(!raw.newStartPageToken)return review("DRIVE_SCOPE_DELTA_CURSOR_REVIEW");
+   p.changeToken=raw.newStartPageToken;
+   await inventory(db,tenant,p);
+   p.completedAt=clock();p.lastProgressAt=p.completedAt;
+   return await replaceScopeRecord(db,tenant,record.data,p,record.updated_at)?"RENEWED":"UNCHANGED";
   }
   if(p.changeToken!==previousToken)await replaceScopeRecord(db,tenant,record.data,p,record.updated_at);
   return "PENDING";
  }catch(e){
   const code=safeScopeError(e);
-  if(Number((e as {status?:number})?.status)===410||["DRIVE_SCOPE_CHANGED","DRIVE_SCOPE_INDEX_MISMATCH","DRIVE_SCOPE_UNLINKED_XML","DRIVE_SCOPE_PATH_IDENTITY_CONFLICT","DRIVE_SCOPE_INCOMPLETE"].includes(code))return "RESTART";
+  if(Number((e as {status?:number})?.status)===410)return review("DRIVE_SCOPE_DELTA_CURSOR_REVIEW");
+  if(relevantSeen||["DRIVE_SCOPE_CHANGED","DRIVE_SCOPE_INDEX_MISMATCH","DRIVE_SCOPE_UNLINKED_XML","DRIVE_SCOPE_PATH_IDENTITY_CONFLICT","DRIVE_SCOPE_INCOMPLETE"].includes(code))return review("DRIVE_SCOPE_DELTA_REVIEW");
   throw e;
  }
 }
