@@ -1,0 +1,3 @@
+# DESEN Model 360 — 05.12.2026 / taslak
+Bu değişiklik dört ayrı DESEN rolü için mevcut File Hub indeksinde tarih aralığı ve mevcut model/firma ile salt okunur aday önizlemesi ekler. #760 ve #762 korunur, #761 birleştirilmez. Dosya adı yalnız adaydır. Model/rol çakışması, farklı hash, çoklu model PSD ve eksik kanıt incelemede kalır.
+Sınır: indeks kanıtı canlı Drive kök/revizyon doğrulaması değildir. Yeni bağlama ve ayrı yayın kapısı bu taslakta kapalıdır. Canlı D1/Drive/üretim kaydı değiştirilmedi. Kalan: bağımsız model/parça/revizyon kanıtı, canlı provider doğrulaması, atomik idempotent bağlama, ayrı mobil yayın, pilotlar ve uçtan uca test. Kullanıcıya tamamlandı denmez. Production merge/deploy yapılmaz.

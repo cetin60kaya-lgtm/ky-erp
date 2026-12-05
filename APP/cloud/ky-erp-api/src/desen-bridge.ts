@@ -1,3 +1,4 @@
+import { readDesenArchivePreview } from "./desen-archive-preview";
 import type { Context, Hono } from "hono";
 import { getAuthenticatedUser } from "./auth-cloud";
 import { analyzeAndSave, runFreshDesignAiForModel } from "./desen-workflow";
@@ -287,6 +288,18 @@ async function std02ModelRead(c:Context<AppEnv>,slug:string,id:string){
   return c.env.DB.prepare("SELECT id,model_name,model_code,company_id,customer_id,customer_name,status,image_url FROM model_records WHERE main_company_slug=? AND id=? AND deleted_at IS NULL LIMIT 1").bind(slug,id).first<Row>();
 }
 function registerStd02BridgeRoutes(app:Hono<AppEnv>){
+  app.post("/api/desen/bridge/archive-preview",async c=>{
+    const body=await bodyOf(c),scope=await std02Scope(c,body);
+    if(!scope||!std02Permission(scope.user,"view")||!std02Permission(scope.user,"update"))return c.json(errorBody("DESEN_FORBIDDEN","Yetkili Desen oturumu gerekli."),403);
+    const modelId=text(body.modelId);
+    if(!/^[A-Za-z0-9_-]{8,80}$/.test(modelId))return c.json(errorBody("INVALID_REQUEST","Model kimliği geçersiz."),400);
+    const model=await std02ModelRead(c,scope.slug,modelId);
+    if(!model||text(model.company_id||model.customer_id)!==text(body.companyId))return c.json(errorBody("MODEL_ID_CONFLICT","Model ve firma doğrulanamadı."),409);
+    c.header("Cache-Control","private, no-store");
+    try{return c.json({ok:true,data:await readDesenArchivePreview(c,scope.slug,model,body)});}
+    catch(e){const code=text(e instanceof Error?e.message:"");return c.json(errorBody(/^ARCHIVE_[A-Z_]+$/.test(code)?code:"ARCHIVE_PREVIEW_FAILED","Arşiv önizlemesi doğrulanamadı."),409);}
+  });
+
   app.get("/api/desen/bridge/companies",async c=>{
     const scope=await std02Scope(c);
     if(!scope||!std02Permission(scope.user,"view"))return c.json(errorBody("DESEN_FORBIDDEN","Yetkili Desen oturumu gerekli."),403);

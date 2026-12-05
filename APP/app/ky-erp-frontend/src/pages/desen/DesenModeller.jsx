@@ -1,3 +1,4 @@
+import DesenArchivePreview from "./DesenArchivePreview";
 import { finishManualDesignImage } from "./desenManualSave";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
@@ -82,6 +83,7 @@ export default function DesenModeller({ activeMainCompany, openModule }) {
   const [editor, setEditor] = useState(null);
   const [newModel, setNewModel] = useState(false);
   const [bulkOpen, setBulkOpen] = useState(false);
+  const [archiveScope,setArchiveScope]=useState(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [sendingModelId, setSendingModelId] = useState("");
   const [uploadingModelId, setUploadingModelId] = useState("");
@@ -122,7 +124,7 @@ export default function DesenModeller({ activeMainCompany, openModule }) {
   }, [activeMainCompany, filters]);
 
   useEffect(() => { setDataReady(false);setSelectedIds([]);const timer = window.setTimeout(load, 220); return () => {window.clearTimeout(timer);loadSeq.current+=1;}; }, [activeMainCompany?.slug, filters.q, filters.companyId, filters.status, filters.printAreaCode, filters.placementStatus, filters.dateField, filters.dateFrom, filters.dateTo, filters.sort, load]);
-  useEffect(() => { setUploadingModelId("");setEditor(null);setNewModel(false); }, [tenantKey]);
+  useEffect(() => { setUploadingModelId("");setEditor(null);setNewModel(false);setArchiveScope(null); }, [tenantKey]);
   useEffect(() => { setPage(0); }, [view, filters.q, filters.companyId, filters.status, filters.printAreaCode, filters.placementStatus, filters.dateField, filters.dateFrom, filters.dateTo, filters.sort]);
 
   const missingImagesCount = models.filter((model) => !model.mainImage).length;
@@ -218,6 +220,7 @@ export default function DesenModeller({ activeMainCompany, openModule }) {
       <div className="dsg-toolbar-main dsg-daily-actions">
         <button className="dsg-btn primary" onClick={()=>setNewModel(true)} disabled={!dataReady}><Plus size={16}/> Yeni Model</button>
         <button className="dsg-btn" onClick={goInbox}><ScanLine size={16}/> Gelen Desenler</button>
+        <button className="dsg-btn" disabled={!dataReady} onClick={()=>setArchiveScope(tenantKey)}>Drive Eşleştirme Önizlemesi</button>
         <button className="dsg-btn" onClick={analyzeVisible} disabled={analyzing||loading||!dataReady}>{analyzing?<LoaderCircle className="spin" size={16}/>:<ScanLine size={16}/>} AI Kontrol{selectedIds.length?` (${selectedIds.length} seçili)`:""}</button>
         <button className={`dsg-btn ${onlyAiPending?"active":""}`} aria-pressed={onlyAiPending} disabled={!dataReady} onClick={()=>{setOnlyMissingImages(false);setOnlyAiPending(v=>!v);setPage(0);setSelectedIds([]);}}>Kontrol bekleyen ({dataReady?pendingAiCount:"—"})</button>
         <details className="dsg-daily-more"><summary>Diğer işlemler</summary><div>
@@ -234,6 +237,7 @@ export default function DesenModeller({ activeMainCompany, openModule }) {
     {loading ? <div className="dsg-loading"><LoaderCircle className="spin" /> Desen modelleri yükleniyor…</div> : !dataReady ? <EmptyState icon={FileImage} title="Güncel model listesi doğrulanamadı" text="Güvenli işlem için listeyi yenileyin." action={<button className="dsg-btn" onClick={load}>Yenile</button>}/> : !displayedModels.length ? <EmptyState icon={FileImage} title={onlyMissingImages ? "Görselsiz model yok" : "Filtreye uygun model yok"} text={onlyMissingImages ? "Bu filtrede eksik görsel görünmüyor. Model kartları güncel listeyle kontrol edildi." : "Gelen klasörü tarayarak veya Yeni Model düğmesiyle ilk kaydı oluşturabilirsiniz."} action={!onlyMissingImages ? <button className="dsg-btn primary" onClick={() => setNewModel(true)}><Plus size={16} /> Yeni Model</button> : null} /> : <>{view === "cards" ? <div className="dsg-model-grid">{visibleModels.map((model) => <ModelCard key={model.id} model={model} selected={selectedIds.includes(model.id)} onSelect={() => toggleSelection(model.id)} onDetail={() => openDetail(model)} onUnified={() => openUnified(model)} onUpload={(file) => uploadPreview(model, file)} uploadBusy={Boolean(uploadingModelId)} onEdit={() => openEditor(model)} onDyehouse={() => syncDyehouse(model)} onProduction={() => sendToProduction(model)} productionBusy={Boolean(sendingModelId)} />)}</div> : <ModelTable models={visibleModels} selectedIds={selectedIds} onSelect={toggleSelection} onDetail={openDetail} onUnified={openUnified} onEdit={openEditor} onProduction={sendToProduction} productionBusy={Boolean(sendingModelId)} />}<Pager index={page} count={pageCount} onPrevious={() => setPage((value) => Math.max(0, value - 1))} onNext={() => setPage((value) => Math.min(pageCount - 1, value + 1))} /></>}
     {(newModel || editor) && <ModelEditorModal key={tenantKey} activeMainCompany={activeMainCompany} companies={companies} model={editor} onClose={() => { setNewModel(false); setEditor(null); }} onSaved={(saved) => { setNewModel(false); setEditor(null); if (saved?.id) openUnified(saved); void load(); }} />}
     {detail && <ModelDetailModal model={detail} activeMainCompany={activeMainCompany} models={models} onFilesUpdated={load} onClose={() => setDetail(null)} onEdit={() => openEditor(detail)} onArchive={() => archive(detail)} onDyehouse={() => syncDyehouse(detail)} onInvoiceMail={() => openModule?.("muhasebe", { tabKey: "musteri-belgeleri", actionContext: { mailModelId: detail.id, mailModelName: detail.modelName, mailCompanyName: detail.companyName } })} />}
+    {archiveScope===tenantKey && <DesenArchivePreview key={tenantKey} activeMainCompany={activeMainCompany} models={models} onClose={()=>setArchiveScope(null)} />}
     {bulkOpen && <BulkEditModal activeMainCompany={activeMainCompany} models={models.filter((model) => selectedIds.includes(model.id))} onClose={() => setBulkOpen(false)} onSaved={async () => { setBulkOpen(false); setSelectedIds([]); await load(); }} />}
   </>;
 }
