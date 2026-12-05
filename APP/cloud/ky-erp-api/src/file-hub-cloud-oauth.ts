@@ -1984,7 +1984,7 @@ export async function maintainIsnetDriveScope(c:Context<AppEnv>,slug:string,arch
  if(decision==="NONE")return;
  if(decision==="REFRESH"){
   const source=await isnetScopeSource(c,slug);
-  if(await refreshReadyScopeProof(c.env.DB,slug,source)==="RESTART")return stepScopeProof(c.env.DB,slug,source,true);
+  await refreshReadyScopeProof(c.env.DB,slug,source); // Unsafe delta remains REVIEW_REQUIRED; never restart implicitly.
   return;
  }
  return verifyIsnetDriveScopeStep(c,slug,decision==="RESTART");
