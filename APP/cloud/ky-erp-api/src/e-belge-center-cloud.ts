@@ -1,4 +1,5 @@
 ﻿// @ts-nocheck
+import { previewIncomingMalCard } from "./e-belge-incoming-mal-card-preview";
 import type { Context, Hono } from "hono";
 import { analyzeAccountingDocument, accountingDocumentIntelligenceStatus } from "./accounting-document-intelligence";
 import { postAccountingDocumentAtomic } from "./accounting-document-posting-atomic";
@@ -113,8 +114,9 @@ async function rerouteDocumentLines(c:Context<AppEnv>,slug:string,documentId:str
     const lotPolicy=resolveProductLotPolicy(product,routing.routing);
     const expense=await resolveEBelgeExpenseCategory(c,slug,{companyId,productId:match.productId||text(line.product_id),description:text(line.description),fallbackId:routing.expenseCategoryId,fallbackName:routing.expenseCategoryName});
     const previous=safeJson(line.raw_metadata),sourceLot=text(previous.lotNo||previous.invoiceLotNo||previous.dispatchLotNo);
-    const raw={...previous,productMatchSource:match.source,productMatchStatus:match.status,productMatchNote:text(match.matchNote),packageReviewRequired:previous.packageReviewRequired===true||match.packageReviewRequired===true,routingType:routing.routing,chemical:routing.chemical,lotPolicy,lotRequired:lotPolicy==="REQUIRED",invoiceLotNo:isInvoice(doc?.document_type)?sourceLot:text(previous.invoiceLotNo),dispatchLotNo:isDispatch(doc?.document_type)?sourceLot:text(previous.dispatchLotNo),expenseCategoryId:expense?.categoryId||routing.expenseCategoryId||null,expenseCategoryName:expense?.categoryName||routing.expenseCategoryName||null,expenseCategorySource:expense?.source||null,expenseRuleId:expense?.ruleId||null,warehouse:routing.warehouse||null};
+    const raw={...previous,productMatchSource:match.source,productMatchStatus:match.status,productMatchNote:text(match.matchNote),packageReviewRequired:previous.packageReviewRequired===true||match.packageReviewRequired===true,productIdentityNeedsReview:previous.productIdentityNeedsReview===true||["AMBIGUOUS","PACKAGE_CONFLICT"].includes(text(match.source))||match.status==="AMBIGUOUS",routingType:routing.routing,chemical:routing.chemical,lotPolicy,lotRequired:lotPolicy==="REQUIRED",invoiceLotNo:isInvoice(doc?.document_type)?sourceLot:text(previous.invoiceLotNo),dispatchLotNo:isDispatch(doc?.document_type)?sourceLot:text(previous.dispatchLotNo),expenseCategoryId:expense?.categoryId||routing.expenseCategoryId||null,expenseCategoryName:expense?.categoryName||routing.expenseCategoryName||null,expenseCategorySource:expense?.source||null,expenseRuleId:expense?.ruleId||null,warehouse:routing.warehouse||null};
     await c.env.DB.prepare(`UPDATE accounting_document_lines SET product_id=?,match_status=?,match_confidence=?,unit_code=COALESCE(NULLIF(unit_code,''),?),raw_metadata=?,updated_at=? WHERE id=? AND main_company_slug=? AND document_id=?`).bind(match.productId||null,match.productId?(text(line.product_id)?"MANUAL":"AUTO_MATCHED"):"UNMATCHED",match.productId?1:0,routing.defaultUnit||null,JSON.stringify(raw),now(),line.id,slug,documentId).run();
+    if(raw.productIdentityNeedsReview)await addIssue(c,slug,documentId,"PRODUCT_IDENTITY_REVIEW",`${text(line.description)||`Kalem ${i+1}`}: ürün kodu/adı veya 30/60 kg ambalajı çakışıyor; manuel kesin ürün seçimi zorunludur.`,"ERROR","lines");
     if(!match.productId&&routing.routing!=="EXPENSE")await addIssue(c,slug,documentId,"PRODUCT_UNMATCHED",`${text(line.description)||`Kalem ${i+1}`} stok/Boyahane kalemi; ürün kartıyla eşleşmeden LOT/stok akışına alınamaz.`,"ERROR","lines");
   }
   return{lineCount:lines.length,supplierProfile};
@@ -902,9 +904,10 @@ export function registerEBelgeCenterRoutes(app:Hono<AppEnv>){
     try{physicalOperations=await readPhysicalDocumentStatus(c.env.DB,slug,id)}
     catch(e:any){if(text(e?.code)==="PHYSICAL_SCHEMA_APPROVAL_REQUIRED")physicalStatus="SCHEMA_APPROVAL_REQUIRED";
       else throw e}
-    return c.json({ok:true,data:{...doc,raw_metadata:safeJson(doc.raw_metadata),
+    const parsedDoc={...doc,raw_metadata:safeJson(doc.raw_metadata)},linkedFiles=files.results||[];
+    return c.json({ok:true,data:{...parsedDoc,
       physicalOperations,physicalStatus,
-      lines:(lines.results||[]).map(x=>({...x,raw_metadata:safeJson(x.raw_metadata)})),
+      lines:(lines.results||[]).map(x=>{const line={...x,raw_metadata:safeJson(x.raw_metadata)};return {...line,malCardPreview:previewIncomingMalCard(parsedDoc,line,linkedFiles)}}),
       issues:issues.results||[],relations:relations.results||[],files:files.results||[],
       archiveJobs:archive.results||[]}})});
   app.get("/api/e-belge/documents/:id/physical-operations",async c=>{

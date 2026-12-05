@@ -22,6 +22,22 @@ export function exactPackageKg(input: unknown): number {
   return match ? positive(match[1]) : 0;
 }
 
+// Both fresh parser output and persisted accounting_document_lines are inputs.
+export function exactProductLineIdentity(line:Item) {
+  let raw:Item={};
+  try {
+    const value=line.raw_metadata ?? line.rawMetadata;
+    const parsed=typeof value==="string" ? JSON.parse(value) : value;
+    if(parsed && typeof parsed==="object" && !Array.isArray(parsed)) raw=parsed;
+  } catch { /* Legacy malformed metadata is not evidence. */ }
+  return {
+    description:txt(line.description),
+    productCode:txt(line.productCode)||txt(line.product_code),
+    supplierProductCode:txt(line.supplierProductCode)||txt(line.supplier_product_code),
+    packageWeightKg:positive(line.packageWeightKg ?? line.package_weight_kg)||positive(raw.packageWeightKg)||exactPackageKg(line.description),
+  };
+}
+
 function packageOf(p: Item): number {
   const raw=p.raw && typeof p.raw==="object" ? p.raw : {};
   return positive(p.packageWeightKg||p.package_weight_kg||raw.packageWeightKg||
@@ -38,13 +54,15 @@ export type ExactProductChoice = {
   packageWeightKg: number;
 };
 export function chooseExactEBelgeProduct(products:Item[],line:Item):ExactProductChoice {
-  const invoicePack=positive(line.packageWeightKg)||exactPackageKg(line.description);
-  const customerCode=exactProductKey(line.productCode);
-  const supplierCode=exactProductKey(line.supplierProductCode);
+  const identity=exactProductLineIdentity(line);
+  const invoicePack=identity.packageWeightKg;
+  const customerCode=exactProductKey(identity.productCode);
+  const supplierCode=exactProductKey(identity.supplierProductCode);
   const keys=[...new Set([customerCode,supplierCode].filter(Boolean))];
   const name=exactProductKey(line.description);
   const seen=new Map<string,Item>();
   for(const candidate of products){
+    if ([false,0,"0"].includes(candidate.is_active) || [false,0,"0"].includes(candidate.isActive)) continue;
     const id=txt(candidate.id);
     if(id&&!seen.has(id))seen.set(id,candidate);
   }
@@ -57,13 +75,13 @@ export function chooseExactEBelgeProduct(products:Item[],line:Item):ExactProduct
   if(codeGroups.length){
     source="EXACT_CODE";
     // If buyer and seller codes point to different canonical products, require review.
-    const union=new Map<string,Item>();
-    for(const group of codeGroups)for(const p of group)union.set(txt(p.id),p);
-    if(codeGroups.length>1 && codeGroups.every(g=>g.length===1)
-      && txt(codeGroups[0][0].id)!==txt(codeGroups[1][0].id)) {
+    // Packaging can disambiguate variants only among cards supported by all
+    // matched identifiers. It must never override contradictory codes.
+    const remaining=codeGroups.slice(1).map(group=>new Set(group.map(p=>txt(p.id))));
+    found=codeGroups[0].filter(p=>remaining.every(ids=>ids.has(txt(p.id))));
+    if(!found.length) {
       return {product:null,source:"AMBIGUOUS",reason:"Fatura alıcı/satıcı ürün kodları farklı kartlara işaret ediyor.",packageWeightKg:invoicePack};
     }
-    found=[...union.values()];
   }else if(name){
     source="EXACT_NAME";
     found=list.filter(p=>exactProductKey(p.name||p.productName)===name);
