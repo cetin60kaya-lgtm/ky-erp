@@ -6,6 +6,7 @@ import { API_BASE, apiFetch, apiUrl } from "../../utils/api";
 export default function DesenImage({ src, alt = "", className = "", style, ...props }) {
   const rawSource = String(src || "").trim();
   const [state, setState] = useState({ source: "", ready: false, failed: false });
+  const [attempt,setAttempt]=useState(0);
 
   useEffect(() => {
     let active = true;
@@ -39,23 +40,23 @@ export default function DesenImage({ src, alt = "", className = "", style, ...pr
       objectUrl = URL.createObjectURL(blob);
       if (active) setState({ source: objectUrl, ready: true, failed: false });
       else URL.revokeObjectURL(objectUrl);
-    }).catch(() => {
-      if (active) setState({ source: "", ready: false, failed: true });
+    }).catch((error) => {
+      if (active) setState({ source: "", ready: false, failed: true, reason:error?.status===403?"Erişim yetkisi yok":error?.status===404?"Kayıtlı görsel okunamadı":error?.status===401?"Oturum doğrulanamadı":"Görsel kaynağı yanıt vermedi" });
     });
 
     return () => {
       active = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [rawSource]);
+  }, [rawSource,attempt]);
 
   if (!rawSource || state.failed || !state.ready) {
     return (
       <span className={`dsg-image-placeholder ${className}`} style={style} role="img" aria-label={alt || "Desen görseli"}>
-        {!rawSource ? "Görsel bekleniyor" : state.failed ? "Önizleme açılamadı" : "Görsel yükleniyor"}
+        {!rawSource ? "Görsel bekleniyor" : state.failed ? (state.reason||"Önizleme açılamadı") : "Görsel yükleniyor"}
       </span>
     );
   }
 
-  return <img src={state.source} alt={alt} className={className} style={style} loading="lazy" {...props} />;
+  return <img src={state.source} alt={alt} className={className} style={style} loading="lazy" {...props} onError={(event)=>{props.onError?.(event);if(attempt===0)setAttempt(1);else setState({source:"",ready:false,failed:true,reason:"Görsel biçimi okunamadı"});}} />;
 }

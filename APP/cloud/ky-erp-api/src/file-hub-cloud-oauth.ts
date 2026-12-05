@@ -1,3 +1,4 @@
+import {verifiedDesignImageSignature} from "./desen-source-health-core.ts";
 // @ts-nocheck
 import {reconcileExistingScopeXml,selectScopeXmlCandidate,readScopeXmlDriveEvidence,finishScopeXmlEvidence} from "./isnet-scope-xml-link.ts";
 import {originalChecks,type ArchiveOriginalChecks} from "./isnet-archive-original-proof.ts";
@@ -2144,4 +2145,32 @@ export async function readDesenArchiveDriveProof(c:Context<AppEnv>,slug:string,r
       current.parents.length!==1||text(current.parents[0])!==text(meta.parents[0]))throw Error("ARCHIVE_PROVIDER_REVISION_CHANGED");
   }
   return {rootId,connectionRootSetting:root,oauthAccountId:text(link.oauth_account_id),roleRootId:boundFolder.id,bindingId:text(chosen.id),rootPath:text(chosen.root_path),providerFileId:fileId,providerVersion:version,providerRevision:headRevisionId,providerModifiedAt:text(meta.modifiedTime),sha256:hash,relativePath:path,sizeBytes:Number(meta.size)};
+}
+
+// On-demand image fallback only: no new asset, model, relation or source upload.
+// A missing Google thumbnail must not make a valid original JPG disappear.
+export async function readVerifiedCloudDesignImage(c:Context<AppEnv>,slug:string,assetId:string){
+  const rows=(await c.env.DB.prepare(`SELECT a.extension,a.size_bytes,a.status,a.metadata,l.provider_file_id,l.provider_modified_at,l.storage_connection_id
+    FROM file_hub_assets a JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1
+    JOIN file_hub_connections s ON s.id=l.storage_connection_id AND s.main_company_slug=l.main_company_slug AND s.provider_type='GOOGLE_DRIVE' AND s.is_active=1 AND s.sync_mode='CLOUD_API'
+    WHERE a.id=? AND a.main_company_slug=? AND a.status='AVAILABLE' AND EXISTS(SELECT 1 FROM file_hub_relations r WHERE r.main_company_slug=a.main_company_slug AND r.file_asset_id=a.id AND r.entity_type='MODEL') LIMIT 2`).bind(assetId,slug).all<Row>()).results||[];
+  if(rows.length!==1)return null;
+  const row=rows[0],size=Number(row.size_bytes),ext=upper(row.extension);
+  if(!["JPG","JPEG","PNG","WEBP"].includes(ext)||!Number.isSafeInteger(size)||size<20||size>8*1024*1024)return null;
+  const {accessToken}=await connectionAccount(c,slug,text(row.storage_connection_id));
+  const fileId=text(row.provider_file_id),url="https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(fileId)+"?fields=id,trashed,size,modifiedTime,sha256Checksum,version,mimeType&supportsAllDrives=true";
+  const meta=await providerJson(url,accessToken);
+  const sha=text(meta.sha256Checksum).toLowerCase(),indexedSha=text(json(row.metadata).providerSha256).toLowerCase();
+  const mime=ext==="PNG"?"image/png":ext==="WEBP"?"image/webp":"image/jpeg";
+  if(text(meta.id)!==fileId||meta.trashed!==false||text(meta.modifiedTime)!==text(row.provider_modified_at)||Number(meta.size)!==size||
+    text(meta.mimeType)!==mime||!/^[a-f0-9]{64}$/.test(sha)||indexedSha&&indexedSha!==sha||!text(meta.version))return null;
+  const buffer=await readBoundedGoogleOriginal(fileId,accessToken,size),bytes=new Uint8Array(buffer);
+  if(!verifiedDesignImageSignature(bytes,mime))return null;
+  const actual=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",buffer)),n=>n.toString(16).padStart(2,"0")).join("");
+  if(actual!==sha)return null;
+  const after=await providerJson(url,accessToken);
+  if(text(after.id)!==fileId||after.trashed!==false||text(after.version)!==text(meta.version)||text(after.modifiedTime)!==text(meta.modifiedTime)||text(after.sha256Checksum).toLowerCase()!==sha)return null;
+  const current=await c.env.DB.prepare("SELECT 1 ok FROM file_hub_locations l JOIN file_hub_assets a ON a.id=l.file_asset_id AND a.main_company_slug=l.main_company_slug WHERE l.main_company_slug=? AND l.file_asset_id=? AND l.storage_connection_id=? AND l.provider_file_id=? AND l.provider_modified_at=? AND l.is_available=1 AND a.status='AVAILABLE'").bind(slug,assetId,row.storage_connection_id,fileId,row.provider_modified_at).first();
+  if(!current)return null;
+  return {bytes,mime};
 }
