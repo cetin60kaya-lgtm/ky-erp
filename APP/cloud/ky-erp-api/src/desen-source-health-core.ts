@@ -31,7 +31,7 @@ export function placementEvidenceState(op:EvidenceRow,files:EvidenceRow[]){
 }
 export function modelTechnicalEvidence(operations:EvidenceRow[],files:EvidenceRow[]){
  const states=operations.map(op=>placementEvidenceState(op,files));
- const placement=states.length&&states.every(s=>s==="ARCHIVE_CLOSED")?"ARCHIVE_CLOSED":states.length&&states.every(s=>s==="READY")?"READY":states.includes("REVISION_PENDING")?"REVISION_PENDING":states.includes("REVIEW")||!states.length?"REVIEW":states.includes("WAITING")?"WAITING":"ARCHIVE_CLOSED";
+ const placement=states.length&&states.every(s=>s==="ARCHIVE_CLOSED")?"ARCHIVE_CLOSED":states.length&&states.every(s=>s==="READY")?"READY":states.includes("REVISION_PENDING")?"REVISION_PENDING":states.includes("REVIEW")||!states.length?"REVIEW":states.includes("WAITING")?"WAITING":"REVIEW";
  const channels=operations.flatMap(op=>(Array.isArray(op.channels)?op.channels:[]).filter((ch:EvidenceRow)=>ch.included!==false));
  const hasChannels=channels.length>0;
  const dyehouse=hasChannels&&operations.every(op=>op.dyehouseStatus==="READY"&&(op.totals?.activeChannelCount||0)>0&&(op.totals?.uniqueColorCount||0)>0&&(op.totals?.unresolvedColorCount||0)===0);

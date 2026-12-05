@@ -1,3 +1,6 @@
+import {matchesDesenIssue} from "./desen-issue-filter.ts";
+import {AREAS} from "./desen-placement-engine.ts";
+import {verifiedDesignImageSignature} from "./desen-source-health-core.ts";
 import {placementPlanRows,isClosedLegacyPlacement} from "./desen-placement-engine.ts";
 import {getAuthenticatedUser} from "./auth-cloud";
 import {accountingTenantCandidates,accountingTenantReadAllowed} from "./accounting-access-policy";
@@ -626,8 +629,10 @@ async function updateOperationInModel(
   operationId: string,
   slug: string,
   updater: (operation: Row, model: Row) => Row | null,
+  modelId = "",
 ): Promise<Row | null> {
-  const models = await storeList(c, MODEL_SCOPE, slug);
+  const direct=modelId?await storeGet(c,MODEL_SCOPE,modelId,slug):null;
+  const models = modelId?(direct?[direct]:[]):await storeList(c, MODEL_SCOPE, slug);
   for (const raw of models) {
     const model = modelView(raw);
     const index = model.operations.findIndex((operation: Row) => operation.id === operationId);
@@ -1102,6 +1107,7 @@ function filterModelRows(c: Context<AppEnv>, rows: Row[]) {
         ).includes(q),
     )
     .filter((row) => !companyId || row.companyId === companyId)
+    .filter(row=>matchesDesenIssue(row,text(c.req.query("issue"))))
     .filter((row) => !status || row.status === status)
     .filter(
       (row) =>
@@ -1172,8 +1178,9 @@ function designSummary(rows: Row[]) {
   const dyehouseReady=rows.filter(row=>row.technicalEvidence?.dyehouseReady===true).length;
   const productionReady=rows.filter(row=>row.technicalEvidence?.productionPrepared===true).length;
   const noImage=rows.filter(row=>!row.mainImage).length;
-  const noChannels=rows.filter(row=>!row.technicalEvidence?.hasChannels).length;
-  const aiPending=rows.filter(row=>row.mainImage&&["PENDING","REVIEW"].includes(row.aiReviewStatus)).length;
+  const noChannels=rows.filter(row=>matchesDesenIssue(row,"NO_CHANNELS")).length;
+  const aiPending=rows.filter(row=>matchesDesenIssue(row,"AI_PENDING")).length;
+  const aiReview=rows.filter(row=>matchesDesenIssue(row,"AI_REVIEW")).length;
   const missingCompany=rows.filter(row=>!row.companyId).length;
   const unresolvedColorCount = rows.reduce(
     (sum, row) => sum + num(row.totals.unresolvedColorCount),
@@ -1186,7 +1193,7 @@ function designSummary(rows: Row[]) {
     channelImageMissing,
     channelReviewPending,
     colorMatchMissing,
-    placementWaiting,technicalReview,placementReady,placementArchiveClosed,revisionPending,noImage,noChannels,aiPending,missingCompany,
+    placementWaiting,technicalReview,placementReady,placementArchiveClosed,revisionPending,noImage,noChannels,aiPending,aiReview,missingCompany,
     dyehouseReady,
     readyForDyehouse: dyehouseReady,
     productionReady,
@@ -1399,6 +1406,13 @@ export function registerDesenWorkflowRoutes(app: Hono<AppEnv>) {
     if (!(file instanceof File)) {
       return c.json(errorBody("FILE_REQUIRED", "Yüklenecek dosya zorunludur."), 400);
     }
+    if(text(form.fileRole)==="REGION_IMAGE"){
+      const user=await getAuthenticatedUser(c) as Row|null;
+      const tenants=accountingTenantCandidates(text(c.req.query("mainCompanySlug")),text(c.req.header("X-KYERP-Tenant-Slug")),{mainCompanySlug:text(form.mainCompanySlug)});
+      const perm=(Array.isArray(user?.permissions)?user.permissions:[]).find((p:Row)=>text(p.moduleKey||p.module_key).toUpperCase()==="DESEN");
+      if(!user||tenants.length!==1||tenants[0]!==slug||!accountingTenantReadAllowed(user,slug)||(!["SUPER_ADMIN","ADMIN"].includes(text(user.role).toUpperCase())&&perm?.canUpdate!==true&&Number(perm?.can_update||0)!==1))return c.json(errorBody("DESEN_FORBIDDEN","Desen düzenleme yetkisi gerekli."),403);
+      if(!model.operations.some((op:Row)=>op.id===text(form.operationId))||!["image/jpeg","image/png","image/webp"].includes(file.type)||file.size>12*1024*1024||!verifiedDesignImageSignature(new Uint8Array(await file.slice(0,32).arrayBuffer()),file.type))return c.json(errorBody("REGION_IMAGE_INVALID","Baskı bölgesi ve geçerli görsel (en fazla 12 MB) gerekli."),422);
+    }
     const fileId = crypto.randomUUID();
     const storageKey = `desen/models/${slug}/${model.id}/${fileId}-${safeName(file.name)}`;
     await c.env.FILES.put(storageKey, file.stream(), {
@@ -1412,6 +1426,7 @@ export function registerDesenWorkflowRoutes(app: Hono<AppEnv>) {
     const row = fileView({
       id: fileId,
       fileName: file.name,
+      ...(text(form.fileRole)==="REGION_IMAGE"?{previewUrl:`/api/desen/workflow/files/${encodeURIComponent(fileId)}/preview?modelId=${encodeURIComponent(model.id)}`} : {}),
       storageKey,
       role: text(form.fileRole || "OTHER"),
       operationId: text(form.operationId),
@@ -1430,13 +1445,15 @@ export function registerDesenWorkflowRoutes(app: Hono<AppEnv>) {
         previewStatus: isModelPreview ? "READY" : objectOf(model.metadata).previewStatus,
       },
     }, slug);
-    const analyzed = await analyzeAndSave(c, saved, slug);
+    const analyzed = isModelPreview?await analyzeAndSave(c, saved, slug):saved;
     return c.json({ ok: true, success: true, data: { file: row, model: analyzed } }, 201);
   });
 
   app.get("/api/desen/workflow/files/:id/preview", async (c) => {
     const slug = slugOf(c);
-    const models = await storeList(c, MODEL_SCOPE, slug);
+    const modelId=text(c.req.query("modelId"));
+    const direct=modelId?await storeGet(c,MODEL_SCOPE,modelId,slug):null;
+    const models = modelId?(direct?[direct]:[]):await storeList(c, MODEL_SCOPE, slug);
     let file: Row | null = null;
     for (const model of models.map(modelView)) {
       file = model.files.find((row: Row) => row.id === c.req.param("id")) || null;
@@ -1455,9 +1472,14 @@ export function registerDesenWorkflowRoutes(app: Hono<AppEnv>) {
   app.post("/api/desen/workflow/models/:id/operations", async (c) => {
     const body = await bodyOf(c);
     const slug = slugOf(c, body);
+    // A new operation is never historical approval or automatically production-ready.
+    const user=await getAuthenticatedUser(c) as Row|null;
+    const tenants=accountingTenantCandidates(text(c.req.query("mainCompanySlug")),text(c.req.header("X-KYERP-Tenant-Slug")),body);
+    const perm=(Array.isArray(user?.permissions)?user.permissions:[]).find((p:Row)=>text(p.moduleKey||p.module_key).toUpperCase()==="DESEN");
+    if(!user||tenants.length!==1||tenants[0]!==slug||!accountingTenantReadAllowed(user,slug)||(!["SUPER_ADMIN","ADMIN"].includes(text(user.role).toUpperCase())&&perm?.canUpdate!==true&&Number(perm?.can_update||0)!==1&&perm?.canCreate!==true&&Number(perm?.can_create||0)!==1))return c.json(errorBody("DESEN_FORBIDDEN","Desen düzenleme yetkisi gerekli."),403);
     const model = await getModel(c, c.req.param("id"), slug);
     if (!model) return c.json(errorBody("NOT_FOUND", "Desen modeli bulunamadı."), 404);
-    // A new operation is never historical approval or automatically production-ready.
+    if(!(AREAS as readonly string[]).includes(text(body.printAreaCode)))return c.json(errorBody("PLACEMENT_AREA_INVALID","Baskı bölgesi geçersiz."),422);
     const operation = normalizeOperation({...body,placementStatus:"WAITING",placementArchive:undefined,placementApproval:undefined,productionReady:false}, model.operations.length);
     if (model.operations.some((row: Row) => row.printAreaCode === operation.printAreaCode)) {
       return c.json(errorBody("OPERATION_EXISTS", "Bu baskı bölgesi modelde zaten var."), 409);
@@ -1486,18 +1508,20 @@ export function registerDesenWorkflowRoutes(app: Hono<AppEnv>) {
       next.placementApproval=operation.placementApproval;
       if(body.placementStatus==="ARCHIVE_CLOSED"&&!isClosedLegacyPlacement(operation))throw Error("PLACEMENT_ARCHIVE_FORBIDDEN");
       if(next.placementStatus!=="ARCHIVE_CLOSED")next.placementArchive=undefined;
-      if(body.placementPlan!==undefined){next.placementPlan=placementPlanRows(body.placementPlan,body.placementStatus==="READY"&&body.manualPlacementConfirmed===true);next.placementApproval=undefined;}
+      if(body.placementPlan!==undefined){next.placementPlan=placementPlanRows(body.placementPlan,body.placementStatus==="READY"&&body.manualPlacementConfirmed===true);if(JSON.stringify(next.placementPlan)!==JSON.stringify(placementPlanRows(operation.placementPlan||[])))next.placementApproval=undefined;}
       if(body.placementStatus==="READY"&&body.manualPlacementConfirmed===true){
         next.placementPlan=placementPlanRows(next.placementPlan,true);
         if(next.placementPlan.some((row:Row)=>row.area!==next.printAreaCode))throw Error("PLACEMENT_AREA_MISMATCH");
         next.placementApproval={kind:"MANUAL_PLAN",confirmedAt:nowIso(),actorId:text(user.id)};
       }
       delete next.manualPlacementConfirmed;
+      delete next.modelId;
+      if(body.regionImageFileId&&!parent.files.some((f:Row)=>f.id===body.regionImageFileId&&f.role==="REGION_IMAGE"&&f.operationId===operation.id))throw Error("PLACEMENT_REGION_IMAGE_INVALID");
       if(next.placementStatus==="ARCHIVE_CLOSED")next.productionReady=false;
       if((body.placementStatus==="READY"||body.productionReady===true)&&placementEvidenceState(next,parent.files||[])!=="READY")throw Object.assign(Error("PLACEMENT_EVIDENCE_REQUIRED"),{status:409});
       if(body.productionReady===true&&!(Array.isArray(next.channels)&&next.channels.some((channel:Row)=>channel.included!==false)))throw Object.assign(Error("PRODUCTION_CHANNELS_REQUIRED"),{status:409});
       return next;
-    }).catch((e:unknown)=>{if(e instanceof Error&&(e.message.startsWith("PLACEMENT_")||e.message==="PRODUCTION_CHANNELS_REQUIRED"))return {technicalApprovalError:e.message};throw e;});
+    },text(body.modelId)).catch((e:unknown)=>{if(e instanceof Error&&(e.message.startsWith("PLACEMENT_")||e.message==="PRODUCTION_CHANNELS_REQUIRED"))return {technicalApprovalError:e.message};throw e;});
     if(model?.technicalApprovalError)return c.json(errorBody(model.technicalApprovalError,"Yerleşim için gerçek dosya ve ölçü veya eksiksiz, açıkça onaylanmış beden/konum tablosu gerekir."),409);
     if (!model) return c.json(errorBody("NOT_FOUND", "Baskı bölgesi bulunamadı."), 404);
     return c.json({ ok: true, success: true, data: model });

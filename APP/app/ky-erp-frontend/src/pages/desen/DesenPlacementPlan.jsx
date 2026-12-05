@@ -5,17 +5,18 @@ const areaLabels={FRONT:"Ön / ön orta",BACK:"Arka",NECK:"Ense",NECK_LABEL:"Ens
 const horizontal={CENTER:"Ortala",FROM_CENTER_LEFT:"Ortadan sola",FROM_CENTER_RIGHT:"Ortadan sağa",FROM_LEFT_SEAM:"Sol yan dikişten",FROM_RIGHT_SEAM:"Sağ yan dikişten",CUSTOM:"Diğer referans"};
 const vertical={FRONT_NECK:"Ön yakadan",BACK_NECK:"Arka yakadan / ense",SHOULDER:"Omuzdan",HEM:"Etek ucundan",WAIST:"Belden",LEG_HEM:"Paçadan",SLEEVE_OPENING:"Kol ağzından",POCKET:"Cepten",CUSTOM:"Diğer referans"};
 const empty=(area)=>({size:"",part:"Ana desen",area,width:"",height:"",horizontal:"",vertical:"",horizontalOffset:"",verticalOffset:"",garmentWidth:"",garmentHeight:"",seamIncluded:null,seamAllowance:"",shrinkWidth:"",shrinkHeight:"",seamReference:"",note:"",evidence:""});
-export default function DesenPlacementPlan({activeMainCompany,model,operation,file,rows,onChange,confirmed,onConfirmed}){
- const [sources,setSources]=useState([]),[selected,setSelected]=useState(""),[busy,setBusy]=useState(false),[page,setPage]=useState(1),[notice,setNotice]=useState(""),[vision,setVision]=useState(true),[suggestions,setSuggestions]=useState(null);
+export default function DesenPlacementPlan({activeMainCompany,model,operation,file,rows,onChange,confirmed,onConfirmed,selectedPlacementId="",onSelectPlacement,preferredPosition}){
+ const [sources,setSources]=useState([]),[selected,setSelected]=useState(selectedPlacementId),[busy,setBusy]=useState(false),[page,setPage]=useState(1),[notice,setNotice]=useState(""),[vision,setVision]=useState(true),[suggestions,setSuggestions]=useState(null);
  const slug=activeMainCompany?.slug||activeMainCompany?.id||"";
- useEffect(()=>{let active=true;apiGet("/model-files/"+encodeURIComponent(model.id),{mainCompanySlug:slug},{forceFresh:true}).then(r=>{if(!active)return;const d=r?.data||r;const list=Array.isArray(d)?d:d?.items||[];setSources(list.filter(x=>/\.pdf$/i.test(x.fileName||"")&&[x.role,x.category,x.relationType,x.relation_type,x.fileRole].some(v=>["PLACEMENT","PLACEMENT_PDF","PLACEMENT_IMAGE","PLACEMENT_FILE"].includes(v))));}).catch(()=>{if(active)setNotice("Bağlı PDF listesi okunamadı. Yeni PDF seçebilir veya elle girebilirsiniz.");});return()=>{active=false;};},[model.id,slug]);
+ useEffect(()=>{let active=true;apiGet("/model-files/"+encodeURIComponent(model.id),{mainCompanySlug:slug},{forceFresh:true}).then(r=>{if(!active)return;const d=r?.data||r;const list=Array.isArray(d)?d:d?.items||[];const candidates=[...(model.files||[])].filter(x=>/\.pdf$/i.test(x.fileName||"")&&[x.role,x.category,x.relationType,x.relation_type,x.fileRole].some(v=>["PLACEMENT","PLACEMENT_PDF","PLACEMENT_IMAGE","PLACEMENT_FILE"].includes(v))&&(!x.operationId||x.operationId===operation.id)&&(!x.fileHubAssetId||list.some(y=>y.id===x.fileHubAssetId)));setSources([...new Map(candidates.map(x=>[x.id,x])).values()]);}).catch(()=>{if(active)setNotice("Bağlı PDF listesi okunamadı. Yeni PDF seçebilir veya elle girebilirsiniz.");});return()=>{active=false;};},[model,operation.id,slug]);
+ const newRow=()=>({...empty(operation.printAreaCode),...(preferredPosition==="CENTER"?{part:"Ön orta",horizontal:"CENTER",horizontalOffset:0,vertical:"FRONT_NECK"}:preferredPosition==="CHEST"?{part:"Ön göğüs",vertical:"FRONT_NECK"}:{})});
  const patch=(i,k,v)=>onChange(rows.map((r,n)=>n===i?{...r,[k]:v,...(k==="horizontal"&&v==="CENTER"?{horizontalOffset:0}:{})}:r));
  async function analyze(){
   if(busy)return;setBusy(true);setSuggestions(null);setNotice("");
   let doc;
   try{
    let blob=file;
-   if(selected){blob=await apiFetch("/model-files/"+encodeURIComponent(model.id)+"/file/"+encodeURIComponent(selected),{params:{mainCompanySlug:slug},responseType:"blob",timeoutMs:90000});}
+   if(selected&&!file){const source=sources.find(s=>s.id===selected);if(!source)throw Error("Bağlı PDF bulunamadı.");const local=(model.files||[]).find(s=>s.id===selected&&s.storageKey&&!s.fileHubAssetId);const path=local?"/desen/workflow/files/"+encodeURIComponent(selected)+"/preview":"/model-files/"+encodeURIComponent(model.id)+"/file/"+encodeURIComponent(selected);blob=await apiFetch(path,{params:{mainCompanySlug:slug},responseType:"blob",timeoutMs:90000});}
    if(!blob||blob.size>12*1024*1024)throw Error("En fazla 12 MB yerleşim PDF seçin.");
    const raw=await blob.arrayBuffer();if(new TextDecoder().decode(raw.slice(0,5))!=="%PDF-")throw Error("Seçilen dosya PDF değil.");
    const pdf=await import("pdfjs-dist");const worker=await import("pdfjs-dist/build/pdf.worker.min.mjs?url");pdf.GlobalWorkerOptions.workerSrc=worker.default;
@@ -34,13 +35,13 @@ export default function DesenPlacementPlan({activeMainCompany,model,operation,fi
  return <section className="dsg-card" style={{marginTop:12}}>
   <header className="dsg-card-head"><div><h2>Beden / yaş yerleşim motoru</h2><p>Ölçü ve konum ayrı kaydedilir. PDF yüklemek şart değildir. Sol/sağ giyen kişinin yönüdür.</p></div></header>
   <div className="dsg-form-grid four">
-   <label>Bağlı yerleşim PDF<select value={selected} onChange={e=>setSelected(e.target.value)}><option value="">Yukarıdan seçilen PDF</option>{sources.map(s=><option key={s.id} value={s.id}>{s.fileName}</option>)}</select></label>
+   <label>Bağlı yerleşim PDF<select value={selected} onChange={e=>{setSelected(e.target.value);onSelectPlacement?.(e.target.value);}}><option value="">Yukarıdan seçilen PDF</option>{sources.map(s=><option key={s.id} value={s.id}>{s.fileName}</option>)}</select></label>
    <label>PDF sayfası<input type="number" min="1" max="100" value={page} onChange={e=>setPage(e.target.value)}/></label>
    <label><input type="checkbox" checked={vision} onChange={e=>setVision(e.target.checked)}/> Uygulamanın görsel okuma API’si (firma AI kotası)</label>
    <button type="button" className="dsg-btn" disabled={busy||!selected&&!file} onClick={analyze}>{busy?"PDF okunuyor…":"PDF’den teknik öneri çıkar"}</button>
   </div>
   {notice&&<p role="status">{notice}</p>}
-  {suggestions&&<div><p>{suggestions.candidates.length} öneri satırı · {suggestions.source}</p>{suggestions.uncertain?.map((x,i)=><small key={i} style={{display:"block"}}>{x}</small>)}<button type="button" className="dsg-btn" disabled={!suggestions.candidates.length} onClick={()=>{onChange([...rows,...suggestions.candidates]);setSuggestions(null);}}>Önerileri düzenleme tablosuna ekle</button></div>}
+  {suggestions&&<div><p>{suggestions.candidates.length} öneri satırı · {suggestions.source}</p>{suggestions.uncertain?.map((x,i)=><small key={i} style={{display:"block"}}>{x}</small>)}<button type="button" className="dsg-btn" disabled={!suggestions.candidates.some(r=>r.area===operation.printAreaCode)} onClick={()=>{onChange([...rows,...suggestions.candidates.filter(r=>r.area===operation.printAreaCode)]);setSuggestions(null);}}>Bu baskı bölgesinin önerilerini ekle</button></div>}
   <p>Ölçüler cm. Tüm bedenler aynıysa beden alanına TÜM BEDENLER yazın. Beden başına farklı mesafe varsa ayrı satır ekleyin. Bilinmeyen ölçüyü boş bırakın.</p>
   {rows.map((r,i)=><fieldset key={i} className="dsg-card" style={{margin:"8px 0",padding:12}}><legend>{i+1}. beden / parça</legend><div className="dsg-form-grid four">
    <label>Beden / yaş{input(r,i,"size","XS / 3-6 ay / TÜM BEDENLER")}</label><label>Parça{input(r,i,"part","Ana desen")}</label>
@@ -56,7 +57,7 @@ export default function DesenPlacementPlan({activeMainCompany,model,operation,fi
    <label>Özel referans{input(r,i,"seamReference","Referans açıklaması")}</label><label>Not{input(r,i,"note","Not")}</label><label>Kaynak kanıtı{input(r,i,"evidence","PDF sayfası veya manuel ölçü")}</label>
    <button type="button" className="dsg-btn" onClick={()=>onChange(rows.filter((_,n)=>n!==i))}>Satırı kaldır</button>
    </div>{r.heightMode==="WAIST_TO_HEM"&&<p>Belden paçaya: gerçek boy ölçüsü girilmeden onaylanmaz.</p>}</fieldset>)}
-  <button type="button" className="dsg-btn" onClick={()=>onChange([...rows,empty(operation.printAreaCode)])}>+ Beden / parça ekle</button>
+  <button type="button" className="dsg-btn" onClick={()=>onChange([...rows,newRow()])}>+ Beden / parça ekle</button> <button type="button" className="dsg-btn" disabled={!rows.length} onClick={()=>onChange([...rows,{...rows[rows.length-1],size:""}])}>Son ölçüyü kopyala / yeni beden</button>
   <label style={{display:"block",marginTop:12}}><input type="checkbox" checked={confirmed} disabled={!rows.length} onChange={e=>onConfirmed(e.target.checked)}/> Gerçek ölçüleri, bedenleri, baskı bölgesini ve mesafeleri kontrol ettim; dosya olmadan da manuel teknik onay verebilirim.</label>
  </section>;
 }

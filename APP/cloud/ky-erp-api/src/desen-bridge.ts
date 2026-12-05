@@ -1,3 +1,4 @@
+import {syncFileHubDesignModel} from "./file-hub-design-sync";
 import {parsePlacementVision,PLACEMENT_VISION_PROMPT} from "./desen-placement-engine.ts";
 import {interpretPlacementText} from "./desen-placement-measurement.ts";
 import {checkCompanyAiAllowance,recordCompanyAiUsage} from "./company-billing-cloud";
@@ -345,8 +346,14 @@ function registerStd02BridgeRoutes(app:Hono<AppEnv>){
       const result=match.row?{id:text(match.row.id),created:false}:await ensureCanonicalModel(c,scope.slug,{modelName:source.name,modelCode:source.name,companyId,companyName:text(company.name),sourceModule:"DESEN_DRIVE_REVIEW"});
       const actual=await std02ModelRead(c,scope.slug,result.id);
       if(!actual||text(actual.company_id||actual.customer_id)!==companyId)throw Error("SOURCE_MODEL_READBACK_FAILED");
-      return c.json({ok:true,data:{modelId:result.id,created:result.created,linked:false}});
-    }catch(e){const code=text(e instanceof Error?e.message:"");return c.json(errorBody(/^(SOURCE|ARCHIVE)_[A-Z_]+$/.test(code)?code:"SOURCE_CARD_REVIEW","Model kartı doğrulanamadı; dosya veya kapak değiştirilmedi."),409);}
+      const stamp=nowIso(),p=source.proof;
+      const insert=await c.env.DB.prepare("INSERT OR IGNORE INTO file_hub_relations(id,main_company_slug,file_asset_id,entity_type,entity_id,relation_type,is_primary,confidence,source,metadata,created_at,updated_at) SELECT ?,?,?,'MODEL',?,'MODEL_SOURCE',0,1,'DESEN_SOURCE_REVIEW',?,?,? WHERE EXISTS(SELECT 1 FROM model_records m WHERE m.id=? AND m.main_company_slug=? AND coalesce(nullif(m.company_id,''),m.customer_id)=? AND m.deleted_at IS NULL AND upper(m.status) NOT IN ('ARCHIVE','ARCHIVED','CANCELLED','IPTAL')) AND EXISTS(SELECT 1 FROM file_hub_assets a JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug JOIN file_hub_bindings b ON b.storage_connection_id=l.storage_connection_id AND b.main_company_slug=l.main_company_slug WHERE a.id=? AND a.main_company_slug=? AND a.status='AVAILABLE' AND a.size_bytes=? AND json_extract(a.metadata,'$.providerSha256')=? AND l.storage_connection_id=? AND l.provider_file_id=? AND l.provider_modified_at=? AND l.relative_path=? AND l.is_available=1 AND b.id=? AND b.module_code='DESEN' AND b.purpose_code='MODEL_SOURCE' AND b.root_path=? AND b.read_enabled=1 AND b.sync_enabled=1) AND NOT EXISTS(SELECT 1 FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND (entity_type='DOCUMENT' OR (entity_type='MODEL' AND (entity_id<>? OR relation_type<>'MODEL_SOURCE'))))").bind(crypto.randomUUID(),scope.slug,source.assetId,result.id,JSON.stringify({providerSha256:p.sha256,providerModifiedAt:p.providerModifiedAt}),stamp,stamp,result.id,scope.slug,companyId,source.assetId,scope.slug,p.sizeBytes,p.sha256,source.storageConnectionId,p.providerFileId,p.providerModifiedAt,p.relativePath,p.bindingId,p.rootPath,scope.slug,source.assetId,result.id).run();
+      const proof=await c.env.DB.prepare("SELECT id FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='MODEL' AND entity_id=? AND relation_type='MODEL_SOURCE' LIMIT 1").bind(scope.slug,source.assetId,result.id).first<Row>();
+      if(!proof||!insert.success)throw Error("SOURCE_RELATION_READBACK_FAILED");
+      const linked=await syncFileHubDesignModel(c,{slug:scope.slug,canonicalModelId:result.id,companyId,modelName:source.name,fileAssetId:source.assetId,purposeCode:"MODEL_SOURCE",extension:text(source.fileName).split(".").pop(),fileName:source.fileName,sizeBytes:source.proof.sizeBytes,sha256:source.proof.sha256,sourceModifiedAt:source.proof.providerModifiedAt,providerType:"GOOGLE_DRIVE",storageConnectionId:source.storageConnectionId,relativePath:source.proof.relativePath});
+      if(!linked||linked.modelId!==result.id)throw Error("SOURCE_MODEL_SYNC_REVIEW");
+      return c.json({ok:true,data:{modelId:result.id,created:result.created,linked:true}});
+    }catch(e){const code=text(e instanceof Error?e.message:"");return c.json(errorBody(/^(SOURCE|ARCHIVE)_[A-Z_]+$/.test(code)?code:"SOURCE_CARD_REVIEW","Model kartı ve kaynak bağlantısı birlikte doğrulanamadı. Mevcut kaydı tekrar kontrol edin; orijinal dosya ve kapak korunur."),409);}
   });
   app.post("/api/desen/bridge/archive-preview",async c=>{
     const body=await bodyOf(c),scope=await std02Scope(c,body);

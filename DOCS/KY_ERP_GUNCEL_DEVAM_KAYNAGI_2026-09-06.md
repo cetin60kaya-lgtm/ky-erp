@@ -1,5 +1,10 @@
 # KY ERP — GÜNCEL DEVAM + YAPILAN İŞLER ANA KAYNAĞI
 
+## 06.12.2026 — DESEN tek çalışma merkezi
+
+Görsel baskı bölgesi seçimi, mevcut modele bağlı teknik giriş, Drive PDF arşivi, ayrı bölge önizlemesi, dört bağımsız indeks sağlık okuması ve rapor/CSV kontrol filtreleri. Mevcut canonical model/QR/Drive sync korunur. Ayrıntı: [DESEN_TEK_CALISMA_MERKEZI_20261206.md](DESEN_TEK_CALISMA_MERKEZI_20261206.md). CI ve gerçek canlı kabul ayrı; eski dosya belirsizlikleri otomatik onaylanmaz.
+
+
 ## 04.12.2026 — Tek bağlantısız e-Belge XML kanıtı
 
 Mevcut PDF/yol mutabakatından ayrı, yalnız bağımsız taramada tek bağlantısız XML kaldığında aynı firmadaki yetkili kullanıcı gerçek Drive ve ERP staging XML baytlarını salt okunur karşılaştırabilir. Kök, sürüm, SHA-256, UBL türü/yönü, ETTN, belge no, vergi kimlikleri, tarih, tutar ve para birimi uyuşur; ardından aynı kanıta bağlı açık onay, yalnız mevcut belge ve mevcut dosyanın atomik ilişkisini tamamlar. Kaynak dosyalar korunur; finans, resmî gönderim ve toplu aktarım değişmez. Tam yeni bağımsız tarama geçmeden READY kabul edilmez. Canlı doğrulama ayrı kabul adımıdır.

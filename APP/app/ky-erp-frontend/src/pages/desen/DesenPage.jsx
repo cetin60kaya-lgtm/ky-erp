@@ -4,6 +4,7 @@ import "../modules/cleanWorkflow.css";
 import "./desenWorkflow.css";
 import "./desenCloud.css";
 import "./desenFullscreenFix.css";
+import "./desenWorkspace.css";
 import DesenFolderSettingsBar from "./DesenFolderSettingsBar";
 import DesenInboxUploadButton from "./DesenInboxUploadButton";
 import DesenModelMasasi from "./DesenModelMasasi";
