@@ -1,3 +1,4 @@
+import { buildBulkPrintAreas } from "./desenPrintAreas.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -181,8 +182,7 @@ function InboxScanModal({ activeMainCompany, companies, inbox, initialGroup, sca
           groupKey: item.id,
           status: "CHANNEL_REVIEW_PENDING",
           queueIds: selectedFiles.map((fileItem) => fileItem.id),
-          files: selectedFiles.map((fileItem) => ({ queueId: fileItem.id, role: fileItem.suggestedRole || "OTHER", printAreaCode: "FRONT" })),
-          operations: [{ printAreaCode: "FRONT", printAreaName: "Ön", channels: [] }],
+          ...buildBulkPrintAreas(selectedFiles),
       });
     }
     try {
