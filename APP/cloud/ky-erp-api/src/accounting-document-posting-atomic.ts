@@ -53,10 +53,12 @@ export async function postAccountingDocumentAtomic(db:any,tenant:string,document
   if(!companyId)throw bad("COMPANY_REQUIRED","Belge cari kaydı olmadan deftere yazılamaz.");
   const company=await db.prepare("SELECT * FROM companies WHERE id=? AND main_company_slug=? AND deleted_at IS NULL LIMIT 1").bind(companyId,tenant).first() as Row|null;
   if(!company)throw bad("COMPANY_NOT_FOUND","Cari bulunamadı.");
-  const incoming=upper(doc.direction)!=="OUTGOING",total=number(doc.payable_total),vat=number(doc.tax_total),subtotal=number(doc.subtotal);
+  if(!["INCOMING","OUTGOING"].includes(upper(doc.direction)))throw bad("DOCUMENT_DIRECTION_UNRESOLVED","Belge yönü doğrulanmadan mali kayıt yapılamaz.");
+  if(!/^[A-Z]{3}$/.test(str(doc.currency)))throw bad("DOCUMENT_CURRENCY_UNRESOLVED","Belge dövizi doğrulanmadan mali kayıt yapılamaz.");
+  const incoming=upper(doc.direction)==="INCOMING",total=number(doc.payable_total),vat=number(doc.tax_total),subtotal=number(doc.subtotal);
   if(!Number.isFinite(total)||!Number.isFinite(vat)||!Number.isFinite(subtotal)||total<0||vat<0||subtotal<0)
     throw bad("DOCUMENT_TOTALS_INVALID","Belge tutar/KDV alanları hatalı.");
-  const currency=str(doc.currency||"TRY"),scope=upper(doc.record_scope)==="INTERNAL"?"INTERNAL":"OFFICIAL";
+  const currency=str(doc.currency),scope=upper(doc.record_scope)==="INTERNAL"?"INTERNAL":"OFFICIAL";
   const track=incoming?Number(company.supplier_debt_tracking??1)!==0:Number(company.customer_receivable_tracking??1)!==0;
   const needsVat=scope==="OFFICIAL";
   const tableChecks=[["accounting_ledger_entries",required.ledger],...(track?[["current_account_movements",required.movement]]:[]),...(needsVat?[["vat_records",required.vat]]:[])] as any[];
@@ -70,6 +72,8 @@ export async function postAccountingDocumentAtomic(db:any,tenant:string,document
   const issue=str(doc.issue_date)||ts.slice(0,10),effect=incoming?-total:total;
   let meta:Row={};try{meta=JSON.parse(str(doc.raw_metadata)||"{}")}catch{}
   meta.posting={ledgerEntryId:idLedger,currentMovementId:track?idMove:null,vatRecordId:needsVat?idVat:null,postedBy:actorId};
+  // A failed predicate must abort inside the D1 transaction, not after COMMIT.
+  const gate=db.prepare("SELECT CASE WHEN EXISTS(SELECT 1 FROM accounting_documents WHERE id=? AND main_company_slug=? AND deleted_at IS NULL AND posted_at IS NULL AND status='APPROVED' AND updated_at IS ? AND party_company_id IS ? AND direction IS ? AND payable_total IS ? AND tax_total IS ? AND subtotal IS ? AND currency IS ? AND raw_metadata IS ?) AND EXISTS(SELECT 1 FROM companies WHERE id=? AND main_company_slug=? AND deleted_at IS NULL AND supplier_debt_tracking IS ? AND customer_receivable_tracking IS ?) THEN 1 ELSE abs(-9223372036854775808) END AS ok").bind(documentId,tenant,doc.updated_at,companyId,doc.direction,doc.payable_total,doc.tax_total,doc.subtotal,doc.currency,doc.raw_metadata,companyId,tenant,company.supplier_debt_tracking??null,company.customer_receivable_tracking??null);
   const statements:any[]=[];
   if(track) {
     // Atomic SQL delta, not an application-read balance: concurrent invoices do not lose updates.
@@ -101,11 +105,10 @@ export async function postAccountingDocumentAtomic(db:any,tenant:string,document
   }
   statements.push(db.prepare("UPDATE accounting_documents SET status='POSTED',posted_at=?,updated_at=?,raw_metadata=? WHERE id=? AND main_company_slug=? AND status='APPROVED' AND posted_at IS NULL").bind(ts,ts,JSON.stringify(meta),documentId,tenant));
   try{
-    const results=await db.batch(statements); // D1 executes the entire batch atomically or rolls back.
-    if(results.some((r:any)=>Number(r.meta?.changes)!==1)){
-      // A concurrent modification during a transaction must never count as POSTED.
-      throw bad("DOCUMENT_TRANSACTION_CONFLICT","Eşzamanlı belge değişikliği; mali kayıt kontrolü gerekiyor.");
-    }
+    // SQLite changes() is scoped to this connection and the immediately
+    // preceding DML statement. An unexpected zero-row update rolls back all
+    // prior effects before any receipt can be returned.
+    await db.batch([gate,...statements.flatMap(q=>[q,db.prepare("SELECT CASE WHEN changes()=1 THEN 1 ELSE abs(-9223372036854775808) END AS ok").bind()])]);
   }catch(e:any){throw bad("DOCUMENT_ATOMIC_POST_FAILED","Muhasebe defteri, cari ve KDV aynı işlemde yazılamadı. Belge inceleme bekliyor.");}
   return {documentId,status:"POSTED",postedAt:ts,financial:true,ledgerEntryId:idLedger,
     currentMovementId:track?idMove:null,vatRecordId:needsVat?idVat:null,trackCurrent:track,recordScope:scope};

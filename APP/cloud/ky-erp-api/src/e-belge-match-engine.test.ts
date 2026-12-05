@@ -71,3 +71,9 @@ test("farklı yönlü belgeler aynı firma olsa bile eşleşmez", () => {
   const result = reconcileEBelgeInvoice(invoice, [dispatch]);
   assert.equal(result.status, "UNMATCHED");
 });
+
+test("same cari ID cannot override contradictory VKN, even with explicit dispatch reference",()=>{
+ const invoice=doc({id:"i",partyCompanyId:"firm-a",partyTaxNo:"1111111111",lines:[line("i1","MODEL X",10,"p1")]});
+ const dispatch=doc({id:"d",documentNo:"IRS-1",partyCompanyId:"firm-a",partyTaxNo:"2222222222",lines:[line("d1","MODEL X",10,"p1")]});
+ const result=reconcileEBelgeInvoice(invoice,[dispatch],["IRS-1"]);assert.equal(result.status,"UNMATCHED");assert.deepEqual(result.linkedDispatches,[]);
+});

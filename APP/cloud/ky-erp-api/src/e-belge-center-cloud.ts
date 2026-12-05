@@ -12,6 +12,7 @@ import { requiredLotCoverageComplete, resolveAllocatedLotEvidence } from "./acco
 import { resolveProductLotPolicy, normalizeLotNo } from "./accounting-lot-reconciliation-core";
 import { recordBoyahanePhysicalReceipt, recordGenericPhysicalReceipt } from "./accounting-physical-receipt";
 import { reconcileEBelgeInvoice } from "./e-belge-match-engine";
+import { readReconciliationCandidates } from "./e-belge-reconciliation-candidates.ts";
 import { chooseCanonicalDocumentModels, archiveDocumentIdentity } from "./e-belge-document-automation.ts";
 import { parseCanonicalEBelgeUbl } from "./e-belge-ubl";
 import { explicitEBelgeDirection, resolveManualEBelgeDirection } from "./e-belge-direction";
@@ -572,8 +573,8 @@ async function reconcileOne(c:Context<AppEnv>,slug:string,id:string,internalFina
     return result;
   }
   const start=text(invoice.issue_date)?new Date(new Date(invoice.issue_date).getTime()-90*86400000).toISOString().slice(0,10):"1900-01-01",end=text(invoice.issue_date)?new Date(new Date(invoice.issue_date).getTime()+90*86400000).toISOString().slice(0,10):"2999-12-31";
-  const candidateRows=(await c.env.DB.prepare(`SELECT * FROM accounting_documents WHERE main_company_slug=? AND direction=? AND document_type LIKE '%IRSALIYE%' AND deleted_at IS NULL AND COALESCE(issue_date,created_at)>=? AND COALESCE(issue_date,created_at)<=? ORDER BY COALESCE(issue_date,created_at) DESC LIMIT 500`).bind(slug,invoice.direction,start,end).all<Row>()).results||[];
-  const candidates=[];for(const row of candidateRows){const lines=(await c.env.DB.prepare(`SELECT * FROM accounting_document_lines WHERE main_company_slug=? AND document_id=? ORDER BY line_no`).bind(slug,row.id).all<Row>()).results||[];candidates.push(rowDocument(row,lines))}
+  const candidateRows=await readReconciliationCandidates(c.env.DB,slug,invoice,start,end);
+  const candidates=candidateRows.map(({doc,lines})=>rowDocument(doc,lines));
   const result=reconcileEBelgeInvoice(rowDocument(invoice,invoiceLines),candidates,refs);
   await resolveIssues(c,slug,id,["DISPATCH_UNMATCHED","DISPATCH_QUANTITY_MISMATCH","DISPATCH_REFERENCE_MISSING","LOT_REQUIRED","LOT_CONFLICT","PHYSICAL_RECEIPT_PENDING"]);
   await c.env.DB.prepare(`DELETE FROM accounting_document_relations WHERE main_company_slug=? AND document_id=? AND relation_type='INVOICE_OF'`).bind(slug,id).run();
