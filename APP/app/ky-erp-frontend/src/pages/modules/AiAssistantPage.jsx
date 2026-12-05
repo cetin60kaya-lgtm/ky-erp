@@ -10,6 +10,7 @@ import {
 import { apiUrl } from "../../utils/api";
 import { useAuth } from "../../context/AuthContext";
 import { loadModuleData, moduleLoadMessage } from "../../utils/resilientDataLoader";
+import {allowedAssistantShortcuts,assistantShortcut} from "./aiErpShortcuts.js";
 import "./AiAssistantPage.css";
 
 const QUICK_QUESTIONS = [
@@ -117,7 +118,13 @@ function VisualSearchResults({ data }) {
   );
 }
 
-function Message({ message, onConfirm, onCancel, actionBusy }) {
+function WorkflowShortcut({shortcut,openModule}) {
+  if(!shortcut)return null;
+  const {module,tabKey,label}=shortcut;
+  return openModule?<button type="button" onClick={()=>openModule(module,{tabKey})}>{label} ekranını aç</button>:<a href={`/${module}/${tabKey}`}>{label} ekranını aç</a>;
+}
+
+function Message({ message, onConfirm, onCancel, actionBusy, user, openModule }) {
   const assistant = message.role === "assistant";
   return (
     <article className={`ai-message ${assistant ? "assistant" : "user"}`}>
@@ -126,6 +133,7 @@ function Message({ message, onConfirm, onCancel, actionBusy }) {
         <div className="ai-message-copy"><MessageText content={message.content} /></div>
         {message.visualSearch && <VisualSearchResults data={message.visualSearch} />}
         {message.sourceCount > 0 && <small>{message.sourceCount} kaynak kayıt incelendi</small>}
+        {assistant&&message.shortcut&&<WorkflowShortcut shortcut={assistantShortcut(message.shortcut,user)} openModule={openModule}/>}
         {(message.actions || []).map((action) => <ActionCard key={action.id} action={action} onConfirm={onConfirm} onCancel={onCancel} busy={actionBusy === action.id} />)}
         {assistant && (
           <button className="ai-copy" type="button" onClick={() => navigator.clipboard?.writeText(message.content)}><Clipboard size={13} /> Kopyala</button>
@@ -135,7 +143,7 @@ function Message({ message, onConfirm, onCancel, actionBusy }) {
   );
 }
 
-export default function AiAssistantPage({ activeMainCompany, moduleActionContext, modal = false, onClose }) {
+export default function AiAssistantPage({ activeMainCompany, moduleActionContext, openModule, modal = false, onClose }) {
   const [status, setStatus] = useState(null);
   const [conversations, setConversations] = useState([]);
   const [conversationId, setConversationId] = useState("");
@@ -272,7 +280,7 @@ export default function AiAssistantPage({ activeMainCompany, moduleActionContext
       const response = await sendAiMessage({ message: text, conversationId: conversationId || undefined, pageContext, mainCompanySlug: companySlug }, controller.signal);
       if(historyScopeRef.current!==historyScope)return;
       setConversationId(response.conversationId);
-      setMessages((current) => [...current, { id: newLocalId(), role: "assistant", content: response.answer, actions: response.actions || [], sourceCount: response.sourceCount || 0, usage: response.usage }]);
+      setMessages((current) => [...current, { id: newLocalId(), role: "assistant", content: response.answer, shortcut: response.shortcut, actions: response.actions || [], sourceCount: response.sourceCount || 0, usage: response.usage }]);
       await refreshSidebar();
     } catch (requestError) {
       if (historyScopeRef.current===historyScope&&requestError?.name !== "AbortError") setError(requestError?.message || "Mesaj gönderilemedi.");
@@ -305,6 +313,7 @@ export default function AiAssistantPage({ activeMainCompany, moduleActionContext
   const developmentEnabled = status?.developerMode?.enabled === true;
   const developmentMode = assistantMode === "development" && developmentEnabled;
   const quickQuestions = developmentMode ? DEVELOPMENT_QUESTIONS : QUICK_QUESTIONS;
+  const workflowShortcuts=developmentMode||!companySlug?[]:allowedAssistantShortcuts(user);
 
   return (
     <main className={`ai-page${modal ? " ai-page--modal" : ""}`}>
@@ -333,10 +342,11 @@ export default function AiAssistantPage({ activeMainCompany, moduleActionContext
             <section className="ai-welcome">
               <div>{developmentMode ? <Wrench size={26} /> : <Sparkles size={26} />}</div><h2>{developmentMode ? "Başkan, uygulamada ne geliştirelim?" : "Başkan, nasıl yardımcı olayım?"}</h2>
               <p>{developmentMode ? "Frontend ve backend kodunu inceleyebilirim. Kod değişiklikleri açık onayınızdan sonra uygulanır; test başarısızsa otomatik geri alınır." : "Gerçek KY ERP kayıtlarını güvenli araçlarla incelerim. Veri değiştiren işlemler için önce açık onayınızı isterim."}</p>
+              {workflowShortcuts.length>0&&<nav aria-label="KY ERP işlem ekranları"><p>Bu kısayollar yalnız ekranı açar. Taslak kaydetmez, belge onaylamaz veya göndermez.</p><div className="ai-quick-grid">{workflowShortcuts.map(shortcut=><WorkflowShortcut key={shortcut.code} shortcut={shortcut} openModule={openModule}/>)}</div></nav>}
               <div className="ai-quick-grid">{quickQuestions.map((question) => <button key={question} type="button" onClick={() => sendMessage(question)}>{question}</button>)}</div>
             </section>
           )}
-          {messages.map((message) => <Message key={message.id} message={message} onConfirm={confirmAction} onCancel={cancelAction} actionBusy={actionBusy} />)}
+          {messages.map((message) => <Message key={message.id} message={message} onConfirm={confirmAction} onCancel={cancelAction} actionBusy={actionBusy} user={user} openModule={openModule} />)}
           {loading && <div className="ai-thinking"><LoaderCircle className="spin" size={18} /><div><strong>{developmentMode ? "Uygulama kodu inceleniyor" : "KY ERP verileri inceleniyor"}</strong><span>Yetkili araçlar çalıştırılıyor…</span></div></div>}
           {imageSearching && <div className="ai-thinking ai-visual-thinking"><LoaderCircle className="spin" size={18} /><div><strong>Fotoğraf Desen Havuzuyla karşılaştırılıyor</strong><span>OCR, Pantone, figür ve AI benzerlik puanı hesaplanıyor…</span></div></div>}
           {error && <div className="ai-error"><span>{error}</span><button type="button" onClick={retryLast}><RefreshCw size={14} /> Yeniden dene</button></div>}
