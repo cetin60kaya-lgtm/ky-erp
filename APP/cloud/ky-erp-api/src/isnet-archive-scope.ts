@@ -236,10 +236,35 @@ export function scopeRefreshDecision(p:ScopeProof|null,now:number,archiveComplet
  if(!p)return "NONE";
  if(p.repair?.state==="ACTIVE")return "NONE";
  if(p.state==="SCANNING")return now-p.startedAt>SCAN_TTL?"RESTART":p.retry&&p.retry.nextAt>now?"NONE":"CONTINUE";
- if(p.state==="READY"&&(!p.completedAt||now-p.completedAt>TTL-5*60000||archiveCompletedAt>p.completedAt))return "RESTART";
+ if(p.state==="READY"&&(!p.completedAt||now-p.completedAt>TTL-5*60000||archiveCompletedAt>p.completedAt))return "REFRESH";
  if(p.state==="REVIEW_REQUIRED"&&!p.repair&&!p.diff&&["DRIVE_SCOPE_INDEX_MISMATCH","DRIVE_SCOPE_UNLINKED_XML"].includes(p.error||"")&&now-p.startedAt>5*60000)return "RESTART";
  if(p.state==="REVIEW_REQUIRED"&&!p.repair&&["DRIVE_SCOPE_CHANGED","DRIVE_SCOPE_INCOMPLETE"].includes(p.error||"")&&now-p.startedAt>5*60000)return "RESTART";
  return "NONE";
+}
+// Keep the independently established inventory when the scoped change feed
+// proves nothing relevant changed. Cursor checkpoints do not extend READY.
+export async function refreshReadyScopeProof(db:DB,tenant:string,source:ScopeSource,clock=Date.now){
+ const record=await loadScopeRecord(db,tenant);if(!record)return "UNCHANGED";
+ const p=JSON.parse(record.data) as ScopeProof;
+ if(p.state!=="READY"||p.repair)return "UNCHANGED";
+ const started=clock(),previousToken=p.changeToken;
+ if(!same(p.config,source.config)||p.queue.length||!p.chain.length||!p.pages||!previousToken||!p.completedAt||p.completedAt>started)return "RESTART";
+ try{
+  for(let i=0;i<4&&clock()-started<4500;i++){
+   if(await advanceChanges(p,source)){
+    // D1 links can change without a Drive event. Recheck before renewing.
+    await inventory(db,tenant,p);
+    p.completedAt=clock();p.lastProgressAt=p.completedAt;
+    return await replaceScopeRecord(db,tenant,record.data,p,record.updated_at)?"RENEWED":"UNCHANGED";
+   }
+  }
+  if(p.changeToken!==previousToken)await replaceScopeRecord(db,tenant,record.data,p,record.updated_at);
+  return "PENDING";
+ }catch(e){
+  const code=safeScopeError(e);
+  if(Number((e as {status?:number})?.status)===410||["DRIVE_SCOPE_CHANGED","DRIVE_SCOPE_INDEX_MISMATCH","DRIVE_SCOPE_UNLINKED_XML","DRIVE_SCOPE_PATH_IDENTITY_CONFLICT","DRIVE_SCOPE_INCOMPLETE"].includes(code))return "RESTART";
+  throw e;
+ }
 }
 export async function assertScopeSnapshotCurrent(p:ScopeProof,source:ScopeSource,clock=Date.now){
  const now=clock();
