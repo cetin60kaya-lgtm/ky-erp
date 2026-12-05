@@ -65,3 +65,18 @@ export function archiveNameCandidate(row: Row, model: Row, role: ArchiveRole, bi
   const normalized=normalizeDesignModelKey(target);
   return keys.some(k=>k===normalized || (k.length>=4 && (" "+normalized+" ").includes(" "+k+" ")));
 }
+
+// An explicit manual file search uses literal indexed names/paths, not LIKE wildcards.
+// It may disregard name similarity, never role, tenant, revision or relation safety.
+export function archiveSearchOptions(body:Row){
+  const mode=text(body.mode||"SUGGESTED");
+  if(!["SUGGESTED","MANUAL","LINKED"].includes(mode))return null;
+  const role=text(body.role);
+  if(role&&!archiveRoles.includes(role as ArchiveRole))return null;
+  const query=text(body.query);
+  if(query.length>160||(mode==="MANUAL"&&query.length<2))return null;
+  return {mode,role,query:query.toLocaleLowerCase("tr-TR"),allDates:mode!=="SUGGESTED"&&body.allDates===true};
+}
+export function archiveSelectionNameAllowed(nameMatches:boolean,manualSelected:boolean,status:string,correction:boolean){
+ return nameMatches||status==="ALREADY_LINKED"||(manualSelected===true&&!correction);
+}

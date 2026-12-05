@@ -1,13 +1,13 @@
 import {viewerFileGroup,viewerSizeAllowed} from "./desen-viewer-core.ts";
 import type { Context } from "hono";
 import { readDesenArchiveDriveProof } from "./file-hub-cloud-oauth";
-import { archiveCandidate, archiveId, archiveModelActive, archiveNameCandidate, archivePlacementCorrection, archiveRoleForPath, archiveSha, type Row } from "./desen-archive-preview-core.ts";
+import { archiveCandidate, archiveId, archiveModelActive, archiveNameCandidate, archivePlacementCorrection, archiveRoleForPath, archiveSelectionNameAllowed, archiveSha, type Row } from "./desen-archive-preview-core.ts";
 import { archiveReviewFields,equalArchiveProof,INSERT_ARCHIVE_REVIEW_RELATIONS,PUBLISH_ARCHIVE_REVIEW_RELATIONS, CORRECT_ARCHIVE_PLACEMENT_RELATION } from "./desen-archive-link-core.ts";
 type Env={Bindings:Cloudflare.Env;Variables:{requestId:string}};
 const text=(v:unknown)=>v==null?"":String(v).trim();
 const hashSql="CASE WHEN json_valid(a.metadata) THEN json_extract(a.metadata,'$.providerSha256') END";
 const eventType="DESEN_ARCHIVE_OPERATOR_REVIEW";
-async function exactEvidence(c:Context<Env>,slug:string,model:Row,companyId:string,assetId:string,locationId:string){
+async function exactEvidence(c:Context<Env>,slug:string,model:Row,companyId:string,assetId:string,locationId:string,manualSelected=false){
  if(!archiveId(assetId)||!archiveId(locationId)||!archiveModelActive(model,companyId))throw Error("ARCHIVE_IDENTITY_UNVERIFIED");
  const active=await c.env.DB.prepare("SELECT id FROM companies WHERE main_company_slug=? AND id=? AND deleted_at IS NULL AND COALESCE(is_active,1)=1").bind(slug,companyId).first<Row>();
  if(!active)throw Error("ARCHIVE_COMPANY_UNVERIFIED");
@@ -34,7 +34,7 @@ async function exactEvidence(c:Context<Env>,slug:string,model:Row,companyId:stri
  const state=archiveCandidate(row,role,model,own,modelLinks,imageTwins,[...new Set(names.flatMap(m=>[text(m.model_name),text(m.model_code)]).filter(Boolean))],links);
  const correction=state.reason==="PLACEMENT_ROLE_CORRECTION"?archivePlacementCorrection(links,text(model.id),role):null;
  if(state.reason!=="MODEL_PART_REVISION_PROOF_REQUIRED"&&state.status!=="ALREADY_LINKED"&&!correction)throw Error("ARCHIVE_"+state.reason);
- if(state.status!=="ALREADY_LINKED"&&!archiveNameCandidate(row,model,role,own))throw Error("ARCHIVE_CANDIDATE_UNVERIFIED");
+ if(!archiveSelectionNameAllowed(archiveNameCandidate(row,model,role,own),manualSelected,state.status,!!correction))throw Error("ARCHIVE_CANDIDATE_UNVERIFIED");
  if(role==="PLACEMENT"){
    const duplicate=await c.env.DB.prepare(`SELECT 1 FROM file_hub_relations r JOIN file_hub_assets a ON a.id=r.file_asset_id AND a.main_company_slug=r.main_company_slug
     WHERE r.main_company_slug=? AND r.entity_type='MODEL' AND r.entity_id=? AND r.file_asset_id<>?
@@ -44,11 +44,11 @@ async function exactEvidence(c:Context<Env>,slug:string,model:Row,companyId:stri
  }
  const live=await readDesenArchiveDriveProof(c,slug,row,role,!!correction);
  if(!live.oauthAccountId)throw Error("ARCHIVE_CONNECTION_CHANGED");
- return {alreadyLinked:state.status==="ALREADY_LINKED",proof:{modelId:text(model.id),companyId,assetId,locationId,connectionId:text(row.storage_connection_id),role,correction,fileName:text(row.file_name),assetUpdatedAt:text(row.asset_updated_at),locationUpdatedAt:text(row.location_updated_at),...live}};
+ return {alreadyLinked:state.status==="ALREADY_LINKED",proof:{modelId:text(model.id),companyId,assetId,locationId,connectionId:text(row.storage_connection_id),role,correction,...(manualSelected?{manualSelected:true}:{}),fileName:text(row.file_name),assetUpdatedAt:text(row.asset_updated_at),locationUpdatedAt:text(row.location_updated_at),...live}};
 }
 export async function reviewDesenArchiveFile(c:Context<Env>,slug:string,actor:string,model:Row,input:Row){
  if(!actor)throw Error("ARCHIVE_OPERATOR_REQUIRED");
- const current=await exactEvidence(c,slug,model,text(input.companyId),text(input.assetId),text(input.locationId));
+ const current=await exactEvidence(c,slug,model,text(input.companyId),text(input.assetId),text(input.locationId),input.manualSelected===true&&input.confirmedContent===true);
  const proof=current.proof;
  if(!archiveSha(input.sha256)||text(input.sha256).toLowerCase()!==proof.sha256||text(input.providerModifiedAt)!==proof.providerModifiedAt||text(input.providerFileId)!==proof.providerFileId||text(input.relativePath)!==proof.relativePath||text(input.role)!==proof.role)throw Error("ARCHIVE_PREVIEW_CHANGED");
  if(proof.correction && input.confirmRoleCorrection!==true)throw Error("ARCHIVE_ROLE_CORRECTION_CONFIRMATION_REQUIRED");
@@ -66,7 +66,7 @@ async function reviewedArchiveSelection(c:Context<Env>,slug:string,actor:string,
    if(!event||!event.details)throw Error("ARCHIVE_REVIEW_REQUIRED");
    const saved=JSON.parse(event.details),p=saved.proof;
    if(!p||p.modelId!==text(model.id)||p.companyId!==companyId)throw Error("ARCHIVE_REVIEW_SCOPE_CHANGED");
-   const current=await exactEvidence(c,slug,model,companyId,text(p.assetId),text(p.locationId));
+   const current=await exactEvidence(c,slug,model,companyId,text(p.assetId),text(p.locationId),p.manualSelected===true);
    if(!equalArchiveProof(p,current.proof))throw Error("ARCHIVE_PREVIEW_CHANGED");
    if(current.alreadyLinked)already++;
    if((forPublication||!current.alreadyLinked)&&(Date.now()-Date.parse(text(event.created_at))>60*60*1000||!Number.isFinite(Date.parse(text(event.created_at)))))throw Error("ARCHIVE_REVIEW_EXPIRED");

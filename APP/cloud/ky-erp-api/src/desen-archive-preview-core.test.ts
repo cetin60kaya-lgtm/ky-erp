@@ -31,3 +31,14 @@ test("date filter is Drive modification day in Istanbul, not production date",()
   assert.equal(archiveModelActive({...model,status:"ARCHIVE"},"company-one"),false);
   assert.equal(archiveModelActive(model,"company-two"),false);
 });
+
+import {archiveSearchOptions,archiveSelectionNameAllowed} from "./desen-archive-preview-core.ts";
+test("manual source search is literal, role scoped and explicitly chosen",()=>{
+ assert.equal(archiveSearchOptions({mode:"MANUAL",query:"A"}),null);
+ assert.equal(archiveSearchOptions({mode:"MANUAL",query:"KUPA",role:"DOCUMENT"}),null);
+ assert.equal(archiveSearchOptions({mode:"MANUAL",query:"KUPA",role:"MODEL_SOURCE",allDates:true})?.allDates,true);
+ assert.equal(archiveSearchOptions({mode:"SUGGESTED",allDates:true})?.allDates,false);
+ assert.equal(archiveSelectionNameAllowed(false,false,"REVIEW_REQUIRED",false),false);
+ assert.equal(archiveSelectionNameAllowed(false,true,"REVIEW_REQUIRED",false),true);
+ assert.equal(archiveSelectionNameAllowed(false,true,"REVIEW_REQUIRED",true),false);
+});

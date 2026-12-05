@@ -9,6 +9,7 @@ import {productionImagePath} from "../../pages/imalat/productionModelImage";
 import Model360Qr from "./Model360Qr";
 import Model360TechnicalSheet from "./Model360TechnicalSheet";
 import ModelFilesPanel from "./ModelFilesPanel";
+import DesenArchivePreview from "../../pages/desen/DesenArchivePreview";
 import ModelDocumentCenter from "./ModelDocumentCenter";
 import InvoiceMailWorkspace from "../../pages/modules/muhasebe/InvoiceMailWorkspace";
 import {MODEL360_TABS,model360Access,model360LinkedInvoices,model360DeliveryForInvoice,model360DeliveriesForInvoice,model360Warnings,model360ImageStatus,model360QuantityReview} from "./model360Rules";
@@ -56,6 +57,7 @@ export default function Model360Modal({modelId,initialTab="general",activeMainCo
   const writeDyehouse = model360Access(user,"dyehouse",true);
   const writeDesign = model360Access(user,"design",true);
   const [tab,setTab] = useState(allowedTab(initialTab));
+  const [archiveOpen,setArchiveOpen]=useState(false);
   const [data,setData] = useState({});
   const [errors,setErrors] = useState({});
   const [loading,setLoading] = useState(true);
@@ -70,10 +72,10 @@ export default function Model360Modal({modelId,initialTab="general",activeMainCo
   const [savingBoyahane,setSavingBoyahane] = useState("");
   const refresh = useCallback(()=>setReload(v=>v+1),[]);
   useEffect(()=>{
-    const listener = e=>{if(e.key==="Escape"){e.stopPropagation();onClose();}};
+    const listener = e=>{if(e.key==="Escape"&&!archiveOpen){e.stopPropagation();onClose();}};
     window.addEventListener("keydown",listener);
     return ()=>window.removeEventListener("keydown",listener);
-  },[onClose]);
+  },[onClose,archiveOpen]);
   useEffect(()=>{
     let disposed = false;
     setLoading(true);setErrors({});setData({});setSelectedInvoice("");setImageIndex(0);setImageSourceUnverified(false);
@@ -260,6 +262,8 @@ export default function Model360Modal({modelId,initialTab="general",activeMainCo
             </article>)}</div>
             {!design?<Empty>DESEN detay kaydı bulunamadı veya bu model henüz DESEN akışına bağlanmadı.</Empty>:null}
             {!loading ? <Model360TechnicalSheet key={tenant+":"+modelId} identity={identity} modelId={modelId} tenant={tenant} design={design}/> : null}
+            {writeDesign&&design?.companyId&&<button type="button" className="m360-action" onClick={()=>setArchiveOpen(true)}>Drive dosyalarını eşleştir</button>}
+            {archiveOpen&&writeDesign&&design?.companyId&&<DesenArchivePreview key={tenant+":"+modelId} activeMainCompany={activeMainCompany} models={[{...design,id:modelId,modelName:name,companyName:company}]} initialModelId={modelId} onClose={()=>{setArchiveOpen(false);refresh();}}/>}
             <ModelFilesPanel modelId={modelId} modelName={name} activeMainCompany={activeMainCompany} onUploaded={refresh} readOnly={!writeDesign}/>
           </section>:<Empty>DESEN kartını görme yetkiniz bulunmuyor.</Empty>)}
           {tab==="production"&&(canProduction?<section>
