@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { finishManualDesignImage } from "./desenManualSave";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Archive,
   CheckSquare,
@@ -70,6 +71,12 @@ export default function DesenModeller({ activeMainCompany, openModule }) {
   const [onlyAiPending,setOnlyAiPending]=useState(false);
   const [dataReady,setDataReady]=useState(false);
   const loadSeq=useRef(0);
+  const activeScope = useRef(null);
+  const tenantKey = String(activeMainCompany?.slug || activeMainCompany?.id || "");
+  useLayoutEffect(() => {
+    activeScope.current = {};
+    return () => { activeScope.current = null; };
+  }, [tenantKey]);
   const [selectedIds, setSelectedIds] = useState([]);
   const [detail, setDetail] = useState(null);
   const [editor, setEditor] = useState(null);
@@ -115,6 +122,7 @@ export default function DesenModeller({ activeMainCompany, openModule }) {
   }, [activeMainCompany, filters]);
 
   useEffect(() => { setDataReady(false);setSelectedIds([]);const timer = window.setTimeout(load, 220); return () => {window.clearTimeout(timer);loadSeq.current+=1;}; }, [activeMainCompany?.slug, filters.q, filters.companyId, filters.status, filters.printAreaCode, filters.placementStatus, filters.dateField, filters.dateFrom, filters.dateTo, filters.sort, load]);
+  useEffect(() => { setUploadingModelId("");setEditor(null);setNewModel(false); }, [tenantKey]);
   useEffect(() => { setPage(0); }, [view, filters.q, filters.companyId, filters.status, filters.printAreaCode, filters.placementStatus, filters.dateField, filters.dateFrom, filters.dateTo, filters.sort]);
 
   const missingImagesCount = models.filter((model) => !model.mainImage).length;
@@ -164,16 +172,19 @@ export default function DesenModeller({ activeMainCompany, openModule }) {
       setMessage("Önizleme için JPEG, PNG veya WEBP seçin. Orijinal PSD/AI/PDF Google Drive File Hub'da kalır.");
       return;
     }
+    const scope = activeScope.current;
     setUploadingModelId(model.id);
     setMessage("");
     try {
-      await uploadDesignWorkflowFile(activeMainCompany, model.id, null, file, "MODEL_IMAGE");
-      await load();
-      setMessage(`${model.modelName} önizlemesi yüklendi. Drive kaynak dosyası ve otomatik eşleştirme ayrıca korunur.`);
+      const saved = await finishManualDesignImage(model, file, (id, selected) =>
+        uploadDesignWorkflowFile(activeMainCompany, id, null, selected, "MODEL_IMAGE"));
+      if (activeScope.current !== scope) return;
+      openUnified(saved);
+      void load();
     } catch (error) {
-      setMessage(error?.message || "Model önizlemesi yüklenemedi.");
+      if (activeScope.current === scope) setMessage(error?.message || "Model önizlemesi yüklenemedi.");
     } finally {
-      setUploadingModelId("");
+      if (activeScope.current === scope) setUploadingModelId("");
     }
   };
 
@@ -221,7 +232,7 @@ export default function DesenModeller({ activeMainCompany, openModule }) {
     {message && <div className="dsg-page-message">{message}</div>}
     <section className="dsg-results-head"><div><strong>{dataReady?displayedModels.length:"—"}</strong><span>{onlyMissingImages ? "görselsiz model" : onlyAiPending?"AI kontrol bekleyen":"model bulundu"}</span></div><span>{dataReady?`${models.length} model · ${missingImagesCount} önizlemesiz`:"Güncel liste doğrulanamadı"} · File Hub</span></section>
     {loading ? <div className="dsg-loading"><LoaderCircle className="spin" /> Desen modelleri yükleniyor…</div> : !dataReady ? <EmptyState icon={FileImage} title="Güncel model listesi doğrulanamadı" text="Güvenli işlem için listeyi yenileyin." action={<button className="dsg-btn" onClick={load}>Yenile</button>}/> : !displayedModels.length ? <EmptyState icon={FileImage} title={onlyMissingImages ? "Görselsiz model yok" : "Filtreye uygun model yok"} text={onlyMissingImages ? "Bu filtrede eksik görsel görünmüyor. Model kartları güncel listeyle kontrol edildi." : "Gelen klasörü tarayarak veya Yeni Model düğmesiyle ilk kaydı oluşturabilirsiniz."} action={!onlyMissingImages ? <button className="dsg-btn primary" onClick={() => setNewModel(true)}><Plus size={16} /> Yeni Model</button> : null} /> : <>{view === "cards" ? <div className="dsg-model-grid">{visibleModels.map((model) => <ModelCard key={model.id} model={model} selected={selectedIds.includes(model.id)} onSelect={() => toggleSelection(model.id)} onDetail={() => openDetail(model)} onUnified={() => openUnified(model)} onUpload={(file) => uploadPreview(model, file)} uploadBusy={Boolean(uploadingModelId)} onEdit={() => openEditor(model)} onDyehouse={() => syncDyehouse(model)} onProduction={() => sendToProduction(model)} productionBusy={Boolean(sendingModelId)} />)}</div> : <ModelTable models={visibleModels} selectedIds={selectedIds} onSelect={toggleSelection} onDetail={openDetail} onUnified={openUnified} onEdit={openEditor} onProduction={sendToProduction} productionBusy={Boolean(sendingModelId)} />}<Pager index={page} count={pageCount} onPrevious={() => setPage((value) => Math.max(0, value - 1))} onNext={() => setPage((value) => Math.min(pageCount - 1, value + 1))} /></>}
-    {(newModel || editor) && <ModelEditorModal activeMainCompany={activeMainCompany} companies={companies} model={editor} onClose={() => { setNewModel(false); setEditor(null); }} onSaved={async () => { setNewModel(false); setEditor(null); await load(); }} />}
+    {(newModel || editor) && <ModelEditorModal key={tenantKey} activeMainCompany={activeMainCompany} companies={companies} model={editor} onClose={() => { setNewModel(false); setEditor(null); }} onSaved={(saved) => { setNewModel(false); setEditor(null); if (saved?.id) openUnified(saved); void load(); }} />}
     {detail && <ModelDetailModal model={detail} activeMainCompany={activeMainCompany} models={models} onFilesUpdated={load} onClose={() => setDetail(null)} onEdit={() => openEditor(detail)} onArchive={() => archive(detail)} onDyehouse={() => syncDyehouse(detail)} onInvoiceMail={() => openModule?.("muhasebe", { tabKey: "musteri-belgeleri", actionContext: { mailModelId: detail.id, mailModelName: detail.modelName, mailCompanyName: detail.companyName } })} />}
     {bulkOpen && <BulkEditModal activeMainCompany={activeMainCompany} models={models.filter((model) => selectedIds.includes(model.id))} onClose={() => setBulkOpen(false)} onSaved={async () => { setBulkOpen(false); setSelectedIds([]); await load(); }} />}
   </>;
