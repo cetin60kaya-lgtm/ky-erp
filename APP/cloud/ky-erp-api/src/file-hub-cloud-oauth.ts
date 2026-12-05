@@ -10,7 +10,7 @@ import { syncFileHubDesignModel } from "./file-hub-design-sync";
 import { selectCloudModelBinding, canUseModelImageFolder, classifyDesignSourcePath, matchExistingDesignModelNames, normalizeDesignModelKey, findUniqueMissingDesignImageModel, selectDesignFileModelCandidates } from "./file-hub-cloud-model-binding";
 import { prioritizeGoogleScanQueue } from "./file-hub-google-priority";
 import { cloudRemovalRequiresFullReconciliation } from "./file-hub-delta-removal";
-import {stepScopeProof,requireScopeProof,type ScopeSource,SCOPE_PROOF,loadScopeRecord,scopeRefreshDecision,type ScopeProof,queueScopeVerification,expireScopeRepair,repairExpired} from "./isnet-archive-scope.ts";
+import {stepScopeProof,requireScopeProof,type ScopeSource,SCOPE_PROOF,loadScopeRecord,scopeRefreshDecision,type ScopeProof,queueScopeVerification,expireScopeRepair,repairExpired,refreshReadyScopeProof} from "./isnet-archive-scope.ts";
 import {repairScopeIndexStep,type RepairSource,type ScopeRepairRequest} from "./isnet-scope-index-repair.ts";
 import type {OfficeFence} from "./isnet-office-coordinator.ts";
 
@@ -1982,6 +1982,11 @@ export async function maintainIsnetDriveScope(c:Context<AppEnv>,slug:string,arch
  }
  const decision=scopeRefreshDecision(p,Date.now(),archiveCompletedAt);
  if(decision==="NONE")return;
+ if(decision==="REFRESH"){
+  const source=await isnetScopeSource(c,slug);
+  await refreshReadyScopeProof(c.env.DB,slug,source); // Unsafe delta remains REVIEW_REQUIRED; never restart implicitly.
+  return;
+ }
  return verifyIsnetDriveScopeStep(c,slug,decision==="RESTART");
 }
 export async function requestIsnetDriveScope(c:Context<AppEnv>,slug:string,input:{requestId:string;expectedProofId:string|null;restart:boolean}){
