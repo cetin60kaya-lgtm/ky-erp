@@ -134,10 +134,13 @@ export function compareEBelgeProducts(invoiceLine: EBelgeLine, dispatchLine: EBe
 function sameParty(invoice: EBelgeDocument, dispatch: EBelgeDocument) {
   const invoiceCompany = String(invoice.partyCompanyId || "").trim();
   const dispatchCompany = String(dispatch.partyCompanyId || "").trim();
-  if (invoiceCompany && dispatchCompany) return invoiceCompany === dispatchCompany;
   const invoiceTax = String(invoice.partyTaxNo || "").replace(/\D/g, "");
   const dispatchTax = String(dispatch.partyTaxNo || "").replace(/\D/g, "");
-  return Boolean(invoiceTax && dispatchTax && invoiceTax === dispatchTax);
+  const validTax=(v:string)=>/^\d{10,11}$/.test(v);
+  // A shared cari id cannot override contradictory legal identities.
+  if(invoiceTax&&dispatchTax&&(!validTax(invoiceTax)||!validTax(dispatchTax)||invoiceTax!==dispatchTax))return false;
+  if (invoiceCompany && dispatchCompany) return invoiceCompany === dispatchCompany;
+  return Boolean(validTax(invoiceTax) && validTax(dispatchTax) && invoiceTax === dispatchTax);
 }
 
 function sameDirection(invoice: EBelgeDocument, dispatch: EBelgeDocument) {

@@ -28,6 +28,8 @@ import {
   openEBelgeBlob,
   reserveEBelgePreviewTab,
   reconcileAllEBelge,
+  getEBelgeMatchingJob,
+  closeEBelgeMatchingReview,
   reconcileEBelge,
   recoverEBelgeCompanyFromXml,
   recoverVerifiedEBelgeCompaniesBatch,
@@ -670,6 +672,8 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
   const matchingLock = useRef(false);
   const [matchingConfirmOpen, setMatchingConfirmOpen] = useState(false);
   const [matchingApproved, setMatchingApproved] = useState(false);
+  const [matchingReceipt,setMatchingReceipt]=useState(undefined);
+  const [matchingReceiptError,setMatchingReceiptError]=useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [selectedId, setSelectedId] = useState("");
@@ -857,19 +861,36 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
     }finally{companyBatchLock.current=false;setCompanyBatchBusy(false)}
   };
 
+  useEffect(()=>{
+    if(!matchingConfirmOpen)return;
+    let live=true;
+    setMatchingReceipt(undefined);setMatchingReceiptError("");
+    getEBelgeMatchingJob(mainCompanySlug).then(value=>{if(live)setMatchingReceipt(value)}).catch(()=>{if(live)setMatchingReceiptError("Önceki işlem makbuzu okunamadı. Yeni eşleştirme başlatılmayacak.")});
+    return()=>{live=false};
+  },[matchingConfirmOpen,mainCompanySlug]);
+  const closeMatchingReview=async()=>{
+    if(matching||matchingLock.current||matchingReceipt?.state!=="REVIEW_REQUIRED"||!matchingReceipt.mayCloseReview)return;
+    if(!window.confirm("Belirsiz belgeyi ve kayıtlarını kontrol ettiğinizi onaylayın. Yalnız eski makbuz kapatılır; belge işlenmez, eşleştirme veya muhasebeleştirme yapılmaz."))return;
+    matchingLock.current=true;setMatching(true);setMatchingReceiptError("");
+    try{await closeEBelgeMatchingReview(mainCompanySlug,matchingReceipt);const receipt=await getEBelgeMatchingJob(mainCompanySlug);if(getApiActiveMainCompanySlug()===mainCompanySlug){setMatchingReceipt(receipt);setMatchingApproved(false)}}
+    catch{if(getApiActiveMainCompanySlug()===mainCompanySlug)setMatchingReceiptError("İnceleme kapanışı doğrulanamadı. Önce güncel makbuzu okuyun.")}
+    finally{matchingLock.current=false;setMatching(false)}
+  };
   const runMatching = async () => {
-    if (!matchingConfirmOpen || !matchingApproved || matching || matchingLock.current) return;
+    if (!matchingConfirmOpen || !matchingApproved || matching || matchingLock.current || matchingReceipt===undefined || matchingReceiptError || ["REVIEW_REQUIRED","IN_PROGRESS"].includes(matchingReceipt?.state)) return;
     matchingLock.current = true;
     setMatching(true);
     setError("");
     setNotice("");
     try {
-      const result = await reconcileAllEBelge(mainCompanySlug);
+      const result = await reconcileAllEBelge(mainCompanySlug,{observedJob:matchingReceipt,onProgress:value=>{if(getApiActiveMainCompanySlug()===mainCompanySlug)setMatchingReceipt(value)}});
       if(getApiActiveMainCompanySlug()!==mainCompanySlug)return;
-      const checked = Number(result?.total || 0);
+      const checked = Number(result?.completed || 0);
       const responses = Array.isArray(result?.results) ? result.results : [];
       const failed = responses.filter((row) => row?.status === "ERROR" || row?.ok === false || Boolean(row?.error)).length;
-      setNotice(`${checked} uygun belge eşleştirme kontrolünden geçirildi.${failed ? ` ${failed} belgede hata oluştu; Belge Kontrol ve Onay ekranından kontrol edin.` : " Sonuçlar belge havuzunda görülebilir."}`);
+      if(!result)throw Error("Makbuz doğrulanamadı. Yeni işlem göndermeden önce durumu okuyun.");
+      setMatchingReceipt(result);
+      setNotice(`${checked}/${result.total} belge kontrol edildi. ${result.remaining} kayıt kaldı. Makbuz: ${result.jobId}. ${result.error||""}${failed ? ` ${failed} belgede hata oluştu.` : ""}${result.state==="COMPLETE"?" İşlem tamamlandı.": " Sonuç kesinleşmeden yeniden başlatmayın; mevcut makbuzu okuyun."}`);
       setMatchingConfirmOpen(false);
       setMatchingApproved(false);
       await loadPool();
@@ -1135,10 +1156,11 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
         </header>
         <div className="eb-bulk-confirm-body">
           <p>Bu işlem <strong>yalnız ekranda görünen belge sayfasını değil</strong>, seçili ana firmaya ait henüz muhasebeleşmemiş uygun faturaları yeniden kontrol eder ve belge/irsaliye eşleşmelerini güncelleyebilir.</p>
-          <p>Mevcut sunucu akışı her çalışmada en fazla <strong>500 uygun belgeyi</strong> işler. Resmî fatura gönderimi veya yeni banka ödemesi değildir. İşlemi tekrarlamadan önce önceki sonuçları inceleyin.</p>
+          <p>Her çalışma en fazla <strong>500 uygun belgeyi</strong> kapsar; sunucu her belgeyi ayrı makbuzla işler. Resmî gönderim, ödeme veya kesin muhasebe kaydı yapılmaz.</p>
+          {matchingReceiptError?<p role="alert">{matchingReceiptError}</p>:matchingReceipt===undefined?<p role="status">Mevcut makbuz okunuyor…</p>:matchingReceipt?<div role="status"><strong>Makbuz: {matchingReceipt.jobId}</strong><p>{matchingReceipt.state==="COMPLETE"?"Tamamlandı":matchingReceipt.state==="RUNNING"?"Sürdürülebilir":matchingReceipt.state==="IN_PROGRESS"?"Bir belge işleniyor":matchingReceipt.state==="CLOSED_REVIEW"?"İnceleme kapatıldı (işlenmeyen kayıtlar korunuyor)":"İnceleme gerekli"} · {matchingReceipt.completed}/{matchingReceipt.total} · Kalan: {matchingReceipt.remaining}</p>{matchingReceipt.lastProgressAt&&<small>Son ilerleme: {new Date(matchingReceipt.lastProgressAt).toLocaleString("tr-TR")}</small>}{matchingReceipt.error&&<p role="alert">{matchingReceipt.error} — Belge kontrolü gerekli; otomatik tekrar yok.</p>}{matchingReceipt.state==="REVIEW_REQUIRED"&&matchingReceipt.mayCloseReview&&<button type="button" disabled={matching} onClick={closeMatchingReview}>İnceleme sonrası yalnız makbuzu kapat</button>}{matchingReceipt.results?.filter(row=>row.status==="ERROR").map(row=><p key={row.documentId}>{row.documentId}: {row.code||"Kontrol gerekli"}</p>)}</div>:<p>Kalıcı makbuz bulunamadı. Eski sürümdeki belirsiz istekler otomatik tekrarlanmaz.</p>}
           <label><input type="checkbox" disabled={matching} checked={matchingApproved} onChange={(event) => setMatchingApproved(event.target.checked)} /> Açık belgelerin eşleştirmelerinin güncellenmesini onaylıyorum.</label>
         </div>
-        <footer><button type="button" disabled={matching} onClick={() => setMatchingConfirmOpen(false)}>Vazgeç</button><button type="button" className="eb-primary" disabled={matching || !matchingApproved} onClick={runMatching}>{matching ? "Kontrol Ediliyor..." : "Onayla ve Kontrol Et"}</button></footer>
+        <footer><button type="button" disabled={matching} onClick={() => setMatchingConfirmOpen(false)}>Vazgeç</button><button type="button" className="eb-primary" disabled={matching || !matchingApproved || matchingReceipt===undefined || Boolean(matchingReceiptError) || ["REVIEW_REQUIRED","IN_PROGRESS"].includes(matchingReceipt?.state)} onClick={runMatching}>{matching ? "Kontrol Ediliyor..." : matchingReceipt?.state==="RUNNING"?"Onayla ve Sürdür":["COMPLETE","CLOSED_REVIEW"].includes(matchingReceipt?.state)?"Onayla ve Yeni Kontrol":"Onayla ve Kontrol Et"}</button></footer>
       </section>
     </div> : null}
     <DetailDrawer key={mainCompanySlug+":"+(selectedId || "empty-document")} id={selectedId} autoOpenPdf={Boolean(selectedId && autoPdfDocumentId === selectedId)}

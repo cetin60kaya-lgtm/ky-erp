@@ -6,6 +6,7 @@ import { postAccountingDocumentAtomic } from "./accounting-document-posting-atom
 class TestD1 {
   sql:DatabaseSync;
   injectAt=-1;
+  beforeBatch?:()=>void;
   constructor({stock=false,vatTable=true,track=true}={}){
     this.sql=new DatabaseSync(":memory:");
     this.sql.exec("CREATE TABLE accounting_documents(id TEXT PRIMARY KEY, main_company_slug TEXT NOT NULL, status TEXT,posted_at TEXT,deleted_at TEXT,document_type TEXT,party_company_id TEXT,direction TEXT,payable_total REAL,tax_total REAL,subtotal REAL,record_scope TEXT,document_no TEXT,issue_date TEXT,currency TEXT,raw_metadata TEXT,updated_at TEXT)");
@@ -26,6 +27,7 @@ class TestD1 {
     },all:async()=>({results:db.prepare(query).all()})};
   }
   async batch(stmts:any[]){
+    this.beforeBatch?.();
     this.sql.exec("BEGIN IMMEDIATE");
     try{
       const r=[];
@@ -93,4 +95,24 @@ test("Farklı tenant erişimi, yanlış company ve INVOICE önkoşulları",async
   d.sql.exec("UPDATE companies SET deleted_at='2026-10-25' WHERE id='companyA'");
   await assert.rejects(()=>post(d),(e:any)=>e.code==="COMPANY_NOT_FOUND");
   assert.deepEqual(d.snapshot(),{status:"APPROVED",current:0,movements:0,ledger:0,vat:0});
+});
+
+test("document changed after preflight aborts before any financial write",async()=>{
+ const d=new TestD1();d.beforeBatch=()=>d.sql.exec("UPDATE accounting_documents SET updated_at='changed',payable_total=999 WHERE id='doc1'");
+ await assert.rejects(()=>post(d),(e:any)=>e.code==="DOCUMENT_ATOMIC_POST_FAILED");assert.deepEqual(d.snapshot(),{status:"APPROVED",current:0,movements:0,ledger:0,vat:0});
+});
+test("company removed after preflight aborts all effects",async()=>{
+ const d=new TestD1();d.beforeBatch=()=>d.sql.exec("UPDATE companies SET deleted_at='changed' WHERE id='companyA'");
+ await assert.rejects(()=>post(d),(e:any)=>e.code==="DOCUMENT_ATOMIC_POST_FAILED");assert.deepEqual(d.snapshot(),{status:"APPROVED",current:0,movements:0,ledger:0,vat:0});
+});
+test("zero-row finalization rolls back earlier monetary effects",async()=>{
+ const d=new TestD1();d.sql.exec("CREATE TRIGGER skip_post BEFORE UPDATE OF status ON accounting_documents WHEN NEW.status='POSTED' BEGIN SELECT RAISE(IGNORE); END;");
+ await assert.rejects(()=>post(d),(e:any)=>e.code==="DOCUMENT_ATOMIC_POST_FAILED");assert.deepEqual(d.snapshot(),{status:"APPROVED",current:0,movements:0,ledger:0,vat:0});
+});
+test("unknown direction and blank currency cannot become guessed accounting movements",async()=>{
+ const d=new TestD1();d.sql.exec("UPDATE accounting_documents SET direction='UNKNOWN'");
+ await assert.rejects(()=>post(d),(e:any)=>e.code==="DOCUMENT_DIRECTION_UNRESOLVED");
+ d.sql.exec("UPDATE accounting_documents SET direction='INCOMING',currency=''");
+ await assert.rejects(()=>post(d),(e:any)=>e.code==="DOCUMENT_CURRENCY_UNRESOLVED");
+ assert.deepEqual(d.snapshot(),{status:"APPROVED",current:0,movements:0,ledger:0,vat:0});
 });
