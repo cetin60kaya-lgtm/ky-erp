@@ -7,8 +7,8 @@ export function canonicalModelQr(identity, requestedId) {
   return qr === "https://kyerp.net/mobile/desen/" + encodeURIComponent(requestedId) ? qr : "";
 }
 
-export function renderLocalModelQr(element, url, renderer) {
+export function renderLocalModelQr(element, url, renderer, size=120) {
   if (typeof renderer !== "function") return false;
-  new renderer(element, {text:url,width:120,height:120,colorDark:"#111827",colorLight:"#ffffff",correctLevel:renderer.CorrectLevel?.M});
+  new renderer(element, {text:url,width:size,height:size,colorDark:"#111827",colorLight:"#ffffff",correctLevel:renderer.CorrectLevel?.M});
   return Boolean(element.firstChild);
 }
