@@ -1,6 +1,6 @@
 // @ts-nocheck
 import type { Context } from "hono";
-import { chooseExactEBelgeProduct, exactProductKey } from "./e-belge-exact-product.ts";
+import { chooseExactEBelgeProduct, exactProductKey, exactProductLineIdentity } from "./e-belge-exact-product.ts";
 import {newProductFields,insertProductSql} from "./e-belge-new-product.ts";
 
 type AppEnv={Bindings:Cloudflare.Env;Variables:{requestId:string}};
@@ -25,8 +25,9 @@ export async function listEBelgeProducts(c:Context<AppEnv>,slug:string,q=""){con
 export async function getEBelgeProduct(c:Context<AppEnv>,slug:string,id:string){const wanted=text(id);if(!wanted)return null;if(await tableExists(c,"products")){const row=await c.env.DB.prepare(`SELECT * FROM products WHERE main_company_slug=? AND id=? LIMIT 1`).bind(slug,wanted).first<Row>();if(row)return productView(row,"PRODUCTS")}return(await boyahaneProducts(c,slug)).find(row=>text(row.id)===wanted)||null}
 
 export async function matchEBelgeProduct(c:Context<AppEnv>,slug:string,line:Row,companyId=""){
-  const codeInputs=[text(line.productCode),text(line.supplierProductCode)].filter(Boolean);
-  const description=text(line.description),name=normalize(description);
+  const identity=exactProductLineIdentity(line);
+  const codeInputs=[...new Set([identity.productCode,identity.supplierProductCode].filter(Boolean))];
+  const description=identity.description,name=normalize(description);
   const candidates:Row[]=[];
   if(await tableExists(c,"products")){
     const cols=await tableColumns(c,"products"),filters:string[]=[],args:any[]=[slug];
@@ -47,7 +48,7 @@ export async function matchEBelgeProduct(c:Context<AppEnv>,slug:string,line:Row,
   }
   const boya=await boyahaneProducts(c,slug);
   candidates.push(...boya);
-  let choice=chooseExactEBelgeProduct(candidates,line);
+  let choice=chooseExactEBelgeProduct(candidates,identity);
   if(!choice.product && choice.source==="NONE" && name){
     // Only an explicitly configured exact alias, scoped to the right supplier,
     // may resolve a different commercial description. Never fuzzy-match.
@@ -62,7 +63,7 @@ export async function matchEBelgeProduct(c:Context<AppEnv>,slug:string,line:Row,
       const aliasProduct=await getEBelgeProduct(c,slug,aliasIds[0]);
       if(aliasProduct){
         const verified=chooseExactEBelgeProduct([aliasProduct],{
-          ...line,description:text(aliasProduct.name),
+          ...identity,description:text(aliasProduct.name),
           productCode:text(aliasProduct.code||aliasProduct.legacy_id),
           supplierProductCode:""
         });
