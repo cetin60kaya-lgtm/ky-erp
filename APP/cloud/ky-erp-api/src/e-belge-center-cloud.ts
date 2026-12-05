@@ -1092,9 +1092,19 @@ export function registerEBelgeCenterRoutes(app:Hono<AppEnv>){
       return c.json(error(text(e?.code)||"XML_RECOVERY_FAILED",text(e?.message)||"XML belgesi okunamadı; kayıt değişmedi."),409);
     }
   });
-  app.post("/api/e-belge/documents/:id/reconcile",async c=>{try{return c.json({ok:true,data:await reconcileOne(c,slugOf(c),c.req.param("id"))})}catch(e:any){return c.json(error(text(e.code)||"RECONCILE_FAILED",text(e.message)||"Eşleştirme tamamlanamadı."),text(e.code)==="NOT_FOUND"?404:409)}});
+  app.post("/api/e-belge/documents/:id/reconcile",async c=>{try{const slug=slugOf(c),id=c.req.param("id"),data=await reconcileOne(c,slug,id);if(["MATCHED","NOT_REQUIRED"].includes(data.status))await resolveIssues(c,slug,id,["RECONCILE_DOCUMENT_REVIEW"]);return c.json({ok:true,data})}catch(e:any){return c.json(error(text(e.code)||"RECONCILE_FAILED",text(e.message)||"Eşleştirme tamamlanamadı."),text(e.code)==="NOT_FOUND"?404:409)}});
   app.get("/api/e-belge/reconcile-all",async c=>{
-    try{const slug=slugOf(c),job=await readMatchJob(c.env.DB,slug),user=await getAuthenticatedUser(c);return c.json({ok:true,data:job?{...job,mayCloseReview:canManageOwnCompanyStorage(user,slug)&&accountingAccess(user,"PUT",c.req.path)}:null})}
+    try{
+      const slug=slugOf(c),job=await readMatchJob(c.env.DB,slug),user=await getAuthenticatedUser(c);
+      if(!job)return c.json({ok:true,data:null});
+      const ids=[...new Set(job.results.filter(row=>row.status==="ERROR").map(row=>row.documentId).concat(job.activeDocumentId?[job.activeDocumentId]:[]))],labels={};
+      for(let i=0;i<ids.length;i+=80){
+        const group=ids.slice(i,i+80);
+        const rows=(await c.env.DB.prepare("SELECT id,document_no FROM accounting_documents WHERE main_company_slug=? AND deleted_at IS NULL AND id IN ("+group.map(()=>"?").join(",")+")").bind(slug,...group).all<Row>()).results||[];
+        for(const row of rows)labels[row.id]=row.document_no||row.id;
+      }
+      return c.json({ok:true,data:{...job,documentLabels:labels,mayCloseReview:canManageOwnCompanyStorage(user,slug)&&accountingAccess(user,"PUT",c.req.path)}});
+    }
     catch{return c.json(error("RECONCILE_STATUS_UNAVAILABLE","Önceki eşleştirme makbuzu okunamadı; yeni işlem açılmadı."),503)}
   });
   app.post("/api/e-belge/reconcile-all",async c=>{
@@ -1112,7 +1122,18 @@ export function registerEBelgeCenterRoutes(app:Hono<AppEnv>){
         if(!canManageOwnCompanyStorage(user,slug)||!accountingAccess(user,"PUT",c.req.path))return c.json(error("FORBIDDEN","Belirsiz makbuzu yalnız kendi firmasının yetkili yöneticisi inceleme sonrası kapatabilir."),403);
         return c.json({ok:true,data:await closeReviewedMatchJob(c.env.DB,slug,{jobId:b.jobId,expectedCursor:b.expectedCursor,expectedProgressAt:b.expectedProgressAt,confirmed:b.confirmed},String(user.id))});
       }
-      if(b.action==="STEP")return c.json({ok:true,data:await stepMatchJob(c.env.DB,slug,{jobId:b.jobId,expectedCursor:b.expectedCursor},id=>reconcileOne(c,slug,id))});
+      if(b.action==="STEP")return c.json({ok:true,data:await stepMatchJob(c.env.DB,slug,{jobId:b.jobId,expectedCursor:b.expectedCursor},async id=>{
+        try{return await reconcileOne(c,slug,id)}catch(e:any){
+          const code=/^[A-Z][A-Z0-9_]{1,70}$/.test(String(e?.code||""))?String(e.code):"RECONCILE_OUTCOME_REVIEW";
+          if(!["NOT_FOUND","DOCUMENT_ALREADY_POSTED","DOCUMENT_FINALIZATION_LOCKED"].includes(code)){
+            // A document failure is not a financial approval. Preserve the
+            // actual receipt and make the issue visible on its own detail.
+            const doc=await c.env.DB.prepare("SELECT id FROM accounting_documents WHERE id=? AND main_company_slug=? AND deleted_at IS NULL AND posted_at IS NULL AND status NOT IN ('POSTED','FINALIZING','FINALIZE_RETRY','APPROVED')").bind(id,slug).first<Row>().catch(()=>null);
+            if(doc)await addIssue(c,slug,id,"RECONCILE_DOCUMENT_REVIEW","Eşleştirme bu belgede tamamlanamadı ("+code+"). Belgeyi açıp yeniden kontrol edin.","ERROR","relations").catch(()=>undefined);
+          }
+          throw e;
+        }
+      })});
       return c.json(error("RECONCILE_REQUEST_REQUIRED","Ekranı yenileyip mevcut eşleştirme makbuzunu okuyun; eski toplu istek tekrar çalıştırılmadı."),409);
     }catch(e:any){return c.json(error(text(e.code)||"RECONCILE_STATUS_UNAVAILABLE","Eşleştirme durumu doğrulanamadı. Önce makbuzu okuyun, işlemi yeniden göndermeyin."),409)}
   });
@@ -1123,7 +1144,7 @@ export function registerEBelgeCenterRoutes(app:Hono<AppEnv>){
       WHERE i.id=? AND i.document_id=? AND i.main_company_slug=? AND d.deleted_at IS NULL LIMIT 1`)
       .bind(issueId,id,slug).first<Row>();
     if(!issue)return c.json(error("ISSUE_NOT_FOUND","Kontrol kaydı bulunamadı."),404);
-    if(["EARLY_DISPATCH_XML_PENDING","EARLY_DISPATCH_SOURCE_CONFLICT"].includes(issue.issue_code))return c.json(error("SOURCE_RECONCILIATION_REQUIRED","Kaynak mutabakatı tamamlanmadan bu kontrol elle kapatılamaz."),409);
+    if(["EARLY_DISPATCH_XML_PENDING","EARLY_DISPATCH_SOURCE_CONFLICT","RECONCILE_DOCUMENT_REVIEW"].includes(issue.issue_code))return c.json(error("SOURCE_RECONCILIATION_REQUIRED","Kaynak mutabakatı tamamlanmadan bu kontrol elle kapatılamaz."),409);
     if(issue.issue_code==="MANUAL_SOURCE_REVIEW_REQUIRED"){
       const user=await getAuthenticatedUser(c),b=await c.req.json<Row>().catch(()=>({}));
       if(!user?.id||!accountingTenantReadAllowed(user,slug)||!accountingAccess(user,"POST",c.req.path))return c.json(error("ACCOUNTING_FORBIDDEN","Bu firmada manuel belge doğrulaması için muhasebe yetkisi gerekir."),403);

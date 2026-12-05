@@ -2,6 +2,9 @@
 // creation. A lost response must never blindly replay an ambiguous write.
 type DB=Cloudflare.Env["DB"];
 type Entry={documentId:string;status:string;code?:string};
+// Old receipts stopped after saving a failed result and advancing the cursor.
+// Such a checkpoint is safe to resume, unlike a live or uncertain claim.
+const checkpointedReview=(j:Job)=>j.state==="REVIEW_REQUIRED"&&!j.claim&&j.cursor>0&&j.results.at(-1)?.status==="ERROR"&&j.results.at(-1)?.documentId===j.ids[j.cursor-1];
 type Claim={id:string;documentId:string;at:number};
 type Job={jobId:string;requestId:string;state:"RUNNING"|"COMPLETE"|"REVIEW_REQUIRED"|"CLOSED_REVIEW";ids:string[];cursor:number;results:Entry[];claim?:Claim;createdAt:number;lastProgressAt:number;error?:string;closedReview?:{actor:string;at:number;claim?:Claim;reason:string}};
 export const MATCH_JOB_SCOPE="EBELGE_RECONCILE_JOB_V1";
@@ -21,8 +24,10 @@ async function load(db:DB,tenant:string){
 function view(j:Job|null,now:number){
  if(!j)return null;
  const stale=Boolean(j.claim&&now-j.claim.at>=CLAIM_TTL);
- const state=stale?"REVIEW_REQUIRED":j.claim?"IN_PROGRESS":j.state;
- return {jobId:j.jobId,requestId:j.requestId,state,total:j.ids.length,completed:j.cursor,remaining:j.ids.length-j.cursor,results:j.results,activeDocumentId:j.claim?.documentId||null,lastProgressAt:j.lastProgressAt,closedReview:j.closedReview??null,error:stale?"RECONCILE_OUTCOME_UNCERTAIN":j.error||null};
+ const resumable=checkpointedReview(j);
+ const state=stale?"REVIEW_REQUIRED":j.claim?"IN_PROGRESS":resumable?(j.cursor===j.ids.length?"COMPLETE":"RUNNING"):j.state;
+ const failed=j.results.filter(row=>row.status==="ERROR").length;
+ return {jobId:j.jobId,requestId:j.requestId,state,total:j.ids.length,completed:j.cursor,remaining:j.ids.length-j.cursor,failed,successful:j.cursor-failed,results:j.results,activeDocumentId:j.claim?.documentId||null,lastProgressAt:j.lastProgressAt,closedReview:j.closedReview??null,error:stale?"RECONCILE_OUTCOME_UNCERTAIN":resumable?null:j.error||null};
 }
 export async function readMatchJob(db:DB,tenant:string,clock=Date.now){return view((await load(db,tenant))?.job??null,clock())}
 async function replace(db:DB,tenant:string,before:string,j:Job,at:number){
@@ -34,7 +39,7 @@ export async function startMatchJob(db:DB,tenant:string,input:{requestId:unknown
  const before=await load(db,tenant),now=clock(),old=before?.job;
  // Repeated starts and a competing tab return the existing receipt. Only
  // an observed COMPLETE receipt plus a new explicit request can start again.
- if(old&&(old.requestId===input.requestId||!["COMPLETE","CLOSED_REVIEW"].includes(old.state)||old.claim))return view(old,now);
+ if(old&&(old.requestId===input.requestId||!["COMPLETE","CLOSED_REVIEW"].includes(view(old,now)!.state)||old.claim))return view(old,now);
  if((old?.jobId??null)!==input.expectedJobId)throw bad("RECONCILE_JOB_REFRESH_REQUIRED");
  const ids=[...new Set(await select())];
  if(ids.length>MAX_DOCS||ids.some(id=>typeof id!=="string"||!id||id.length>160))throw bad("RECONCILE_DOCUMENT_LIMIT");
@@ -57,8 +62,9 @@ export async function stepMatchJob(db:DB,tenant:string,input:{jobId:unknown;expe
  if(!uuid(input.jobId)||!Number.isSafeInteger(input.expectedCursor)||Number(input.expectedCursor)<0)throw bad("RECONCILE_REQUEST_REQUIRED");
  const record=await load(db,tenant);if(!record)throw bad("RECONCILE_JOB_REFRESH_REQUIRED");
  const j=record.job;
- if(j.jobId!==input.jobId||j.cursor!==input.expectedCursor||j.state!=="RUNNING"||j.claim)return view(j,clock());
+ if(j.jobId!==input.jobId||j.cursor!==input.expectedCursor||view(j,clock())?.state!=="RUNNING"||j.claim)return view(j,clock());
  const id=j.ids[j.cursor];if(!id)throw bad("RECONCILE_JOB_INVALID");
+ if(checkpointedReview(j)){j.state="RUNNING";delete j.error;}
  j.claim={id:crypto.randomUUID(),documentId:id,at:clock()};
  if(!await replace(db,tenant,record.raw,j,clock()))return readMatchJob(db,tenant,clock);
  const claimedRaw=JSON.stringify(j);
@@ -68,12 +74,10 @@ export async function stepMatchJob(db:DB,tenant:string,input:{jobId:unknown;expe
   result={documentId:id,status:safeCode(value.status),...(value.reason?{code:safeCode(value.reason)}:{})};
  }catch(e){
   const code=safeCode((e as {code?:unknown})?.code);
-  // Only these errors are known to precede every reconciliation mutation.
-  // An unknown/partial failure requires inspection, never an automatic retry.
+  // Quarantine this document in the durable receipt and move to the next
+  // independent document. Never retry it within this receipt. If the receipt
+  // write itself fails, the existing claim still fences further execution.
   result={documentId:id,status:"ERROR",code};
-  if(!["NOT_FOUND","DOCUMENT_ALREADY_POSTED","DOCUMENT_FINALIZATION_LOCKED"].includes(code)){
-   j.state="REVIEW_REQUIRED";j.error=code;
-  }
  }
  j.results.push(result);j.cursor++;delete j.claim;j.lastProgressAt=clock();
  if(j.state==="RUNNING"&&j.cursor===j.ids.length)j.state="COMPLETE";
