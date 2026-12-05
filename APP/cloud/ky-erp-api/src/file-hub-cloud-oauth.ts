@@ -1,5 +1,5 @@
-import {verifiedDesignImageSignature} from "./desen-source-health-core.ts";
 // @ts-nocheck
+import {verifiedDesignImageSignature} from "./desen-source-health-core.ts";
 import {reconcileExistingScopeXml,selectScopeXmlCandidate,readScopeXmlDriveEvidence,finishScopeXmlEvidence} from "./isnet-scope-xml-link.ts";
 import {originalChecks,type ArchiveOriginalChecks} from "./isnet-archive-original-proof.ts";
 import {readBoundedGoogleOriginal,verifyPreservedOfficePdf} from "./isnet-archive-pdf-readback.ts";
