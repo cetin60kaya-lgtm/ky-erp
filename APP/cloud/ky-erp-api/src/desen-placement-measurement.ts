@@ -16,11 +16,11 @@ const normalize = (value: string) => value.toUpperCase()
 const number = (value:string) => Number(value.replace(",","."));
 const BAD=/\b(CEKME|DIKIS|PAYI|KALIP|YAKA|OMUZ|PACADAN|MESAFE|KAGIT)\b/;
 const PRINT=/\b(DESEN|BASKI|TIMSAH|KUYRUK|MOTIF|LOGO|RESIM)\b/;
-const G=/\b(\d{1,2})\s*[-–—]\s*(\d{1,2})\b/g;
+const G=/\b(\d{1,2})\s*[-–—/]\s*(\d{1,2})\b/g;
 const DIM=/\b([A-Z]{3,20})\s+(ENI?|BOYU?)\s*[:=]?\s*(\d{1,4}(?:[.,]\d{1,3})?)\s*CM\b/g;
 function productGroup(line:string) {
   if (/\b(TUM|BUTUN)\s+BEDENLER(?:DE|INDE|I)?\b/.test(line))return {all:true,garments:[] as string[]};
-  if (!/\b(AY|YAS|BEDEN(?:LER)?)\b/.test(line) || !/\b(ICIN|BEDENLER|GRUBU)\b/.test(line)) return null;
+  if (!/\b(AY|YAS|BEDEN(?:LER(?:DE|INDE)?)?)\b/.test(line) || !/\b(ICIN|BEDENLER(?:DE|INDE)?|GRUBU|YAS)\b/.test(line)) return null;
   const unit=/\bYAS\b/.test(line)?"yaş":/\bAY\b/.test(line)?"ay":"";
   const garments:string[]=[];
   for(const found of line.matchAll(G)) {
@@ -30,8 +30,8 @@ function productGroup(line:string) {
   if(garments.length)return {all:false,garments};
   // Adult garment sizes are applicability metadata ONLY, never printed cm variants.
   if (/\bBEDEN/.test(line)) {
-    const sizes=line.match(/\b(?:XS|S|M|L|XL|2XL|3XL|4XL|5XL|6XL)\b/g)||[];
-    const unique=[...new Set(sizes)];
+    const sizes=line.match(/\b(?:XS|S|M|L|XXL|XL|2XL|3XL|4XL|5XL|6XL)\b/g)||[];
+    const unique=[...new Set(sizes.map(s=>s==="XXL"?"2XL":s))];
     if (unique.length) return {all:false,garments:unique};
   }
   return null;

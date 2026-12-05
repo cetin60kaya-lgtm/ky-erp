@@ -389,12 +389,12 @@ async function indexGoogleDesignScanFile(c:Context<AppEnv>,slug:string,connectio
   try{return await upsertCloudFile(c,slug,connectionId,provider,item,relativePath,seenAt,prefetched);}
   catch(error:any){
     if(provider!=="GOOGLE_DRIVE"||error?.code!=="CLOUD_PATH_IDENTITY_CONFLICT"||!text(item.id))throw error;
-    const bindings=await c.env.DB.prepare("SELECT module_code,purpose_code,root_path FROM file_hub_bindings WHERE main_company_slug=? AND storage_connection_id=? AND module_code='DESEN' AND purpose_code='MODEL_IMAGE' AND read_enabled=1 AND sync_enabled=1").bind(slug,connectionId).all<Row>();
+    const bindings=await c.env.DB.prepare("SELECT module_code,purpose_code,root_path FROM file_hub_bindings WHERE main_company_slug=? AND storage_connection_id=? AND module_code='DESEN' AND purpose_code IN ('MODEL_IMAGE','MODEL_SOURCE','PLACEMENT','OUTGOING_DESIGN') AND read_enabled=1 AND sync_enabled=1").bind(slug,connectionId).all<Row>();
     const binding=selectCloudModelBinding(bindings.results||[],relativePath,text(item.name));
-    if(!binding||upper(binding.purpose_code)!=="MODEL_IMAGE")throw error;
+    if(!binding||!["MODEL_IMAGE","MODEL_SOURCE","PLACEMENT","OUTGOING_DESIGN"].includes(upper(binding.purpose_code)))throw error;
     const key=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify([slug,connectionId,text(item.id)])))),n=>n.toString(16).padStart(2,"0")).join("");
     const id="file-hub-design-conflict:"+key;
-    const payload={status:"REVIEW_REQUIRED",code:"CLOUD_PATH_IDENTITY_CONFLICT",storageConnectionId:connectionId,providerFileId:text(item.id),relativePath,sourceModifiedAt:text(item.modifiedAt),detectedAt:seenAt};
+    const payload={status:"REVIEW_REQUIRED",code:"CLOUD_PATH_IDENTITY_CONFLICT",storageConnectionId:connectionId,purposeCode:upper(binding.purpose_code),providerFileId:text(item.id),relativePath,sourceModifiedAt:text(item.modifiedAt),detectedAt:seenAt};
     const saved=await c.env.DB.prepare("INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE json_store.scope=excluded.scope AND json_store.main_company_slug=excluded.main_company_slug")
       .bind(id,"FILE_HUB_DESIGN_PATH_CONFLICT",slug,key,JSON.stringify(payload),seenAt,seenAt).run();
     if(Number(saved.meta?.changes||0)!==1)throw error;

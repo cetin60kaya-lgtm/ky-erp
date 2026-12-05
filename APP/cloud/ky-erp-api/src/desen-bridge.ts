@@ -1,3 +1,7 @@
+import {parsePlacementVision,PLACEMENT_VISION_PROMPT} from "./desen-placement-engine.ts";
+import {interpretPlacementText} from "./desen-placement-measurement.ts";
+import {checkCompanyAiAllowance,recordCompanyAiUsage} from "./company-billing-cloud";
+import {DESIGN_VISION_MODEL,designImageDataUri} from "./desen-vision-index.ts";
 import {readDesenSourceOverview,verifyDesenFolderCardSource} from "./desen-source-overview";
 import {canonicalModelKey} from "./canonical-model-identity";
 import {reviewDesenArchiveFile,linkDesenArchiveReviewed,publishDesenArchiveReviewed} from "./desen-archive-link";
@@ -291,6 +295,30 @@ async function std02ModelRead(c:Context<AppEnv>,slug:string,id:string){
   return c.env.DB.prepare("SELECT id,model_name,model_code,company_id,customer_id,customer_name,status,image_url FROM model_records WHERE main_company_slug=? AND id=? AND deleted_at IS NULL LIMIT 1").bind(slug,id).first<Row>();
 }
 function registerStd02BridgeRoutes(app:Hono<AppEnv>){
+  app.post("/api/desen/bridge/placement-analyze",async c=>{
+    const body=await bodyOf(c),scope=await std02Scope(c,body);
+    if(!scope||!std02Permission(scope.user,"view")||!std02Permission(scope.user,"update"))return c.json(errorBody("DESEN_FORBIDDEN","Desen düzenleme yetkisi gerekli."),403);
+    const model=await std02ModelRead(c,scope.slug,text(body.modelId));
+    if(!model)return c.json(errorBody("NOT_FOUND","Model bulunamadı."),404);
+    c.header("Cache-Control","private, no-store");
+    const page=Number(body.page),sourceText=text(body.sourceText).slice(0,30000),jpeg=text(body.jpegBase64);
+    if(!Number.isSafeInteger(page)||page<1||page>100||(!sourceText&&!jpeg))return c.json(errorBody("PLACEMENT_INPUT_INVALID","PDF sayfası okunamadı."),422);
+    const nativeRows=interpretPlacementText(sourceText);
+    if(!jpeg)return c.json({ok:true,data:{page,nativeRows,rows:[],uncertain:["Konum ölçülerini PDF üzerinde doğrulayın."],source:"UNVERIFIED_PDF_TEXT"}});
+    if(jpeg.length>2_800_000||!(/^[A-Za-z0-9+/]+={0,2}$/).test(jpeg))return c.json(errorBody("PLACEMENT_INPUT_INVALID","Görsel sınırı aşıldı."),422);
+    try{
+      const bytes=Uint8Array.from(atob(jpeg),ch=>ch.charCodeAt(0));
+      if(bytes.length<4||bytes[0]!==255||bytes[1]!==216||bytes[2]!==255)throw Error("PLACEMENT_INPUT_INVALID");
+      const allowance=await checkCompanyAiAllowance(c.env.DB,scope.slug);
+      if(!allowance.allowed)throw Error("AI_BLOCKED");
+      const ai=(c.env as any).AI;if(!ai?.run)throw Error("AI_UNAVAILABLE");
+      const result=await ai.run(DESIGN_VISION_MODEL,{task:"query",image:designImageDataUri(bytes,"image/jpeg"),question:PLACEMENT_VISION_PROMPT,reasoning:false,temperature:0.05,top_p:0.1,max_tokens:7000},{gateway:{id:text((c.env as any).AI_GATEWAY_ID)||"default",skipCache:true,collectLog:false}});
+      const actual=Number(result?.usage?.total_tokens);
+      if(Number.isFinite(actual)&&actual>0)await recordCompanyAiUsage(c.env.DB,{mainCompanySlug:scope.slug,usage:{total_tokens:actual},actorUserId:text(scope.user.id),model:DESIGN_VISION_MODEL,note:"Yerleşim PDF sayfası teknik öneri"}).catch(()=>{});
+      return c.json({ok:true,data:{page,nativeRows,...parsePlacementVision(result?.answer||result?.response||result?.text)}});
+    }catch(e){return c.json({ok:true,data:{page,nativeRows,rows:[],uncertain:["API görsel okuması doğrulanamadı: "+(e instanceof Error&&["AI_BLOCKED","AI_UNAVAILABLE"].includes(e.message)?e.message:"PLACEMENT_VISION_FAILED"),"Kaynak PDF ve manuel ölçü girişini kullanın."],source:"UNVERIFIED_PDF_TEXT"}});}
+  });
+
   app.post("/api/desen/bridge/source-overview",async c=>{
     const body=await bodyOf(c),scope=await std02Scope(c,body);
     if(!scope||!std02Permission(scope.user,"view"))return c.json(errorBody("DESEN_FORBIDDEN","Yetkili Desen oturumu gerekli."),403);
