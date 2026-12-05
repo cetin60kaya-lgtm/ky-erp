@@ -7,6 +7,7 @@ import {getDesignModel} from "../../services/desenWorkflowApi";
 import {listBoyahaneJobs,patchBoyahaneJob} from "../../services/boyahaneWorkflowApi";
 import {productionImagePath} from "../../pages/imalat/productionModelImage";
 import Model360Qr from "./Model360Qr";
+import Model360TechnicalSheet from "./Model360TechnicalSheet";
 import ModelFilesPanel from "./ModelFilesPanel";
 import ModelDocumentCenter from "./ModelDocumentCenter";
 import InvoiceMailWorkspace from "../../pages/modules/muhasebe/InvoiceMailWorkspace";
@@ -258,6 +259,7 @@ export default function Model360Modal({modelId,initialTab="general",activeMainCo
               <span>Boyahane: {label(operation.dyehouseStatus)}</span>
             </article>)}</div>
             {!design?<Empty>DESEN detay kaydı bulunamadı veya bu model henüz DESEN akışına bağlanmadı.</Empty>:null}
+            {!loading ? <Model360TechnicalSheet key={tenant+":"+modelId} identity={identity} modelId={modelId} tenant={tenant} design={design}/> : null}
             <ModelFilesPanel modelId={modelId} modelName={name} activeMainCompany={activeMainCompany} onUploaded={refresh} readOnly={!writeDesign}/>
           </section>:<Empty>DESEN kartını görme yetkiniz bulunmuyor.</Empty>)}
           {tab==="production"&&(canProduction?<section>
