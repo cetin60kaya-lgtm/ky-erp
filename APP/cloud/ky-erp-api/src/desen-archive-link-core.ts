@@ -59,15 +59,17 @@ SET metadata=json_set(CASE WHEN json_valid(target.metadata) THEN target.metadata
  '$.viewerProviderModifiedAt',(SELECT e.modified_at FROM eligible e WHERE e.asset_id=target.file_asset_id),
  '$.viewerProviderFileId',(SELECT e.provider_file_id FROM eligible e WHERE e.asset_id=target.file_asset_id),
  '$.viewerStorageConnectionId',(SELECT e.connection_id FROM eligible e WHERE e.asset_id=target.file_asset_id),
- '$.viewerSha256',(SELECT e.sha256 FROM eligible e WHERE e.asset_id=target.file_asset_id)),updated_at=?5
-WHERE target.main_company_slug=?2 AND target.entity_type='MODEL' AND target.entity_id=?3 AND target.source='DESEN_ARCHIVE_REVIEW'
+ '$.viewerSha256',(SELECT e.sha256 FROM eligible e WHERE e.asset_id=target.file_asset_id), '$.viewerArchiveReviewId',(SELECT e.review_id FROM eligible e WHERE e.asset_id=target.file_asset_id)),updated_at=?5
+WHERE target.main_company_slug=?2 AND target.entity_type='MODEL' AND target.entity_id=?3
  AND (SELECT COUNT(*) FROM eligible)=(SELECT COUNT(*) FROM approved)
- AND (SELECT COUNT(*) FROM eligible e JOIN file_hub_relations r ON r.main_company_slug=?2 AND r.file_asset_id=e.asset_id AND r.entity_type='MODEL' AND r.entity_id=?3 AND r.relation_type=e.role AND r.source='DESEN_ARCHIVE_REVIEW'
- AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.archiveReviewId')=e.review_id)=(SELECT COUNT(*) FROM approved)
+ AND (SELECT COUNT(*) FROM eligible e JOIN file_hub_relations r ON r.main_company_slug=?2 AND r.file_asset_id=e.asset_id AND r.entity_type='MODEL' AND r.entity_id=?3 AND r.relation_type=e.role
+ JOIN file_hub_events ev ON ev.id=e.review_id AND ev.main_company_slug=?2 AND ev.file_asset_id=e.asset_id AND ev.event_type='DESEN_ARCHIVE_OPERATOR_REVIEW' AND ev.actor_type='USER'
+ AND json_extract(ev.details,'$.proof.modelId')=?3 AND json_extract(ev.details,'$.proof.companyId')=?4
+ AND json_extract(ev.details,'$.proof.role')=e.role AND json_extract(ev.details,'$.proof.sha256')=e.sha256
+ AND json_extract(ev.details,'$.proof.providerFileId')=e.provider_file_id AND json_extract(ev.details,'$.proof.providerModifiedAt')=e.modified_at)=(SELECT COUNT(*) FROM approved)
  AND EXISTS(SELECT 1 FROM model_records m JOIN companies c ON c.id=?4 AND c.main_company_slug=?2 AND c.deleted_at IS NULL AND COALESCE(c.is_active,1)=1
  WHERE m.main_company_slug=?2 AND m.id=?3 AND m.deleted_at IS NULL AND COALESCE(NULLIF(m.company_id,''),m.customer_id,'')=?4
  AND (COALESCE(m.company_id,'')='' OR COALESCE(m.customer_id,'')='' OR m.company_id=m.customer_id)
  AND UPPER(COALESCE(m.status,'')) NOT IN ('ARCHIVE','ARCHIVED','CANCELLED','IPTAL')
  AND NOT EXISTS(SELECT 1 FROM eligible e WHERE e.role='MODEL_IMAGE' AND COALESCE(m.image_url,'')<>('/api/file-hub/files/'||e.asset_id||'/preview')))
- AND EXISTS(SELECT 1 FROM eligible e WHERE e.asset_id=target.file_asset_id AND e.role=target.relation_type
- AND json_extract(CASE WHEN json_valid(target.metadata) THEN target.metadata ELSE '{}' END,'$.archiveReviewId')=e.review_id)`;
+ AND EXISTS(SELECT 1 FROM eligible e WHERE e.asset_id=target.file_asset_id AND e.role=target.relation_type)`;

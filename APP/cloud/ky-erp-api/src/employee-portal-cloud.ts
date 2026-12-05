@@ -216,21 +216,26 @@ function registerDesignViewerRoutes(app:any){
     // No private metadata, Drive paths or raw AI descriptions leave the server.
     const base=`WITH images AS (
       SELECT m.id,m.model_name,m.model_code,m.customer_name,COALESCE(NULLIF(m.company_id,''),m.customer_id,'') company_id,
-        a.id image_id,MIN(a.first_seen_at) first_seen_at,MAX(json_extract(CASE WHEN json_valid(a.metadata) THEN a.metadata ELSE '{}' END,'$.providerCreatedAt')) created_at,MAX(l.provider_modified_at) modified_at,
-        MAX(CASE WHEN json_extract(CASE WHEN json_valid(j.data) THEN j.data ELSE '{}' END,'$.metadata.analysis.visionStatus')='COMPLETED'
+        MAX(CASE WHEN r.relation_type='MODEL_IMAGE' THEN a.id END) image_id,
+        MIN(CASE WHEN r.relation_type='MODEL_IMAGE' THEN a.first_seen_at END) first_seen_at,
+        MAX(CASE WHEN r.relation_type='MODEL_IMAGE' THEN json_extract(CASE WHEN json_valid(a.metadata) THEN a.metadata ELSE '{}' END,'$.providerCreatedAt') END) created_at,
+        MAX(CASE WHEN r.relation_type='MODEL_IMAGE' THEN l.provider_modified_at END) modified_at,MAX(l.provider_modified_at) file_modified_at,
+        MAX(CASE WHEN r.relation_type='MODEL_IMAGE' AND json_extract(CASE WHEN json_valid(j.data) THEN j.data ELSE '{}' END,'$.metadata.analysis.visionStatus')='COMPLETED'
           AND json_extract(CASE WHEN json_valid(j.data) THEN j.data ELSE '{}' END,'$.metadata.analysis.sourceFingerprint') =
             a.id||':'||json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerSha256')
           THEN json_extract(CASE WHEN json_valid(j.data) THEN j.data ELSE '{}' END,'$.metadata.analysis.searchText') ELSE '' END) analysis_text
       FROM model_records m
-      JOIN file_hub_relations r ON r.entity_type='MODEL' AND r.entity_id=m.id AND r.main_company_slug=m.main_company_slug AND r.relation_type='MODEL_IMAGE'
+      JOIN file_hub_relations r ON r.entity_type='MODEL' AND r.entity_id=m.id AND r.main_company_slug=m.main_company_slug
       JOIN file_hub_assets a ON a.id=r.file_asset_id AND a.main_company_slug=r.main_company_slug AND a.status='AVAILABLE'
       JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1
       JOIN file_hub_connections sc ON sc.id=l.storage_connection_id AND sc.main_company_slug=l.main_company_slug AND sc.is_active=1 AND sc.provider_type='GOOGLE_DRIVE'
       LEFT JOIN json_store j ON j.scope='DESEN_WORKFLOW_MODEL' AND j.main_company_slug=m.main_company_slug AND j.file_name=m.id
       WHERE m.main_company_slug=? AND m.deleted_at IS NULL
         AND UPPER(COALESCE(m.status,'')) NOT IN ('ARCHIVE','ARCHIVED','CANCELLED','IPTAL')
-        AND UPPER(a.extension) IN ('JPG','JPEG','PNG','WEBP')
-        AND m.image_url='/api/file-hub/files/'||a.id||'/preview'
+        AND ((r.relation_type='MODEL_IMAGE' AND UPPER(a.extension) IN ('JPG','JPEG','PNG','WEBP') AND m.image_url='/api/file-hub/files/'||a.id||'/preview')
+          OR (r.relation_type='PLACEMENT' AND UPPER(a.extension) IN ('PDF','AI','PSD','PSB','EPS'))
+          OR (r.relation_type IN ('MODEL_SOURCE','OUTGOING_DESIGN','RIP_PDF') AND UPPER(a.extension) IN ('PDF','PSD','PSB','AI','EPS','TIF','TIFF','JPG','JPEG','PNG','WEBP')
+            AND UPPER(a.file_name) NOT IN ('MODEL.JPG','MODEL.JPEG','MODEL.PNG','MODEL.WEBP')))
         AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerPublished')=1
         AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerProviderFileId')=l.provider_file_id
         AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerStorageConnectionId')=l.storage_connection_id
@@ -239,7 +244,7 @@ function registerDesignViewerRoutes(app:any){
         AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerSha256')=json_extract(CASE WHEN json_valid(a.metadata) THEN a.metadata ELSE '{}' END,'$.providerSha256')
         AND length(json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerSha256'))=64
         AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerSha256') NOT GLOB '*[^0-9a-f]*'
-      GROUP BY m.id,a.id
+      GROUP BY m.id
     )`;
     const fold=(expr:string)=>"lower(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace("+expr+",'İ','i'),'I','i'),'ı','i'),'Ş','s'),'ş','s'),'Ğ','g'),'ğ','g'),'Ü','u'),'ü','u'),'Ö','o'),'ö','o'),'Ç','c'),'ç','c'))";
     const normalize=(v:string)=>v.toLocaleLowerCase("tr-TR").normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/ı/g,"i");
@@ -249,12 +254,12 @@ function registerDesignViewerRoutes(app:any){
     const searchable=fold("COALESCE(model_name,'')||' '||COALESCE(model_code,'')||' '||COALESCE(customer_name,'')||' '||COALESCE(analysis_text,'')");
     const where=" WHERE (?='' OR company_id=?)"+terms.map(()=> " AND instr("+searchable+",?)>0").join("");
     const score=photoTerms.length?photoTerms.map(()=>"(CASE WHEN instr("+fold("COALESCE(analysis_text,'')")+",?)>0 THEN 1 ELSE 0 END)").join("+"):"0";
-    const order=(photoTerms.length?"photo_score DESC,":"")+(sort==="recent"?"modified_at DESC,first_seen_at DESC,id":"model_name COLLATE NOCASE,id");
+    const order=(photoTerms.length?"photo_score DESC,":"")+(sort==="recent"?"file_modified_at DESC,first_seen_at DESC,id":"model_name COLLATE NOCASE,id");
     try{
-      const result=await c.env.DB.prepare(base+", ranked AS (SELECT *,("+score+") photo_score FROM images"+where+") SELECT id,model_name,model_code,customer_name,company_id,image_id,first_seen_at,created_at,modified_at FROM ranked"+(photoTerms.length?" WHERE photo_score>0":"")+" ORDER BY "+order+" LIMIT ? OFFSET ?").bind(scope.slug,...photoTerms,companyId,companyId,...terms,size+1,page*size).all();
+      const result=await c.env.DB.prepare(base+", ranked AS (SELECT *,("+score+") photo_score FROM images"+where+") SELECT id,model_name,model_code,customer_name,company_id,image_id,first_seen_at,created_at,modified_at,file_modified_at FROM ranked"+(photoTerms.length?" WHERE photo_score>0":"")+" ORDER BY "+order+" LIMIT ? OFFSET ?").bind(scope.slug,...photoTerms,companyId,companyId,...terms,size+1,page*size).all();
       const firms=await c.env.DB.prepare(base+" SELECT company_id,MAX(customer_name) company_name FROM images WHERE company_id<>'' GROUP BY company_id ORDER BY company_name COLLATE NOCASE,company_id").bind(scope.slug).all();
       const rows=result.results||[];
-      return ok(c,{models:rows.slice(0,size).map((r:any)=>({modelId:text(r.id),modelName:text(r.model_name),modelCode:text(r.model_code),companyId:text(r.company_id),companyName:text(r.customer_name),imageId:text(r.image_id),imageCreatedAt:text(r.created_at),imageIndexedAt:text(r.first_seen_at),imageModifiedAt:text(r.modified_at)})),companies:(firms.results||[]).map((r:any)=>({id:text(r.company_id),name:text(r.company_name)})),hasMore:rows.length>size});
+      return ok(c,{models:rows.slice(0,size).map((r:any)=>({modelId:text(r.id),modelName:text(r.model_name),modelCode:text(r.model_code),companyId:text(r.company_id),companyName:text(r.customer_name),imageId:text(r.image_id),imageCreatedAt:text(r.created_at),imageIndexedAt:text(r.first_seen_at),imageModifiedAt:text(r.modified_at),fileModifiedAt:text(r.file_modified_at)})),companies:(firms.results||[]).map((r:any)=>({id:text(r.company_id),name:text(r.company_name)})),hasMore:rows.length>size});
     }catch{return err(c,409,"VIEWER_CATALOG_UNVERIFIED","Model listesi doğrulanamadı.");}
   });
 

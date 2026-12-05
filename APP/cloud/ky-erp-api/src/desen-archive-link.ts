@@ -42,14 +42,13 @@ export async function reviewDesenArchiveFile(c:Context<Env>,slug:string,actor:st
  if(!actor)throw Error("ARCHIVE_OPERATOR_REQUIRED");
  const current=await exactEvidence(c,slug,model,text(input.companyId),text(input.assetId),text(input.locationId));
  const proof=current.proof;
- if(current.alreadyLinked)throw Error("ARCHIVE_ALREADY_LINKED");
  if(!archiveSha(input.sha256)||text(input.sha256).toLowerCase()!==proof.sha256||text(input.providerModifiedAt)!==proof.providerModifiedAt||text(input.providerFileId)!==proof.providerFileId||text(input.relativePath)!==proof.relativePath||text(input.role)!==proof.role)throw Error("ARCHIVE_PREVIEW_CHANGED");
  const review=archiveReviewFields(input,proof.role);
  const reviewId=crypto.randomUUID();
  await c.env.DB.prepare("INSERT INTO file_hub_events(id,main_company_slug,storage_connection_id,file_asset_id,event_type,actor_type,actor_id,details,created_at) VALUES(?,?,?,?,?,'USER',?,?,?)").bind(reviewId,slug,proof.connectionId,proof.assetId,eventType,actor,JSON.stringify({proof,review}),new Date().toISOString()).run();
- return {reviewId,assetId:proof.assetId,status:"LINKABLE",proofKind:"AUDITED_OPERATOR_CONTENT_REVIEW",providerRevision:proof.providerRevision,providerVersion:proof.providerVersion};
+ return {reviewId,assetId:proof.assetId,status:current.alreadyLinked?"ALREADY_LINKED":"LINKABLE",proofKind:"AUDITED_OPERATOR_CONTENT_REVIEW",providerRevision:proof.providerRevision,providerVersion:proof.providerVersion};
 }
-async function reviewedArchiveSelection(c:Context<Env>,slug:string,actor:string,model:Row,input:Row){
+async function reviewedArchiveSelection(c:Context<Env>,slug:string,actor:string,model:Row,input:Row,forPublication=false){
  const ids=input.reviewIds,companyId=text(input.companyId);
  if(!actor||!Array.isArray(ids)||!ids.length||ids.length>10||ids.some(id=>!archiveId(id))||new Set(ids).size!==ids.length)throw Error("ARCHIVE_SELECTION_INVALID");
  const approved:Row[]=[];let already=0;
@@ -61,7 +60,7 @@ async function reviewedArchiveSelection(c:Context<Env>,slug:string,actor:string,
    const current=await exactEvidence(c,slug,model,companyId,text(p.assetId),text(p.locationId));
    if(!equalArchiveProof(p,current.proof))throw Error("ARCHIVE_PREVIEW_CHANGED");
    if(current.alreadyLinked)already++;
-   else if(Date.now()-Date.parse(text(event.created_at))>60*60*1000||!Number.isFinite(Date.parse(text(event.created_at))))throw Error("ARCHIVE_REVIEW_EXPIRED");
+   if((forPublication||!current.alreadyLinked)&&(Date.now()-Date.parse(text(event.created_at))>60*60*1000||!Number.isFinite(Date.parse(text(event.created_at)))))throw Error("ARCHIVE_REVIEW_EXPIRED");
    approved.push({...p,reviewId,relationId:crypto.randomUUID(),metadata:JSON.stringify({archiveReviewId:reviewId,archiveEvidence:saved.review,archiveProviderRevision:p.providerRevision,archiveProviderVersion:p.providerVersion,archiveSha256:p.sha256,archiveProviderFileId:p.providerFileId,archiveProviderModifiedAt:p.providerModifiedAt,archiveRootId:p.roleRootId,variants:[{printArea:saved.review.part,boy:saved.review.boy,revision:saved.review.designRevision}]})});
  }
  if(new Set(approved.map(p=>p.assetId)).size!==approved.length)throw Error("ARCHIVE_SELECTION_DUPLICATE");
@@ -82,7 +81,7 @@ export async function linkDesenArchiveReviewed(c:Context<Env>,slug:string,actor:
 }
 
 export async function publishDesenArchiveReviewed(c:Context<Env>,slug:string,actor:string,model:Row,input:Row){
- const {approved,already,companyId}=await reviewedArchiveSelection(c,slug,actor,model,input);
+ const {approved,already,companyId}=await reviewedArchiveSelection(c,slug,actor,model,input,true);
  if(already!==approved.length)throw Error("ARCHIVE_BIND_FIRST");
  for(const p of approved){
    if(!viewerFileGroup(p.role,text(p.fileName).split(".").at(-1)||"")||!viewerSizeAllowed(p.sizeBytes))throw Error("ARCHIVE_VIEWER_FILE_UNSUPPORTED");
