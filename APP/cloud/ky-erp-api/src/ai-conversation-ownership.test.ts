@@ -66,7 +66,7 @@ test("registered routes derive verified ownership and generic route has no priva
  assert.match(api,/await deleteOwnAiConversation\(c.env.DB,owner,c.req.param\("id"\)\)/);
  assert.match(api,/if\(body.conversationId!==undefined&&body.conversationId!==null&&!owned\)return missingConversation\(c\)/);
  assert.match(api,/const conversationId=saved.id/);
- assert.equal([...generic.matchAll(/\|\| isPrivateAiConversationScope\(scope\)/g)].length,3);
+ assert.equal([...generic.matchAll(/if \(isPrivateAiConversationScope\(scope\)\)/g)].length,3);
  assert.equal([...generic.matchAll(/app\.get\("\/api\/json-store/g)].length,2);
  assert.doesNotMatch(generic,/app\.(post|put|patch|delete)\("\/api\/json-store/);
 });
