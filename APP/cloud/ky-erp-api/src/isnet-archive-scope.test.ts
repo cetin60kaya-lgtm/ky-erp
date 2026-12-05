@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
-import {addScopePage,assertScopeIndex,scopeChangeRelevant,stepScopeProof,requireScopeProof,queueScopeVerification,getScopeProofView,expireScopeRepair,SCOPE_REPAIR_HISTORY,GOOGLE_FOLDER,SCOPE_QUEUE_SQL,scopeQueueArgs,type ScopeProof,type ScopeSource} from "./isnet-archive-scope.ts";
+import {addScopePage,assertScopeIndex,scopeChangeRelevant,stepScopeProof,requireScopeProof,queueScopeVerification,getScopeProofView,expireScopeRepair,refreshReadyScopeProof,scopeRefreshDecision,SCOPE_REPAIR_HISTORY,GOOGLE_FOLDER,SCOPE_QUEUE_SQL,scopeQueueArgs,type ScopeProof,type ScopeSource} from "./isnet-archive-scope.ts";
 const root="MUHASEBE/e-Belgeler",config={connectionId:"conn",root,remoteRootId:"root",accountId:"account",baseId:"base",driveId:""},chain=[{id:"m",parentId:"base",name:"MUHASEBE"},{id:"e",parentId:"m",name:"e-Belgeler"}];
 const child=(id:string,name:string,mimeType:string,parent:string)=>({id,name,mimeType,parents:[parent]});
 const initial=():ScopeProof=>({id:"proof",config,state:"SCANNING",startedAt:1,queue:[{id:"e",path:root,token:""}],nodes:[],chain,changeToken:"start",pages:0});
@@ -86,4 +86,32 @@ test("expired ACTIVE repair is fenced, archived intact and concurrent restart cr
  const archived=JSON.parse(String(history[0]?.data));assert.deepEqual(archived.repair.items,old.repair!.items);assert.equal(archived.repair.id,"repair");assert.equal(archived.repair.lastProgressAt,now-500);
  await assert.rejects(requireScopeProof(f.db,"tenant",f.source,false),/NOT_READY/);
  assert.equal((await stepScopeProof(f.db,"tenant",f.source,false,()=>now+1))?.state,"READY");
+ }finally{f.sql.close()}});
+
+test("unchanged scoped change feed renews READY without listing folders or replacing proof",async()=>{const f=fixture();try{
+ const start=Date.now(),later=start+31*60000, old=await stepScopeProof(f.db,"tenant",f.source,true,()=>start);
+ const p=JSON.parse(String(f.sql.prepare("SELECT data FROM json_store").get()?.data)) as ScopeProof;
+ assert.equal(scopeRefreshDecision(p,later),"REFRESH");
+ const noList=async():Promise<never>=>{throw Error("UNEXPECTED_FULL_LIST")};
+ f.setChanges([{fileId:"outside",file:{name:"design.png",parents:["outside-folder"]}}]);
+ assert.equal(await refreshReadyScopeProof(f.db,"tenant",{...f.source,resolve:noList,children:noList},()=>later),"RENEWED");
+ const renewed=await getScopeProofView(f.db,"tenant");assert.equal(renewed?.proofId,old?.proofId);assert.equal(renewed?.pages,old?.pages);assert.equal(renewed?.completedAt,later);
+ }finally{f.sql.close()}});
+
+test("a relevant change or D1 mismatch cannot renew READY",async()=>{const f=fixture();try{
+ const start=Date.now(),later=start+31*60000;await stepScopeProof(f.db,"tenant",f.source,true,()=>start);
+ f.setChanges([{fileId:"p",removed:true}]);
+ assert.equal(await refreshReadyScopeProof(f.db,"tenant",f.source,()=>later),"RESTART");
+ f.setChanges([]);f.sql.exec("DELETE FROM file_hub_relations");
+ assert.equal(await refreshReadyScopeProof(f.db,"tenant",f.source,()=>later),"RESTART");
+ assert.equal((await getScopeProofView(f.db,"tenant"))?.completedAt,start);
+ }finally{f.sql.close()}});
+
+test("paged delta checkpoints the cursor without extending admission until its final page",async()=>{const f=fixture();try{
+ const start=Date.now(),later=start+31*60000;await stepScopeProof(f.db,"tenant",f.source,true,()=>start);
+ let i=0;const seen:string[]=[];const source:ScopeSource={...f.source,changes:async(token)=>{seen.push(token);return ++i<=4?{changes:[],nextPageToken:"d"+i}:{changes:[],newStartPageToken:"done"}}};
+ assert.equal(await refreshReadyScopeProof(f.db,"tenant",source,()=>later),"PENDING");
+ assert.equal((await getScopeProofView(f.db,"tenant"))?.completedAt,start);
+ assert.equal(await refreshReadyScopeProof(f.db,"tenant",source,()=>later),"RENEWED");
+ assert.deepEqual(seen,["end","d1","d2","d3","d4"]);
  }finally{f.sql.close()}});
