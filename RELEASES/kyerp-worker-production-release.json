@@ -3,19 +3,20 @@
   "target": "production",
   "component": "worker",
   "sourceBranch": "codex/model-uretim-kontrol-merkezi-final",
-  "sourceCommit": "471ccc0793defb5d584f3b58e486ff1aded9d37c",
-  "requestedAt": "2026-12-05",
-  "attempt": 70,
+  "sourceCommit": "7522b3e0c3005a2d2d7354764afe5a58a23cb321",
+  "requestedAt": "2026-12-06",
+  "attempt": 71,
   "scope": [
-    "PR769_DESEN_2026_ARCHIVE_PLACEMENT_ENGINE",
-    "PDF_OPTIONAL_MANUAL_APPROVAL",
-    "DESEN_FILE_HUB_CONFLICT_REVIEW",
+    "PR770_DESEN_WORKSPACE",
+    "VISUAL_PRINT_AREA",
+    "SOURCE_OVERVIEW",
+    "PLACEMENT_PDF_FILE_HUB",
     "NO_D1_MIGRATION_NO_FINANCIAL_POSTING"
   ],
-  "note": "PR #769 merged; CI 47563940408 frontend and Worker successful. User requested DESEN 2026 archive and placement workflow. No migration, configuration or financial posting.",
+  "note": "PR #770 merged; canonical CI 47575529650 successful. User authorized production. No migration or financial posting.",
   "applyMigrations": false,
   "migrationApprovedByUser": false,
   "applyPhysical0062": false,
   "approvedMigrationId": null,
-  "releaseDate": "2026-12-05"
+  "releaseDate": "2026-12-06"
 }

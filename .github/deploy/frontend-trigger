@@ -1,4 +1,4 @@
-deploy: kyerp-desen-placement-pr769-20261205
-scope: 2026 archive queue and size placement
+deploy: kyerp-desen-workspace-pr770-20261206
+scope: DESEN workspace and File Hub source health
 migration: NONE
 provider_submission: UNCHANGED
