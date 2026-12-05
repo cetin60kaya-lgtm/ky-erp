@@ -1,3 +1,5 @@
+import {apiUpload} from "../../utils/api";
+import {RegionIcon} from "./DesenRegionPicker";
 import {useCallback,useEffect,useMemo,useRef,useState} from "react";
 import {FileImage,Filter,LoaderCircle,Pencil,RefreshCw,Upload} from "lucide-react";
 import DesenRegionPicker from "./DesenRegionPicker";
@@ -40,11 +42,14 @@ function PlacementModal({ activeMainCompany, model, operation, onClose, onSaved 
   const [file, setFile] = useState(null);
   const [linkedPlacement,setLinkedPlacement]=useState(operation.placementFileId||"");
   const [uploaded,setUploaded]=useState(null);
+  const [regionFile,setRegionFile]=useState(null);
+  const [regionUploaded,setRegionUploaded]=useState(null);
   const [plan,setPlan]=useState(operation.placementPlan||[]);
   const [manualConfirmed,setManualConfirmed]=useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const placement = (model.files || []).find((item) => item.id === linkedPlacement);
+  const regionImage=(model.files||[]).find(item=>item.id===operation.regionImageFileId&&item.operationId===operation.id);
   const channelImage = (model.files || []).find((item) => item.id === operation.channelImageFileId);
   const localPreview = useMemo(() => file ? URL.createObjectURL(file) : "", [file]);
   useEffect(() => () => { if (localPreview) URL.revokeObjectURL(localPreview); }, [localPreview]);
@@ -72,13 +77,16 @@ function PlacementModal({ activeMainCompany, model, operation, onClose, onSaved 
     setBusy(true); setMessage("");
     try {
       let placementFileId = linkedPlacement || "";
+      let regionImageFileId=operation.regionImageFileId||"";
       if (file) {
-        const upload = uploaded?.source===file?uploaded.result:await uploadDesignWorkflowFile(activeMainCompany, model.id, operation.id, file, file.type==="application/pdf"?"PLACEMENT_PDF":"PLACEMENT_IMAGE");
-        setUploaded({source:file,result:upload});
-        placementFileId = upload?.file?.id || "";
+        let upload=uploaded?.source===file?uploaded.result:null;
+        if(!upload){if(file.type==="application/pdf"||/\.pdf$/i.test(file.name)){const form=new FormData();form.append("file",file);form.append("fileRole","PLACEMENT");const slug=activeMainCompany?.slug||activeMainCompany?.id||"";const response=await apiUpload("/model-files/"+encodeURIComponent(model.id)+"/upload?mainCompanySlug="+encodeURIComponent(slug),form);if(!response?.data?.archived||!response.data.assetId)throw Error("Drive yerleşim kaydı doğrulanamadı.");upload={file:{id:response.data.assetId}};}else{upload=await uploadDesignWorkflowFile(activeMainCompany,model.id,operation.id,file,"PLACEMENT_IMAGE");}setUploaded({source:file,result:upload});}
+        placementFileId=upload?.file?.id||"";
         if (!placementFileId) throw new Error("Yerleşim dosyası sunucudan doğrulanamadı; teknik kayıt tamamlanmadı.");
       }
+      if(regionFile){const result=regionUploaded?.source===regionFile?regionUploaded.result:await uploadDesignWorkflowFile(activeMainCompany,model.id,operation.id,regionFile,"REGION_IMAGE");setRegionUploaded({source:regionFile,result});regionImageFileId=result?.file?.id||"";if(!regionImageFileId)throw Error("Bölge görseli doğrulanamadı.");}
       await updateDesignOperation(activeMainCompany, operation.id, {
+        regionImageFileId,
         ...draft,
         placementFileId,
         placementStatus: draft.placementStatus,
@@ -94,6 +102,7 @@ function PlacementModal({ activeMainCompany, model, operation, onClose, onSaved 
     <div className="dsg-placement-summary"><div><ImagePreview src={model.mainImage?.previewUrl} /><strong>Model Görseli</strong></div><div><ImagePreview src={channelImage?.previewUrl} /><strong>Kanal Görseli</strong></div><div>{(file?.type==="application/pdf"||placement?.contentType==="application/pdf")?<span>Yerleşim PDF · dosyayı Model 360 veya yükleme kaydından açın.</span>:<ImagePreview src={localPreview || placement?.previewUrl} />}<strong>Yerleşim Görseli / PDF</strong></div></div>
     <div className="dsg-editor-summary compact"><div><span>Model</span><strong>{model.modelName}</strong></div><div><span>Firma</span><strong>{model.companyName}</strong></div><div><span>Baskı Bölgesi</span><strong>{operation.printAreaName}</strong></div><div><span>Kanal / Kalıp</span><strong>{(operation.totals?.activeChannelCount || 0)} / {(operation.totals?.totalMoldCount || 0)}</strong></div><div><span>Benzersiz Boya</span><strong>{(operation.totals?.uniqueColorCount || 0)}</strong></div></div>
     <div className="dsg-form-grid four placement-form"><label>Kalıp tipi<select value={draft.moldType} onChange={(event) => update("moldType", event.target.value)}><option value="UNDEFINED">Belirsiz</option><option value="K_BOY">K-Boy</option><option value="B_BOY">B-Boy</option><option value="SPECIAL">Özel</option></select></label><label>En (cm)<input type="number" step="0.1" value={draft.moldWidth} onChange={(event) => update("moldWidth", event.target.value)} /></label><label>Boy (cm)<input type="number" step="0.1" value={draft.moldHeight} onChange={(event) => update("moldHeight", event.target.value)} /></label><label>Kontrol durumu<select value={draft.placementStatus} onChange={(event) => update("placementStatus", event.target.value)}>{operation.placementStatus==="ARCHIVE_CLOSED"&&<option value="ARCHIVE_CLOSED">2026 arşiv · işlem kapalı</option>}<option value="WAITING">Yerleşim Bekliyor / yeniden aç</option><option value="READY">Hazır</option><option value="REVISION_PENDING">Revize Bekliyor</option></select></label><label className="dsg-file-input"><Upload size={18} /> Yerleşim Görseli / PDF<input type="file" accept=".jpg,.jpeg,.png,.webp,.pdf" onChange={(event) => setFile(event.target.files?.[0] || null)} /><span>{file?.name || placement?.originalFileName || "Dosya seçilmedi"}</span></label><label className="span-3">Teknik Not<textarea value={draft.notes} onChange={(event) => update("notes", event.target.value)} /></label><label className="dsg-check-label"><input type="checkbox" checked={draft.productionReady} onChange={(event) => update("productionReady", event.target.checked)} /> Üretime Hazır</label></div>
+    <section className="dsg-card"><h3>Baskı bölgesi görseli</h3><div className="dsg-work-model"><RegionIcon code={operation.printAreaCode}/>{regionImage?.previewUrl&&<ImagePreview src={regionImage.previewUrl} alt="Bölge görseli"/>}<label className="dsg-file-input">Görsel seç<input type="file" accept="image/jpeg,image/png,image/webp" onChange={e=>setRegionFile(e.target.files?.[0]||null)}/><span>{regionFile?.name||regionImage?.fileName||"İsteğe bağlı"}</span></label></div><p className="dsg-work-note">Seçilen bölgenin önizlemesidir; model kapağı değişmez.</p></section>
     <DesenPlacementPlan selectedPlacementId={linkedPlacement} onSelectPlacement={setLinkedPlacement} activeMainCompany={activeMainCompany} model={model} operation={operation} file={file} rows={plan} onChange={value=>{setPlan(value);setManualConfirmed(false);}} confirmed={manualConfirmed} onConfirmed={setManualConfirmed}/>
   </WideModal>;
 }

@@ -128,7 +128,7 @@ async function syncLinkedDesignModels(c:Context<AppEnv>,slug:string,assetId:stri
   for(const linkedModelId of [...new Set(assignments.map(x=>x.modelId))]){
     const linked=await model(c,slug,linkedModelId);
     await syncFileHubDesignModel(c,{slug,modelName:text(linked.model_name),fileAssetId:assetId,
-      purposeCode:role,extension:text(details.extension),fileName:text(details.fileName),
+      canonicalModelId:linkedModelId,companyId:text(linked.company_id||linked.customer_id),purposeCode:role,extension:text(details.extension),fileName:text(details.fileName),
       mimeType:text(details.mimeType),sizeBytes:Number(details.sizeBytes||0),
       sha256:text(details.sha256),providerType:"GOOGLE_DRIVE",
       storageConnectionId:text(details.storageConnectionId),relativePath:text(details.relativePath)});
