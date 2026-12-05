@@ -535,7 +535,6 @@ export function ModelEditorModal({
 
   const mainImage =
     pendingImagePreview ||
-    draft.files.find((file) => file.role === "MODEL_IMAGE")?.previewUrl ||
     model?.mainImage?.previewUrl;
 
   return (

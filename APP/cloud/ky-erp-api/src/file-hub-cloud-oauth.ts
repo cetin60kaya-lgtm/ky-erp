@@ -1,4 +1,5 @@
 // @ts-nocheck
+import {technicalPreviewName} from "./desen-cover-policy.ts";
 import {verifiedDesignImageSignature} from "./desen-source-health-core.ts";
 import {reconcileExistingScopeXml,selectScopeXmlCandidate,readScopeXmlDriveEvidence,finishScopeXmlEvidence} from "./isnet-scope-xml-link.ts";
 import {originalChecks,type ArchiveOriginalChecks} from "./isnet-archive-original-proof.ts";
@@ -449,6 +450,7 @@ async function syncCloudDesignBinding(c:Context<AppEnv>,slug:string,connectionId
   ).bind(slug,fileAssetId).all<Row>();
   const linked=existingLinks.results||[];
   const isRgb=purposeCode==="MODEL_IMAGE";
+  if(isRgb&&technicalPreviewName(item.name))return null;
   const relationType=classified.isDtf ? (extension==="PDF"?"RIP_PDF":"DTF_SOURCE") : purposeCode;
   if(linked.length){
     const compatible=linked.every(row=>text(row.id)===text(row.entity_id)&&!text(row.deleted_at)&&
@@ -484,7 +486,7 @@ async function syncCloudDesignBinding(c:Context<AppEnv>,slug:string,connectionId
   // Yeni model oluşturabilen tek legacy akış: tam yeni RGB dosya adı.
   // PSD, PDF, AI, DTF ve kalıp dosyası tek başına yeni model oluşturamaz.
   const selected=candidates.length ? candidates
-    : isRgb && !classified.folderModelName && !ambiguousRgb ? [sourceStem] : [];
+    : isRgb && !classified.folderModelName && !ambiguousRgb && !technicalPreviewName(sourceStem) ? [sourceStem] : [];
   if(!selected.length)return null;
   let first:Row|null=null, matchedCount=0;
   for(const modelName of selected){

@@ -1,4 +1,5 @@
 // @ts-nocheck
+import {isDesignCover,technicalPreviewName} from "./desen-cover-policy.ts";
 import type { Context } from "hono";
 import { ensureCanonicalModel, canonicalModelKey } from "./canonical-model-identity.ts";
 
@@ -59,7 +60,7 @@ async function upsertCanonicalModelRecord(c: Context<AppEnv>, slug: string, mode
   const columns = new Set((info.results || []).map((row: Row) => text(row.name)).filter(Boolean));
   if (!columns.has("id") || !columns.has("model_name")) return;
 
-  const mainImage = (Array.isArray(model.files) ? model.files : []).find((row: Row) => row.role === "MODEL_IMAGE");
+  const mainImage = (Array.isArray(model.files) ? model.files : []).find(isDesignCover);
   // Kaynak PDF/AI/PSD ayrı senkron olduğunda workflow files içinde ana JPEG
   // bulunmayabilir. Bu, model_records üzerindeki mevcut görseli SİLME sebebi olamaz.
   const existing = await c.env.DB.prepare(
@@ -174,6 +175,7 @@ export async function syncFileHubDesignModel(c: Context<AppEnv>, input: Row) {
   const slug = text(input.slug), modelName = text(input.modelName), fileAssetId = text(input.fileAssetId);
   const purposeCode = upper(input.purposeCode), extension = upper(input.extension);
   if (!slug || !modelName || !fileAssetId) return null;
+  if(purposeCode==="MODEL_IMAGE"&&(!["JPG","JPEG","PNG","WEBP"].includes(extension)||technicalPreviewName(input.fileName)||technicalPreviewName(modelName)))return null;
 
   const explicitId=text(input.canonicalModelId);
   let explicitSnapshot:{id:string;data:string}|null|undefined;
@@ -278,7 +280,8 @@ export async function syncFileHubDesignModel(c: Context<AppEnv>, input: Row) {
     fileHubManaged:true,
     previewUrl: ["MODEL_IMAGE","REVISION_IMAGE","PLACEMENT_PDF","RIP_PDF"].includes(role) || ["PSD","PSB","AI","PDF","TIF","TIFF"].includes(extension) ? previewUrl : "",
     thumbnailUrl: ["MODEL_IMAGE","REVISION_IMAGE"].includes(role) ? previewUrl : "",
-    createdAt:text(input.createdAt || now()),
+    createdAt:text(previous.createdAt||input.createdAt||now()),
+    firstLinkedAt:text(previous.firstLinkedAt||previous.createdAt||now()),
     updatedAt:now(),
   };
   if (oldIndex >= 0) files[oldIndex] = { ...files[oldIndex], ...fileRow };

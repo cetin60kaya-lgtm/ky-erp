@@ -1,3 +1,4 @@
+import {selectDesignCover} from "./desen-cover-policy.ts";
 import type { Context } from "hono";
 import { ensureCloudModelImagePreview } from "./file-hub-cloud-oauth";
 import { normalizeFileHubFolder } from "./file-hub-cloud-model-binding";
@@ -69,13 +70,7 @@ function modelText(model: Row) {
 }
 
 function pickAsset(model: Row): Row | null {
-  const files = Array.isArray(model.files) ? model.files : [];
-  // Only the explicitly designated primary RGB image. Never use a revision,
-  // PSD, PDF, channel image or placement file as the primary design.
-  const asset=files.find((row:Row)=>row.role==="MODEL_IMAGE") ||
-    (model.mainImage?.role==="MODEL_IMAGE" ? model.mainImage : null);
-  if(!asset||!/^(image\/(jpeg|png|webp))$/i.test(text(asset.contentType)) && !/\.(jpe?g|png|webp)$/i.test(text(asset.fileName)))return null;
-  return asset;
+  return selectDesignCover(model);
 }
 
 export function designAnalysisFingerprint(model:Row) {

@@ -9,3 +9,17 @@
 .dsg-work-note{font-size:12px;opacity:.85;margin:8px 0}.dsg-role-strip{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;margin:8px 0}.dsg-role-strip span{border:1px solid #cbd5e1;padding:4px 6px;border-radius:5px;font-size:11px;overflow-wrap:anywhere}.dsg-role-strip strong{float:right}
 .dsg-summary-action{width:100%;display:flex;gap:8px;text-align:left;background:none;color:inherit;border:0;cursor:pointer;padding:0;align-items:center}.dsg-summary-action[aria-pressed=true]{outline:2px solid #2563eb;outline-offset:4px;border-radius:4px}
 @media(max-width:680px){.dsg-work-select{grid-template-columns:1fr}.dsg-region-picker{grid-template-columns:repeat(3,minmax(0,1fr))}.dsg-work-tabs button{flex:1}.dsg-region-option{min-height:88px}}
+
+/* Model list: actual cover zoom separate from row action, same sort in both views. */
+.dsg-recent-controls{display:flex;align-items:end;gap:8px;flex-wrap:wrap;margin:8px 0}
+.dsg-recent-controls label{display:flex;flex-direction:column;gap:3px;font-size:12px}
+.dsg-recent-controls select,.dsg-recent-controls input{min-height:34px;max-width:100%}
+.dsg-model-name-action{border:0;background:none;color:inherit;font:inherit;font-weight:650;text-align:left;padding:0;cursor:pointer}
+.dsg-model-name-action:hover{text-decoration:underline}
+.dsg-table.model-list.dsg-compact-list .dsg-table-thumb.dsg-large-thumb{width:96px!important;height:82px!important;max-width:none!important;max-height:none!important}
+.dsg-table.model-list.dsg-compact-list .dsg-large-thumb img{width:100%;height:100%;object-fit:contain}
+.dsg-table.model-list.dsg-compact-list tbody td{padding:8px 10px;font-size:12px;vertical-align:middle}
+.dsg-recent-file{min-width:0;max-width:220px;overflow-wrap:anywhere}
+.dsg-recent-file small{display:block;font-size:11px;line-height:1.45}
+.dsg-table.model-list tbody tr{cursor:pointer}
+@media(max-width:680px){.dsg-recent-controls label{flex:1 1 135px}.dsg-recent-controls select,.dsg-recent-controls input{width:100%}}

@@ -1,3 +1,4 @@
+import {selectDesignCover,isDesignCover,latestDesignFile,technicalPreviewName} from "./desen-cover-policy.ts";
 import {matchesDesenIssue} from "./desen-issue-filter.ts";
 import {AREAS} from "./desen-placement-engine.ts";
 import {verifiedDesignImageSignature} from "./desen-source-health-core.ts";
@@ -220,12 +221,7 @@ async function modelRecordColumns(c: Context<AppEnv>) {
 
 function canonicalModelPayload(id: string, data: Row, slug: string): Row {
   const view = modelView({ ...data, id });
-  const imageUrl = text(
-    data.imageUrl ||
-      view.mainImage?.thumbnailUrl ||
-      view.mainImage?.previewUrl ||
-      view.mainImage?.storageKey,
-  );
+  const imageUrl = text(view.mainImage?.thumbnailUrl || view.mainImage?.previewUrl || view.mainImage?.storageKey);
   const printRegions = (view.operations || [])
     .map((operation: Row) => text(operation.printAreaName))
     .filter(Boolean);
@@ -513,10 +509,9 @@ function modelView(model: Row): Row {
       totals: calculateTotals([operation]),
     }));
   const files = (Array.isArray(model.files) ? model.files : []).map(fileView);
-  const mainImage =
-    files.find((file) => file.role === "MODEL_IMAGE") ||
-    (model.mainImage?.role==="MODEL_IMAGE" ? model.mainImage : null) ||
-    null;
+  const mainImage = selectDesignCover({...model,files});
+  const lastFile=latestDesignFile(model,files);
+  const analysisFiles=files.filter(file=>file.role!=="MODEL_IMAGE"||isDesignCover(file));
   const technicalEvidence=modelTechnicalEvidence(operations,files);
   const operationsWithEvidence=operations.map((operation,index)=>({...operation,placementEvidence:technicalEvidence.operationStates[index]}));
   const sourceModifiedAt = text(
@@ -537,12 +532,13 @@ function modelView(model: Row): Row {
     operations:operationsWithEvidence,
     files,
     mainImage,
+    lastFileAddedAt:lastFile.addedAt,lastFileName:lastFile.fileName,lastFileRole:lastFile.role,lastFileSourceModifiedAt:lastFile.sourceModifiedAt,
     technicalEvidence,
     sourceModifiedAt,
     totals: calculateTotals(operations),
     metadata: objectOf(model.metadata),
-    aiReviewStatus: !designAnalysisFingerprint({...model,files,mainImage}) ? "MISSING" :
-      needsAiAnalysis({...model,files,mainImage}) ? (["FAILED","WAITING_PREVIEW"].includes(model.metadata?.analysis?.visionStatus)||(model.metadata?.aiAutoAttemptFingerprint===designAnalysisFingerprint({...model,files,mainImage})&&Number(model.metadata?.aiAutoAttemptVersion||0)>=5) ? "REVIEW" : "PENDING") :
+    aiReviewStatus: !designAnalysisFingerprint({...model,files:analysisFiles,mainImage}) ? "MISSING" :
+      needsAiAnalysis({...model,files:analysisFiles,mainImage}) ? (["FAILED","WAITING_PREVIEW"].includes(model.metadata?.analysis?.visionStatus)||(model.metadata?.aiAutoAttemptFingerprint===designAnalysisFingerprint({...model,files:analysisFiles,mainImage})&&Number(model.metadata?.aiAutoAttemptVersion||0)>=5) ? "REVIEW" : "PENDING") :
       model.metadata?.analysis?.sourceQuality==="DRIVE_PREVIEW" ? "PREVIEW_ANALYZED" : "ANALYZED",
   };
 }
@@ -1131,7 +1127,7 @@ function filterModelRows(c: Context<AppEnv>, rows: Row[]) {
     .filter((row) => {
       if (!dateFrom && !dateTo) return true;
       const value =
-        dateField === "sourceModifiedAt"
+        dateField === "lastFileAddedAt" ? row.lastFileAddedAt : dateField === "sourceModifiedAt"
           ? row.sourceModifiedAt
           : dateField === "updatedAt"
             ? row.updatedAt
@@ -1150,6 +1146,8 @@ function filterModelRows(c: Context<AppEnv>, rows: Row[]) {
   filtered.sort((a, b) => {
     if (sort === "name_asc")
       return text(a.modelName).localeCompare(text(b.modelName), "tr");
+    if (sort === "file_added_desc")
+      return byTime(b.lastFileAddedAt)-byTime(a.lastFileAddedAt)||byTime(b.createdAt)-byTime(a.createdAt)||text(a.id).localeCompare(text(b.id));
     if (sort === "source_desc")
       return byTime(b.sourceModifiedAt) - byTime(a.sourceModifiedAt);
     if (sort === "updated_desc")
@@ -1413,6 +1411,7 @@ export function registerDesenWorkflowRoutes(app: Hono<AppEnv>) {
       if(!user||tenants.length!==1||tenants[0]!==slug||!accountingTenantReadAllowed(user,slug)||(!["SUPER_ADMIN","ADMIN"].includes(text(user.role).toUpperCase())&&perm?.canUpdate!==true&&Number(perm?.can_update||0)!==1))return c.json(errorBody("DESEN_FORBIDDEN","Desen düzenleme yetkisi gerekli."),403);
       if(!model.operations.some((op:Row)=>op.id===text(form.operationId))||!["image/jpeg","image/png","image/webp"].includes(file.type)||file.size>12*1024*1024||!verifiedDesignImageSignature(new Uint8Array(await file.slice(0,32).arrayBuffer()),file.type))return c.json(errorBody("REGION_IMAGE_INVALID","Baskı bölgesi ve geçerli görsel (en fazla 12 MB) gerekli."),422);
     }
+    if(text(form.fileRole)==="MODEL_IMAGE"&&(technicalPreviewName(file.name)||!/\.(jpe?g|png|webp)$/i.test(file.name)||!verifiedDesignImageSignature(new Uint8Array(await file.slice(0,32).arrayBuffer()),file.type)))return c.json(errorBody("MODEL_IMAGE_INVALID","Model kapağı için gerçek JPG, PNG veya WebP görseli gerekli; teknik kalıp önizlemesi kabul edilmez."),422);
     const fileId = crypto.randomUUID();
     const storageKey = `desen/models/${slug}/${model.id}/${fileId}-${safeName(file.name)}`;
     await c.env.FILES.put(storageKey, file.stream(), {
