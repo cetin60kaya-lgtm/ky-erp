@@ -184,3 +184,12 @@ export function requiredLotCoverageComplete(args: {
 
   return Boolean(normalizeLotNo(args.lotNo));
 }
+
+/** Belgenin kendi LOT kanıtı. Boş kaynak alanı da anlamlıdır; eşleştirme
+ * sonucunda türetilen LOT'u sonraki kontrolde kaynak gibi kullanma. */
+export function sourceDocumentLot(raw:Record<string,unknown>,kind:"INVOICE"|"DISPATCH"){
+ const key=kind==="INVOICE"?"invoiceLotNo":"dispatchLotNo";
+ if(Object.prototype.hasOwnProperty.call(raw,key))return text(raw[key]);
+ if(Object.prototype.hasOwnProperty.call(raw,"invoiceLotNo")||Object.prototype.hasOwnProperty.call(raw,"dispatchLotNo")||raw.reconciliation||raw.lotReconciliationStatus||Array.isArray(raw.lotAllocations))return "";
+ return text(raw.lotNo);
+}
