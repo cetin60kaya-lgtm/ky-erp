@@ -6,6 +6,7 @@ import {createProductionCenterEntry,getProductionCenterModel} from "../../servic
 import {getDesignModel} from "../../services/desenWorkflowApi";
 import {listBoyahaneJobs,patchBoyahaneJob} from "../../services/boyahaneWorkflowApi";
 import {productionImagePath} from "../../pages/imalat/productionModelImage";
+import Model360Qr from "./Model360Qr";
 import ModelFilesPanel from "./ModelFilesPanel";
 import ModelDocumentCenter from "./ModelDocumentCenter";
 import InvoiceMailWorkspace from "../../pages/modules/muhasebe/InvoiceMailWorkspace";
@@ -223,6 +224,7 @@ export default function Model360Modal({modelId,initialTab="general",activeMainCo
               <Metric name="Faturalanan" value={production?.invoicedQty}/>
               <Metric name="Fatura kalan" value={production?.invoiceRemainingQty} accent={Number(production?.invoiceRemainingQty||0)>0?"warn":""}/>
             </div>
+            {canDesign && !loading ? <Model360Qr identity={identity} modelId={modelId}/> : null}
             <small className="m360-info-note">Gelen irsaliye, net üretim ve fatura farklı kaynaklardır. Baskı bölgeleri ve tekrarlanan evraklar toplamda iki kez sayılmaz.</small>
           </div>
         </section>

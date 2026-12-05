@@ -1,5 +1,6 @@
+import { finishManualDesignImage } from "./desenManualSave";
 import { PRINT_AREAS } from "./desenPrintAreas.js";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Archive,
@@ -269,6 +270,13 @@ export function ModelEditorModal({
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [dirty, setDirty] = useState(false);
+  const [imageRetry, setImageRetry] = useState(null);
+  const saveLock = useRef(false);
+  const activeEditor = useRef(false);
+  useEffect(() => {
+    activeEditor.current = true;
+    return () => { activeEditor.current = false; };
+  }, []);
   const [quickEntry, setQuickEntry] = useState(false);
   const [colorPicker, setColorPicker] = useState(null);
   const [pendingImage, setPendingImage] = useState(null);
@@ -429,15 +437,17 @@ export function ModelEditorModal({
   );
 
   const save = async (readyForDyehouse = false) => {
+    if (saveLock.current) return;
     if (!draft.modelName.trim()) return setMessage("Model adı zorunludur.");
-    if (readyForDyehouse && validation.missing)
+    if (!imageRetry && readyForDyehouse && validation.missing)
       return setMessage(
         "Boyahaneye hazırlamak için eksik alanları tamamlayın.",
       );
+    saveLock.current = true;
     setBusy(true);
     setMessage("");
     try {
-      let saved;
+      let saved = imageRetry?.saved;
       const payload = {
         companyId: draft.companyId,
         companyName:
@@ -452,7 +462,9 @@ export function ModelEditorModal({
         notes: draft.notes,
         operations: draft.operations,
       };
-      if (isInbox) {
+      if (imageRetry) {
+        readyForDyehouse = imageRetry.readyForDyehouse;
+      } else if (isInbox) {
         saved = await processDesignInbox(activeMainCompany, {
           ...payload,
           queueIds: draft.files.map((file) => file.queueId),
@@ -492,16 +504,22 @@ export function ModelEditorModal({
         }
         saved = await getDesignModel(activeMainCompany, model.id);
       }
-      if (pendingImage) {
+      if (!activeEditor.current) return;
+      const image = imageRetry?.image || pendingImage;
+      if (image) {
         if (!saved?.id) throw new Error("Model kaydı kimliği alınamadı; görsel yüklenmedi.");
-        await uploadDesignWorkflowFile(activeMainCompany, saved.id, null, pendingImage, "MODEL_IMAGE");
+        setImageRetry({ saved, image, readyForDyehouse });
+        saved = await finishManualDesignImage(saved, image, (id, file) =>
+          uploadDesignWorkflowFile(activeMainCompany, id, null, file, "MODEL_IMAGE"));
       }
+      if (!activeEditor.current) return;
       setDirty(false);
       onSaved?.(saved, readyForDyehouse);
     } catch (error) {
-      setMessage(error?.message || "Kayıt tamamlanamadı.");
+      if (activeEditor.current) setMessage(error?.message || "Kayıt tamamlanamadı.");
     } finally {
-      setBusy(false);
+      saveLock.current = false;
+      if (activeEditor.current) setBusy(false);
     }
   };
 
@@ -538,21 +556,21 @@ export function ModelEditorModal({
                 <AlertTriangle size={16} /> {message}
               </span>
             )}
-            <small>Ctrl+Enter ile kaydedebilirsiniz.</small>
+            <small>{imageRetry && !busy ? "Model kaydedildi. Görsel doğrulanana kadar kart açılmaz; yeniden yükleme aynı modele yapılır." : "Ctrl+Enter ile kaydedebilirsiniz."}</small>
           </div>
           <button className="dsg-btn ghost" onClick={onClose}>
-            Vazgeç
+            {imageRetry ? "Kapat" : "Vazgeç"}
           </button>
           <button
             className="dsg-btn"
             disabled={busy}
             onClick={() => save(false)}
           >
-            <Save size={16} /> Taslak Kaydet
+            <Save size={16} /> {imageRetry ? "Görseli yeniden yükle" : "Taslak Kaydet"}
           </button>
           <button
             className="dsg-btn primary"
-            disabled={busy || validation.missing > 0}
+            disabled={busy || Boolean(imageRetry) || validation.missing > 0}
             onClick={() => save(true)}
           >
             <Check size={16} /> Kaydet ve Boyahaneye Hazırla
@@ -560,6 +578,7 @@ export function ModelEditorModal({
         </>
       }
     >
+      <div inert={busy || Boolean(imageRetry)} style={{display:"contents"}}>
       <div className="dsg-editor-summary">
         <div className="dsg-summary-image">
           {mainImage ? (
@@ -1091,6 +1110,7 @@ export function ModelEditorModal({
         </div>
       )}
 
+      </div>
       {quickEntry && (
         <QuickChannelModal
           activeMainCompany={activeMainCompany}
