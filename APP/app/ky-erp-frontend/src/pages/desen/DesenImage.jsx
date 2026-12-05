@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { API_BASE, apiFetch, apiUrl } from "../../utils/api";
 
 // A private File Hub/R2 preview needs the same bearer/tenant headers as every ERP API
@@ -7,10 +7,15 @@ export default function DesenImage({ src, alt = "", className = "", style, ...pr
   const rawSource = String(src || "").trim();
   const [state, setState] = useState({ source: "", ready: false, failed: false });
   const [attempt,setAttempt]=useState(0);
+  const target=useRef(null);
+  const [visible,setVisible]=useState(typeof IntersectionObserver==="undefined");
+  useEffect(()=>{if(visible||!target.current)return;const observer=new IntersectionObserver(entries=>{if(entries.some(entry=>entry.isIntersecting)){setVisible(true);observer.disconnect();}},{rootMargin:"120px"});observer.observe(target.current);return()=>observer.disconnect();},[visible]);
 
   useEffect(() => {
+    if(!visible)return undefined;
     let active = true;
     let objectUrl = "";
+    const controller=new AbortController();
     if (!rawSource) {
       setState({ source: "", ready: false, failed: false });
       return undefined;
@@ -32,6 +37,7 @@ export default function DesenImage({ src, alt = "", className = "", style, ...pr
       method: "GET",
       responseType: "blob",
       timeoutMs: 45000,
+      signal:controller.signal,
       headers: { Accept: "image/*" },
     }).then((blob) => {
       if (!blob?.type?.toLowerCase().startsWith("image/")) {
@@ -45,18 +51,18 @@ export default function DesenImage({ src, alt = "", className = "", style, ...pr
     });
 
     return () => {
-      active = false;
+      active = false;controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [rawSource,attempt]);
+  }, [rawSource,attempt,visible]);
 
   if (!rawSource || state.failed || !state.ready) {
     return (
-      <span className={`dsg-image-placeholder ${className}`} style={style} role="img" aria-label={alt || "Desen görseli"}>
+      <span ref={target} className={`dsg-image-placeholder ${className}`} style={style} role="img" aria-label={alt || "Desen görseli"}>
         {!rawSource ? "Görsel bekleniyor" : state.failed ? (state.reason||"Önizleme açılamadı") : "Görsel yükleniyor"}
       </span>
     );
   }
 
-  return <img src={state.source} alt={alt} className={className} style={style} loading="lazy" {...props} onError={(event)=>{props.onError?.(event);if(attempt===0)setAttempt(1);else setState({source:"",ready:false,failed:true,reason:"Görsel biçimi okunamadı"});}} />;
+  return <img ref={target} src={state.source} alt={alt} className={className} style={style} loading="lazy" {...props} onError={(event)=>{props.onError?.(event);if(attempt===0)setAttempt(1);else setState({source:"",ready:false,failed:true,reason:"Görsel biçimi okunamadı"});}} />;
 }

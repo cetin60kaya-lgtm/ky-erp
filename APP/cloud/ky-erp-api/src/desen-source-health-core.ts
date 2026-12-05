@@ -12,3 +12,26 @@ export function sourceModelFolder(path:string,root:string){
  if(!name||name.length>160||/(?:\bDTF|MODELLER[İI]?|YAPILACAK|ARŞ[İI]V|KARIŞIK|ESK[İI])$/iu.test(name)||/^(?:MODEL|GENEL|DTF|EMP|\d{4})$/i.test(name))return "";
  return name;
 }
+
+// Distinguish an imported default operation from an actual technical work record.
+// A file in an archive folder is not a placement approval or production start.
+type EvidenceRow=Record<string,any>;
+const positive=(v:unknown)=>Number.isFinite(Number(v))&&Number(v)>0;
+export function placementEvidenceState(op:EvidenceRow,files:EvidenceRow[]){
+ const placement=files.find(f=>String(f.id)===String(op.placementFileId||"")&&["PLACEMENT_IMAGE","PLACEMENT_PDF","PLACEMENT_FILE","PLACEMENT"].includes(String(f.role))&&(!f.operationId||String(f.operationId)===String(op.id)));
+ const dimensions=positive(op.moldWidth)&&positive(op.moldHeight)&&!!op.moldType&&op.moldType!=="UNDEFINED";
+ const channels=(Array.isArray(op.channels)?op.channels:[]).filter((ch:EvidenceRow)=>ch.included!==false);
+ const hasDetails=!!placement||dimensions||channels.length>0||!!op.channelImageFileId||!!String(op.notes||"").trim()||!!op.placementFileId||positive(op.moldWidth)||positive(op.moldHeight)||(!!op.moldType&&op.moldType!=="UNDEFINED")||op.placementStatus==="REVISION_PENDING";
+ if(op.placementStatus==="READY")return placement&&dimensions?"READY":"REVIEW";
+ if(op.placementStatus==="REVISION_PENDING")return "REVISION_PENDING";
+ return hasDetails?"WAITING":"REVIEW";
+}
+export function modelTechnicalEvidence(operations:EvidenceRow[],files:EvidenceRow[]){
+ const states=operations.map(op=>placementEvidenceState(op,files));
+ const placement=states.length&&states.every(s=>s==="READY")?"READY":states.includes("REVISION_PENDING")?"REVISION_PENDING":states.includes("REVIEW")||!states.length?"REVIEW":"WAITING";
+ const channels=operations.flatMap(op=>(Array.isArray(op.channels)?op.channels:[]).filter((ch:EvidenceRow)=>ch.included!==false));
+ const hasChannels=channels.length>0;
+ const dyehouse=hasChannels&&operations.every(op=>op.dyehouseStatus==="READY"&&(op.totals?.activeChannelCount||0)>0&&(op.totals?.uniqueColorCount||0)>0&&(op.totals?.unresolvedColorCount||0)===0);
+ const productionPrepared=placement==="READY"&&hasChannels&&operations.every(op=>op.productionReady===true&&(op.totals?.activeChannelCount||0)>0);
+ return {placement,hasChannels,dyehouseReady:dyehouse,productionPrepared,operationStates:states};
+}
