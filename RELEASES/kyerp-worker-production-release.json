@@ -3,19 +3,18 @@
   "target": "production",
   "component": "worker",
   "sourceBranch": "codex/model-uretim-kontrol-merkezi-final",
-  "sourceCommit": "963120536d3a9af820a947bbc5a75808f20c9b26",
-  "requestedAt": "2026-11-24",
-  "attempt": 67,
+  "sourceCommit": "e6dbc295ae96970e0be0950d795c18a0e00b2732",
+  "requestedAt": "2026-12-05",
+  "attempt": 68,
   "scope": [
-    "PR656_COMPANY_CANONICAL_INVOICE_DISPATCH_READ_ONLY_DETAILS",
-    "PR656_ACCOUNTING_LIST_SERVER_SIDE_SORT_ASC_DESC",
-    "PR656_ARCHIVE_ALL_DOCUMENT_TYPES_SEQUENTIAL_ORIGINAL_PDF_PRINT_QUEUE",
+    "PR763_DESEN_MODEL360_MANUAL_ARCHIVE_MATCH",
+    "DESEN_FILE_HUB_INDEX_READ_AND_SOURCE_HEALTH",
     "NO_D1_MIGRATION_NO_FINANCIAL_POSTING"
   ],
-  "note": "24.11.2026 PR #656 merged; CI #45270566375 successful Frontend and Worker. Read-only company invoices/dispatches, canonical server-side document sorting in Alis/Satis, Arşiv Çıktı selection + original PDF sequential in-app preview. No automatic print claim, no POSTED, no financial write, no migration. Real authenticated user acceptance still open.",
+  "note": "PR #763 merged; CI 47554091525 success. User approved production code release. Existing index and source roles; manual reviewed model-file linking. No business data migration, no financial posting, no automatic mobile publication. Live model-file acceptance remains open.",
   "applyMigrations": false,
   "migrationApprovedByUser": false,
   "applyPhysical0062": false,
   "approvedMigrationId": null,
-  "releaseDate": "2026-11-24"
+  "releaseDate": "2026-12-05"
 }

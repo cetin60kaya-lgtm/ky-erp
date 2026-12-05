@@ -1,4 +1,4 @@
-deploy: kyerp-ebelge-compact-overview-20261126
-scope: frontend-only compact overview; hide unsupported counters; preserve all routes and data
+deploy: kyerp-desen-model360-pr763-20261205
+scope: DESEN Model 360 manual matching and index health; preserve existing model and File Hub data
 migration: NONE
 provider_submission: UNCHANGED
