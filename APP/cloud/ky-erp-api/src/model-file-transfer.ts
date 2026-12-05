@@ -265,7 +265,7 @@ async function linkExistingModelFolder(c:Context<AppEnv>,id:string,preview=false
       AND a.main_company_slug=l.main_company_slug AND a.status='AVAILABLE'
     WHERE l.main_company_slug=? AND l.storage_connection_id=? AND l.is_available=1`;
   let rows=(await c.env.DB.prepare(select+`
-    AND LOWER(SUBSTR(REPLACE(l.relative_path,'\\','/'),1,LENGTH(?)))=LOWER(?)
+    AND LOWER(SUBSTR(LTRIM(REPLACE(TRIM(l.relative_path),CHAR(92),'/'),'/'),1,LENGTH(?)))=LOWER(?)
     ORDER BY l.relative_path,l.id LIMIT 501`).bind(id,slug,connectionId,prefix,prefix).all<Row>()).results||[];
   // SQLite LOWER is ASCII-only. Union the exact scoped unicode matches before
   // deciding which rows actually belong to this model, not a filename guess.
