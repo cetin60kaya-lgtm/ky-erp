@@ -1480,7 +1480,7 @@ export function registerDesenWorkflowRoutes(app: Hono<AppEnv>) {
     const perm=(Array.isArray(user?.permissions)?user.permissions:[]).find((p:Row)=>text(p.moduleKey||p.module_key).toUpperCase()==="DESEN");
     if(!user||tenants.length!==1||tenants[0]!==slug||!accountingTenantReadAllowed(user,slug)||(!["SUPER_ADMIN","ADMIN"].includes(text(user.role).toUpperCase())&&perm?.canUpdate!==true&&Number(perm?.can_update||0)!==1))return c.json(errorBody("DESEN_FORBIDDEN","Desen düzenleme yetkisi gerekli."),403);
     const model = await updateOperationInModel(c, operationId, slug, (operation,parent) => {
-      const next={...operation,...body,id:operation.id,channels:body.channels===undefined?operation.channels:body.channels,colorGroups:body.colorGroups===undefined?operation.colorGroups:body.colorGroups};
+      const next:Row={...operation,...body,id:operation.id,channels:body.channels===undefined?operation.channels:body.channels,colorGroups:body.colorGroups===undefined?operation.colorGroups:body.colorGroups};
       // The client cannot mint an archive decision or manual approval by sending arbitrary JSON.
       next.placementArchive=operation.placementArchive;
       next.placementApproval=operation.placementApproval;
