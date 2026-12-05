@@ -1,5 +1,5 @@
-import {isDesignCover,technicalPreviewName} from "./desen-cover-policy.ts";
 // @ts-nocheck
+import {isDesignCover,technicalPreviewName} from "./desen-cover-policy.ts";
 import type { Context } from "hono";
 import { ensureCanonicalModel, canonicalModelKey } from "./canonical-model-identity.ts";
 

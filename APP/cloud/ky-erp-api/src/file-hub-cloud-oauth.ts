@@ -1,5 +1,5 @@
-import {technicalPreviewName} from "./desen-cover-policy.ts";
 // @ts-nocheck
+import {technicalPreviewName} from "./desen-cover-policy.ts";
 import {verifiedDesignImageSignature} from "./desen-source-health-core.ts";
 import {reconcileExistingScopeXml,selectScopeXmlCandidate,readScopeXmlDriveEvidence,finishScopeXmlEvidence} from "./isnet-scope-xml-link.ts";
 import {originalChecks,type ArchiveOriginalChecks} from "./isnet-archive-original-proof.ts";
