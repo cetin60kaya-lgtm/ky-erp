@@ -71,3 +71,24 @@ test("new mismatch cannot expand an already approved plan",async()=>{const f=rep
  }finally{f.sql.close()}});
 
 test("native resume requires owner-approved plan and the live leader fence",async()=>{const f=repairFixture();try{await assert.rejects(f.resume(),/CONFIRM_REQUIRED/);await repairScopeIndexStep(f.db,"tenant",f.source,{proofId:f.proof.id,expectedMissingPdf:1,expectedPathDiff:1});f.sql.exec("DELETE FROM json_store WHERE scope='ISNET_OFFICE_LEASE_V1'");await assert.rejects(f.resume(),/REPAIR_RACE/);assert.equal(f.count("file_hub_assets"),2);assert.equal(f.count("file_hub_relations"),1)}finally{f.sql.close()}});
+
+test("changed snapshot stops approved plan before any index write and records review",async()=>{const f=repairFixture();try{
+ await repairScopeIndexStep(f.db,"tenant",f.source,{proofId:f.proof.id,expectedMissingPdf:1,expectedPathDiff:1});
+ f.source.changes=async()=>({changes:[{fileId:"p1",removed:true}],newStartPageToken:"next"});
+ await assert.rejects(f.resume(),/DRIVE_SCOPE_CHANGED/);assert.equal(f.count("file_hub_assets"),2);
+ const row=f.sql.prepare("SELECT data FROM json_store WHERE scope='ISNET_EBELGE_ROOT_PROOF_V1'").get();
+ assert.equal(JSON.parse(String(row?.data)).repair.state,"REVIEW_REQUIRED");
+ }finally{f.sql.close()}});
+test("transient snapshot error backs off and resumes from durable index",async()=>{const f=repairFixture();try{
+ await repairScopeIndexStep(f.db,"tenant",f.source,{proofId:f.proof.id,expectedMissingPdf:1,expectedPathDiff:1});
+ const original=f.source.changes;f.source.changes=async()=>{throw Object.assign(Error("temporary"),{status:503})};
+ const first=await f.resume();assert.equal(first.scope?.repair?.state,"ACTIVE");assert.equal(first.scope?.repair?.retry?.attempts,1);assert.equal(f.count("file_hub_assets"),2);assert.equal((await f.resume()).repaired,0);
+ f.sql.exec("UPDATE json_store SET data=json_set(data,'$.repair.retry.nextAt',0) WHERE scope='ISNET_EBELGE_ROOT_PROOF_V1'");
+ f.source.changes=original;assert.equal((await f.resume()).repaired,1);assert.equal(f.count("file_hub_assets"),3);
+ }finally{f.sql.close()}});
+test("retry budget exhausted moves to review, never writes an index",async()=>{const f=repairFixture();try{
+ await repairScopeIndexStep(f.db,"tenant",f.source,{proofId:f.proof.id,expectedMissingPdf:1,expectedPathDiff:1});
+ f.source.changes=async()=>{throw Object.assign(Error("temporary"),{status:503})};
+ for(let i=0;i<3;i++){assert.equal((await f.resume()).scope?.repair?.state,"ACTIVE");f.sql.exec("UPDATE json_store SET data=json_set(data,'$.repair.retry.nextAt',0) WHERE scope='ISNET_EBELGE_ROOT_PROOF_V1'")}
+ await assert.rejects(f.resume(),/DRIVE_SCOPE_HTTP_RETRY/);assert.equal(f.count("file_hub_assets"),2);
+ }finally{f.sql.close()}});
