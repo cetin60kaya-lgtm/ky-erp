@@ -9,7 +9,7 @@ import {productionImagePath} from "../../pages/imalat/productionModelImage";
 import ModelFilesPanel from "./ModelFilesPanel";
 import ModelDocumentCenter from "./ModelDocumentCenter";
 import InvoiceMailWorkspace from "../../pages/modules/muhasebe/InvoiceMailWorkspace";
-import {MODEL360_TABS,model360Access,model360LinkedInvoices,model360DeliveryForInvoice,model360DeliveriesForInvoice,model360Warnings,model360QuantityReview} from "./model360Rules";
+import {MODEL360_TABS,model360Access,model360LinkedInvoices,model360DeliveryForInvoice,model360DeliveriesForInvoice,model360Warnings,model360ImageStatus,model360QuantityReview} from "./model360Rules";
 import "./model360.css";
 
 const unwrap = (v) => v?.data?.data ?? v?.data ?? v ?? {};
@@ -58,8 +58,8 @@ export default function Model360Modal({modelId,initialTab="general",activeMainCo
   const [errors,setErrors] = useState({});
   const [loading,setLoading] = useState(true);
   const [reload,setReload] = useState(0);
-  const [imageFailed,setImageFailed] = useState(false);
   const [imageIndex,setImageIndex] = useState(0);
+  const [imageSourceUnverified,setImageSourceUnverified] = useState(false);
   const [entry,setEntry] = useState(emptyEntry);
   const [saving,setSaving] = useState(false);
   const [message,setMessage] = useState("");
@@ -74,7 +74,7 @@ export default function Model360Modal({modelId,initialTab="general",activeMainCo
   },[onClose]);
   useEffect(()=>{
     let disposed = false;
-    setLoading(true);setErrors({});setData({});setSelectedInvoice("");setImageFailed(false);setImageIndex(0);
+    setLoading(true);setErrors({});setData({});setSelectedInvoice("");setImageIndex(0);setImageSourceUnverified(false);
     const requests = [
       ["production",canProduction,()=>getProductionCenterModel(activeMainCompany,modelId)],
       ["identity",model360Access(user,"general"),()=>apiGet("/model-360/"+encodeURIComponent(modelId)+"/identity",{mainCompanySlug:tenant})],
@@ -88,7 +88,7 @@ export default function Model360Modal({modelId,initialTab="general",activeMainCo
     const enabled = requests.filter(([,can])=>can);
     Promise.all(enabled.map(async ([key,,fn])=>{
       try{return {key,value:unwrap(await fn())};}
-      catch(error){return {key,error:error?.message||"Kayıt okunamadı."};}
+      catch(error){return {key,error:error?.message||"Kayıt okunamadı.",status:Number(error?.status||0)};}
     })).then(results=>{
       if(disposed)return;
       const next={},failures={};
@@ -96,6 +96,8 @@ export default function Model360Modal({modelId,initialTab="general",activeMainCo
         if(result.error)failures[result.key]=result.error;
         else next[result.key]=result.value;
       }
+      // A missing record in one optional workspace is not a source outage.
+      setImageSourceUnverified(results.some(r=>r.error&&r.status!==404&&["production","design","identity"].includes(r.key)));
       setData(next);setErrors(failures);setLoading(false);
       if(Array.isArray(next.dyehouse))setJobNotes(Object.fromEntries(next.dyehouse.filter(job=>job.id).map(job=>[job.id,String(job.note||"")])));
     });
@@ -128,9 +130,10 @@ export default function Model360Modal({modelId,initialTab="general",activeMainCo
   const imageSources=[...new Set([production?.imageUrl,design?.mainImage?.previewUrl,design?.mainImage?.thumbnailUrl,identity?.imageUrl]
     .map(productionImagePath).filter(Boolean))];
   const imageSource=imageSources[imageIndex]||"";
+  const imageStatus=model360ImageStatus(imageSources,imageIndex,{loading,sourceUnverified:imageSourceUnverified});
   const name=identity?.modelName||production?.modelName||design?.modelName||"Model kaydı";
   const company=identity?.companyName||production?.companyName||design?.companyName||"Firma bağlantısı bekliyor";
-  const warnings=useMemo(()=>model360Warnings(production,design,canDocuments?docs:null,identity),[production,design,docs,canDocuments,identity]);
+  const warnings=useMemo(()=>model360Warnings(production,canDocuments?docs:null),[production,docs,canDocuments]);
   const quantityReview=useMemo(()=>model360QuantityReview(production,canDocuments?docs:null),[production,docs,canDocuments]);
   const invoices=useMemo(()=>model360LinkedInvoices(docs),[docs]);
   const picked=invoices.find(row=>row.id===selectedInvoice)||null;
@@ -208,7 +211,9 @@ export default function Model360Modal({modelId,initialTab="general",activeMainCo
       <div className="m360-scroll">
         <section className="m360-hero">
           <div className="m360-image">
-            {imageSource&&!imageFailed?<img src={imageSource} alt={name+" model görseli"} onError={()=>{if(imageIndex+1<imageSources.length)setImageIndex(v=>v+1);else setImageFailed(true);}}/>:<div className="m360-image-missing"><ImageOff size={33}/><strong>Model görseli eksik</strong><small>Gerçek görseli DESEN dosyalarından ekleyin</small></div>}
+            {imageStatus==="IMAGE"?<img key={imageSource} src={imageSource} alt={name+" model görseli"} onError={()=>setImageIndex(v=>v===imageIndex?v+1:v)}/>:<div className="m360-image-missing" role={imageStatus==="FAILED"?"alert":"status"}>
+              {imageStatus==="FAILED"?<><AlertTriangle size={33}/><strong>Bağlı görsel açılamadı</strong></>:imageStatus==="LOADING"?<strong>Önizleme kontrol ediliyor…</strong>:imageStatus==="UNVERIFIED"?<strong>Önizleme durumu doğrulanamadı</strong>:<><ImageOff size={33}/><strong>Bağlı önizleme yok</strong></>}
+            </div>}
           </div>
           <div className="m360-hero-info">
             <div className="m360-hero-tags"><span>Model kodu: {label(identity?.modelCode||production?.modelCode||design?.modelCode)}</span><span>Sipariş: {label(identity?.orderNo||production?.orderNo)}</span><span>İrsaliye: {label(production?.defaultDispatchNo)}</span></div>
