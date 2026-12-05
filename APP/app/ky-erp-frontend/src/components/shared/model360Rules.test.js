@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {model360Access, model360DeliveryForInvoice, model360DeliveriesForInvoice, model360LinkedInvoices, model360Warnings, model360QuantityReview} from "./model360Rules.js";
+import {model360Access, model360DeliveryForInvoice, model360DeliveriesForInvoice, model360LinkedInvoices, model360Warnings, model360ImageStatus, model360QuantityReview} from "./model360Rules.js";
 
 test("çok modelli fatura bir kez listelenir; sadece gerçek giden HKN kabul edilir", () => {
   const docs = [
@@ -27,9 +27,9 @@ test("İmalat rolü muhasebe gönderimini ya da başka departmanın yazımını 
   assert.equal(model360Access(user,"general",false),true);
   assert.equal(model360Access(null,"production",true),false);
 });
-test("görsel yok ve adet taşması kontrol gerektirir, adedi otomatik düzeltmez", () => {
-  const warnings=model360Warnings({overProducedQty:20,isVirtual:false,imageUrl:""},null,[]);
-  assert.ok(warnings.some(x=>x.includes("görseli eksik")));
+test("Önizleme bağlantısının olmaması genel hata değildir; adet ve belge uyarıları sürer", () => {
+  const warnings=model360Warnings({overProducedQty:20,isVirtual:false,imageUrl:""},[]);
+  assert.equal(warnings.length,2);
   assert.ok(warnings.some(x=>x.includes("Üretilen")));
   assert.ok(warnings.some(x=>x.includes("belge")));
 });
@@ -68,9 +68,15 @@ test("sanal model fiş veya mali mutabakat için kalıcı model sayılmaz",()=>{
  assert.equal(model360QuantityReview(null,[]).ready,false);
 });
 
-test("Sınırlı canonical kimlik API görseli varken yanlış eksik görsel uyarısı çıkmaz",()=>{
- const list=model360Warnings(null,null,[],{imageUrl:"/real-model-image.jpg"});
- assert.equal(list.some(x=>x.includes("görseli eksik")),false);
+test("Model 360 ayırır: bağlı önizleme yok, yükleniyor, geçici kaynak hatası, ya da bağlı görsel açılamadı",()=>{
+ const linked=["/canonical-preview","/canonical-thumbnail"];
+ assert.equal(model360ImageStatus([],0),"NOT_LINKED");
+ assert.equal(model360ImageStatus([],0,{loading:true}),"LOADING");
+ assert.equal(model360ImageStatus([],0,{sourceUnverified:true}),"UNVERIFIED");
+ assert.equal(model360ImageStatus(linked,0),"IMAGE");
+ assert.equal(model360ImageStatus(linked,1),"IMAGE");
+ assert.equal(model360ImageStatus(linked,2),"FAILED");
+ assert.equal(model360ImageStatus(linked,0,{loading:true}),"LOADING");
 });
 
 test("bir HKN iki veya daha fazla ilişkili DDM'yi kayıpsız toplar",()=>{
