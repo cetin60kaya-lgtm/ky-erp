@@ -36,12 +36,23 @@ export function archiveModelActive(row: Row | null | undefined, companyId: strin
     !(row.company_id && row.customer_id && text(row.company_id)!==text(row.customer_id)) &&
     !["ARCHIVE","ARCHIVED","CANCELLED","IPTAL"].includes(text(row.status).toUpperCase());
 }
-export function archiveCandidate(row: Row, role: ArchiveRole, model: Row, bindings: Row[], links: Row[], sameNamedImages: Row[], knownNames: string[]) {
+export function archivePlacementCorrection(links: Row[], modelId: string, role: ArchiveRole) {
+  if (role!=="PLACEMENT" || links.length!==1) return null;
+  const link=links[0];
+  if (link.entity_type!=="MODEL" || text(link.entity_id)!==modelId || !["MODEL_PDF","MODEL_SOURCE"].includes(text(link.relation_type)) ||
+    !archiveId(link.id) || !text(link.updated_at) || link.is_primary!==0) return null;
+  let metadata;
+  try { metadata=JSON.parse(link.metadata ?? "{}"); } catch { return null; }
+  if (!metadata || typeof metadata!=="object" || Array.isArray(metadata) || metadata.viewerPublished) return null;
+  return {id:text(link.id),role:text(link.relation_type),updatedAt:text(link.updated_at)};
+}
+export function archiveCandidate(row: Row, role: ArchiveRole, model: Row, bindings: Row[], links: Row[], sameNamedImages: Row[], knownNames: string[], allLinks: Row[]=links) {
   const path=text(row.relative_path), name=text(row.file_name), hash=text(row.provider_sha256).toLowerCase();
   const review=(reason:string)=>({status:"REVIEW_REQUIRED",reason});
   if(archiveRoleForPath(bindings,path,name)!==role) return review("ROOT_OR_ROLE_UNVERIFIED");
   if(!archiveId(row.provider_file_id)||!archiveId(row.storage_connection_id)||!archiveSha(hash)||!Number.isFinite(Date.parse(text(row.provider_modified_at)))) return review("REVISION_OR_HASH_UNVERIFIED");
   if(sameNamedImages.some(r=>!archiveSha(r.provider_sha256)||text(r.provider_sha256).toLowerCase()!==hash)) return review("SAME_NAME_DIFFERENT_HASH");
+  if(archivePlacementCorrection(allLinks,text(model.id),role)) return review("PLACEMENT_ROLE_CORRECTION");
   if(links.some(l=>text(l.entity_id)!==text(model.id)||text(l.relation_type)!==role)) return review("EXISTING_RELATION_CONFLICT");
   if(role==="OUTGOING_DESIGN" && matchExistingDesignModelNames(knownNames,name,{multi:true}).length>1) return review("MULTI_MODEL_OUTGOING");
   if(links.length!==0) return links.length===1 ? {status:"ALREADY_LINKED",reason:"EXISTING_RELATION_INDEX_ONLY"} : review("DUPLICATE_RELATIONS");

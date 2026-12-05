@@ -30,13 +30,13 @@ export async function readDesenArchivePreview(c:Context<Env>,slug:string,model:R
     const ownRoots=roots.filter(b=>b.storage_connection_id===row.storage_connection_id);
     const role=archiveRoleForPath(ownRoots,text(row.relative_path),text(row.file_name));
     if(!role)continue;
-    const links=(await c.env.DB.prepare("SELECT entity_id,relation_type FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='MODEL' LIMIT 101").bind(slug,row.asset_id).all<Row>()).results||[];
+    const links=(await c.env.DB.prepare("SELECT id,entity_type,entity_id,relation_type,is_primary,metadata,updated_at FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? LIMIT 101").bind(slug,row.asset_id).all<Row>()).results||[];
     if(links.length>100)throw Error("ARCHIVE_RELATION_LIMIT");
-    if(!links.some(l=>text(l.entity_id)===text(model.id))&&!archiveNameCandidate(row,model,role,ownRoots))continue;
+    if(!links.some(l=>l.entity_type==="MODEL"&&text(l.entity_id)===text(model.id))&&!archiveNameCandidate(row,model,role,ownRoots))continue;
     const twins=role==="MODEL_IMAGE"?(await c.env.DB.prepare(`SELECT l.relative_path,l.storage_connection_id,a.file_name,${providerHash} provider_sha256 FROM file_hub_assets a JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug WHERE a.main_company_slug=? AND lower(a.file_name)=lower(?) AND a.status='AVAILABLE' AND l.is_available=1 AND a.id<>? LIMIT 101`).bind(slug,row.file_name,row.asset_id).all<Row>()).results||[]:[];
     if(twins.length>100)throw Error("ARCHIVE_IMAGE_COLLISION_LIMIT");
     const imageTwins=twins.filter(t=>archiveRoleForPath(roots.filter(b=>b.storage_connection_id===t.storage_connection_id),text(t.relative_path),text(t.file_name))==="MODEL_IMAGE");
-    const result=archiveCandidate(row,role,model,ownRoots,links,imageTwins,knownNames);
+    const result=archiveCandidate(row,role,model,ownRoots,links.filter(l=>l.entity_type==="MODEL"),imageTwins,knownNames,links);
     items.push({assetId:row.asset_id,locationId:row.location_id,fileName:row.file_name,relativePath:row.relative_path,role,providerFileId:row.provider_file_id,providerModifiedAt:row.provider_modified_at,sha256:row.provider_sha256,...result});
   }
   return {modelId:model.id,companyId:body.companyId,items,scanBasis:"FILE_HUB_INDEX_ONLY",scanned:Math.min(pageSize,scanned.length),nextOffset:scanned.length>pageSize?offset+pageSize:null,canBind:false};

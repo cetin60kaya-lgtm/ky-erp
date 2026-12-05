@@ -1,8 +1,8 @@
 import {viewerFileGroup,viewerSizeAllowed} from "./desen-viewer-core.ts";
 import type { Context } from "hono";
 import { readDesenArchiveDriveProof } from "./file-hub-cloud-oauth";
-import { archiveCandidate, archiveId, archiveModelActive, archiveNameCandidate, archiveRoleForPath, archiveSha, type Row } from "./desen-archive-preview-core.ts";
-import { archiveReviewFields,equalArchiveProof,INSERT_ARCHIVE_REVIEW_RELATIONS,PUBLISH_ARCHIVE_REVIEW_RELATIONS } from "./desen-archive-link-core.ts";
+import { archiveCandidate, archiveId, archiveModelActive, archiveNameCandidate, archivePlacementCorrection, archiveRoleForPath, archiveSha, type Row } from "./desen-archive-preview-core.ts";
+import { archiveReviewFields,equalArchiveProof,INSERT_ARCHIVE_REVIEW_RELATIONS,PUBLISH_ARCHIVE_REVIEW_RELATIONS, CORRECT_ARCHIVE_PLACEMENT_RELATION } from "./desen-archive-link-core.ts";
 type Env={Bindings:Cloudflare.Env;Variables:{requestId:string}};
 const text=(v:unknown)=>v==null?"":String(v).trim();
 const hashSql="CASE WHEN json_valid(a.metadata) THEN json_extract(a.metadata,'$.providerSha256') END";
@@ -23,7 +23,7 @@ async function exactEvidence(c:Context<Env>,slug:string,model:Row,companyId:stri
  if(roots.length>100)throw Error("ARCHIVE_ROOTS_UNVERIFIED");
  const own=roots.filter(b=>b.storage_connection_id===row.storage_connection_id),role=archiveRoleForPath(own,text(row.relative_path),text(row.file_name));
  if(!role)throw Error("ARCHIVE_BINDING_CHANGED");
- const links=(await c.env.DB.prepare("SELECT entity_type,entity_id,relation_type FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? LIMIT 101").bind(slug,assetId).all<Row>()).results||[];
+ const links=(await c.env.DB.prepare("SELECT id,entity_type,entity_id,relation_type,is_primary,metadata,updated_at FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? LIMIT 101").bind(slug,assetId).all<Row>()).results||[];
  if(links.length>100||links.some(l=>l.entity_type==="DOCUMENT"||["INVOICE","DELIVERY_NOTE"].includes(l.relation_type)))throw Error("ARCHIVE_RELATION_CONFLICT");
  const modelLinks=links.filter(l=>l.entity_type==="MODEL");
  const names=(await c.env.DB.prepare("SELECT model_name,model_code FROM model_records WHERE main_company_slug=? AND deleted_at IS NULL LIMIT 10001").bind(slug).all<Row>()).results||[];
@@ -31,22 +31,31 @@ async function exactEvidence(c:Context<Env>,slug:string,model:Row,companyId:stri
  const otherImages=role==="MODEL_IMAGE"?(await c.env.DB.prepare(`SELECT l.relative_path,l.storage_connection_id,a.file_name,${hashSql} provider_sha256 FROM file_hub_assets a JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug WHERE a.main_company_slug=? AND lower(a.file_name)=lower(?) AND a.status='AVAILABLE' AND l.is_available=1 AND a.id<>? LIMIT 101`).bind(slug,row.file_name,assetId).all<Row>()).results||[]:[];
  if(otherImages.length>100)throw Error("ARCHIVE_IMAGE_COLLISION_LIMIT");
  const imageTwins=otherImages.filter(t=>archiveRoleForPath(roots.filter(b=>b.storage_connection_id===t.storage_connection_id),text(t.relative_path),text(t.file_name))==="MODEL_IMAGE");
- const state=archiveCandidate(row,role,model,own,modelLinks,imageTwins,[...new Set(names.flatMap(m=>[text(m.model_name),text(m.model_code)]).filter(Boolean))]);
- if(state.reason!=="MODEL_PART_REVISION_PROOF_REQUIRED"&&state.status!=="ALREADY_LINKED")throw Error("ARCHIVE_"+state.reason);
+ const state=archiveCandidate(row,role,model,own,modelLinks,imageTwins,[...new Set(names.flatMap(m=>[text(m.model_name),text(m.model_code)]).filter(Boolean))],links);
+ const correction=state.reason==="PLACEMENT_ROLE_CORRECTION"?archivePlacementCorrection(links,text(model.id),role):null;
+ if(state.reason!=="MODEL_PART_REVISION_PROOF_REQUIRED"&&state.status!=="ALREADY_LINKED"&&!correction)throw Error("ARCHIVE_"+state.reason);
  if(state.status!=="ALREADY_LINKED"&&!archiveNameCandidate(row,model,role,own))throw Error("ARCHIVE_CANDIDATE_UNVERIFIED");
- const live=await readDesenArchiveDriveProof(c,slug,row,role);
+ if(role==="PLACEMENT"){
+   const duplicate=await c.env.DB.prepare(`SELECT 1 FROM file_hub_relations r JOIN file_hub_assets a ON a.id=r.file_asset_id AND a.main_company_slug=r.main_company_slug
+    WHERE r.main_company_slug=? AND r.entity_type='MODEL' AND r.entity_id=? AND r.file_asset_id<>?
+    AND r.relation_type IN ('MODEL_PDF','MODEL_SOURCE','PLACEMENT')
+    AND (lower(a.file_name)=lower(?) OR lower(${hashSql})=lower(?)) LIMIT 1`).bind(slug,text(model.id),assetId,row.file_name,row.provider_sha256).first<Row>();
+   if(duplicate)throw Error("ARCHIVE_PLACEMENT_DISTINCT_ASSET_CONFLICT");
+ }
+ const live=await readDesenArchiveDriveProof(c,slug,row,role,!!correction);
  if(!live.oauthAccountId)throw Error("ARCHIVE_CONNECTION_CHANGED");
- return {alreadyLinked:state.status==="ALREADY_LINKED",proof:{modelId:text(model.id),companyId,assetId,locationId,connectionId:text(row.storage_connection_id),role,fileName:text(row.file_name),assetUpdatedAt:text(row.asset_updated_at),locationUpdatedAt:text(row.location_updated_at),...live}};
+ return {alreadyLinked:state.status==="ALREADY_LINKED",proof:{modelId:text(model.id),companyId,assetId,locationId,connectionId:text(row.storage_connection_id),role,correction,fileName:text(row.file_name),assetUpdatedAt:text(row.asset_updated_at),locationUpdatedAt:text(row.location_updated_at),...live}};
 }
 export async function reviewDesenArchiveFile(c:Context<Env>,slug:string,actor:string,model:Row,input:Row){
  if(!actor)throw Error("ARCHIVE_OPERATOR_REQUIRED");
  const current=await exactEvidence(c,slug,model,text(input.companyId),text(input.assetId),text(input.locationId));
  const proof=current.proof;
  if(!archiveSha(input.sha256)||text(input.sha256).toLowerCase()!==proof.sha256||text(input.providerModifiedAt)!==proof.providerModifiedAt||text(input.providerFileId)!==proof.providerFileId||text(input.relativePath)!==proof.relativePath||text(input.role)!==proof.role)throw Error("ARCHIVE_PREVIEW_CHANGED");
+ if(proof.correction && input.confirmRoleCorrection!==true)throw Error("ARCHIVE_ROLE_CORRECTION_CONFIRMATION_REQUIRED");
  const review=archiveReviewFields(input,proof.role);
  const reviewId=crypto.randomUUID();
  await c.env.DB.prepare("INSERT INTO file_hub_events(id,main_company_slug,storage_connection_id,file_asset_id,event_type,actor_type,actor_id,details,created_at) VALUES(?,?,?,?,?,'USER',?,?,?)").bind(reviewId,slug,proof.connectionId,proof.assetId,eventType,actor,JSON.stringify({proof,review}),new Date().toISOString()).run();
- return {reviewId,assetId:proof.assetId,status:current.alreadyLinked?"ALREADY_LINKED":"LINKABLE",proofKind:"AUDITED_OPERATOR_CONTENT_REVIEW",providerRevision:proof.providerRevision,providerVersion:proof.providerVersion};
+ return {reviewId,assetId:proof.assetId,status:current.alreadyLinked?"ALREADY_LINKED":proof.correction?"CORRECTION_READY":"LINKABLE",proofKind:"AUDITED_OPERATOR_CONTENT_REVIEW",providerRevision:proof.providerRevision,providerVersion:proof.providerVersion};
 }
 async function reviewedArchiveSelection(c:Context<Env>,slug:string,actor:string,model:Row,input:Row,forPublication=false){
  const ids=input.reviewIds,companyId=text(input.companyId);
@@ -69,6 +78,15 @@ async function reviewedArchiveSelection(c:Context<Env>,slug:string,actor:string,
 export async function linkDesenArchiveReviewed(c:Context<Env>,slug:string,actor:string,model:Row,input:Row){
  const {approved,already,companyId}=await reviewedArchiveSelection(c,slug,actor,model,input);
  const stamp=new Date().toISOString();
+ if(approved.some(p=>p.correction)){
+   if(approved.length!==1||input.confirmRoleCorrection!==true)throw Error("ARCHIVE_SINGLE_ROLE_CORRECTION_REQUIRED");
+   const p=approved[0];
+   const fix=await c.env.DB.prepare(CORRECT_ARCHIVE_PLACEMENT_RELATION).bind(JSON.stringify(approved),slug,text(model.id),companyId,stamp,actor).run();
+   if(Number(fix.meta?.changes??0)!==1)throw Error("ARCHIVE_PREVIEW_CHANGED");
+   const verified=await c.env.DB.prepare("SELECT id FROM file_hub_relations WHERE id=? AND main_company_slug=? AND file_asset_id=? AND entity_type='MODEL' AND entity_id=? AND relation_type='PLACEMENT'").bind(p.correction.id,slug,p.assetId,text(model.id)).first<Row>();
+   if(!verified)throw Error("ARCHIVE_LINK_READBACK_FAILED");
+   return {linked:0,alreadyLinked:0,corrected:1,published:0};
+ }
  const result=await c.env.DB.prepare(INSERT_ARCHIVE_REVIEW_RELATIONS).bind(JSON.stringify(approved),slug,text(model.id),companyId,stamp).run();
  const linked=Number(result.meta?.changes??0);
  if(linked!==approved.length-already)throw Error("ARCHIVE_PREVIEW_CHANGED");

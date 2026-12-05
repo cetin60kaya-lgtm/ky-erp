@@ -2087,7 +2087,7 @@ export async function archiveVerifiedIsnetGoogleOriginal(c:Context<AppEnv>,slug:
 
 
 // Historical archive proof: only Google reads, no upsert, no design sync, no cover or publication write.
-export async function readDesenArchiveDriveProof(c:Context<AppEnv>,slug:string,row:Row,role:string){
+export async function readDesenArchiveDriveProof(c:Context<AppEnv>,slug:string,row:Row,role:string,verifyPlacementBytes=false){
   const connectionId=text(row.storage_connection_id),fileId=text(row.provider_file_id);
   const {link,accessToken}=await connectionAccount(c,slug,connectionId);
   if(upper(link.provider_type)!=="GOOGLE_DRIVE"||Number(link.is_active)!==1||upper(link.sync_mode)!=="CLOUD_API")throw Error("ARCHIVE_CONNECTION_CHANGED");
@@ -2119,5 +2119,29 @@ export async function readDesenArchiveDriveProof(c:Context<AppEnv>,slug:string,r
     throw Error("ARCHIVE_BINDING_CHANGED");
   const boundFolder=ancestors.find((_,i)=>normalizeFileHubFolder(ancestors.slice(0,i+1).map(a=>a.name).join("/"))===normalizeFileHubFolder(chosen.root_path));
   if(!boundFolder)throw Error("ARCHIVE_ROOT_UNVERIFIED");
+  if(verifyPlacementBytes) {
+    const size=Number(meta.size);
+    if(role!=="PLACEMENT"||size<5||size>12*1024*1024)throw Error("ARCHIVE_PLACEMENT_BYTES_LIMIT");
+    const media=await fetch("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(fileId)+"?alt=media&supportsAllDrives=true",{
+      headers:{Authorization:"Bearer "+accessToken},redirect:"manual",signal:AbortSignal.timeout(12000),
+    });
+    if(media.status!==200||!media.body)throw Error("ARCHIVE_PLACEMENT_BYTES_UNAVAILABLE");
+    const bytes=new Uint8Array(size), reader=media.body.getReader();let consumed=0;
+    try {
+      for (;;) {
+        const {done,value}=await reader.read();
+        if(done)break;
+        if(consumed+value.byteLength>size)throw Error("ARCHIVE_PLACEMENT_BYTES_CHANGED");
+        bytes.set(value,consumed);consumed+=value.byteLength;
+      }
+    } finally { await reader.cancel().catch(()=>{}); }
+    if(consumed!==size||new TextDecoder().decode(bytes.slice(0,5))!=="%PDF-")throw Error("ARCHIVE_PLACEMENT_BYTES_CHANGED");
+    const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),v=>v.toString(16).padStart(2,"0")).join("");
+    if(digest!==hash)throw Error("ARCHIVE_PLACEMENT_BYTES_CHANGED");
+    const current=await providerJson("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(fileId)+"?fields=id,parents,trashed,modifiedTime,sha256Checksum,version,headRevisionId&supportsAllDrives=true",accessToken);
+    if(text(current.id)!==fileId||current.trashed!==false||text(current.version)!==version||text(current.headRevisionId)!==headRevisionId||
+      text(current.modifiedTime)!==text(meta.modifiedTime)||text(current.sha256Checksum).toLowerCase()!==hash||!Array.isArray(current.parents)||
+      current.parents.length!==1||text(current.parents[0])!==text(meta.parents[0]))throw Error("ARCHIVE_PROVIDER_REVISION_CHANGED");
+  }
   return {rootId,connectionRootSetting:root,oauthAccountId:text(link.oauth_account_id),roleRootId:boundFolder.id,bindingId:text(chosen.id),rootPath:text(chosen.root_path),providerFileId:fileId,providerVersion:version,providerRevision:headRevisionId,providerModifiedAt:text(meta.modifiedTime),sha256:hash,relativePath:path,sizeBytes:Number(meta.size)};
 }

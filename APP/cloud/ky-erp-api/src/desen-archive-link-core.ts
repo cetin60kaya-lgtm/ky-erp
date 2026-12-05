@@ -26,6 +26,11 @@ WITH approved AS (
  AND (SELECT COUNT(*) FROM file_hub_locations t WHERE t.main_company_slug=?2 AND t.storage_connection_id=s.id AND t.provider_file_id=p.provider_file_id AND t.is_available=1)=1
  AND NOT EXISTS(SELECT 1 FROM file_hub_relations r WHERE r.main_company_slug=?2 AND r.file_asset_id=a.id AND
    (r.entity_type='DOCUMENT' OR r.relation_type IN ('INVOICE','DELIVERY_NOTE') OR (r.entity_type='MODEL' AND (r.entity_id<>?3 OR r.relation_type<>p.role))))
+ AND (p.role<>'PLACEMENT' OR NOT EXISTS(
+  SELECT 1 FROM file_hub_relations pr JOIN file_hub_assets pa ON pa.id=pr.file_asset_id AND pa.main_company_slug=pr.main_company_slug
+  WHERE pr.main_company_slug=?2 AND pr.entity_type='MODEL' AND pr.entity_id=?3 AND pr.file_asset_id<>a.id
+  AND pr.relation_type IN ('MODEL_PDF','MODEL_SOURCE','PLACEMENT')
+  AND (lower(pa.file_name)=lower(a.file_name) OR CASE WHEN json_valid(pa.metadata) THEN lower(json_extract(pa.metadata,'$.providerSha256')) END=p.sha256)))
  AND (p.role<>'MODEL_IMAGE' OR NOT EXISTS(SELECT 1 FROM file_hub_assets twin JOIN file_hub_locations tl ON tl.file_asset_id=twin.id AND tl.main_company_slug=twin.main_company_slug AND tl.is_available=1
   JOIN file_hub_bindings tb ON tb.main_company_slug=?2 AND tb.storage_connection_id=tl.storage_connection_id AND tb.module_code='DESEN' AND tb.purpose_code='MODEL_IMAGE' AND tb.read_enabled=1 AND tb.sync_enabled=1
   WHERE twin.main_company_slug=?2 AND twin.status='AVAILABLE' AND twin.id<>a.id AND lower(twin.file_name)=lower(a.file_name)
@@ -73,3 +78,37 @@ WHERE target.main_company_slug=?2 AND target.entity_type='MODEL' AND target.enti
  AND UPPER(COALESCE(m.status,'')) NOT IN ('ARCHIVE','ARCHIVED','CANCELLED','IPTAL')
  )
  AND EXISTS(SELECT 1 FROM eligible e WHERE e.asset_id=target.file_asset_id AND e.role=target.relation_type)`;
+
+/** One-row compare-and-swap: never insert a new relation or silently publish. */
+export const CORRECT_ARCHIVE_PLACEMENT_RELATION=INSERT_ARCHIVE_REVIEW_RELATIONS
+ .split("INSERT INTO file_hub_relations")[0]
+ .replace("FROM json_each(?1)",` ,json_extract(value,'$.correction.id') old_id,
+ json_extract(value,'$.correction.role') old_role,json_extract(value,'$.correction.updatedAt') old_updated_at
+ FROM json_each(?1)`)
+ .replace("(r.entity_id<>?3 OR r.relation_type<>p.role)", "(r.entity_id<>?3 OR (r.relation_type<>p.role AND r.id<>p.old_id))")+`
+UPDATE file_hub_relations AS target
+SET relation_type='PLACEMENT',updated_at=?5,
+ metadata=json_set(COALESCE(target.metadata,'{}'),'$.archivePlacementCorrection',
+  json_object('previousRole',target.relation_type,'reviewId',(SELECT e.review_id FROM eligible e)))
+WHERE target.main_company_slug=?2 AND target.entity_type='MODEL' AND target.entity_id=?3
+ AND target.relation_type IN ('MODEL_PDF','MODEL_SOURCE') AND target.is_primary=0
+ AND (SELECT COUNT(*) FROM approved)=1 AND (SELECT COUNT(*) FROM eligible)=1
+ AND (SELECT COUNT(*) FROM file_hub_relations r WHERE r.main_company_slug=?2 AND r.file_asset_id=target.file_asset_id)=1
+ AND (target.metadata IS NULL OR CASE WHEN json_valid(target.metadata)
+  THEN json_type(target.metadata)='object' AND NOT COALESCE(json_extract(target.metadata,'$.viewerPublished'),0)
+  ELSE 0 END)
+ AND EXISTS(SELECT 1 FROM model_records m JOIN companies c ON c.id=?4 AND c.main_company_slug=?2 AND c.deleted_at IS NULL AND COALESCE(c.is_active,1)=1
+ WHERE m.main_company_slug=?2 AND m.id=?3 AND m.deleted_at IS NULL AND COALESCE(NULLIF(m.company_id,''),m.customer_id,'')=?4
+ AND (COALESCE(m.company_id,'')='' OR COALESCE(m.customer_id,'')='' OR m.company_id=m.customer_id)
+ AND UPPER(COALESCE(m.status,'')) NOT IN ('ARCHIVE','ARCHIVED','CANCELLED','IPTAL'))
+ AND EXISTS(SELECT 1 FROM eligible e JOIN file_hub_events ev ON ev.id=e.review_id AND ev.main_company_slug=?2
+  AND ev.file_asset_id=e.asset_id AND ev.event_type='DESEN_ARCHIVE_OPERATOR_REVIEW' AND ev.actor_type='USER' AND ev.actor_id=?6
+  AND json_extract(ev.details,'$.proof.modelId')=?3 AND json_extract(ev.details,'$.proof.companyId')=?4
+  AND json_extract(ev.details,'$.proof.correction.id')=e.old_id
+  AND json_extract(ev.details,'$.proof.correction.role')=e.old_role
+  AND json_extract(ev.details,'$.proof.correction.updatedAt')=e.old_updated_at
+  AND json_extract(ev.details,'$.proof.role')=e.role AND json_extract(ev.details,'$.proof.sha256')=e.sha256
+  AND json_extract(ev.details,'$.proof.providerFileId')=e.provider_file_id
+  AND json_extract(ev.details,'$.proof.providerModifiedAt')=e.modified_at
+ WHERE e.role='PLACEMENT' AND e.old_id=target.id AND e.old_role=target.relation_type
+ AND e.old_updated_at=target.updated_at AND e.asset_id=target.file_asset_id)`;
