@@ -8,18 +8,22 @@ test("existing invoice, dispatch, exact manual-source, and DESEN guidance are bo
   ["Fatura taslağı", "INVOICE_DRAFT","MUHASEBE"],
   ["İrsaliye taslağı oluştur", "DISPATCH_DRAFT","MUHASEBE"],
   ["İrsaliyeden fatura", "INVOICE_FROM_DISPATCH","MUHASEBE"],
+  ["Fatura kes", "INVOICE_DRAFT","MUHASEBE"],
+  ["İrsaliye kes", "DISPATCH_DRAFT","MUHASEBE"],
+  ["Şu irsaliyeden fatura kes", "INVOICE_FROM_DISPATCH","MUHASEBE"],
   ["Desen modeli bul", "DESIGN_LOOKUP","DESEN"],
   ["Model 360 aç", "DESIGN_LOOKUP","DESEN"],
  ]){
   const calls:string[]=[];
   const result=resolveErpAssistantGuidance(text!,a=>{calls.push(a);return true;});
   assert.deepEqual(calls,[area]);assert.equal(result?.shortcut,id);
+  assert.doesNotMatch(result?.answer??"",/Resmî belgeyi sohbetten kesemem/);
   assert.equal(resolveErpAssistantGuidance(text!,deny)?.shortcut,null);
   assert.doesNotMatch(JSON.stringify(result),/https?:|documentId|partyId|\/api\//);
  }
 });
 test("official document commands refuse, even with all permissions; ordinary read/finance intents are not remapped",()=>{
- for(const message of ["Resmî fatura gönder","İrsaliyeyi onayla","İrsaliyeden fatura kes","E-fatura GİB'e ilet"]){
+ for(const message of ["Resmî fatura gönder","İrsaliyeyi onayla","İrsaliyeden resmî olarak fatura kes","Faturayı resmî olarak kes","E-fatura GİB'e ilet","Faturayı GİB'e gönder"]){
   const result=resolveErpAssistantGuidance(message,all);assert.match(result?.answer||"",/Resmî belgeyi sohbetten kesemem, onaylayamam veya gönderemem/);
  }
  for(const message of ["İrsaliye ve faturaları karşılaştır","Cari tahsilata bak","Fatura durumunu getir","Giden irsaliyeleri bul"]){
