@@ -1,3 +1,4 @@
+import {syncFileHubDesignModel} from "./file-hub-design-sync";
 import {parsePlacementVision,PLACEMENT_VISION_PROMPT} from "./desen-placement-engine.ts";
 import {interpretPlacementText} from "./desen-placement-measurement.ts";
 import {checkCompanyAiAllowance,recordCompanyAiUsage} from "./company-billing-cloud";
@@ -345,7 +346,13 @@ function registerStd02BridgeRoutes(app:Hono<AppEnv>){
       const result=match.row?{id:text(match.row.id),created:false}:await ensureCanonicalModel(c,scope.slug,{modelName:source.name,modelCode:source.name,companyId,companyName:text(company.name),sourceModule:"DESEN_DRIVE_REVIEW"});
       const actual=await std02ModelRead(c,scope.slug,result.id);
       if(!actual||text(actual.company_id||actual.customer_id)!==companyId)throw Error("SOURCE_MODEL_READBACK_FAILED");
-      return c.json({ok:true,data:{modelId:result.id,created:result.created,linked:false}});
+      const linked=await syncFileHubDesignModel(c,{slug:scope.slug,canonicalModelId:result.id,companyId,modelName:source.name,fileAssetId:source.assetId,purposeCode:"MODEL_SOURCE",extension:text(source.fileName).split(".").pop(),fileName:source.fileName,sizeBytes:source.proof.sizeBytes,sha256:source.proof.sha256,sourceModifiedAt:source.proof.providerModifiedAt,providerType:"GOOGLE_DRIVE",storageConnectionId:source.storageConnectionId,relativePath:source.proof.relativePath});
+      if(!linked||linked.modelId!==result.id)throw Error("SOURCE_MODEL_SYNC_REVIEW");
+      const stamp=nowIso();
+      const insert=await c.env.DB.prepare("INSERT OR IGNORE INTO file_hub_relations(id,main_company_slug,file_asset_id,entity_type,entity_id,relation_type,is_primary,confidence,source,metadata,created_at,updated_at) SELECT ?,?,?,'MODEL',?,'MODEL_SOURCE',0,1,'DESEN_SOURCE_REVIEW',?,?,? WHERE NOT EXISTS(SELECT 1 FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND (entity_type='DOCUMENT' OR (entity_type='MODEL' AND entity_id<>?)))").bind(crypto.randomUUID(),scope.slug,source.assetId,result.id,JSON.stringify({providerSha256:source.proof.sha256,providerModifiedAt:source.proof.providerModifiedAt}),stamp,stamp,scope.slug,source.assetId,result.id).run();
+      const proof=await c.env.DB.prepare("SELECT id FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='MODEL' AND entity_id=? AND relation_type='MODEL_SOURCE' LIMIT 1").bind(scope.slug,source.assetId,result.id).first<Row>();
+      if(!proof||!insert.success)throw Error("SOURCE_RELATION_READBACK_FAILED");
+      return c.json({ok:true,data:{modelId:result.id,created:result.created,linked:true}});
     }catch(e){const code=text(e instanceof Error?e.message:"");return c.json(errorBody(/^(SOURCE|ARCHIVE)_[A-Z_]+$/.test(code)?code:"SOURCE_CARD_REVIEW","Model kartı doğrulanamadı; dosya veya kapak değiştirilmedi."),409);}
   });
   app.post("/api/desen/bridge/archive-preview",async c=>{
