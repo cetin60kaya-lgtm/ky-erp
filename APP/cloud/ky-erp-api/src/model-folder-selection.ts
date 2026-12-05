@@ -18,6 +18,33 @@ export function isInModelFolder(value:unknown,folder:string){
   const path=parts(value),root=parts(folder);
   return !!root.length&&path.length>root.length&&root.every((p,i)=>same(p,path[i]));
 }
+
+/** SQLite's LOWER is ASCII-only. Feed it a safe superset of canonical folders:
+ * ASCII parts compare exactly; non-ASCII indexed parts keep JS NFC/TR validation.
+ * Never let unrelated index rows consume the actual 500-row model-folder limit. */
+export function modelFolderIndexSegments(folder:string){
+  const root=parts(folder);
+  if(!root.length)throw folderError("MODEL_FOLDER_INVALID","Model klasör yolu güvenli değil.",422);
+  return JSON.stringify(root.map(p=>({
+    ascii:ascii.test(p)?p.toLowerCase():null,
+    turkish:p.normalize("NFC").toLocaleUpperCase("tr-TR"),
+  })));
+}
+const normalizedSqlPath="TRIM(REPLACE(TRIM(l.relative_path,CHAR(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)),CHAR(92),'/'),'/')";
+const sqlPathParts=`('['||replace(json_quote(${normalizedSqlPath}),'/','","')||']')`;
+export const MODEL_FOLDER_INDEX_FILTER=`
+  AND json_array_length(${sqlPathParts})>json_array_length(?4)
+  AND NOT EXISTS (
+    SELECT 1 FROM json_each(?4) expected
+    LEFT JOIN json_each(${sqlPathParts}) actual ON actual.key=expected.key
+    WHERE actual.value IS NULL OR actual.value=''
+      OR (actual.value NOT GLOB '*[^ -~]*' AND CASE WHEN json_extract(expected.value,'$.ascii') IS NOT NULL
+          THEN lower(actual.value)<>json_extract(expected.value,'$.ascii')
+          ELSE upper(replace(actual.value,'i','İ'))<>json_extract(expected.value,'$.turkish') END)
+  )
+  AND (l.relative_path,l.id)>(?5,?6)
+  ORDER BY l.relative_path,l.id LIMIT 251`;
+
 type Candidate={id:string;fileName:string;relativePath:string;size:number;alreadyLinked:boolean;eligible:boolean;reason:string};
 export function folderCandidates(rows:Row[],folder:string,isDocument:(name:string)=>boolean){
   const evidence:[Row,Candidate][]=[];
