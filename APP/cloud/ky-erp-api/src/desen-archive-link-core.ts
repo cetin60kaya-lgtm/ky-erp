@@ -71,5 +71,5 @@ WHERE target.main_company_slug=?2 AND target.entity_type='MODEL' AND target.enti
  WHERE m.main_company_slug=?2 AND m.id=?3 AND m.deleted_at IS NULL AND COALESCE(NULLIF(m.company_id,''),m.customer_id,'')=?4
  AND (COALESCE(m.company_id,'')='' OR COALESCE(m.customer_id,'')='' OR m.company_id=m.customer_id)
  AND UPPER(COALESCE(m.status,'')) NOT IN ('ARCHIVE','ARCHIVED','CANCELLED','IPTAL')
- AND NOT EXISTS(SELECT 1 FROM eligible e WHERE e.role='MODEL_IMAGE' AND COALESCE(m.image_url,'')<>('/api/file-hub/files/'||e.asset_id||'/preview')))
+ )
  AND EXISTS(SELECT 1 FROM eligible e WHERE e.asset_id=target.file_asset_id AND e.role=target.relation_type)`;

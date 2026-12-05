@@ -4,8 +4,8 @@ import {getStaffSession,clearStaffSession} from "./personnelSession";
 import MobileLogin from "./MobileLogin";
 import "./design-viewer.css";
 
-const labels={IMAGE:"Model görseli",SOURCE:"Model klasörü / orijinal dosyalar",OUTGOING:"Giden desen / üretim PSD",PLACEMENT:"Yerleşim dosyaları"};
-const groups=["IMAGE","SOURCE","OUTGOING","PLACEMENT"];
+const labels={IMAGE:"Model görseli",ARCHIVE_IMAGE:"Onaylı arşiv görselleri",SOURCE:"Model klasörü / orijinal dosyalar",OUTGOING:"Giden desen / üretim PSD",PLACEMENT:"Yerleşim dosyaları"};
+const groups=["IMAGE","ARCHIVE_IMAGE","SOURCE","OUTGOING","PLACEMENT"];
 const fileGroup=file=>file.group==="DESIGN"?(file.role==="OUTGOING_DESIGN"||file.role==="RIP_PDF"?"OUTGOING":"SOURCE"):file.group;
 const prefix=id=>"employee-portal/design-viewer/"+encodeURIComponent(id);
 const isImage=file=>["JPG","JPEG","PNG","WEBP"].includes(file.extension);

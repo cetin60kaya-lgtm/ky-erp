@@ -85,7 +85,6 @@ export async function publishDesenArchiveReviewed(c:Context<Env>,slug:string,act
  if(already!==approved.length)throw Error("ARCHIVE_BIND_FIRST");
  for(const p of approved){
    if(!viewerFileGroup(p.role,text(p.fileName).split(".").at(-1)||"")||!viewerSizeAllowed(p.sizeBytes))throw Error("ARCHIVE_VIEWER_FILE_UNSUPPORTED");
-   if(p.role==="MODEL_IMAGE"&&text(model.image_url)!=="/api/file-hub/files/"+encodeURIComponent(p.assetId)+"/preview")throw Error("ARCHIVE_VIEWER_COVER_UNCHANGED");
  }
  const result=await c.env.DB.prepare(PUBLISH_ARCHIVE_REVIEW_RELATIONS).bind(JSON.stringify(approved),slug,text(model.id),companyId,new Date().toISOString()).run();
  if(Number(result.meta?.changes??0)!==approved.length)throw Error("ARCHIVE_PUBLICATION_CHANGED");

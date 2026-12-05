@@ -49,3 +49,12 @@ test("source and outgoing files retain separate roles without breaking legacy gr
   assert.equal(v?.modifiedAt,row.publication_modified_at);
  }
 });
+
+test("audited non-cover image is separate and stale proof still fails",()=>{
+ const old="/api/file-hub/files/other-0001/preview";
+ assert.equal(viewerFileView(row,old),null);
+ assert.equal(viewerFileView({...row,archive_image_reviewed:"1"},old),null);
+ assert.equal(viewerFileView({...row,archive_image_reviewed:1},old)?.group,"ARCHIVE_IMAGE");
+ assert.equal(viewerFileView({...row,archive_image_reviewed:1},canonical)?.group,"IMAGE");
+ assert.equal(viewerFileView({...row,archive_image_reviewed:1,provider_modified_at:"changed"},old),null);
+});

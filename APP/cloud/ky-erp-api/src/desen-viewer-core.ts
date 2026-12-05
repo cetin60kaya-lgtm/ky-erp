@@ -15,11 +15,12 @@ export function viewerFileView(row:Row,canonicalImageUrl:unknown){
   const id=text(row.asset_id),group=viewerFileGroup(row.relation_type,row.extension);
   if(!viewerId(id)||!group||!row.provider_modified_at||!row.publication_modified_at||
      text(row.publication_modified_at)!==text(row.provider_modified_at)||!/^([0-9a-f]{64})$/.test(text(row.publication_sha256)))return null;
-  if(group==="IMAGE"&&text(canonicalImageUrl)!=="/api/file-hub/files/"+encodeURIComponent(id)+"/preview")return null;
+  const extraImage=group==="IMAGE"&&text(canonicalImageUrl)!=="/api/file-hub/files/"+encodeURIComponent(id)+"/preview";
+  if(extraImage&&row.archive_image_reviewed!==1)return null;
   const extension=upper(row.extension);
   // Source JPG duplicate is kept in Drive, not shown twice in the staff view.
   if(group==="DESIGN"&&/^MODEL\.(?:JPE?G|PNG|WEBP)$/i.test(text(row.file_name)))return null;
-  return {id,name:text(row.file_name),group,role:upper(row.relation_type),extension,sizeBytes:Number(row.size_bytes||0),modifiedAt:text(row.publication_modified_at),
+  return {id,name:text(row.file_name),group:extraImage?"ARCHIVE_IMAGE":group,role:upper(row.relation_type),extension,sizeBytes:Number(row.size_bytes||0),modifiedAt:text(row.publication_modified_at),
     previewable:["PDF","JPG","JPEG","PNG","WEBP"].includes(extension)};
 }
 export function viewerContentType(extension:unknown){
@@ -29,3 +30,23 @@ export function viewerContentType(extension:unknown){
 // 50 MB decimal: shared download limit, no separate catalog/QR limit.
 export const VIEWER_MAX_BYTES=50_000_000;
 export const viewerSizeAllowed=(value:unknown)=>Number.isSafeInteger(Number(value))&&Number(value)>0&&Number(value)<=VIEWER_MAX_BYTES;
+
+// SQL fragment: only read in queries with scoped relation, asset and location aliases.
+export const reviewedArchiveImageSql = `EXISTS (
+ SELECT 1 FROM file_hub_events ev
+ JOIN model_records am ON am.id=r.entity_id AND am.main_company_slug=r.main_company_slug AND am.deleted_at IS NULL
+ WHERE r.relation_type='MODEL_IMAGE'
+ AND ev.id=json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerArchiveReviewId')
+ AND ev.main_company_slug=r.main_company_slug AND ev.file_asset_id=a.id
+ AND ev.event_type='DESEN_ARCHIVE_OPERATOR_REVIEW' AND ev.actor_type='USER'
+ AND json_valid(ev.details)
+ AND json_extract(CASE WHEN json_valid(ev.details) THEN ev.details ELSE '{}' END,'$.proof.role')='MODEL_IMAGE'
+ AND json_extract(CASE WHEN json_valid(ev.details) THEN ev.details ELSE '{}' END,'$.proof.assetId')=a.id
+ AND json_extract(CASE WHEN json_valid(ev.details) THEN ev.details ELSE '{}' END,'$.proof.modelId')=r.entity_id
+ AND json_extract(CASE WHEN json_valid(ev.details) THEN ev.details ELSE '{}' END,'$.proof.companyId')=COALESCE(NULLIF(am.company_id,''),am.customer_id,'')
+ AND (COALESCE(am.company_id,'')='' OR COALESCE(am.customer_id,'')='' OR am.company_id=am.customer_id)
+ AND json_extract(CASE WHEN json_valid(ev.details) THEN ev.details ELSE '{}' END,'$.proof.providerFileId')=l.provider_file_id
+ AND json_extract(CASE WHEN json_valid(ev.details) THEN ev.details ELSE '{}' END,'$.proof.connectionId')=l.storage_connection_id
+ AND json_extract(CASE WHEN json_valid(ev.details) THEN ev.details ELSE '{}' END,'$.proof.providerModifiedAt')=l.provider_modified_at
+ AND json_extract(CASE WHEN json_valid(ev.details) THEN ev.details ELSE '{}' END,'$.proof.sha256')=json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerSha256')
+)`;

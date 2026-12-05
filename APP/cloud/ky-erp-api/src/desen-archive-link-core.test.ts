@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
 import {archiveReviewFields,equalArchiveProof,INSERT_ARCHIVE_REVIEW_RELATIONS,PUBLISH_ARCHIVE_REVIEW_RELATIONS} from "./desen-archive-link-core.ts";
+import {reviewedArchiveImageSql} from "./desen-viewer-core.ts";
 import {readFileSync} from "node:fs";
 test("review is separate, requires content confirmation, part, revision and outgoing BOY",()=>{
  const valid={confirmedContent:true,part:"FRONT",designRevision:"R1",evidenceNote:"Verified customer source",boy:"33"};
@@ -42,13 +43,14 @@ test("one stale revision aborts the whole model group",()=>{
  db.close();
 });
 
-test("mobile publication is separate; non-cover image cannot replace existing cover",()=>{
+test("reviewed non-cover image publishes separately without replacing the cover",()=>{
  const {db,link,items}=fixture();assert.equal(Number(link().changes),4);
  assert.equal(db.prepare("SELECT COUNT(*) n FROM file_hub_relations WHERE json_extract(metadata,'$.viewerPublished')=1").get()!.n,0);
  const publish=(rows:typeof items)=>db.prepare(PUBLISH_ARCHIVE_REVIEW_RELATIONS).run(JSON.stringify(rows),"tenant","model","customer","t");
- assert.equal(Number(publish(items).changes),0);
- assert.equal(Number(publish(items.filter(p=>p.role!=="MODEL_IMAGE")).changes),3);
- assert.equal(db.prepare("SELECT COUNT(*) n FROM file_hub_relations WHERE json_extract(metadata,'$.viewerPublished')=1").get()!.n,3);
+ assert.equal(Number(publish(items.map(p=>p.role==="MODEL_IMAGE"?{...p,reviewId:"forged"}:p)).changes),0);
+ assert.equal(Number(publish(items).changes),4);
+ assert.equal(db.prepare("SELECT json_extract(metadata, '$.viewerArchiveReviewId') AS review_id FROM file_hub_relations WHERE relation_type='MODEL_IMAGE'").get()!.review_id,"review1");
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM file_hub_relations WHERE json_extract(metadata,'$.viewerPublished')=1").get()!.n,4);
  assert.equal(db.prepare("SELECT image_url FROM model_records").get()!.image_url,"old-cover");db.close();
 });
 
@@ -60,5 +62,19 @@ test("existing non-archive link can publish only via fresh actual review event a
  assert.equal(Number(publish([p]).changes),1);
  const row=db.prepare("SELECT source,metadata FROM file_hub_relations WHERE file_asset_id='a0'").get()!;
  assert.equal(row.source,"MANUAL");assert.equal(JSON.parse(String(row.metadata)).legacy,1);
+ db.close();
+});
+
+test("viewer checks the linked audit event for the exact non-cover model and revision",()=>{
+ const {db,link,items}=fixture(); link();
+ const query=db.prepare(`SELECT CASE WHEN ${reviewedArchiveImageSql} THEN 1 ELSE 0 END ok FROM file_hub_relations r JOIN file_hub_assets a ON a.id=r.file_asset_id JOIN file_hub_locations l ON l.file_asset_id=a.id WHERE r.file_asset_id='a1'`);
+ assert.equal(query.get()!.ok,0);
+ assert.equal(Number(db.prepare(PUBLISH_ARCHIVE_REVIEW_RELATIONS).run(JSON.stringify([items[1]]),"tenant","model","customer","t").changes),1);
+ assert.equal(query.get()!.ok,1);
+ db.exec("UPDATE model_records SET company_id='other', customer_id='other' WHERE id='model'");
+ assert.equal(query.get()!.ok,0);
+ db.exec("UPDATE model_records SET company_id='customer', customer_id='customer' WHERE id='model'");
+ db.exec("UPDATE file_hub_locations SET provider_modified_at='new' WHERE id='l1'");
+ assert.equal(query.get()!.ok,0);
  db.close();
 });

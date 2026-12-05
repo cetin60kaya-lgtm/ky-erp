@@ -5,7 +5,7 @@ import { hash } from "bcryptjs";
 import { getAuthenticatedUser } from "./auth-cloud";
 import { calculateStatutoryAnnualLeave, calculateAnnualLeaveBalance } from "./ik-relational-cloud";
 import { savePersonnelProductionEntry } from "./production-runtime-v2";
-import { viewerId, viewerOccupations, viewerFileView, viewerContentType, viewerSizeAllowed } from "./desen-viewer-core.ts";
+import { viewerId, viewerOccupations, viewerFileView, viewerContentType, viewerSizeAllowed, reviewedArchiveImageSql } from "./desen-viewer-core.ts";
 import { streamPublishedDesignViewerFile } from "./file-hub-cloud-oauth";
 import { designPhotoSearchTerms } from "./desen-ai";
 
@@ -172,7 +172,8 @@ async function viewerContext(c:any){
 async function publishedViewerRows(c:any,scope:any,assetId=""){
   const sql=`SELECT DISTINCT a.id asset_id,a.file_name,a.extension,a.size_bytes,r.relation_type,l.provider_modified_at,l.provider_file_id,l.storage_connection_id,l.relative_path,
     json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerProviderModifiedAt') publication_modified_at,
-    json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerSha256') publication_sha256
+    json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerSha256') publication_sha256,
+    CASE WHEN ${reviewedArchiveImageSql} THEN 1 ELSE 0 END archive_image_reviewed
     FROM file_hub_relations r JOIN file_hub_assets a ON a.id=r.file_asset_id AND a.main_company_slug=r.main_company_slug
     JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1
     JOIN file_hub_connections sc ON sc.id=l.storage_connection_id AND sc.main_company_slug=l.main_company_slug AND sc.is_active=1 AND sc.provider_type='GOOGLE_DRIVE'
@@ -216,10 +217,10 @@ function registerDesignViewerRoutes(app:any){
     // No private metadata, Drive paths or raw AI descriptions leave the server.
     const base=`WITH images AS (
       SELECT m.id,m.model_name,m.model_code,m.customer_name,COALESCE(NULLIF(m.company_id,''),m.customer_id,'') company_id,
-        MAX(CASE WHEN r.relation_type='MODEL_IMAGE' THEN a.id END) image_id,
-        MIN(CASE WHEN r.relation_type='MODEL_IMAGE' THEN a.first_seen_at END) first_seen_at,
-        MAX(CASE WHEN r.relation_type='MODEL_IMAGE' THEN json_extract(CASE WHEN json_valid(a.metadata) THEN a.metadata ELSE '{}' END,'$.providerCreatedAt') END) created_at,
-        MAX(CASE WHEN r.relation_type='MODEL_IMAGE' THEN l.provider_modified_at END) modified_at,MAX(l.provider_modified_at) file_modified_at,
+        MAX(CASE WHEN r.relation_type='MODEL_IMAGE' AND m.image_url='/api/file-hub/files/'||a.id||'/preview' THEN a.id END) image_id,
+        MIN(CASE WHEN r.relation_type='MODEL_IMAGE' AND m.image_url='/api/file-hub/files/'||a.id||'/preview' THEN a.first_seen_at END) first_seen_at,
+        MAX(CASE WHEN r.relation_type='MODEL_IMAGE' AND m.image_url='/api/file-hub/files/'||a.id||'/preview' THEN json_extract(CASE WHEN json_valid(a.metadata) THEN a.metadata ELSE '{}' END,'$.providerCreatedAt') END) created_at,
+        MAX(CASE WHEN r.relation_type='MODEL_IMAGE' AND m.image_url='/api/file-hub/files/'||a.id||'/preview' THEN l.provider_modified_at END) modified_at,MAX(l.provider_modified_at) file_modified_at,
         MAX(CASE WHEN r.relation_type='MODEL_IMAGE' AND json_extract(CASE WHEN json_valid(j.data) THEN j.data ELSE '{}' END,'$.metadata.analysis.visionStatus')='COMPLETED'
           AND json_extract(CASE WHEN json_valid(j.data) THEN j.data ELSE '{}' END,'$.metadata.analysis.sourceFingerprint') =
             a.id||':'||json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerSha256')
@@ -232,7 +233,7 @@ function registerDesignViewerRoutes(app:any){
       LEFT JOIN json_store j ON j.scope='DESEN_WORKFLOW_MODEL' AND j.main_company_slug=m.main_company_slug AND j.file_name=m.id
       WHERE m.main_company_slug=? AND m.deleted_at IS NULL
         AND UPPER(COALESCE(m.status,'')) NOT IN ('ARCHIVE','ARCHIVED','CANCELLED','IPTAL')
-        AND ((r.relation_type='MODEL_IMAGE' AND UPPER(a.extension) IN ('JPG','JPEG','PNG','WEBP') AND m.image_url='/api/file-hub/files/'||a.id||'/preview')
+        AND ((r.relation_type='MODEL_IMAGE' AND UPPER(a.extension) IN ('JPG','JPEG','PNG','WEBP') AND (m.image_url='/api/file-hub/files/'||a.id||'/preview' OR ${reviewedArchiveImageSql}))
           OR (r.relation_type='PLACEMENT' AND UPPER(a.extension) IN ('PDF','AI','PSD','PSB','EPS'))
           OR (r.relation_type IN ('MODEL_SOURCE','OUTGOING_DESIGN','RIP_PDF') AND UPPER(a.extension) IN ('PDF','PSD','PSB','AI','EPS','TIF','TIFF','JPG','JPEG','PNG','WEBP')
             AND UPPER(a.file_name) NOT IN ('MODEL.JPG','MODEL.JPEG','MODEL.PNG','MODEL.WEBP')))
