@@ -162,3 +162,13 @@ test("unindexed PDF, changed SHA, moved file, mismatched identity, root change a
   }finally{f.sql.close()}
  }
 });
+
+test("admission before idle maintenance validates the same single PDF delta and fences the old proof",async()=>{const f=fixture();try{
+ const now=Date.now(),old=await stepScopeProof(f.db,"tenant",f.source,true,()=>now);
+ indexedPdf(f,"p2","new.pdf");const {source,reads}=deltaSource(f,pdfDelta("p2","new.pdf"));
+ const next=await requireScopeProof(f.db,"tenant",source,false,()=>now+1);
+ assert.notEqual(next,old?.proofId);assert.deepEqual(reads,["p2","p2"]);
+ const view=await getScopeProofView(f.db,"tenant");assert.equal(view?.state,"READY");assert.equal(view?.files,3);assert.equal(view?.proofId,next);
+ const gate=(id:string)=>Number(f.sql.prepare("SELECT "+SCOPE_QUEUE_SQL+" n").get(...scopeQueueArgs("tenant",id,config,now+1))?.n);
+ assert.equal(gate(String(old?.proofId)),0);assert.equal(gate(String(next)),1);
+ }finally{f.sql.close()}});

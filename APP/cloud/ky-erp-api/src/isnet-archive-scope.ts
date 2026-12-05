@@ -414,6 +414,19 @@ export async function requireScopeProof(db:DB,tenant:string,source:ScopeSource,g
   const started=clock();for(let i=0;i<4&&clock()-started<5000;i++)if(await advanceChanges(p,source))return p.id;
   throw Error("DRIVE_SCOPE_INCOMPLETE");
  }catch(e){
-  const code=safeScopeError(e);p.state="REVIEW_REQUIRED";p.error=code;await replaceScopeRecord(db,tenant,row.data,p,row.updated_at).catch(()=>false);throw Error(code);
+  const code=safeScopeError(e);
+  // An admission can observe a single new file before the maintenance tick.
+  // Reuse the exact same bounded delta proof, never bypass the SQL READY fence.
+  if(source.file&&["DRIVE_SCOPE_CHANGED","DRIVE_SCOPE_INDEX_MISMATCH"].includes(code)){
+   const result=await refreshReadyScopeProof(db,tenant,source,clock);
+   if(result==="RENEWED"){
+    const current=await loadScopeRecord(db,tenant),next=current?JSON.parse(current.data) as ScopeProof:null;
+    if(next&&same(next.config,source.config)&&next.state==="READY"&&!next.queue.length&&next.completedAt&&clock()-next.completedAt<=TTL&&clock()>=next.completedAt)return next.id;
+    throw Error("DRIVE_SCOPE_NOT_READY");
+   }
+   // A concurrent winner or partial cursor must not be treated as admission.
+   if(result==="UNCHANGED"||result==="PENDING")throw Error("DRIVE_SCOPE_NOT_READY");
+  }
+  p.state="REVIEW_REQUIRED";p.error=code;await replaceScopeRecord(db,tenant,row.data,p,row.updated_at).catch(()=>false);throw Error(code);
  }
 }
