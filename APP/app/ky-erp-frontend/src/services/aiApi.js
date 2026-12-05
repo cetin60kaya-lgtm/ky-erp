@@ -50,11 +50,11 @@ function normalizeConversationPayload(payload) {
 }
 
 export const getAiStatus = () => apiGet("/ai/status");
-export const getAiConversations = () => apiGet("/ai/conversations");
-export async function getAiConversation(id) {
-  return normalizeConversationPayload(await apiGet(`/ai/conversations/${encodeURIComponent(id)}`));
+export const getAiConversations = (mainCompanySlug) => apiGet("/ai/conversations", { mainCompanySlug }, { forceFresh:true });
+export async function getAiConversation(id, mainCompanySlug) {
+  return normalizeConversationPayload(await apiGet(`/ai/conversations/${encodeURIComponent(id)}`, { mainCompanySlug }, { forceFresh:true }));
 }
-export const deleteAiConversation = (id) => apiDelete(`/ai/conversations/${encodeURIComponent(id)}`);
+export const deleteAiConversation = (id, mainCompanySlug) => apiDelete(`/ai/conversations/${encodeURIComponent(id)}`, { mainCompanySlug });
 export async function sendAiMessage(payload, signal) {
   activeAiMainCompanySlug = payload?.mainCompanySlug || payload?.pageContext?.mainCompanySlug || activeAiMainCompanySlug;
   const response = await apiFetch("/ai/chat", {

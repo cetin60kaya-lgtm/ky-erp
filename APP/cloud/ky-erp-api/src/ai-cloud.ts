@@ -5,12 +5,13 @@ import { getAuthenticatedUser } from "./auth-cloud";
 import { checkCompanyAiAllowance, recordCompanyAiUsage, registerCompanyBillingRoutes } from "./company-billing-cloud";
 import { canWriteAccounting, cancelAccountingAction, confirmAccountingAction, proposeAccountingAction } from "./accounting-ai-write";
 
+import {aiConversationIdentity,deleteOwnAiConversation,getOwnAiConversation,listOwnAiConversations,saveOwnAiConversation} from "./ai-conversation-ownership.ts";
+
 type Bindings = Cloudflare.Env;
 type Variables = { requestId: string };
 type AppEnv = { Bindings: Bindings; Variables: Variables };
 type Row = Record<string, any>;
 
-const CONVERSATION_SCOPE = "KYERP_AI_CONVERSATION";
 const MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 const DEFAULT_AI_GATEWAY_ID = "default";
 const MAX_HISTORY_MESSAGES = 14;
@@ -44,9 +45,8 @@ async function secureSlugOf(c:Context<AppEnv>,user:Row,body:Row={}){
   return{ok:true,slug};
 }
 function scopeError(c:Context<AppEnv>,scope:Row){return c.json({ok:false,error:{code:scope.code,message:scope.message}},Number(scope.status||403) as any);}
-async function conversationGet(c:Context<AppEnv>,id:string,slug:string){ const row=await c.env.DB.prepare(`SELECT id,file_name,data,created_at,updated_at FROM json_store WHERE scope=? AND file_name=? AND main_company_slug=? ORDER BY updated_at DESC LIMIT 1`).bind(CONVERSATION_SCOPE,id,slug).first<Row>(); if(!row)return null; const data=objectOf(row.data); return {...data,id:text(data.id||row.file_name),storeId:text(row.id),title:text(data.title||"KY ERP Sohbeti"),messages:cleanMessages(data.messages),createdAt:text(data.createdAt||row.created_at),updatedAt:text(data.updatedAt||row.updated_at)}; }
-async function conversationPut(c:Context<AppEnv>,id:string,slug:string,data:Row){ const current=await c.env.DB.prepare(`SELECT id,created_at FROM json_store WHERE scope=? AND file_name=? AND main_company_slug=? ORDER BY updated_at DESC LIMIT 1`).bind(CONVERSATION_SCOPE,id,slug).first<Row>(); const ts=nowIso(),payload={...data,id,messages:cleanMessages(data.messages),createdAt:text(data.createdAt||current?.created_at||ts),updatedAt:ts}; if(current?.id){await c.env.DB.prepare("UPDATE json_store SET data=?,updated_at=? WHERE id=?").bind(JSON.stringify(payload),ts,current.id).run();return payload;} await c.env.DB.prepare(`INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`).bind(crypto.randomUUID(),CONVERSATION_SCOPE,slug,id,JSON.stringify(payload),ts,ts).run(); return payload; }
-async function conversationList(c:Context<AppEnv>,slug:string){ const result=await c.env.DB.prepare(`SELECT file_name,data,created_at,updated_at FROM json_store WHERE scope=? AND main_company_slug=? ORDER BY updated_at DESC LIMIT 80`).bind(CONVERSATION_SCOPE,slug).all<Row>(); return (result.results||[]).map(row=>{const data=objectOf(row.data);return{id:text(data.id||row.file_name),title:text(data.title||"KY ERP Sohbeti"),createdAt:text(data.createdAt||row.created_at),updatedAt:text(data.updatedAt||row.updated_at),messageCount:cleanMessages(data.messages).length};}); }
+function missingConversation(c:Context<AppEnv>){return c.json({ok:false,error:{code:"CONVERSATION_NOT_FOUND",message:"Konuşma bulunamadı. Yeni bir sohbet açabilirsiniz."}},404);}
+function missingConversationIdentity(c:Context<AppEnv>){return c.json({ok:false,error:{code:"UNAUTHORIZED",message:"Doğrulanmış kullanıcı gerekli."}},401);}
 
 function moduleScopePatterns(moduleKey:unknown){const module=text(moduleKey).toLocaleLowerCase("tr-TR");if(module==="boyahane")return["BOYAHANE_%"];if(module==="desen")return["DESEN_%"];if(module==="e-belge"||module==="ebelge")return["ISNET_%","E_BELGE_%"];if(module==="muhasebe")return["MUHASEBE_%","ACCOUNTING_%","COMPANY_%"];if(module==="uretim"||module==="imalat")return["PRODUCTION_%","IMALAT_%","MODEL_%"];if(module==="ik")return["IK_%","HR_%"];return[];}
 function compactSourceRow(row:Row){const data=objectOf(row.data),allow=["id","modelName","companyName","orderNo","colorName","pantone","colorHex","paintType","dyeType","productName","lotNo","remainingKg","status","version","totalPreparedKg","amount","documentNo","invoiceNo","sourceType","referenceCode","action","description","note","createdAt","updatedAt"],summary:Row={scope:text(row.scope),key:text(row.file_name)};for(const key of allow){const value=data[key];if(value!==undefined&&value!==null&&value!=="")summary[key]=value;}if(Array.isArray(data.lines))summary.lines=data.lines.slice(0,8).map((line:Row)=>({productName:text(line.productName||line.productNameSnapshot),referenceGram:Number(line.referenceGram??line.totalGr??line.trialTotalGr??0),lotNo:text(line.lotNo||line.lotNoSnapshot)}));return summary;}
@@ -64,9 +64,30 @@ function actionCard(action:Row){return{actionId:action.id,type:action.type,statu
 export function registerAiCloudRoutes(app:Hono<AppEnv>){
   registerCompanyBillingRoutes(app);
   app.get("/api/ai/status",async c=>c.json({ok:true,success:true,enabled:Boolean(c.env.AI),model:MODEL,provider:"Cloudflare Workers AI",gateway:{enabled:Boolean(c.env.AI),id:gatewayId(c),skipCache:true,collectLog:gatewayCollectLogs(c)},persistentConversations:true,fileHubAware:true,fileHubPermissionAware:true,tenantScoped:true,meteredBilling:true,accountingActions:true,accountingActionsRequireConfirmation:true}));
-  app.get("/api/ai/conversations",async c=>{const user=await getAuthenticatedUser(c) as Row|null;if(!user)return c.json({ok:false,error:{code:"UNAUTHORIZED",message:"Oturum gerekli."}},401);const scope=await secureSlugOf(c,user);if(!scope.ok)return scopeError(c,scope);return c.json({ok:true,success:true,conversations:await conversationList(c,scope.slug)});});
-  app.get("/api/ai/conversations/:id",async c=>{const user=await getAuthenticatedUser(c) as Row|null;if(!user)return c.json({ok:false,error:{code:"UNAUTHORIZED",message:"Oturum gerekli."}},401);const scope=await secureSlugOf(c,user);if(!scope.ok)return scopeError(c,scope);const conversation=await conversationGet(c,c.req.param("id"),scope.slug);if(!conversation)return c.json({ok:false,error:{code:"NOT_FOUND",message:"Konuşma bulunamadı."}},404);return c.json({ok:true,success:true,conversation});});
-  app.delete("/api/ai/conversations/:id",async c=>{const user=await getAuthenticatedUser(c) as Row|null;if(!user)return c.json({ok:false,error:{code:"UNAUTHORIZED",message:"Oturum gerekli."}},401);const scope=await secureSlugOf(c,user);if(!scope.ok)return scopeError(c,scope);await c.env.DB.prepare(`DELETE FROM json_store WHERE scope=? AND file_name=? AND main_company_slug=?`).bind(CONVERSATION_SCOPE,c.req.param("id"),scope.slug).run();return c.json({ok:true,success:true});});
+  app.get("/api/ai/conversations",async c=>{
+    c.header("Cache-Control","private, no-store");
+    const user=await getAuthenticatedUser(c) as Row|null;if(!user)return missingConversationIdentity(c);
+    const scope=await secureSlugOf(c,user);if(!scope.ok)return scopeError(c,scope);
+    const owner=aiConversationIdentity(scope.slug,user.id);if(!owner)return missingConversationIdentity(c);
+    return c.json({ok:true,success:true,conversations:await listOwnAiConversations(c.env.DB,owner)});
+  });
+  app.get("/api/ai/conversations/:id",async c=>{
+    c.header("Cache-Control","private, no-store");
+    const user=await getAuthenticatedUser(c) as Row|null;if(!user)return missingConversationIdentity(c);
+    const scope=await secureSlugOf(c,user);if(!scope.ok)return scopeError(c,scope);
+    const owner=aiConversationIdentity(scope.slug,user.id);if(!owner)return missingConversationIdentity(c);
+    const result=await getOwnAiConversation(c.env.DB,owner,c.req.param("id"));
+    if(!result)return missingConversation(c);
+    return c.json({ok:true,success:true,conversation:{...result.conversation,messages:cleanMessages(result.conversation.messages)}});
+  });
+  app.delete("/api/ai/conversations/:id",async c=>{
+    c.header("Cache-Control","private, no-store");
+    const user=await getAuthenticatedUser(c) as Row|null;if(!user)return missingConversationIdentity(c);
+    const scope=await secureSlugOf(c,user);if(!scope.ok)return scopeError(c,scope);
+    const owner=aiConversationIdentity(scope.slug,user.id);if(!owner)return missingConversationIdentity(c);
+    if(!await deleteOwnAiConversation(c.env.DB,owner,c.req.param("id")))return missingConversation(c);
+    return c.json({ok:true,success:true});
+  });
 
   // Advisory-only check of staged rows; no customer or operator names and no business writes.
   app.post("/api/ai/production-review",async c=>{
@@ -99,15 +120,22 @@ export function registerAiCloudRoutes(app:Hono<AppEnv>){
   });
 
   app.post("/api/ai/chat",async c=>{
+    c.header("Cache-Control","private, no-store");
     const user=await getAuthenticatedUser(c) as Row|null;if(!user)return c.json({ok:false,error:{code:"UNAUTHORIZED",message:"Oturum gerekli."}},401);
     const body=await bodyOf(c),message=text(body.message);if(!message)return c.json({ok:false,error:{code:"MESSAGE_REQUIRED",message:"Mesaj boş olamaz."}},400);if(!c.env.AI)return c.json({ok:false,error:{code:"AI_BINDING_MISSING",message:"Cloudflare Workers AI bağlantısı yapılandırılmamış."}},503);
     const scope=await secureSlugOf(c,user,body);if(!scope.ok)return scopeError(c,scope);const slug=scope.slug,allowance=await checkCompanyAiAllowance(c.env.DB,slug);if(!allowance.allowed)return c.json({ok:false,error:{code:allowance.code||"AI_USAGE_BLOCKED",message:allowance.message||"Firma AI kullanımına kapalı.",details:{usage:allowance.usage||null,profile:allowance.profile||null}}},allowance.code==="AI_MONTHLY_LIMIT_REACHED"?429:403);
-    const conversationId=text(body.conversationId||crypto.randomUUID()),current=await conversationGet(c,conversationId,slug),previous=cleanMessages(current?.messages).filter(row=>row.role!=="tool"),pageContext=objectOf(body.pageContext),[source,files]=await Promise.all([sourceContext(c,slug,pageContext.module,user),fileHubContext(c,slug,message,pageContext.module,user)]),compactContext=JSON.stringify(source.rows).slice(0,22000),fileContext=JSON.stringify(files.rows).slice(0,22000),history=previous.slice(-MAX_HISTORY_MESSAGES).map(row=>({role:row.role,content:row.content}));
+    const owner=aiConversationIdentity(slug,user.id);if(!owner)return missingConversationIdentity(c);
+    const requestedId=text(body.conversationId);
+    const owned=body.conversationId!==undefined&&body.conversationId!==null?await getOwnAiConversation(c.env.DB,owner,requestedId):null;
+    if(body.conversationId!==undefined&&body.conversationId!==null&&!owned)return missingConversation(c);
+    const current=owned?.conversation,previous=cleanMessages(current?.messages).filter(row=>row.role!=="tool"),pageContext=objectOf(body.pageContext),[source,files]=await Promise.all([sourceContext(c,slug,pageContext.module,user),fileHubContext(c,slug,message,pageContext.module,user)]),compactContext=JSON.stringify(source.rows).slice(0,22000),fileContext=JSON.stringify(files.rows).slice(0,22000),history=previous.slice(-MAX_HISTORY_MESSAGES).map(row=>({role:row.role,content:row.content}));
     const messages=[{role:"system",content:systemPrompt(pageContext,source.count,files.count)},{role:"system",content:`Canlı KY ERP iş bağlamı (JSON, sadece bu tenant ve yetkili modül): ${compactContext||"[]"}`},{role:"system",content:`File Hub dosya/ilişki bağlamı (JSON, sadece bu tenant ve kullanıcının yetkili olduğu modüller): ${fileContext||"[]"}`},...history,{role:"user",content:message}];
     let result:unknown;try{result=await c.env.AI.run(MODEL,{messages,temperature:0.2,max_tokens:1600},gatewayOptions(c,slug,user,pageContext.module));}catch(error){console.error("KY ERP Workers AI / AI Gateway error",error);return c.json({ok:false,error:{code:"AI_PROVIDER_ERROR",message:"KY ERP AI şu anda yanıt üretemedi. Biraz sonra tekrar deneyin."}},502);}
     const usage=(result as Row)?.usage||null;let billingUsage:Row={recorded:false,reason:"PROVIDER_USAGE_MISSING"};try{billingUsage=await recordCompanyAiUsage(c.env.DB,{mainCompanySlug:slug,usage,sourceRef:text(c.get?.("requestId"))||crypto.randomUUID(),actorUserId:text(user.id),model:MODEL,note:"KY ERP AI chat"});}catch(error){console.error("KY ERP AI billing ledger write failed",error);billingUsage={recorded:false,reason:"LEDGER_WRITE_FAILED"};}
     let proposed:Row|null=null;if(canWriteAccounting(user)&&["MUHASEBE","ASISTAN"].includes(normalizeModuleKey(pageContext.module)||"ASISTAN")){try{proposed=await proposeAccountingAction(c,slug,user,message) as Row|null;}catch(error){console.error("KY ERP AI accounting proposal failed",error);}}
-    const actions=proposed&&!proposed.blocked?[actionCard(proposed)]:[],answerBase=aiText(result)||"KY ERP AI yanıt üretemedi.",answer=proposed?.blocked?`${answerBase}\n\nMuhasebe işlem kartı oluşturulmadı: ${text(proposed.message)}`:answerBase,ts=nowIso(),totalSources=source.count+files.count,nextMessages=[...previous,{id:crypto.randomUUID(),role:"user",content:message,createdAt:ts,actions:[],sourceCount:0},{id:crypto.randomUUID(),role:"assistant",content:answer,createdAt:ts,actions,sourceCount:totalSources}],saved=await conversationPut(c,conversationId,slug,{...current,id:conversationId,title:current?.title||titleFrom(message),pageContext:{...pageContext,mainCompanySlug:slug},messages:nextMessages});
+    const actions=proposed&&!proposed.blocked?[actionCard(proposed)]:[],answerBase=aiText(result)||"KY ERP AI yanıt üretemedi.",answer=proposed?.blocked?`${answerBase}\n\nMuhasebe işlem kartı oluşturulmadı: ${text(proposed.message)}`:answerBase,ts=nowIso(),totalSources=source.count+files.count,nextMessages=[...previous,{id:crypto.randomUUID(),role:"user",content:message,createdAt:ts,actions:[],sourceCount:0},{id:crypto.randomUUID(),role:"assistant",content:answer,createdAt:ts,actions,sourceCount:totalSources}],saved=await saveOwnAiConversation(c.env.DB,owner,owned?{id:owned.conversation.id,revision:owned.revision}:null,{title:current?.title||titleFrom(message),pageContext:{...pageContext,mainCompanySlug:slug},messages:cleanMessages(nextMessages)});
+    if(!saved)return c.json({ok:false,error:{code:"CONVERSATION_CHANGED",message:"Konuşma bu sırada değişti. Tekrar göndermeden önce güncel geçmişi açın."}},409);
+    const conversationId=saved.id;
     return c.json({ok:true,success:true,conversationId,answer,actions,actionBlocked:proposed?.blocked?{code:proposed.code,message:proposed.message}:null,sourceCount:totalSources,fileHubSourceCount:files.count,sourceContextDegraded:source.degraded||files.degraded,usage,billingUsage,model:MODEL,provider:"Cloudflare Workers AI",gateway:{id:gatewayId(c),logging:gatewayCollectLogs(c)},updatedAt:saved.updatedAt});
   });
 

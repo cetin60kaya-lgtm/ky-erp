@@ -1,3 +1,4 @@
+import { isPrivateAiConversationScope } from "./ai-conversation-ownership.ts";
 import { isInternalScopeXmlRead } from "./isnet-scope-xml-read.ts";
 import { writeCurrentAccount } from "./accounting-current-write.ts";
 import { auditCompanyBalance, summarizeCompanyBalanceAudit } from "./accounting-balance-audit";
@@ -405,7 +406,7 @@ async function jsonStoreList(
   scope: string,
   slug = slugOf(c),
 ): Promise<Array<DatabaseRow & { storeId: string; fileName: string }>> {
-  if (isInternalScopeXmlRead(scope)) return [];
+  if (isInternalScopeXmlRead(scope) || isPrivateAiConversationScope(scope)) return [];
   if (!(await tableExists(c, "json_store"))) return [];
   const columns = await tableColumns(c, "json_store");
   const clauses = ["scope = ?"];
@@ -433,7 +434,7 @@ async function jsonStoreGet(
   slug = slugOf(c),
 ): Promise<(DatabaseRow & { storeId: string; fileName: string }) | null> {
   // Scoped XML diagnostics are visible only through the same-owner status route.
-  if (isInternalScopeXmlRead(scope)) return null;
+  if (isInternalScopeXmlRead(scope) || isPrivateAiConversationScope(scope)) return null;
   if (!(await tableExists(c, "json_store"))) return null;
   const columns = await tableColumns(c, "json_store");
   const clauses = ["scope = ?", "file_name = ?"];
@@ -462,7 +463,7 @@ async function jsonStorePut(
   data: DatabaseRow,
   slug = slugOf(c),
 ): Promise<DatabaseRow> {
-  if (isInternalScopeXmlRead(scope)) throw new Error("PRIVATE_JSON_SCOPE");
+  if (isInternalScopeXmlRead(scope) || isPrivateAiConversationScope(scope)) throw new Error("PRIVATE_JSON_SCOPE");
   if (!(await tableExists(c, "json_store"))) {
     throw new Error("json_store tablosu bulunamadı.");
   }
