@@ -1,3 +1,4 @@
+import DesenSourceOverview from "./DesenSourceOverview";
 import { useState } from "react";
 import "../modules/cleanWorkflow.css";
 import "./desenWorkflow.css";
@@ -34,7 +35,7 @@ const SCREEN_COPY = {
   "gelen-desenler": {
     title: "Gelen Desenler",
     description:
-      "Google Drive ve diğer kaynaklar File Hub üzerinden modellere bağlanır; bu ekran R2 gelen dosya kuyruğunu ve kaynak bağlantılarını gösterir.",
+      "Drive kaynak indeksini, kart açma adaylarını ve ayrıca manuel R2 yüklemelerini tek ekranda izleyin.",
   },
 };
 
@@ -87,6 +88,7 @@ export default function DesenPage({ activeTab, activeMainCompany, openModule }) 
           ) : null}
         </header>
         {showFolderSettings ? <DesenFolderSettingsBar activeMainCompany={activeMainCompany} /> : isInbox ? <details className="dw-storage-details"><summary>Dosya kaynakları ve depolama ayarları</summary><DesenFolderSettingsBar activeMainCompany={activeMainCompany}/></details> : null}
+        {isInbox?<DesenSourceOverview activeMainCompany={activeMainCompany}/>:null}
         {page}
       </section>
     </div>

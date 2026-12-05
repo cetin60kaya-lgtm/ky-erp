@@ -1,7 +1,7 @@
 // @ts-nocheck
 import type { Hono } from "hono";
 import { getAuthenticatedUser } from "./auth-cloud";
-import { ensureCloudModelImagePreview, readFileHubAssetForMail } from "./file-hub-cloud-oauth";
+import { ensureCloudModelImagePreview, readFileHubAssetForMail, readVerifiedCloudDesignImage } from "./file-hub-cloud-oauth";
 
 type Bindings = Cloudflare.Env;
 type Variables = { requestId: string };
@@ -180,7 +180,8 @@ export function registerFileHubPreviewRoutes(app: Hono<AppEnv>) {
     }
     let key = text(asset.preview_storage_key);
     let status = upper(asset.preview_status);
-    if ((!key || status !== "READY") && upper(asset.source_type) === "CLOUD_API" &&
+    let object = key && status==="READY" ? await c.env.FILES.get(key) : null;
+    if ((!key || status !== "READY" || !object) && upper(asset.source_type) === "CLOUD_API" &&
         ["JPG","JPEG","PNG","WEBP","AI","PDF","TIF","TIFF"].includes(upper(asset.extension))) {
       try {
         if (await ensureCloudModelImagePreview(c,slug,id)) {
@@ -189,16 +190,19 @@ export function registerFileHubPreviewRoutes(app: Hono<AppEnv>) {
           ).bind(id,slug).first<Row>();
           key = text(ready?.preview_storage_key);
           status = upper(ready?.preview_status);
+          object = key && status==="READY" ? await c.env.FILES.get(key) : null;
         }
       } catch {
         // Sağlayıcı önizlemesi geçici erişilemiyorsa ana model kaydı ve dosya ilişkisi korunur.
       }
     }
-    if (!key || status !== "READY") {
-      return c.json({ ok:false, error:{ code:"PREVIEW_NOT_READY", message:"Dosya mevcut ancak web önizlemesi henüz hazır değil." } }, 404);
+    if (!object && upper(asset.source_type)==="CLOUD_API" && ["JPG","JPEG","PNG","WEBP"].includes(ext)) {
+      try {
+        const original=await readVerifiedCloudDesignImage(c,slug,id);
+        if(original)return new Response(original.bytes,{headers:{"content-type":original.mime,"cache-control":"private, no-store","x-content-type-options":"nosniff"}});
+      } catch { /* bounded original read did not verify; never show a substituted picture */ }
     }
-    const object = await c.env.FILES.get(key);
-    if (!object) return c.json({ ok:false, error:{ code:"PREVIEW_MISSING", message:"Önizleme cache kaydı bulunamadı." } }, 404);
+    if (!object) return c.json({ ok:false, error:{ code:status==="READY"?"PREVIEW_MISSING":"PREVIEW_NOT_READY", message:"Dosya kayıtlı; doğrulanmış görsel önizlemesi şu anda alınamadı." } }, 404);
     const headers = new Headers();
     object.writeHttpMetadata(headers);
     headers.set("etag", object.httpEtag);

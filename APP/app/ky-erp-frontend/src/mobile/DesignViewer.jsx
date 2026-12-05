@@ -4,8 +4,8 @@ import {getStaffSession,clearStaffSession} from "./personnelSession";
 import MobileLogin from "./MobileLogin";
 import "./design-viewer.css";
 
-const labels={IMAGE:"Model görseli",SOURCE:"Model klasörü / orijinal dosyalar",OUTGOING:"Giden desen / üretim PSD",PLACEMENT:"Yerleşim dosyaları"};
-const groups=["IMAGE","SOURCE","OUTGOING","PLACEMENT"];
+const labels={IMAGE:"Model görseli",ARCHIVE_IMAGE:"Onaylı arşiv görselleri",SOURCE:"Model klasörü / orijinal dosyalar",OUTGOING:"Giden desen / üretim PSD",PLACEMENT:"Yerleşim dosyaları"};
+const groups=["IMAGE","ARCHIVE_IMAGE","SOURCE","OUTGOING","PLACEMENT"];
 const fileGroup=file=>file.group==="DESIGN"?(file.role==="OUTGOING_DESIGN"||file.role==="RIP_PDF"?"OUTGOING":"SOURCE"):file.group;
 const prefix=id=>"employee-portal/design-viewer/"+encodeURIComponent(id);
 const isImage=file=>["JPG","JPEG","PNG","WEBP"].includes(file.extension);
@@ -113,8 +113,8 @@ function DesignCatalog({device}){
     {error?<div role="alert" className="kd-notice">{error}<button type="button" onClick={()=>setRetry(x=>x+1)}>Tekrar dene</button></div>:null}
     {data?.models.length===0?<p>Aramaya uygun yayımlanmış model bulunamadı.</p>:null}
     {data?.models.map(item=><a className="kd-catalog-card" key={item.modelId} href={catalogPath+"/"+encodeURIComponent(item.modelId)}>
-      <CatalogImage item={item} device={device}/>
-      <span className="kd-catalog-info"><strong>{item.modelName}</strong><span>{item.companyName}</span>{item.modelCode?<span>{item.modelCode}</span>:null}<small>Oluşturulma: {catalogDate(item.imageCreatedAt)}</small><small>Görsel güncelleme: {catalogDate(item.imageModifiedAt)}</small>{!item.imageCreatedAt&&item.imageIndexedAt?<small>İlk indeks: {catalogDate(item.imageIndexedAt)}</small>:null}<b>Modeli aç ›</b></span>
+      {item.imageId?<CatalogImage item={item} device={device}/>:<span className="kd-catalog-image"><span>Yayımlanmış görsel yok</span></span>}
+      <span className="kd-catalog-info"><strong>{item.modelName}</strong><span>{item.companyName}</span>{item.modelCode?<span>{item.modelCode}</span>:null}{item.imageId?<><small>Görsel oluşturulma: {catalogDate(item.imageCreatedAt)}</small><small>Görsel güncelleme: {catalogDate(item.imageModifiedAt)}</small></>:null}<small>Drive dosya güncellemesi: {catalogDate(item.fileModifiedAt||item.imageModifiedAt)}</small>{!item.imageCreatedAt&&item.imageIndexedAt?<small>İlk indeks: {catalogDate(item.imageIndexedAt)}</small>:null}<b>Modeli aç ›</b></span>
     </a>)}
     {data&&(page>0||data.hasMore)?<div className="kd-catalog-sort"><button disabled={page===0} onClick={()=>setPage(p=>Math.max(0,p-1))}>Önceki</button><span>Sayfa {page+1}</span><button disabled={!data.hasMore} onClick={()=>setPage(p=>p+1)}>Sonraki</button></div>:null}
   </section>;

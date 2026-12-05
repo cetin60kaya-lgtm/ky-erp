@@ -3,7 +3,7 @@
 // Existing File Hub cloud connection and explicit writable bindings only.
 // A file drop NEVER finalizes financial records or sends official documents.
 import type { Context, Hono } from "hono";
-import { folderCandidates, folderError, folderSnapshot, INSERT_SELECTED_FOLDER_RELATIONS, isInModelFolder, MAX_FOLDER_SELECTION, parseFolderSelection, selectedFolderRows } from "./model-folder-selection.ts";
+import { folderCandidates, folderError, folderSnapshot, INSERT_SELECTED_FOLDER_RELATIONS, isInModelFolder, MAX_FOLDER_SELECTION, MODEL_FOLDER_INDEX_FILTER, modelFolderIndexSegments, parseFolderSelection, selectedFolderRows } from "./model-folder-selection.ts";
 import { normalizeModelBoy, normalizeModelPrintArea } from "./model-file-boy";
 import { getAuthenticatedUser } from "./auth-cloud";
 import { archiveFileToCloudConnection, readFileHubAssetForMail } from "./file-hub-cloud-oauth";
@@ -264,16 +264,19 @@ async function linkExistingModelFolder(c:Context<AppEnv>,id:string,preview=false
     FROM file_hub_locations l JOIN file_hub_assets a ON a.id=l.file_asset_id
       AND a.main_company_slug=l.main_company_slug AND a.status='AVAILABLE'
     WHERE l.main_company_slug=? AND l.storage_connection_id=? AND l.is_available=1`;
-  let rows=(await c.env.DB.prepare(select+`
-    AND LOWER(SUBSTR(LTRIM(REPLACE(TRIM(l.relative_path),CHAR(92),'/'),'/'),1,LENGTH(?)))=LOWER(?)
-    ORDER BY l.relative_path,l.id LIMIT 501`).bind(id,slug,connectionId,prefix,prefix).all<Row>()).results||[];
-  // SQLite LOWER is ASCII-only. Union the exact scoped unicode matches before
-  // deciding which rows actually belong to this model, not a filename guess.
-  if(!rows.length||/[^\x00-\x7f]/.test(prefix)){
-    const indexed=(await c.env.DB.prepare(select+" ORDER BY l.relative_path,l.id LIMIT 15001")
-      .bind(id,slug,connectionId).all<Row>()).results||[];
-    if(indexed.length>15000)throw folderError("MODEL_FOLDER_INDEX_TOO_LARGE","Model arşivi tarama sınırını aştı. File Hub indeksini daraltın.");
-    rows=indexed.filter(item=>isInModelFolder(item.relative_path,prefix)).slice(0,501);
+  const indexSegments=modelFolderIndexSegments(prefix),rows:Row[]=[];
+  const query=c.env.DB.prepare(select+MODEL_FOLDER_INDEX_FILTER);
+  let lastPath="",lastId="",checked=0;
+  // Cap only the conservative SQL candidate work, never the entire Drive index.
+  // Read every scoped match for duplicate/path ambiguity before preview or insert.
+  for (;;) {
+    const page=(await query.bind(id,slug,connectionId,indexSegments,lastPath,lastId).all<Row>()).results||[];
+    checked+=page.length;
+    for(const row of page)if(isInModelFolder(row.relative_path,prefix))rows.push(row);
+    if(rows.length>500||page.length<251)break;
+    if(checked>=5020)throw folderError("MODEL_FOLDER_INDEX_TOO_LARGE","Bu model klasörünün Unicode yol eşleşmeleri güvenle daraltılamadı. Model klasör adını ve Drive indeksini kontrol edin.");
+    const cursor=page.at(-1);
+    lastPath=String(cursor.relative_path);lastId=String(cursor.location_id);
   }
   if(rows.length>500)throw folderError("MODEL_FOLDER_TOO_LARGE","Bu klasörde 500'den fazla indeks satırı var.");
   const candidates=folderCandidates(rows,prefix,name=>Boolean(archiveDocumentIdentity(name)));

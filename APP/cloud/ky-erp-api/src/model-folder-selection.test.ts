@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { folderCandidates,folderSnapshot,INSERT_SELECTED_FOLDER_RELATIONS,isInModelFolder,parseFolderSelection,selectedFolderRows } from "./model-folder-selection.ts";
+import { folderCandidates,folderSnapshot,INSERT_SELECTED_FOLDER_RELATIONS,isInModelFolder,MODEL_FOLDER_INDEX_FILTER,modelFolderIndexSegments,parseFolderSelection,selectedFolderRows } from "./model-folder-selection.ts";
 
 const folder="Hakan Emp/DESEN/Modeller/SPIDER 14/";
 const fixture=(id:string,name:string,path=folder+name,extra:Record<string,unknown>={})=>({
@@ -159,4 +159,46 @@ test("route and UI contracts: no implicit folder POST, stale preview clears sele
   assert.match(ui,/checked=\{selectedFolderIds\.includes\(file\.id\)\}/);
   assert.match(ui,/\{file\.relativePath\}/);
   assert.doesNotMatch(ui,/Bu Klasörü Model Kartına Bağla/);
+});
+
+test("exact model scope works in a large index, preserves Unicode twins, and returns zero for missing model",()=>{
+ const db=new DatabaseSync(":memory:");
+ db.exec(`CREATE TABLE file_hub_locations(id TEXT, relative_path TEXT, main_company_slug TEXT, storage_connection_id TEXT, is_available INTEGER);
+ WITH RECURSIVE numbers(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM numbers WHERE i<16000)
+ INSERT INTO file_hub_locations SELECT 'noise'||i,'Hakan Emp/DESEN/Modeller/OTHER-'||i||'/not.pdf','tenant','conn',1 FROM numbers;
+ INSERT INTO file_hub_locations VALUES
+ ('one','Hakan Emp/DESEN/Modeller/MEOPAR/file.pdf','tenant','conn',1),
+ ('two','hakan emp/desen/modeller/meopar/sub/file.pdf','tenant','conn',1),
+ ('sibling','Hakan Emp/DESEN/Modeller/MEOPAR-OLD/file.pdf','tenant','conn',1),
+ ('tenant','Hakan Emp/DESEN/Modeller/MEOPAR/file.pdf','other','conn',1),
+ ('connect','Hakan Emp/DESEN/Modeller/MEOPAR/file.pdf','tenant','other',1),
+ ('istanbul1','Hakan Emp/DESEN/Modeller/istanbul/main/file.pdf','tenant','conn',1),
+ ('istanbul2','Hakan Emp/DESEN/Modeller/İstanbul/main/file.pdf','tenant','conn',1),
+ ('istanbul3','Hakan Emp/DESEN/Modeller/Istanbul/main/file.pdf','tenant','conn',1),
+ ('istanbul4','Hakan Emp/DESEN/Modeller/İstanbul/main/file.pdf','tenant','conn',1),
+ ('quoted','Hakan Emp/DESEN/Modeller/MEOPAR/sub/with "quote".pdf','tenant','conn',1);
+ `);
+ const q=db.prepare("SELECT l.id,l.relative_path FROM file_hub_locations l WHERE l.is_available=1 AND ?1='model' AND l.main_company_slug=?2 AND l.storage_connection_id=?3 "+MODEL_FOLDER_INDEX_FILTER);
+ const read=(name:string)=>{
+   const path="Hakan Emp/DESEN/Modeller/"+name+"/";
+   return q.all("model","tenant","conn",modelFolderIndexSegments(path),"","").filter(r=>isInModelFolder(r.relative_path,path)).map(r=>r.id).sort();
+ };
+ assert.deepEqual(read("MEOPAR"),["one","quoted","two"]);
+ assert.deepEqual(read("MEOPER"),[]);
+ assert.deepEqual(read("İstanbul"),["istanbul1","istanbul2","istanbul4"]);
+ db.close();
+});
+test("model folder index pages preserve all scoped rows for duplicate detection and the real row limit",()=>{
+ const db=new DatabaseSync(":memory:");
+ db.exec(`CREATE TABLE file_hub_locations(id TEXT, relative_path TEXT);
+ WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<501)
+ INSERT INTO file_hub_locations SELECT 'i'||i,'Hakan Emp/DESEN/Modeller/MEOPAR/file.pdf' FROM n;`);
+ const q=db.prepare("SELECT l.id,l.relative_path FROM file_hub_locations l WHERE ?1='model' AND ?2='tenant' AND ?3='conn' "+MODEL_FOLDER_INDEX_FILTER);
+ const parts=modelFolderIndexSegments("Hakan Emp/DESEN/Modeller/MEOPAR/");
+ const page=(path:unknown,id:unknown)=>q.all("model","tenant","conn",parts,String(path),String(id));
+ const first=page("",""),second=page(first.at(-1)!.relative_path,first.at(-1)!.id);
+ assert.equal(first.length,251);assert.equal(second.length,251);
+ assert.equal(new Set([...first,...second].map(r=>r.id)).size,502);
+ assert.equal(page(second.at(-1)!.relative_path,second.at(-1)!.id).length,0);
+ db.close();
 });

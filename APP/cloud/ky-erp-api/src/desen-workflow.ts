@@ -1,3 +1,4 @@
+import {modelTechnicalEvidence,placementEvidenceState} from "./desen-source-health-core.ts";
 import type { Context, Hono } from "hono";
 import { analyzeDesignWithAi, needsAiAnalysis, designAnalysisFingerprint } from "./desen-ai";
 import { ensureCanonicalModel } from "./canonical-model-identity.ts";
@@ -508,9 +509,10 @@ function modelView(model: Row): Row {
   const files = (Array.isArray(model.files) ? model.files : []).map(fileView);
   const mainImage =
     files.find((file) => file.role === "MODEL_IMAGE") ||
-    files.find((file) => /image\//i.test(text(file.contentType))) ||
-    model.mainImage ||
+    (model.mainImage?.role==="MODEL_IMAGE" ? model.mainImage : null) ||
     null;
+  const technicalEvidence=modelTechnicalEvidence(operations,files);
+  const operationsWithEvidence=operations.map((operation,index)=>({...operation,placementEvidence:technicalEvidence.operationStates[index]}));
   const sourceModifiedAt = text(
     model.sourceModifiedAt ||
       mainImage?.sourceModifiedAt ||
@@ -526,9 +528,10 @@ function modelView(model: Row): Row {
     companyName: text(model.companyName),
     status: text(model.status || "NEW_ARRIVAL"),
     sourceType: text(model.sourceType || "MANUAL_UPLOAD"),
-    operations,
+    operations:operationsWithEvidence,
     files,
     mainImage,
+    technicalEvidence,
     sourceModifiedAt,
     totals: calculateTotals(operations),
     metadata: objectOf(model.metadata),
@@ -1106,7 +1109,7 @@ function filterModelRows(c: Context<AppEnv>, rows: Row[]) {
       (row) =>
         !placementStatus ||
         row.operations.some(
-          (operation: Row) => operation.placementStatus === placementStatus,
+          (operation: Row) => operation.placementEvidence === placementStatus,
         ),
     )
     .filter(
@@ -1158,17 +1161,16 @@ function designSummary(rows: Row[]) {
   const colorMatchMissing = rows.filter(
     (row) => row.status === "COLOR_MATCH_MISSING",
   ).length;
-  const placementWaiting = rows.filter((row) =>
-    row.operations.some(
-      (operation: Row) => operation.placementStatus !== "READY",
-    ),
-  ).length;
-  const dyehouseReady = rows.filter(
-    (row) => row.status === "DYEHOUSE_READY",
-  ).length;
-  const productionReady = rows.filter(
-    (row) => row.status === "PRODUCTION_READY",
-  ).length;
+  const placementWaiting=rows.filter(row=>row.technicalEvidence?.placement==="WAITING").length;
+  const technicalReview=rows.filter(row=>row.technicalEvidence?.placement==="REVIEW").length;
+  const placementReady=rows.filter(row=>row.technicalEvidence?.placement==="READY").length;
+  const revisionPending=rows.filter(row=>row.technicalEvidence?.placement==="REVISION_PENDING").length;
+  const dyehouseReady=rows.filter(row=>row.technicalEvidence?.dyehouseReady===true).length;
+  const productionReady=rows.filter(row=>row.technicalEvidence?.productionPrepared===true).length;
+  const noImage=rows.filter(row=>!row.mainImage).length;
+  const noChannels=rows.filter(row=>!row.technicalEvidence?.hasChannels).length;
+  const aiPending=rows.filter(row=>row.mainImage&&["PENDING","REVIEW"].includes(row.aiReviewStatus)).length;
+  const missingCompany=rows.filter(row=>!row.companyId).length;
   const unresolvedColorCount = rows.reduce(
     (sum, row) => sum + num(row.totals.unresolvedColorCount),
     0,
@@ -1180,7 +1182,7 @@ function designSummary(rows: Row[]) {
     channelImageMissing,
     channelReviewPending,
     colorMatchMissing,
-    placementWaiting,
+    placementWaiting,technicalReview,placementReady,revisionPending,noImage,noChannels,aiPending,missingCompany,
     dyehouseReady,
     readyForDyehouse: dyehouseReady,
     productionReady,
@@ -1467,14 +1469,14 @@ export function registerDesenWorkflowRoutes(app: Hono<AppEnv>) {
   app.put("/api/desen/workflow/operations/:operationId", async (c) => {
     const body = await bodyOf(c);
     const slug = slugOf(c, body);
-    const model = await updateOperationInModel(c, c.req.param("operationId"), slug, (operation) => ({
-      ...operation,
-      ...body,
-      id: operation.id,
-      channels: body.channels === undefined ? operation.channels : body.channels,
-      colorGroups:
-        body.colorGroups === undefined ? operation.colorGroups : body.colorGroups,
-    }));
+    const operationId=c.req.param("operationId");
+    const model = await updateOperationInModel(c, operationId, slug, (operation,parent) => {
+      const next={...operation,...body,id:operation.id,channels:body.channels===undefined?operation.channels:body.channels,colorGroups:body.colorGroups===undefined?operation.colorGroups:body.colorGroups};
+      if((body.placementStatus==="READY"||body.productionReady===true)&&placementEvidenceState(next,parent.files||[])!=="READY")throw Object.assign(Error("PLACEMENT_EVIDENCE_REQUIRED"),{status:409});
+      if(body.productionReady===true&&!(Array.isArray(next.channels)&&next.channels.some((channel:Row)=>channel.included!==false)))throw Object.assign(Error("PRODUCTION_CHANNELS_REQUIRED"),{status:409});
+      return next;
+    }).catch((e:unknown)=>{if(e instanceof Error&&["PLACEMENT_EVIDENCE_REQUIRED","PRODUCTION_CHANNELS_REQUIRED"].includes(e.message))return {technicalApprovalError:e.message};throw e;});
+    if(model?.technicalApprovalError)return c.json(errorBody(model.technicalApprovalError,"Hazırlık onayı için gerçek yerleşim dosyası, ölçü ve baskı kanıtı gereklidir."),409);
     if (!model) return c.json(errorBody("NOT_FOUND", "Baskı bölgesi bulunamadı."), 404);
     return c.json({ ok: true, success: true, data: model });
   });
@@ -1711,6 +1713,10 @@ export function registerDesenWorkflowRoutes(app: Hono<AppEnv>) {
         "Kalıp",
         "Benzersiz Renk",
         "Eksik Renk",
+        "Ana Görsel Kaydı",
+        "Teknik Yerleşim Kanıtı",
+        "Görsel Analizi",
+        "Üretim Hazırlığı (aktif üretim değil)",
         "ERP Eklenme",
         "Dosya Tarihi",
         "Son Güncelleme",
@@ -1725,6 +1731,10 @@ export function registerDesenWorkflowRoutes(app: Hono<AppEnv>) {
           row.totals.totalMoldCount,
           row.totals.uniqueColorCount,
           row.totals.unresolvedColorCount,
+          row.mainImage?"Kayıtlı":"Yok",
+          ({READY:"Hazır",WAITING:"Teknik iş bekliyor",REVIEW:"Teknik kanıt eksik",REVISION_PENDING:"Revize bekliyor"} as Row)[row.technicalEvidence?.placement]||"Doğrulanmadı",
+          row.aiReviewStatus,
+          row.technicalEvidence?.productionPrepared?"Hazırlık tamam":"Doğrulanmadı",
           row.createdAt,
           row.sourceModifiedAt,
           row.updatedAt,

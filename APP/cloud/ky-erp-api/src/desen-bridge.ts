@@ -1,3 +1,7 @@
+import {readDesenSourceOverview,verifyDesenFolderCardSource} from "./desen-source-overview";
+import {canonicalModelKey} from "./canonical-model-identity";
+import {reviewDesenArchiveFile,linkDesenArchiveReviewed,publishDesenArchiveReviewed} from "./desen-archive-link";
+import { readDesenArchivePreview } from "./desen-archive-preview";
 import type { Context, Hono } from "hono";
 import { getAuthenticatedUser } from "./auth-cloud";
 import { analyzeAndSave, runFreshDesignAiForModel } from "./desen-workflow";
@@ -287,6 +291,63 @@ async function std02ModelRead(c:Context<AppEnv>,slug:string,id:string){
   return c.env.DB.prepare("SELECT id,model_name,model_code,company_id,customer_id,customer_name,status,image_url FROM model_records WHERE main_company_slug=? AND id=? AND deleted_at IS NULL LIMIT 1").bind(slug,id).first<Row>();
 }
 function registerStd02BridgeRoutes(app:Hono<AppEnv>){
+  app.post("/api/desen/bridge/source-overview",async c=>{
+    const body=await bodyOf(c),scope=await std02Scope(c,body);
+    if(!scope||!std02Permission(scope.user,"view"))return c.json(errorBody("DESEN_FORBIDDEN","Yetkili Desen oturumu gerekli."),403);
+    c.header("Cache-Control","private, no-store");
+    try{return c.json({ok:true,data:await readDesenSourceOverview(c,scope.slug,body.offset)});}
+    catch{return c.json(errorBody("SOURCE_INDEX_UNVERIFIED","Drive indeks özeti okunamadı; sıfır dosya olduğu anlamına gelmez."),409);}
+  });
+  app.post("/api/desen/bridge/source-card",async c=>{
+    const body=await bodyOf(c),scope=await std02Scope(c,body);
+    if(!scope||!std02Permission(scope.user,"view")||!std02Permission(scope.user,"create"))return c.json(errorBody("DESEN_FORBIDDEN","Model açma yetkisi gerekli."),403);
+    const companyId=text(body.companyId);
+    const company=(await std02Companies(c,scope.slug)).find(r=>text(r.id)===companyId);
+    if(!company)return c.json(errorBody("SOURCE_COMPANY_REQUIRED","Gerçek müşteri kartı seçilmeli."),409);
+    try{
+      const source=await verifyDesenFolderCardSource(c,scope.slug,body);
+      const rows=(await c.env.DB.prepare("SELECT id,model_name,model_code,company_id,customer_id,status FROM model_records WHERE main_company_slug=? AND deleted_at IS NULL LIMIT 10001").bind(scope.slug).all<Row>()).results||[];
+      if(rows.length>10000)throw Error("SOURCE_MODEL_LIMIT");
+      const same=rows.filter(r=>canonicalModelKey(r.model_name)===canonicalModelKey(source.name)||canonicalModelKey(r.model_code)===canonicalModelKey(source.name));
+      if(same.some(r=>text(r.company_id||r.customer_id)!==companyId))throw Error("SOURCE_MODEL_COMPANY_CONFLICT");
+      const match=std02Match(rows,companyId,source.name,"");
+      if(match.error)throw Error("SOURCE_MODEL_IDENTITY_REVIEW");
+      const links=(await c.env.DB.prepare("SELECT entity_id FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='MODEL' LIMIT 2").bind(scope.slug,source.assetId).all<Row>()).results||[];
+      if(links.length>1||links.some(r=>text(r.entity_id)!==text(match.row?.id)))throw Error("SOURCE_FILE_MODEL_CONFLICT");
+      const result=match.row?{id:text(match.row.id),created:false}:await ensureCanonicalModel(c,scope.slug,{modelName:source.name,modelCode:source.name,companyId,companyName:text(company.name),sourceModule:"DESEN_DRIVE_REVIEW"});
+      const actual=await std02ModelRead(c,scope.slug,result.id);
+      if(!actual||text(actual.company_id||actual.customer_id)!==companyId)throw Error("SOURCE_MODEL_READBACK_FAILED");
+      return c.json({ok:true,data:{modelId:result.id,created:result.created,linked:false}});
+    }catch(e){const code=text(e instanceof Error?e.message:"");return c.json(errorBody(/^(SOURCE|ARCHIVE)_[A-Z_]+$/.test(code)?code:"SOURCE_CARD_REVIEW","Model kartı doğrulanamadı; dosya veya kapak değiştirilmedi."),409);}
+  });
+  app.post("/api/desen/bridge/archive-preview",async c=>{
+    const body=await bodyOf(c),scope=await std02Scope(c,body);
+    if(!scope||!std02Permission(scope.user,"view")||!std02Permission(scope.user,"update"))return c.json(errorBody("DESEN_FORBIDDEN","Yetkili Desen oturumu gerekli."),403);
+    const modelId=text(body.modelId);
+    if(!/^[A-Za-z0-9_-]{8,80}$/.test(modelId))return c.json(errorBody("INVALID_REQUEST","Model kimliği geçersiz."),400);
+    const model=await std02ModelRead(c,scope.slug,modelId);
+    if(!model||text(model.company_id||model.customer_id)!==text(body.companyId))return c.json(errorBody("MODEL_ID_CONFLICT","Model ve firma doğrulanamadı."),409);
+    c.header("Cache-Control","private, no-store");
+    try{return c.json({ok:true,data:await readDesenArchivePreview(c,scope.slug,model,body)});}
+    catch(e){const code=text(e instanceof Error?e.message:"");return c.json(errorBody(/^ARCHIVE_[A-Z_]+$/.test(code)?code:"ARCHIVE_PREVIEW_FAILED","Arşiv önizlemesi doğrulanamadı."),409);}
+  });
+
+
+  for(const action of ["archive-review","archive-bind","archive-publish"] as const){
+    app.post("/api/desen/bridge/"+action,async c=>{
+      const body=await bodyOf(c),scope=await std02Scope(c,body);
+      if(!scope||!std02Permission(scope.user,"view")||!std02Permission(scope.user,"update"))return c.json(errorBody("DESEN_FORBIDDEN","Yetkili Desen oturumu gerekli."),403);
+      const modelId=text(body.modelId);
+      if(!/^[A-Za-z0-9_-]{8,80}$/.test(modelId))return c.json(errorBody("INVALID_REQUEST","Model kimliği geçersiz."),400);
+      const model=await std02ModelRead(c,scope.slug,modelId);
+      if(!model||text(model.company_id||model.customer_id)!==text(body.companyId))return c.json(errorBody("MODEL_ID_CONFLICT","Model ve firma doğrulanamadı."),409);
+      c.header("Cache-Control","private, no-store");
+      try{
+        const fn=action==="archive-review"?reviewDesenArchiveFile:action==="archive-bind"?linkDesenArchiveReviewed:publishDesenArchiveReviewed;
+        return c.json({ok:true,data:await fn(c,scope.slug,text(scope.user.id),model,body)});
+      }catch(e){const code=text(e instanceof Error?e.message:"");return c.json(errorBody(/^ARCHIVE_[A-Z_]+$/.test(code)?code:"ARCHIVE_PROOF_FAILED","Arşiv kanıtı doğrulanamadı. Dosyayı yeniden inceleyin; otomatik yayın yapılmadı."),409);}
+    });
+  }
   app.get("/api/desen/bridge/companies",async c=>{
     const scope=await std02Scope(c);
     if(!scope||!std02Permission(scope.user,"view"))return c.json(errorBody("DESEN_FORBIDDEN","Yetkili Desen oturumu gerekli."),403);
