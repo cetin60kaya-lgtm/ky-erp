@@ -1,4 +1,5 @@
 ﻿// @ts-nocheck
+import { previewIncomingMalCard } from "./e-belge-incoming-mal-card-preview";
 import type { Context, Hono } from "hono";
 import { analyzeAccountingDocument, accountingDocumentIntelligenceStatus } from "./accounting-document-intelligence";
 import { postAccountingDocumentAtomic } from "./accounting-document-posting-atomic";
@@ -903,9 +904,10 @@ export function registerEBelgeCenterRoutes(app:Hono<AppEnv>){
     try{physicalOperations=await readPhysicalDocumentStatus(c.env.DB,slug,id)}
     catch(e:any){if(text(e?.code)==="PHYSICAL_SCHEMA_APPROVAL_REQUIRED")physicalStatus="SCHEMA_APPROVAL_REQUIRED";
       else throw e}
-    return c.json({ok:true,data:{...doc,raw_metadata:safeJson(doc.raw_metadata),
+    const parsedDoc={...doc,raw_metadata:safeJson(doc.raw_metadata)},linkedFiles=files.results||[];
+    return c.json({ok:true,data:{...parsedDoc,
       physicalOperations,physicalStatus,
-      lines:(lines.results||[]).map(x=>({...x,raw_metadata:safeJson(x.raw_metadata)})),
+      lines:(lines.results||[]).map(x=>{const line={...x,raw_metadata:safeJson(x.raw_metadata)};return {...line,malCardPreview:previewIncomingMalCard(parsedDoc,line,linkedFiles)}}),
       issues:issues.results||[],relations:relations.results||[],files:files.results||[],
       archiveJobs:archive.results||[]}})});
   app.get("/api/e-belge/documents/:id/physical-operations",async c=>{

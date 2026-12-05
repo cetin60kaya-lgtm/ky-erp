@@ -14,6 +14,7 @@ const isDispatch = (value) => /IRSALIYE|DISPATCH|DESPATCH/.test(upper(value));
 
 export default function EBelgeLineReview({ documentId, documentType, line, onChanged, hasCounterDocument = false }) {
   const raw = line?.raw_metadata || {};
+  const malCard = line?.malCardPreview?.state === "REVIEW_ONLY" ? line.malCardPreview : null;
   const routingType = upper(raw.routingType || "EXPENSE");
   const initialLot = isInvoice(documentType) ? (raw.invoiceLotNo || raw.lotNo || "") : isDispatch(documentType) ? (raw.dispatchLotNo || raw.lotNo || "") : (raw.lotNo || "");
   const defaultExpense = routingType === "BOYAHANE" ? "Kimya / Boya" : routingType === "STOCK" ? "Stok / Malzeme Alımı" : routingType === "CONSUMABLE" ? "Kumaş / Yardımcı Malzeme" : "Mal ve Hizmet Alımı";
@@ -105,6 +106,14 @@ export default function EBelgeLineReview({ documentId, documentType, line, onCha
             {products.length > 0 && <div className="eb-line-review-results">{products.map((product) => <button type="button" key={product.id} className={selected?.id === product.id ? "selected" : ""} onClick={() => setSelected(product)}><span>{product.name}</span><small>{product.legacy_id || product.unit || ""}</small></button>)}</div>}
             <label className="eb-line-review-check"><input type="checkbox" checked={saveAlias} onChange={(e) => setSaveAlias(e.target.checked)} /><span>Bu açıklamayı ürün eşleştirmesi olarak hatırla</span></label>
           </section>}
+          {malCard && <details className="eb-line-modal-section">
+            <summary>Eksik mal kartı önizlemesi</summary>
+            <p><strong>{malCard.name}</strong></p>
+            <p>Alıcı kodu: {malCard.buyerCode || "—"} · Satıcı kodu: {malCard.supplierCode || "—"}</p>
+            <p>Birim: {malCard.unit} · KDV: %{malCard.vatPct} · Yönlendirme: {malCard.routing === "BOYAHANE" ? "Boyahane" : malCard.routing === "CONSUMABLE" ? "Sarf" : "Stok"}</p>
+            <p>LOT: {malCard.lotRequired ? "Zorunlu" : "Zorunlu değil"}{malCard.packageWeightKg ? ` · Ambalaj: ${malCard.packageWeightKg} kg` : ""}{malCard.packageReviewRequired ? " · Ambalaj doğrulaması bekliyor" : ""}</p>
+            <small>Bu bilgiler inceleme içindir. Yeni kart kaydetmez, stok hareketi veya muhasebe kaydı oluşturmaz. Önce mevcut mal kartını arayın.</small>
+          </details>}
           {packageReview && <section className="eb-line-modal-section">
             <strong>Ambalaj ve stok birimi kontrolü</strong>
             <p>Belge: <b>{Number(line?.quantity || 0).toLocaleString("tr-TR")} {line?.unit_code || ""}</b>.
