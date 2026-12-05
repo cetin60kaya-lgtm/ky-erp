@@ -146,10 +146,35 @@ export const recoverVerifiedEBelgeCompaniesBatch = (cursor = null,mainCompanySlu
 export const reconcileEBelge = (id) =>
   apiPost(`/e-belge/documents/${encodeURIComponent(id)}/reconcile`, {}).then(unwrap);
 
-export const reconcileAllEBelge = (mainCompanySlug=getApiActiveMainCompanySlug()) => {
+export const getEBelgeMatchingJob = (mainCompanySlug=getApiActiveMainCompanySlug()) => {
   requireCurrentTenant(mainCompanySlug);
-  return apiPost("/e-belge/reconcile-all", {mainCompanySlug}, { timeoutMs: 180_000 }).then(unwrap);
+  return apiGet("/e-belge/reconcile-all",{mainCompanySlug},{forceFresh:true,timeoutMs:30_000}).then(unwrap);
 };
+export async function reconcileAllEBelge(mainCompanySlug=getApiActiveMainCompanySlug(),{observedJob=null,onProgress=()=>{}}={}){
+  requireCurrentTenant(mainCompanySlug);
+  let job=await getEBelgeMatchingJob(mainCompanySlug);
+  // Only proceed from the exact receipt shown in the confirmation dialog.
+  if((job?.jobId??null)!==(observedJob?.jobId??null))return job;
+  const post=async body=>{
+    requireCurrentTenant(mainCompanySlug);
+    try{return unwrap(await apiPost("/e-belge/reconcile-all",{mainCompanySlug,...body},{timeoutMs:60_000}))}
+    catch{
+      // Read only after a lost response. Never resend START or STEP here.
+      const receipt=await getEBelgeMatchingJob(mainCompanySlug);
+      if(!receipt)throw Error("Eşleştirme isteğinin sonucu doğrulanamadı; yeni istek gönderilmedi.");
+      return {...receipt,transportUncertain:true};
+    }
+  };
+  if(!job||job.state==="COMPLETE")job=await post({action:"START",confirmed:true,requestId:crypto.randomUUID(),expectedJobId:job?.jobId??null});
+  if(job)onProgress(job);
+  for(let i=0;i<500&&job?.state==="RUNNING"&&!job.transportUncertain;i++){
+    const cursor=job.completed;
+    job=await post({action:"STEP",jobId:job.jobId,expectedCursor:cursor});
+    if(job)onProgress(job);
+    if(!job||job.completed<=cursor)break;
+  }
+  return job;
+}
 
 export const updateEBelge = (id, payload) =>
   apiPatch(`/e-belge/documents/${encodeURIComponent(id)}`, payload).then(unwrap);
