@@ -1,3 +1,6 @@
+import {placementPlanRows,isClosedLegacyPlacement} from "./desen-placement-engine.ts";
+import {getAuthenticatedUser} from "./auth-cloud";
+import {accountingTenantCandidates,accountingTenantReadAllowed} from "./accounting-access-policy";
 import {modelTechnicalEvidence,placementEvidenceState} from "./desen-source-health-core.ts";
 import type { Context, Hono } from "hono";
 import { analyzeDesignWithAi, needsAiAnalysis, designAnalysisFingerprint } from "./desen-ai";
@@ -1164,6 +1167,7 @@ function designSummary(rows: Row[]) {
   const placementWaiting=rows.filter(row=>row.technicalEvidence?.placement==="WAITING").length;
   const technicalReview=rows.filter(row=>row.technicalEvidence?.placement==="REVIEW").length;
   const placementReady=rows.filter(row=>row.technicalEvidence?.placement==="READY").length;
+  const placementArchiveClosed=rows.filter(row=>row.technicalEvidence?.placement==="ARCHIVE_CLOSED").length;
   const revisionPending=rows.filter(row=>row.technicalEvidence?.placement==="REVISION_PENDING").length;
   const dyehouseReady=rows.filter(row=>row.technicalEvidence?.dyehouseReady===true).length;
   const productionReady=rows.filter(row=>row.technicalEvidence?.productionPrepared===true).length;
@@ -1182,7 +1186,7 @@ function designSummary(rows: Row[]) {
     channelImageMissing,
     channelReviewPending,
     colorMatchMissing,
-    placementWaiting,technicalReview,placementReady,revisionPending,noImage,noChannels,aiPending,missingCompany,
+    placementWaiting,technicalReview,placementReady,placementArchiveClosed,revisionPending,noImage,noChannels,aiPending,missingCompany,
     dyehouseReady,
     readyForDyehouse: dyehouseReady,
     productionReady,
@@ -1453,7 +1457,8 @@ export function registerDesenWorkflowRoutes(app: Hono<AppEnv>) {
     const slug = slugOf(c, body);
     const model = await getModel(c, c.req.param("id"), slug);
     if (!model) return c.json(errorBody("NOT_FOUND", "Desen modeli bulunamadı."), 404);
-    const operation = normalizeOperation(body, model.operations.length);
+    // A new operation is never historical approval or automatically production-ready.
+    const operation = normalizeOperation({...body,placementStatus:"WAITING",placementArchive:undefined,placementApproval:undefined,productionReady:false}, model.operations.length);
     if (model.operations.some((row: Row) => row.printAreaCode === operation.printAreaCode)) {
       return c.json(errorBody("OPERATION_EXISTS", "Bu baskı bölgesi modelde zaten var."), 409);
     }
@@ -1470,13 +1475,30 @@ export function registerDesenWorkflowRoutes(app: Hono<AppEnv>) {
     const body = await bodyOf(c);
     const slug = slugOf(c, body);
     const operationId=c.req.param("operationId");
+    const user=await getAuthenticatedUser(c) as Row|null;
+    const tenants=accountingTenantCandidates(text(c.req.query("mainCompanySlug")),text(c.req.header("X-KYERP-Tenant-Slug")),body);
+    const perm=(Array.isArray(user?.permissions)?user.permissions:[]).find((p:Row)=>text(p.moduleKey||p.module_key).toUpperCase()==="DESEN");
+    if(!user||tenants.length!==1||tenants[0]!==slug||!accountingTenantReadAllowed(user,slug)||(!["SUPER_ADMIN","ADMIN"].includes(text(user.role).toUpperCase())&&perm?.canUpdate!==true&&Number(perm?.can_update||0)!==1))return c.json(errorBody("DESEN_FORBIDDEN","Desen düzenleme yetkisi gerekli."),403);
     const model = await updateOperationInModel(c, operationId, slug, (operation,parent) => {
-      const next={...operation,...body,id:operation.id,channels:body.channels===undefined?operation.channels:body.channels,colorGroups:body.colorGroups===undefined?operation.colorGroups:body.colorGroups};
+      const next:Row={...operation,...body,id:operation.id,channels:body.channels===undefined?operation.channels:body.channels,colorGroups:body.colorGroups===undefined?operation.colorGroups:body.colorGroups};
+      // The client cannot mint an archive decision or manual approval by sending arbitrary JSON.
+      next.placementArchive=operation.placementArchive;
+      next.placementApproval=operation.placementApproval;
+      if(body.placementStatus==="ARCHIVE_CLOSED"&&!isClosedLegacyPlacement(operation))throw Error("PLACEMENT_ARCHIVE_FORBIDDEN");
+      if(next.placementStatus!=="ARCHIVE_CLOSED")next.placementArchive=undefined;
+      if(body.placementPlan!==undefined){next.placementPlan=placementPlanRows(body.placementPlan,body.placementStatus==="READY"&&body.manualPlacementConfirmed===true);next.placementApproval=undefined;}
+      if(body.placementStatus==="READY"&&body.manualPlacementConfirmed===true){
+        next.placementPlan=placementPlanRows(next.placementPlan,true);
+        if(next.placementPlan.some((row:Row)=>row.area!==next.printAreaCode))throw Error("PLACEMENT_AREA_MISMATCH");
+        next.placementApproval={kind:"MANUAL_PLAN",confirmedAt:nowIso(),actorId:text(user.id)};
+      }
+      delete next.manualPlacementConfirmed;
+      if(next.placementStatus==="ARCHIVE_CLOSED")next.productionReady=false;
       if((body.placementStatus==="READY"||body.productionReady===true)&&placementEvidenceState(next,parent.files||[])!=="READY")throw Object.assign(Error("PLACEMENT_EVIDENCE_REQUIRED"),{status:409});
       if(body.productionReady===true&&!(Array.isArray(next.channels)&&next.channels.some((channel:Row)=>channel.included!==false)))throw Object.assign(Error("PRODUCTION_CHANNELS_REQUIRED"),{status:409});
       return next;
-    }).catch((e:unknown)=>{if(e instanceof Error&&["PLACEMENT_EVIDENCE_REQUIRED","PRODUCTION_CHANNELS_REQUIRED"].includes(e.message))return {technicalApprovalError:e.message};throw e;});
-    if(model?.technicalApprovalError)return c.json(errorBody(model.technicalApprovalError,"Hazırlık onayı için gerçek yerleşim dosyası, ölçü ve baskı kanıtı gereklidir."),409);
+    }).catch((e:unknown)=>{if(e instanceof Error&&(e.message.startsWith("PLACEMENT_")||e.message==="PRODUCTION_CHANNELS_REQUIRED"))return {technicalApprovalError:e.message};throw e;});
+    if(model?.technicalApprovalError)return c.json(errorBody(model.technicalApprovalError,"Yerleşim için gerçek dosya ve ölçü veya eksiksiz, açıkça onaylanmış beden/konum tablosu gerekir."),409);
     if (!model) return c.json(errorBody("NOT_FOUND", "Baskı bölgesi bulunamadı."), 404);
     return c.json({ ok: true, success: true, data: model });
   });
@@ -1732,7 +1754,7 @@ export function registerDesenWorkflowRoutes(app: Hono<AppEnv>) {
           row.totals.uniqueColorCount,
           row.totals.unresolvedColorCount,
           row.mainImage?"Kayıtlı":"Yok",
-          ({READY:"Hazır",WAITING:"Teknik iş bekliyor",REVIEW:"Teknik kanıt eksik",REVISION_PENDING:"Revize bekliyor"} as Row)[row.technicalEvidence?.placement]||"Doğrulanmadı",
+          ({READY:"Hazır",WAITING:"Teknik iş bekliyor",REVIEW:"Teknik kanıt eksik",REVISION_PENDING:"Revize bekliyor",ARCHIVE_CLOSED:"2026 arşiv · teknik onay yok"} as Row)[row.technicalEvidence?.placement]||"Doğrulanmadı",
           row.aiReviewStatus,
           row.technicalEvidence?.productionPrepared?"Hazırlık tamam":"Doğrulanmadı",
           row.createdAt,

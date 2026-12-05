@@ -1,3 +1,4 @@
+import {approvedManualPlacement,isClosedLegacyPlacement} from "./desen-placement-engine.ts";
 // Pure image and technical evidence helpers. Do not infer production from archived filenames.
 export function verifiedDesignImageSignature(b:Uint8Array,mime:string){
  if(mime==="image/jpeg")return b.length>=4&&b[0]===255&&b[1]===216&&b[2]===255;
@@ -18,6 +19,8 @@ export function sourceModelFolder(path:string,root:string){
 type EvidenceRow=Record<string,any>;
 const positive=(v:unknown)=>Number.isFinite(Number(v))&&Number(v)>0;
 export function placementEvidenceState(op:EvidenceRow,files:EvidenceRow[]){
+ if(isClosedLegacyPlacement(op))return "ARCHIVE_CLOSED";
+ if(op.placementStatus==="READY"&&approvedManualPlacement(op))return "READY";
  const placement=files.find(f=>String(f.id)===String(op.placementFileId||"")&&["PLACEMENT_IMAGE","PLACEMENT_PDF","PLACEMENT_FILE","PLACEMENT"].includes(String(f.role))&&(!f.operationId||String(f.operationId)===String(op.id)));
  const dimensions=positive(op.moldWidth)&&positive(op.moldHeight)&&!!op.moldType&&op.moldType!=="UNDEFINED";
  const channels=(Array.isArray(op.channels)?op.channels:[]).filter((ch:EvidenceRow)=>ch.included!==false);
@@ -28,7 +31,7 @@ export function placementEvidenceState(op:EvidenceRow,files:EvidenceRow[]){
 }
 export function modelTechnicalEvidence(operations:EvidenceRow[],files:EvidenceRow[]){
  const states=operations.map(op=>placementEvidenceState(op,files));
- const placement=states.length&&states.every(s=>s==="READY")?"READY":states.includes("REVISION_PENDING")?"REVISION_PENDING":states.includes("REVIEW")||!states.length?"REVIEW":"WAITING";
+ const placement=states.length&&states.every(s=>s==="ARCHIVE_CLOSED")?"ARCHIVE_CLOSED":states.length&&states.every(s=>s==="READY")?"READY":states.includes("REVISION_PENDING")?"REVISION_PENDING":states.includes("REVIEW")||!states.length?"REVIEW":states.includes("WAITING")?"WAITING":"ARCHIVE_CLOSED";
  const channels=operations.flatMap(op=>(Array.isArray(op.channels)?op.channels:[]).filter((ch:EvidenceRow)=>ch.included!==false));
  const hasChannels=channels.length>0;
  const dyehouse=hasChannels&&operations.every(op=>op.dyehouseStatus==="READY"&&(op.totals?.activeChannelCount||0)>0&&(op.totals?.uniqueColorCount||0)>0&&(op.totals?.unresolvedColorCount||0)===0);
