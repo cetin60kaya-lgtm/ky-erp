@@ -1,4 +1,4 @@
-deploy: kyerp-desen-model360-pr763-20261205
-scope: DESEN Model 360 manual matching and index health; preserve existing model and File Hub data
+deploy: kyerp-desen-placement-pr769-20261205
+scope: 2026 archive queue and size placement
 migration: NONE
 provider_submission: UNCHANGED
