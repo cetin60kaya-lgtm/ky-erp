@@ -44,6 +44,19 @@ test("no eligible link for ambiguous locations and provider identities",()=>{
   }],folder,doc);
   assert.deepEqual(p.files.map(r=>r.eligible),[false,false]);
 });
+test("different Drive IDs at the same canonical path are blocked, not identical basenames in distinct subfolders",async()=>{
+  const nfc="ÉVCO.jpg", nfd=nfc.toLowerCase().normalize("NFD");
+  const rows=[fixture("exactA","EVCO.jpg"), fixture("exactB","EVCO.jpg"), fixture("caseA","ANGELY.pdf",folder+"main/ANGELY.pdf"),
+    fixture("caseB","angely.PDF",folder+"MAIN/angely.PDF"),fixture("unicodeA",nfc),fixture("unicodeB",nfd),
+    fixture("sub1","EVCO.jpg",folder+"sub1/EVCO.jpg"),fixture("sub2","EVCO.jpg",folder+"sub2/EVCO.jpg")];
+  const preview=folderCandidates(rows,folder,doc);
+  assert.deepEqual(preview.files.filter(c=>c.eligible).map(c=>c.id).sort(),["sub1","sub2"]);
+  const snapshot=await folderSnapshot(scope,preview.fingerprint);
+  for(const row of rows.slice(0,6)){
+    assert.match(preview.byId.get(row.id)?.candidate.reason||"",/aynı drive yolu/i);
+    assert.throws(()=>selectedFolderRows(parseFolderSelection({snapshot,selectedAssetIds:[row.id]}),snapshot,preview),{code:"MODEL_FOLDER_FILE_INELIGIBLE"});
+  }
+});
 test("old empty POST, duplicates and over-limit selections fail without a usable request",()=>{
   const snapshot="f".repeat(64);
   for(const body of [{},{snapshot,selectedAssetIds:[]},{snapshot,selectedAssetIds:["generic1","generic1"]},
@@ -115,6 +128,22 @@ test("actual SQLite guards entire INSERT when any selected row, root, company or
     const d=dbFixture();d.exec(change);assert.equal(link(d),0);
     assert.equal(d.prepare("SELECT COUNT(*) n FROM file_hub_relations WHERE source='EXISTING_DRIVE_FOLDER'").get()?.n,0);
   }
+});
+test("actual SQLite blocks a concurrent same-path twin but preserves distinct subfolders and tenant/connection scope",()=>{
+  const target=example[1].relative_path;
+  for(const twin of [target,target.toLowerCase(),"/"+target.replace(/\//g,"\\")+"/"]){
+    const d=dbFixture();
+    d.prepare("INSERT INTO file_hub_locations VALUES('twin','tenant-a','different-asset',1,'conn-a','different-drive-file',?,'l2','m2')").run(twin);
+    assert.equal(link(d),0);
+    assert.equal(d.prepare("SELECT COUNT(*) n FROM file_hub_relations").get()?.n,0);
+  }
+  const d=dbFixture();
+  const add=d.prepare("INSERT INTO file_hub_locations VALUES(?,?,'different-asset',?,?,?,?,'l2','m2')");
+  add.run("sub","tenant-a",1,"conn-a","other-drive-1",folder+"different-sub/"+example[1].file_name);
+  add.run("tenant","tenant-b",1,"conn-a","other-drive-2",target);
+  add.run("connection","tenant-a",1,"conn-b","other-drive-3",target);
+  add.run("inactive","tenant-a",0,"conn-a","other-drive-4",target);
+  assert.equal(link(d),2);
 });
 test("route and UI contracts: no implicit folder POST, stale preview clears selection",()=>{
   const api=readFileSync(new URL("./model-file-transfer.ts",import.meta.url),"utf8");
