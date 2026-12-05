@@ -13,7 +13,8 @@ import { resolveProductLotPolicy, normalizeLotNo } from "./accounting-lot-reconc
 import { recordBoyahanePhysicalReceipt, recordGenericPhysicalReceipt } from "./accounting-physical-receipt";
 import { reconcileEBelgeInvoice } from "./e-belge-match-engine";
 import { readReconciliationCandidates } from "./e-belge-reconciliation-candidates.ts";
-import { readMatchJob,startMatchJob,stepMatchJob } from "./e-belge-reconciliation-job.ts";
+import { readMatchJob,startMatchJob,stepMatchJob,closeReviewedMatchJob } from "./e-belge-reconciliation-job.ts";
+import { canManageOwnCompanyStorage } from "./file-hub-company-owner-access.ts";
 import { chooseCanonicalDocumentModels, archiveDocumentIdentity } from "./e-belge-document-automation.ts";
 import { parseCanonicalEBelgeUbl } from "./e-belge-ubl";
 import { explicitEBelgeDirection, resolveManualEBelgeDirection } from "./e-belge-direction";
@@ -1093,7 +1094,7 @@ export function registerEBelgeCenterRoutes(app:Hono<AppEnv>){
   });
   app.post("/api/e-belge/documents/:id/reconcile",async c=>{try{return c.json({ok:true,data:await reconcileOne(c,slugOf(c),c.req.param("id"))})}catch(e:any){return c.json(error(text(e.code)||"RECONCILE_FAILED",text(e.message)||"Eşleştirme tamamlanamadı."),text(e.code)==="NOT_FOUND"?404:409)}});
   app.get("/api/e-belge/reconcile-all",async c=>{
-    try{return c.json({ok:true,data:await readMatchJob(c.env.DB,slugOf(c))})}
+    try{const slug=slugOf(c),job=await readMatchJob(c.env.DB,slug),user=await getAuthenticatedUser(c);return c.json({ok:true,data:job?{...job,mayCloseReview:canManageOwnCompanyStorage(user,slug)&&accountingAccess(user,"PUT",c.req.path)}:null})}
     catch{return c.json(error("RECONCILE_STATUS_UNAVAILABLE","Önceki eşleştirme makbuzu okunamadı; yeni işlem açılmadı."),503)}
   });
   app.post("/api/e-belge/reconcile-all",async c=>{
@@ -1105,6 +1106,11 @@ export function registerEBelgeCenterRoutes(app:Hono<AppEnv>){
           const rows=(await c.env.DB.prepare(`SELECT id FROM accounting_documents WHERE main_company_slug=? AND (document_type LIKE '%FATURA%' OR document_type LIKE '%ARSIV%' OR document_type LIKE '%INVOICE%' OR document_type LIKE '%IADE%') AND deleted_at IS NULL AND posted_at IS NULL AND status NOT IN ('POSTED','FINALIZING','FINALIZE_RETRY','APPROVED') ORDER BY COALESCE(issue_date,created_at) DESC,id LIMIT 500`).bind(slug).all<Row>()).results||[];
           return rows.map(row=>text(row.id));
         });return c.json({ok:true,data});
+      }
+      if(b.action==="CLOSE_REVIEW"){
+        const user=await getAuthenticatedUser(c);
+        if(!canManageOwnCompanyStorage(user,slug)||!accountingAccess(user,"PUT",c.req.path))return c.json(error("FORBIDDEN","Belirsiz makbuzu yalnız kendi firmasının yetkili yöneticisi inceleme sonrası kapatabilir."),403);
+        return c.json({ok:true,data:await closeReviewedMatchJob(c.env.DB,slug,{jobId:b.jobId,expectedCursor:b.expectedCursor,expectedProgressAt:b.expectedProgressAt,confirmed:b.confirmed},String(user.id))});
       }
       if(b.action==="STEP")return c.json({ok:true,data:await stepMatchJob(c.env.DB,slug,{jobId:b.jobId,expectedCursor:b.expectedCursor},id=>reconcileOne(c,slug,id))});
       return c.json(error("RECONCILE_REQUEST_REQUIRED","Ekranı yenileyip mevcut eşleştirme makbuzunu okuyun; eski toplu istek tekrar çalıştırılmadı."),409);

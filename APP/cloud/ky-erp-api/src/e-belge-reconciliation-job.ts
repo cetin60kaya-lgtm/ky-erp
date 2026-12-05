@@ -3,7 +3,7 @@
 type DB=Cloudflare.Env["DB"];
 type Entry={documentId:string;status:string;code?:string};
 type Claim={id:string;documentId:string;at:number};
-type Job={jobId:string;requestId:string;state:"RUNNING"|"COMPLETE"|"REVIEW_REQUIRED";ids:string[];cursor:number;results:Entry[];claim?:Claim;createdAt:number;lastProgressAt:number;error?:string};
+type Job={jobId:string;requestId:string;state:"RUNNING"|"COMPLETE"|"REVIEW_REQUIRED"|"CLOSED_REVIEW";ids:string[];cursor:number;results:Entry[];claim?:Claim;createdAt:number;lastProgressAt:number;error?:string;closedReview?:{actor:string;at:number;claim?:Claim;reason:string}};
 export const MATCH_JOB_SCOPE="EBELGE_RECONCILE_JOB_V1";
 const key=(tenant:string)=>MATCH_JOB_SCOPE+":"+tenant;
 const uuid=(v:unknown):v is string=>typeof v==="string"&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(v);
@@ -15,14 +15,14 @@ async function load(db:DB,tenant:string){
  const row=await db.prepare("SELECT data FROM json_store WHERE id=? AND scope=? AND main_company_slug=?").bind(key(tenant),MATCH_JOB_SCOPE,tenant).first<{data:string}>();
  if(!row)return null;
  const j=JSON.parse(row.data) as Job;
- if(!uuid(j.jobId)||!uuid(j.requestId)||!Array.isArray(j.ids)||!Array.isArray(j.results)||!Number.isSafeInteger(j.cursor)||j.cursor<0||j.cursor>j.ids.length||j.results.length!==j.cursor||!["RUNNING","COMPLETE","REVIEW_REQUIRED"].includes(j.state)||(j.claim&&(j.claim.documentId!==j.ids[j.cursor]||!uuid(j.claim.id)||!Number.isFinite(j.claim.at))))throw bad("RECONCILE_JOB_INVALID");
+ if(!uuid(j.jobId)||!uuid(j.requestId)||!Array.isArray(j.ids)||!Array.isArray(j.results)||!Number.isSafeInteger(j.cursor)||j.cursor<0||j.cursor>j.ids.length||j.results.length!==j.cursor||!["RUNNING","COMPLETE","REVIEW_REQUIRED","CLOSED_REVIEW"].includes(j.state)||(j.claim&&(j.claim.documentId!==j.ids[j.cursor]||!uuid(j.claim.id)||!Number.isFinite(j.claim.at))))throw bad("RECONCILE_JOB_INVALID");
  return {raw:row.data,job:j};
 }
 function view(j:Job|null,now:number){
  if(!j)return null;
  const stale=Boolean(j.claim&&now-j.claim.at>=CLAIM_TTL);
  const state=stale?"REVIEW_REQUIRED":j.claim?"IN_PROGRESS":j.state;
- return {jobId:j.jobId,requestId:j.requestId,state,total:j.ids.length,completed:j.cursor,remaining:j.ids.length-j.cursor,results:j.results,activeDocumentId:j.claim?.documentId||null,lastProgressAt:j.lastProgressAt,error:stale?"RECONCILE_OUTCOME_UNCERTAIN":j.error||null};
+ return {jobId:j.jobId,requestId:j.requestId,state,total:j.ids.length,completed:j.cursor,remaining:j.ids.length-j.cursor,results:j.results,activeDocumentId:j.claim?.documentId||null,lastProgressAt:j.lastProgressAt,closedReview:j.closedReview??null,error:stale?"RECONCILE_OUTCOME_UNCERTAIN":j.error||null};
 }
 export async function readMatchJob(db:DB,tenant:string,clock=Date.now){return view((await load(db,tenant))?.job??null,clock())}
 async function replace(db:DB,tenant:string,before:string,j:Job,at:number){
@@ -34,7 +34,7 @@ export async function startMatchJob(db:DB,tenant:string,input:{requestId:unknown
  const before=await load(db,tenant),now=clock(),old=before?.job;
  // Repeated starts and a competing tab return the existing receipt. Only
  // an observed COMPLETE receipt plus a new explicit request can start again.
- if(old&&(old.requestId===input.requestId||old.state!=="COMPLETE"||old.claim))return view(old,now);
+ if(old&&(old.requestId===input.requestId||!["COMPLETE","CLOSED_REVIEW"].includes(old.state)||old.claim))return view(old,now);
  if((old?.jobId??null)!==input.expectedJobId)throw bad("RECONCILE_JOB_REFRESH_REQUIRED");
  const ids=[...new Set(await select())];
  if(ids.length>MAX_DOCS||ids.some(id=>typeof id!=="string"||!id||id.length>160))throw bad("RECONCILE_DOCUMENT_LIMIT");
@@ -80,4 +80,17 @@ export async function stepMatchJob(db:DB,tenant:string,input:{jobId:unknown;expe
  // Lost checkpoint after a possible write leaves the claim intact in D1.
  if(!await replace(db,tenant,claimedRaw,j,clock()))return readMatchJob(db,tenant,clock);
  return view(j,clock());
+}
+
+/** Explicit owner review closes the old receipt only. Never rerun the claimed
+ * document, mark it matched, advance the cursor or change a financial row. */
+export async function closeReviewedMatchJob(db:DB,tenant:string,input:{jobId:unknown;expectedCursor:unknown;expectedProgressAt:unknown;confirmed:unknown},actor:string,clock=Date.now){
+ if(!actor||!uuid(input.jobId)||input.confirmed!==true||!Number.isSafeInteger(input.expectedCursor)||!Number.isSafeInteger(input.expectedProgressAt))throw bad("RECONCILE_REVIEW_CONFIRM_REQUIRED");
+ const record=await load(db,tenant);if(!record)throw bad("RECONCILE_JOB_REFRESH_REQUIRED");
+ const j=record.job,now=clock(),v=view(j,now)!;
+ if(j.jobId!==input.jobId||j.cursor!==input.expectedCursor||j.lastProgressAt!==input.expectedProgressAt||v.state!=="REVIEW_REQUIRED")throw bad("RECONCILE_JOB_REFRESH_REQUIRED");
+ j.closedReview={actor,at:now,...(j.claim?{claim:j.claim}:{}),reason:v.error||"RECONCILE_OUTCOME_REVIEW"};
+ delete j.claim;j.state="CLOSED_REVIEW";j.lastProgressAt=now;
+ if(!await replace(db,tenant,record.raw,j,now))throw bad("RECONCILE_JOB_REFRESH_REQUIRED");
+ return view(j,now);
 }

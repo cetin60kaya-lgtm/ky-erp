@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
-import {readMatchJob,startMatchJob,stepMatchJob,MATCH_JOB_SCOPE} from "./e-belge-reconciliation-job.ts";
+import {readMatchJob,startMatchJob,stepMatchJob,closeReviewedMatchJob,MATCH_JOB_SCOPE} from "./e-belge-reconciliation-job.ts";
 function fixture(){
  const sql=new DatabaseSync(":memory:");sql.exec("CREATE TABLE json_store(id TEXT PRIMARY KEY,scope TEXT,main_company_slug TEXT,file_name TEXT,data TEXT,created_at TEXT,updated_at TEXT)");
  const db={prepare(q:string){return{bind(...args:any[]){return{q,args,async first(){return sql.prepare(q).get(...args)??null},async run(){return {meta:{changes:sql.prepare(q).run(...args).changes}}}}}}},async batch(stmts:any[]){sql.exec("BEGIN IMMEDIATE");try{const out=stmts.map(st=>({meta:{changes:sql.prepare(st.q).run(...st.args).changes}}));sql.exec("COMMIT");return out}catch(e){sql.exec("ROLLBACK");throw e}}} as unknown as Cloudflare.Env["DB"];
@@ -39,5 +39,19 @@ test("lost result checkpoint leaves claim inspectable; time expiry does not repl
  assert.equal((await readMatchJob(db,"tenant",()=>now+180001))?.state,"REVIEW_REQUIRED");
  const out=await stepMatchJob(db,"tenant",{jobId:a!.jobId,expectedCursor:0},async()=>{throw Error("must not replay")},()=>now+180001);
  assert.equal(out?.error,"RECONCILE_OUTCOME_UNCERTAIN");assert.equal(out?.completed,0);
+ }finally{sql.close()}
+});
+
+test("only explicitly reviewed exact expired receipt can close; history preserves claim and no replay occurs",async()=>{
+ const {db,sql}=fixture();try{
+ const now=Date.now(),a=await startMatchJob(db,"tenant",{requestId:crypto.randomUUID(),expectedJobId:null},async()=>["d1","d2"],()=>now);
+ const row=sql.prepare("SELECT data FROM json_store").get();const j=JSON.parse(String(row?.data));j.claim={id:crypto.randomUUID(),documentId:"d1",at:now};sql.prepare("UPDATE json_store SET data=?").run(JSON.stringify(j));
+ const input={jobId:a!.jobId,expectedCursor:0,expectedProgressAt:now,confirmed:true};
+ await assert.rejects(closeReviewedMatchJob(db,"tenant",input,"owner",()=>now+1));
+ await assert.rejects(closeReviewedMatchJob(db,"tenant",{...input,confirmed:false},"owner",()=>now+180001));
+ const closed=await closeReviewedMatchJob(db,"tenant",input,"owner",()=>now+180001);
+ assert.equal(closed?.state,"CLOSED_REVIEW");assert.equal(closed?.completed,0);assert.equal(closed?.remaining,2);assert.equal(closed?.closedReview?.claim?.documentId,"d1");
+ const next=await startMatchJob(db,"tenant",{requestId:crypto.randomUUID(),expectedJobId:a!.jobId},async()=>["d2"],()=>now+180002);assert.notEqual(next?.jobId,a?.jobId);
+ assert.equal(sql.prepare("SELECT COUNT(*) n FROM json_store WHERE scope=?").get(MATCH_JOB_SCOPE+"_HISTORY")?.n,1);
  }finally{sql.close()}
 });

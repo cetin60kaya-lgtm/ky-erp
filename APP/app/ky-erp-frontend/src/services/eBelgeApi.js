@@ -150,6 +150,10 @@ export const getEBelgeMatchingJob = (mainCompanySlug=getApiActiveMainCompanySlug
   requireCurrentTenant(mainCompanySlug);
   return apiGet("/e-belge/reconcile-all",{mainCompanySlug},{forceFresh:true,timeoutMs:30_000}).then(unwrap);
 };
+export async function closeEBelgeMatchingReview(mainCompanySlug,receipt){
+  requireCurrentTenant(mainCompanySlug);
+  return apiPost("/e-belge/reconcile-all",{mainCompanySlug,action:"CLOSE_REVIEW",jobId:receipt.jobId,expectedCursor:receipt.completed,expectedProgressAt:receipt.lastProgressAt,confirmed:true},{timeoutMs:30_000}).then(unwrap);
+}
 export async function reconcileAllEBelge(mainCompanySlug=getApiActiveMainCompanySlug(),{observedJob=null,onProgress=()=>{}}={}){
   requireCurrentTenant(mainCompanySlug);
   let job=await getEBelgeMatchingJob(mainCompanySlug);
@@ -165,7 +169,7 @@ export async function reconcileAllEBelge(mainCompanySlug=getApiActiveMainCompany
       return {...receipt,transportUncertain:true};
     }
   };
-  if(!job||job.state==="COMPLETE")job=await post({action:"START",confirmed:true,requestId:crypto.randomUUID(),expectedJobId:job?.jobId??null});
+  if(!job||["COMPLETE","CLOSED_REVIEW"].includes(job.state))job=await post({action:"START",confirmed:true,requestId:crypto.randomUUID(),expectedJobId:job?.jobId??null});
   if(job)onProgress(job);
   for(let i=0;i<500&&job?.state==="RUNNING"&&!job.transportUncertain;i++){
     const cursor=job.completed;
