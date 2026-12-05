@@ -184,6 +184,7 @@ async function publishedViewerRows(c:any,scope:any,assetId=""){
       AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerProviderFileId')=l.provider_file_id
       AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerStorageConnectionId')=l.storage_connection_id
       AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerProviderModifiedAt')=l.provider_modified_at
+      AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerSha256')=json_extract(CASE WHEN json_valid(a.metadata) THEN a.metadata ELSE '{}' END,'$.providerSha256')
       AND (?='' OR a.id=?) ORDER BY a.file_name LIMIT 201`;
   const result=await c.env.DB.prepare(sql).bind(scope.slug,scope.model.id,assetId,assetId).all();
   const rows=result.results||[];
@@ -234,6 +235,8 @@ function registerDesignViewerRoutes(app:any){
         AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerProviderFileId')=l.provider_file_id
         AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerStorageConnectionId')=l.storage_connection_id
         AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerProviderModifiedAt')=l.provider_modified_at
+        AND NOT EXISTS(SELECT 1 FROM file_hub_relations other WHERE other.main_company_slug=r.main_company_slug AND other.file_asset_id=r.file_asset_id AND other.entity_type='MODEL' AND other.entity_id<>r.entity_id)
+        AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerSha256')=json_extract(CASE WHEN json_valid(a.metadata) THEN a.metadata ELSE '{}' END,'$.providerSha256')
         AND length(json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerSha256'))=64
         AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerSha256') NOT GLOB '*[^0-9a-f]*'
       GROUP BY m.id,a.id
@@ -260,6 +263,7 @@ function registerDesignViewerRoutes(app:any){
     let items;
     try{items=await publishedViewerRows(c,scope);}catch{return err(c,409,"VIEWER_FILE_LIST_UNVERIFIED","Dosya listesi kontrol bekliyor.");}
     const files=[...new Map(items.map((x:any)=>[x.file.id,x.file])).values()];
+    if(!files.length)return err(c,404,"MODEL_NOT_FOUND","Model bulunamadı veya yayımlanmamış.");
     return ok(c,{modelId:scope.model.id,modelName:text(scope.model.model_name),modelCode:text(scope.model.model_code),companyName:text(scope.model.customer_name),files});
   });
   app.get("/api/employee-portal/design-viewer/:modelId/files/:assetId",async(c:any)=>{

@@ -7,7 +7,7 @@ import type { Context, Hono } from "hono";
 import { getAuthenticatedUser } from "./auth-cloud";
 import { canManageOwnCompanyStorage, canReadOwnCompanyStorage } from "./file-hub-company-owner-access";
 import { syncFileHubDesignModel } from "./file-hub-design-sync";
-import { selectCloudModelBinding, canUseModelImageFolder, classifyDesignSourcePath, matchExistingDesignModelNames, normalizeDesignModelKey, findUniqueMissingDesignImageModel, selectDesignFileModelCandidates } from "./file-hub-cloud-model-binding";
+import { selectCloudModelBinding, canUseModelImageFolder, classifyDesignSourcePath, matchExistingDesignModelNames, normalizeDesignModelKey, normalizeFileHubFolder, findUniqueMissingDesignImageModel, selectDesignFileModelCandidates } from "./file-hub-cloud-model-binding";
 import { prioritizeGoogleScanQueue } from "./file-hub-google-priority";
 import { cloudRemovalRequiresFullReconciliation } from "./file-hub-delta-removal";
 import {stepScopeProof,requireScopeProof,type ScopeSource,SCOPE_PROOF,loadScopeRecord,scopeRefreshDecision,type ScopeProof,queueScopeVerification} from "./isnet-archive-scope.ts";
@@ -444,7 +444,7 @@ async function syncCloudDesignBinding(c:Context<AppEnv>,slug:string,connectionId
   // Provider identity wins on all four DESEN purposes, not just MODEL.jpg.
   // An old relation must not be silently replaced by a filename after rename.
   const existingLinks=await c.env.DB.prepare(
-    "SELECT DISTINCT r.entity_id,r.relation_type,m.id,m.model_name,m.company_id,m.customer_id,m.status,m.deleted_at FROM file_hub_relations r LEFT JOIN model_records m ON m.id=r.entity_id AND m.main_company_slug=r.main_company_slug WHERE r.main_company_slug=? AND r.file_asset_id=? AND r.entity_type='MODEL'"
+    "SELECT DISTINCT r.entity_id,r.relation_type,r.source,m.id,m.model_name,m.company_id,m.customer_id,m.status,m.deleted_at FROM file_hub_relations r LEFT JOIN model_records m ON m.id=r.entity_id AND m.main_company_slug=r.main_company_slug WHERE r.main_company_slug=? AND r.file_asset_id=? AND r.entity_type='MODEL'"
   ).bind(slug,fileAssetId).all<Row>();
   const linked=existingLinks.results||[];
   const isRgb=purposeCode==="MODEL_IMAGE";
@@ -454,7 +454,9 @@ async function syncCloudDesignBinding(c:Context<AppEnv>,slug:string,connectionId
       !["ARCHIVE","ARCHIVED","CANCELLED","IPTAL"].includes(upper(row.status))&&
       (text(row.relation_type)===relationType||(isRgb&&text(row.relation_type)==="REVISION_IMAGE")));
     if(!compatible)return null;
-    const unique=[...new Map(linked.map(row=>[text(row.id),row])).values()];
+    // Reviewed historical archive relations must not drive the legacy cover or operation updater.
+    const unique=[...new Map(linked.filter(row=>text(row.source)!=="DESEN_ARCHIVE_REVIEW").map(row=>[text(row.id),row])).values()];
+    if(!unique.length)return null;
     // Existing multi-model outgoing PSDs retain every explicit relation.
     // For a non-shared source do not guess which one owns the file.
     if(unique.length>1&&purposeCode!=="OUTGOING_DESIGN")return null;
@@ -2117,5 +2119,5 @@ export async function readDesenArchiveDriveProof(c:Context<AppEnv>,slug:string,r
     throw Error("ARCHIVE_BINDING_CHANGED");
   const boundFolder=ancestors.find((_,i)=>normalizeFileHubFolder(ancestors.slice(0,i+1).map(a=>a.name).join("/"))===normalizeFileHubFolder(chosen.root_path));
   if(!boundFolder)throw Error("ARCHIVE_ROOT_UNVERIFIED");
-  return {rootId,roleRootId:boundFolder.id,bindingId:text(chosen.id),rootPath:text(chosen.root_path),providerFileId:fileId,providerVersion:version,providerRevision:headRevisionId,providerModifiedAt:text(meta.modifiedTime),sha256:hash,relativePath:path,sizeBytes:Number(meta.size)};
+  return {rootId,connectionRootSetting:root,oauthAccountId:text(link.oauth_account_id),roleRootId:boundFolder.id,bindingId:text(chosen.id),rootPath:text(chosen.root_path),providerFileId:fileId,providerVersion:version,providerRevision:headRevisionId,providerModifiedAt:text(meta.modifiedTime),sha256:hash,relativePath:path,sizeBytes:Number(meta.size)};
 }

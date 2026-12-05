@@ -1,4 +1,4 @@
-import {reviewDesenArchiveFile,linkDesenArchiveReviewed} from "./desen-archive-link";
+import {reviewDesenArchiveFile,linkDesenArchiveReviewed,publishDesenArchiveReviewed} from "./desen-archive-link";
 import { readDesenArchivePreview } from "./desen-archive-preview";
 import type { Context, Hono } from "hono";
 import { getAuthenticatedUser } from "./auth-cloud";
@@ -302,7 +302,7 @@ function registerStd02BridgeRoutes(app:Hono<AppEnv>){
   });
 
 
-  for(const action of ["archive-review","archive-bind"] as const){
+  for(const action of ["archive-review","archive-bind","archive-publish"] as const){
     app.post("/api/desen/bridge/"+action,async c=>{
       const body=await bodyOf(c),scope=await std02Scope(c,body);
       if(!scope||!std02Permission(scope.user,"view")||!std02Permission(scope.user,"update"))return c.json(errorBody("DESEN_FORBIDDEN","Yetkili Desen oturumu gerekli."),403);
@@ -312,7 +312,7 @@ function registerStd02BridgeRoutes(app:Hono<AppEnv>){
       if(!model||text(model.company_id||model.customer_id)!==text(body.companyId))return c.json(errorBody("MODEL_ID_CONFLICT","Model ve firma doğrulanamadı."),409);
       c.header("Cache-Control","private, no-store");
       try{
-        const fn=action==="archive-review"?reviewDesenArchiveFile:linkDesenArchiveReviewed;
+        const fn=action==="archive-review"?reviewDesenArchiveFile:action==="archive-bind"?linkDesenArchiveReviewed:publishDesenArchiveReviewed;
         return c.json({ok:true,data:await fn(c,scope.slug,text(scope.user.id),model,body)});
       }catch(e){const code=text(e instanceof Error?e.message:"");return c.json(errorBody(/^ARCHIVE_[A-Z_]+$/.test(code)?code:"ARCHIVE_PROOF_FAILED","Arşiv kanıtı doğrulanamadı. Dosyayı yeniden inceleyin; otomatik yayın yapılmadı."),409);}
     });

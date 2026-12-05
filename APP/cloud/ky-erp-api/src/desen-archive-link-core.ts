@@ -8,6 +8,7 @@ WITH approved AS (
  json_extract(value,'$.sha256') sha256,json_extract(value,'$.sizeBytes') size_bytes,
  json_extract(value,'$.assetUpdatedAt') asset_updated_at,json_extract(value,'$.locationUpdatedAt') location_updated_at,
  json_extract(value,'$.bindingId') binding_id,json_extract(value,'$.rootPath') root_path,
+ json_extract(value,'$.connectionRootSetting') connection_root_setting,json_extract(value,'$.oauthAccountId') oauth_account_id,json_extract(value,'$.reviewId') review_id,
  json_extract(value,'$.role') role,json_extract(value,'$.metadata') relation_metadata
  FROM json_each(?1)
 ), eligible AS (
@@ -16,7 +17,9 @@ WITH approved AS (
  JOIN file_hub_locations l ON l.id=p.location_id AND l.main_company_slug=?2 AND l.file_asset_id=a.id AND l.is_available=1
  JOIN file_hub_connections s ON s.id=p.connection_id AND s.main_company_slug=?2 AND s.is_active=1 AND s.sync_mode='CLOUD_API' AND s.provider_type='GOOGLE_DRIVE'
  JOIN file_hub_bindings b ON b.id=p.binding_id AND b.main_company_slug=?2 AND b.storage_connection_id=s.id AND b.module_code='DESEN' AND b.purpose_code=p.role AND b.root_path=p.root_path AND b.read_enabled=1 AND b.sync_enabled=1
- WHERE l.storage_connection_id=s.id AND l.provider_file_id=p.provider_file_id AND l.relative_path=p.relative_path
+ WHERE COALESCE(NULLIF(s.remote_root_id,''),'root')=p.connection_root_setting
+ AND EXISTS(SELECT 1 FROM file_hub_cloud_connection_accounts x WHERE x.main_company_slug=?2 AND x.connection_id=s.id AND x.oauth_account_id=p.oauth_account_id)
+ AND l.storage_connection_id=s.id AND l.provider_file_id=p.provider_file_id AND l.relative_path=p.relative_path
  AND l.provider_modified_at=p.modified_at AND l.updated_at=p.location_updated_at
  AND a.updated_at=p.asset_updated_at AND a.file_name=p.file_name AND a.size_bytes=p.size_bytes
  AND CASE WHEN json_valid(a.metadata) THEN lower(json_extract(a.metadata,'$.providerSha256')) END=p.sha256
@@ -47,3 +50,24 @@ export function archiveReviewFields(input:Record<string,any>,role:string){
  return {part,designRevision:revision,evidenceNote:evidence,boy};
 }
 export const equalArchiveProof=(a:Record<string,any>,b:Record<string,any>)=>JSON.stringify(a)===JSON.stringify(b);
+
+// A second explicit operation; only the same reviewed, already-linked revisions can publish.
+export const PUBLISH_ARCHIVE_REVIEW_RELATIONS=INSERT_ARCHIVE_REVIEW_RELATIONS.split("INSERT INTO file_hub_relations")[0]+`
+UPDATE file_hub_relations AS target
+SET metadata=json_set(CASE WHEN json_valid(target.metadata) THEN target.metadata ELSE '{}' END,
+ '$.viewerPublished',1,
+ '$.viewerProviderModifiedAt',(SELECT e.modified_at FROM eligible e WHERE e.asset_id=target.file_asset_id),
+ '$.viewerProviderFileId',(SELECT e.provider_file_id FROM eligible e WHERE e.asset_id=target.file_asset_id),
+ '$.viewerStorageConnectionId',(SELECT e.connection_id FROM eligible e WHERE e.asset_id=target.file_asset_id),
+ '$.viewerSha256',(SELECT e.sha256 FROM eligible e WHERE e.asset_id=target.file_asset_id)),updated_at=?5
+WHERE target.main_company_slug=?2 AND target.entity_type='MODEL' AND target.entity_id=?3 AND target.source='DESEN_ARCHIVE_REVIEW'
+ AND (SELECT COUNT(*) FROM eligible)=(SELECT COUNT(*) FROM approved)
+ AND (SELECT COUNT(*) FROM eligible e JOIN file_hub_relations r ON r.main_company_slug=?2 AND r.file_asset_id=e.asset_id AND r.entity_type='MODEL' AND r.entity_id=?3 AND r.relation_type=e.role AND r.source='DESEN_ARCHIVE_REVIEW'
+ AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.archiveReviewId')=e.review_id)=(SELECT COUNT(*) FROM approved)
+ AND EXISTS(SELECT 1 FROM model_records m JOIN companies c ON c.id=?4 AND c.main_company_slug=?2 AND c.deleted_at IS NULL AND COALESCE(c.is_active,1)=1
+ WHERE m.main_company_slug=?2 AND m.id=?3 AND m.deleted_at IS NULL AND COALESCE(NULLIF(m.company_id,''),m.customer_id,'')=?4
+ AND (COALESCE(m.company_id,'')='' OR COALESCE(m.customer_id,'')='' OR m.company_id=m.customer_id)
+ AND UPPER(COALESCE(m.status,'')) NOT IN ('ARCHIVE','ARCHIVED','CANCELLED','IPTAL')
+ AND NOT EXISTS(SELECT 1 FROM eligible e WHERE e.role='MODEL_IMAGE' AND COALESCE(m.image_url,'')<>('/api/file-hub/files/'||e.asset_id||'/preview')))
+ AND EXISTS(SELECT 1 FROM eligible e WHERE e.asset_id=target.file_asset_id AND e.role=target.relation_type
+ AND json_extract(CASE WHEN json_valid(target.metadata) THEN target.metadata ELSE '{}' END,'$.archiveReviewId')=e.review_id)`;

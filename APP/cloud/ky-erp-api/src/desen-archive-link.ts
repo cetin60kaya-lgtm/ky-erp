@@ -1,7 +1,8 @@
+import {viewerFileGroup,viewerSizeAllowed} from "./desen-viewer-core.ts";
 import type { Context } from "hono";
 import { readDesenArchiveDriveProof } from "./file-hub-cloud-oauth";
-import { archiveCandidate, archiveId, archiveModelActive, archiveRoleForPath, archiveSha, type Row } from "./desen-archive-preview-core.ts";
-import { archiveReviewFields,equalArchiveProof,INSERT_ARCHIVE_REVIEW_RELATIONS } from "./desen-archive-link-core.ts";
+import { archiveCandidate, archiveId, archiveModelActive, archiveNameCandidate, archiveRoleForPath, archiveSha, type Row } from "./desen-archive-preview-core.ts";
+import { archiveReviewFields,equalArchiveProof,INSERT_ARCHIVE_REVIEW_RELATIONS,PUBLISH_ARCHIVE_REVIEW_RELATIONS } from "./desen-archive-link-core.ts";
 type Env={Bindings:Cloudflare.Env;Variables:{requestId:string}};
 const text=(v:unknown)=>v==null?"":String(v).trim();
 const hashSql="CASE WHEN json_valid(a.metadata) THEN json_extract(a.metadata,'$.providerSha256') END";
@@ -32,7 +33,9 @@ async function exactEvidence(c:Context<Env>,slug:string,model:Row,companyId:stri
  const imageTwins=otherImages.filter(t=>archiveRoleForPath(roots.filter(b=>b.storage_connection_id===t.storage_connection_id),text(t.relative_path),text(t.file_name))==="MODEL_IMAGE");
  const state=archiveCandidate(row,role,model,own,modelLinks,imageTwins,[...new Set(names.flatMap(m=>[text(m.model_name),text(m.model_code)]).filter(Boolean))]);
  if(state.reason!=="MODEL_PART_REVISION_PROOF_REQUIRED"&&state.status!=="ALREADY_LINKED")throw Error("ARCHIVE_"+state.reason);
+ if(state.status!=="ALREADY_LINKED"&&!archiveNameCandidate(row,model,role,own))throw Error("ARCHIVE_CANDIDATE_UNVERIFIED");
  const live=await readDesenArchiveDriveProof(c,slug,row,role);
+ if(!live.oauthAccountId)throw Error("ARCHIVE_CONNECTION_CHANGED");
  return {alreadyLinked:state.status==="ALREADY_LINKED",proof:{modelId:text(model.id),companyId,assetId,locationId,connectionId:text(row.storage_connection_id),role,fileName:text(row.file_name),assetUpdatedAt:text(row.asset_updated_at),locationUpdatedAt:text(row.location_updated_at),...live}};
 }
 export async function reviewDesenArchiveFile(c:Context<Env>,slug:string,actor:string,model:Row,input:Row){
@@ -46,7 +49,7 @@ export async function reviewDesenArchiveFile(c:Context<Env>,slug:string,actor:st
  await c.env.DB.prepare("INSERT INTO file_hub_events(id,main_company_slug,storage_connection_id,file_asset_id,event_type,actor_type,actor_id,details,created_at) VALUES(?,?,?,?,?,'USER',?,?,?)").bind(reviewId,slug,proof.connectionId,proof.assetId,eventType,actor,JSON.stringify({proof,review}),new Date().toISOString()).run();
  return {reviewId,assetId:proof.assetId,status:"LINKABLE",proofKind:"AUDITED_OPERATOR_CONTENT_REVIEW",providerRevision:proof.providerRevision,providerVersion:proof.providerVersion};
 }
-export async function linkDesenArchiveReviewed(c:Context<Env>,slug:string,actor:string,model:Row,input:Row){
+async function reviewedArchiveSelection(c:Context<Env>,slug:string,actor:string,model:Row,input:Row){
  const ids=input.reviewIds,companyId=text(input.companyId);
  if(!actor||!Array.isArray(ids)||!ids.length||ids.length>10||ids.some(id=>!archiveId(id))||new Set(ids).size!==ids.length)throw Error("ARCHIVE_SELECTION_INVALID");
  const approved:Row[]=[];let already=0;
@@ -59,9 +62,13 @@ export async function linkDesenArchiveReviewed(c:Context<Env>,slug:string,actor:
    if(!equalArchiveProof(p,current.proof))throw Error("ARCHIVE_PREVIEW_CHANGED");
    if(current.alreadyLinked)already++;
    else if(Date.now()-Date.parse(text(event.created_at))>60*60*1000||!Number.isFinite(Date.parse(text(event.created_at))))throw Error("ARCHIVE_REVIEW_EXPIRED");
-   approved.push({...p,relationId:crypto.randomUUID(),metadata:JSON.stringify({archiveReviewId:reviewId,archiveEvidence:saved.review,archiveProviderRevision:p.providerRevision,archiveProviderVersion:p.providerVersion,archiveSha256:p.sha256,archiveProviderFileId:p.providerFileId,archiveProviderModifiedAt:p.providerModifiedAt,archiveRootId:p.roleRootId,variants:[{printArea:saved.review.part,boy:saved.review.boy,revision:saved.review.designRevision}]})});
+   approved.push({...p,reviewId,relationId:crypto.randomUUID(),metadata:JSON.stringify({archiveReviewId:reviewId,archiveEvidence:saved.review,archiveProviderRevision:p.providerRevision,archiveProviderVersion:p.providerVersion,archiveSha256:p.sha256,archiveProviderFileId:p.providerFileId,archiveProviderModifiedAt:p.providerModifiedAt,archiveRootId:p.roleRootId,variants:[{printArea:saved.review.part,boy:saved.review.boy,revision:saved.review.designRevision}]})});
  }
  if(new Set(approved.map(p=>p.assetId)).size!==approved.length)throw Error("ARCHIVE_SELECTION_DUPLICATE");
+ return {approved,already,companyId};
+}
+export async function linkDesenArchiveReviewed(c:Context<Env>,slug:string,actor:string,model:Row,input:Row){
+ const {approved,already,companyId}=await reviewedArchiveSelection(c,slug,actor,model,input);
  const stamp=new Date().toISOString();
  const result=await c.env.DB.prepare(INSERT_ARCHIVE_REVIEW_RELATIONS).bind(JSON.stringify(approved),slug,text(model.id),companyId,stamp).run();
  const linked=Number(result.meta?.changes??0);
@@ -72,4 +79,20 @@ export async function linkDesenArchiveReviewed(c:Context<Env>,slug:string,actor:
    if(!r)throw Error("ARCHIVE_LINK_READBACK_FAILED");
  }
  return {linked,alreadyLinked:already,published:0};
+}
+
+export async function publishDesenArchiveReviewed(c:Context<Env>,slug:string,actor:string,model:Row,input:Row){
+ const {approved,already,companyId}=await reviewedArchiveSelection(c,slug,actor,model,input);
+ if(already!==approved.length)throw Error("ARCHIVE_BIND_FIRST");
+ for(const p of approved){
+   if(!viewerFileGroup(p.role,text(p.fileName).split(".").at(-1)||"")||!viewerSizeAllowed(p.sizeBytes))throw Error("ARCHIVE_VIEWER_FILE_UNSUPPORTED");
+   if(p.role==="MODEL_IMAGE"&&text(model.image_url)!=="/api/file-hub/files/"+encodeURIComponent(p.assetId)+"/preview")throw Error("ARCHIVE_VIEWER_COVER_UNCHANGED");
+ }
+ const result=await c.env.DB.prepare(PUBLISH_ARCHIVE_REVIEW_RELATIONS).bind(JSON.stringify(approved),slug,text(model.id),companyId,new Date().toISOString()).run();
+ if(Number(result.meta?.changes??0)!==approved.length)throw Error("ARCHIVE_PUBLICATION_CHANGED");
+ for(const p of approved){
+   const r=await c.env.DB.prepare("SELECT id FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='MODEL' AND entity_id=? AND relation_type=? AND json_extract(metadata,'$.viewerPublished')=1 AND json_extract(metadata,'$.viewerSha256')=? AND json_extract(metadata,'$.viewerProviderModifiedAt')=? AND json_extract(metadata,'$.viewerProviderFileId')=? AND json_extract(metadata,'$.viewerStorageConnectionId')=?").bind(slug,p.assetId,text(model.id),p.role,p.sha256,p.providerModifiedAt,p.providerFileId,p.connectionId).first<Row>();
+   if(!r)throw Error("ARCHIVE_PUBLICATION_READBACK_FAILED");
+ }
+ return {published:approved.length};
 }
