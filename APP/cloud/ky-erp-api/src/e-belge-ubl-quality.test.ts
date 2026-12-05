@@ -40,3 +40,5 @@ test("UBL-TR: DTD/ENTITY içeren belgeler otomatik yüklenmez",()=>{
  assert.throws(()=>parseCanonicalEBelgeUbl("<!DOCTYPE Invoice [<!ENTITY x SYSTEM 'file:///etc/passwd'>]>"+fixture(),"INCOMING"),
      (e:any)=>e.code==="UBL_TR_UNSAFE_XML");
 });
+
+test("LOT etiketi numara değildir; kalem LOT numarası okunur",()=>{const withNote=(note:string)=>fixture().replace("<cbc:Name>Ürün</cbc:Name>",`<cbc:Name>Ürün</cbc:Name><cbc:Description>${note}</cbc:Description>`);assert.equal(parseCanonicalEBelgeUbl(withNote("LOT NO"),"INCOMING").lines[0]?.lotNo,"");assert.equal(parseCanonicalEBelgeUbl(withNote("Lot No: ABC-42"),"INCOMING").lines[0]?.lotNo,"ABC-42");assert.equal(parseCanonicalEBelgeUbl(withNote("Parti No: 42-B"),"INCOMING").lines[0]?.lotNo,"42-B");});

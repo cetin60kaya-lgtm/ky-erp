@@ -1,5 +1,6 @@
 /** Do not force a goods-receipt/dispatch pairing onto an expense-only bill.
- * Existing dispatch references and any stock/LOT implication always win.
+ * Existing dispatch references and actual stock/LOT obligations always win.
+ * A canPostStock flag only indicates LOT validation, not physical routing.
  * Ambiguous/missing routing remains reviewable, never silently waived.
  */
 type Line={raw_metadata?:unknown};
@@ -16,7 +17,7 @@ export function dispatchRequirement(references:unknown,lines:Line[]){
   for(const line of lines){
     const raw=rawOf(line.raw_metadata),route=String(raw.routingType||"").trim().toUpperCase();
     if(route!=="EXPENSE")expenseOnly=false;
-    if(raw.lotRequired===true || raw.lotCanPostStock===true ||
+    if(raw.lotRequired===true || String(raw.lotPolicy||"").toUpperCase()==="REQUIRED" ||
        ["STOCK","BOYAHANE","CONSUMABLE"].includes(route))
       return{required:true,reason:"PHYSICAL_GOODS"};
   }

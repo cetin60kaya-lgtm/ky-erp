@@ -124,7 +124,11 @@ function lotFrom(item: string, line: string) {
     }
   }
   const combined = `${xmlTag(line, ["Note"])} ${xmlTag(item, ["Description", "Name"])}`;
-  return text(combined.match(/\b(?:LOT|PARTI|BATCH)\s*[-:#]?\s*([A-Z0-9._/-]+)/i)?.[1]);
+  // A printed column heading or "LOT NO" is not itself a LOT identifier.
+  const found=combined.match(/\b(?:LOT|PART[İIıi]|BATCH)(?:\s+(?:NO|NUMARASI|NUMBER))?\s*[:#=-]\s*([A-Z0-9._/-]+)/i)
+    || combined.match(/\b(?:LOT|PART[İIıi]|BATCH)\s+([A-Z0-9._/-]*\d[A-Z0-9._/-]*)\b/i);
+  const value=text(found?.[1]);
+  return /^(?:NO|NUMARASI|NUMBER|LOT|BATCH)$/i.test(value)?"":value;
 }
 
 function partyDetails(block: string) {

@@ -135,6 +135,9 @@ const sourceLabel = (value) => ({
   MANUAL_REVIEW: "Manuel Giriş",
 }[String(value || "").toUpperCase()] || value || "-");
 
+const issueLabel = code => ({
+ DISPATCH_UNMATCHED:"Uygun irsaliye bulunamadı",DISPATCH_QUANTITY_MISMATCH:"Fatura ve irsaliye miktarları farklı",DISPATCH_REFERENCE_MISSING:"Faturada belirtilen irsaliye eksik",LOT_REQUIRED:"LOT bilgisi veya miktar kapsamı eksik",LOT_CONFLICT:"Fatura ve irsaliyede LOT farklı",RECONCILE_OUTCOME_REVIEW:"Eşleştirme sonucu incelenmeli",RECONCILE_DOCUMENT_REVIEW:"Belge yeniden kontrol edilmeli",PARTY_UNMATCHED:"Cari eşleşmesi bekliyor",PRODUCT_UNMATCHED:"Ürün eşleşmesi bekliyor",CANONICAL_ARCHIVE_PENDING:"Arşiv aktarımı bekliyor",RECONCILE_OUTCOME_UNCERTAIN:"Önceki işlem sonucu doğrulanamadı"
+}[code]||"Belge kontrolü gerekli");
 const statusLabel = (value) => ({
   INGESTED: "Yeni",
   REVIEW_REQUIRED: "Kontrol Bekliyor",
@@ -407,12 +410,11 @@ function DetailDrawer({ id, onClose, onChanged, mainCompanySlug, onOpenMailDraft
     setError("");
     try {
       const files = Array.isArray(detail?.files) ? detail.files : [];
-      const pdfFile = files.find(file => /[.]pdf$/i.test(String(file.file_name || "")));
+      const {pdf:pdfFile,xml:xmlFile}=selectOriginalEBelgeFiles(files,detail);
       if (pdfFile) {
         await showPdfInPlace(await getEBelgeFilePreview(pdfFile.id), pdfFile.file_name);
         return;
       }
-      const xmlFile = files.find(file => /[.]xml$/i.test(String(file.file_name || "")));
       if (!xmlFile) throw Error("Bu faturaya bağlı orijinal XML/PDF yok. Belge kaynağını kontrol edin.");
       const xml = await (await getEBelgeFilePreview(xmlFile.id)).text();
       const document = parseUblForVisualOutput(xml);
@@ -468,7 +470,7 @@ function DetailDrawer({ id, onClose, onChanged, mainCompanySlug, onOpenMailDraft
   if (!id) return null;
   const openIssues = detail?.issues?.filter((item) => !item.is_resolved) || [];
   const relationCount = detail?.relations?.length || 0;
-  const { pdf:originalPdf, xml:originalXml, other:otherFiles }=selectOriginalEBelgeFiles(detail?.files);
+  const { pdf:originalPdf, xml:originalXml, other:otherFiles }=selectOriginalEBelgeFiles(detail?.files,detail);
   const isProviderSource=/^ISNET/i.test(String(detail?.source_type||detail?.provider_type||""));
 
   const supplierPhysicalInvoice = detail?.direction === "INCOMING" && /FATURA|INVOICE|ARSIV/i.test(String(detail?.document_type || "")) &&
@@ -488,6 +490,7 @@ function DetailDrawer({ id, onClose, onChanged, mainCompanySlug, onOpenMailDraft
           <div><span>Toplam</span><strong>{money(detail.payable_total, detail.currency)}</strong><small>KDV {money(detail.tax_total, detail.currency)}</small></div>
           <div><span>Durum</span><strong>{statusLabel(detail.status)}</strong><small>{detail.direction === "OUTGOING" ? "Giden" : "Gelen"}</small></div>
         </section>
+        {openIssues.length>0&&<section className="eb-overview-note" aria-label="Belge kontrol özeti"><div><strong>Belge kontrolleri · {openIssues.length}</strong>{openIssues.map(issue=><p key={issue.id}><strong title={issue.issue_code}>{issue.severity==="ERROR"||issue.severity==="CRITICAL"?"Engel: ":"Uyarı: "}{issueLabel(issue.issue_code)}</strong> — {issue.message}</p>)}<button type="button" disabled={Boolean(busy)||["FINALIZING","FINALIZE_RETRY","APPROVED","POSTED"].includes(detail.status)} onClick={()=>action("match",()=>reconcileEBelge(id))}>Belgeyi Yeniden Kontrol Et</button></div></section>}
         <section className="eb-original-archive" aria-label="Orijinal belge arşivi">
           <div className="eb-original-archive-head">
             <div><strong>Orijinal Belge Arşivi</strong>
@@ -561,7 +564,7 @@ function DetailDrawer({ id, onClose, onChanged, mainCompanySlug, onOpenMailDraft
             </details>
             <details className="eb-fold" open={openIssues.length > 0}>
               <summary><strong>Kontroller</strong><span>{openIssues.length} açık</span></summary>
-              <div className="eb-fold-body">{openIssues.length ? <div className="eb-issues">{openIssues.map((issue) => <div key={issue.id}><AlertTriangle size={17} /><span><strong>{issue.issue_code}</strong><small>{issue.message}</small></span>{issue.issue_code==="MANUAL_SOURCE_REVIEW_REQUIRED"&&<>
+              <div className="eb-fold-body">{openIssues.length ? <div className="eb-issues">{openIssues.map((issue) => <div key={issue.id}><AlertTriangle size={17} /><span><strong title={issue.issue_code}>{issueLabel(issue.issue_code)}</strong><small>{issue.message}</small></span>{issue.issue_code==="MANUAL_SOURCE_REVIEW_REQUIRED"&&<>
                   <label className="eb-manual-ack"><input type="checkbox" checked={manualSourceConfirmed}
                     onChange={e=>setManualSourceConfirmed(e.target.checked)}/>
                     Orijinal belgeyi, kalemleri, KDV'yi ve toplamı tek tek kontrol ettim.
@@ -1030,7 +1033,7 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
       <strong>Eşleştirme · {matchingReceipt.completed}/{matchingReceipt.total} · Kalan {matchingReceipt.remaining} · Hatalı {matchingReceipt.failed??matchingReceipt.results?.filter(row=>row.status==="ERROR").length??0}</strong>
       <p>{matching?"Belgeler sırayla işleniyor.":matchingReceipt.state==="RUNNING"?"Kalan belgeler aynı makbuzdan devam edebilir.":matchingReceipt.state==="COMPLETE"?"İşlem sırası tamamlandı.":matchingReceipt.state==="IN_PROGRESS"?"Aktif belge işleniyor; sonucu yenileyin.":"Mevcut makbuzun durumunu kontrol edin."}</p>
       {matchingReceipt.state==="RUNNING"&&<button type="button" className="eb-primary" disabled={matching||Boolean(matchingReceiptError)} onClick={runMatching}>Kalan {matchingReceipt.remaining} Belgeyi İşle</button>}
-      {matchingReceipt.results?.filter(row=>row.status==="ERROR").map(row=><div key={row.documentId} style={{display:"flex",alignItems:"center",gap:12,flexWrap:"wrap",marginTop:8}}><span><strong>{matchingReceipt.documentLabels?.[row.documentId]||row.documentId}</strong> · {row.code==="RECONCILE_OUTCOME_REVIEW"?"Eşleştirme sonucu incelenmeli":row.code||"Belge kontrolü gerekli"}</span><button type="button" onClick={()=>{setArchiveQueue({items:[],index:0});setAutoPdfDocumentId("");setSelectedId(row.documentId);}}>Belgeyi İncele</button></div>)}
+      {matchingReceipt.results?.filter(row=>row.status==="ERROR").map(row=><div key={row.documentId} style={{display:"flex",alignItems:"center",gap:12,flexWrap:"wrap",marginTop:8}}><span><strong>{matchingReceipt.documentLabels?.[row.documentId]||row.documentId}</strong> · {issueLabel(row.code)}</span><button type="button" onClick={()=>{setArchiveQueue({items:[],index:0});setAutoPdfDocumentId("");setSelectedId(row.documentId);}}>Belgeyi İncele</button></div>)}
     </div></section>}
 
     {view === "file-inbox" && <EBelgeFileInbox key={mainCompanySlug} activeMainCompany={activeMainCompany} openModule={openModule} onOpenDocument={id=>setSelectedId(String(id))}/>}
@@ -1045,7 +1048,7 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
         <div className="eb-section-title"><div><strong>Son İşlemler</strong><span>Son 3 belge ve kontrol durumu</span></div><button type="button" onClick={() => openEBelgeTab("belge-havuzu")}>Belge Havuzunu Aç</button></div>
         {busy && !dashboard.recent?.length ? <div className="eb-loading"><LoaderCircle className="eb-spin" /> Özet yükleniyor</div> : dashboard.recent?.length ? <div className="eb-pool-table-scroll eb-dashboard-table-scroll"><div className="eb-table">
           <div className="eb-tr eb-th"><span>Belge</span><span>Firma / Cari</span><span>Tarih</span><span>Kaynak</span><span>Toplam</span><span>Durum</span></div>
-          {dashboard.recent.slice(0,3).map((row) => <button type="button" className="eb-tr" key={row.id} onClick={() => setSelectedId(row.id)}><span data-label="Belge"><strong>{row.document_no || "Belge No Yok"}</strong><small>{typeLabel(row.document_type)}</small></span><span data-label="Cari"><strong>{row.party_name || "Cari eşleşmesi bekliyor"}</strong><small>{row.direction === "OUTGOING" ? "Giden" : "Gelen"}</small></span><span data-label="Tarih">{dateText(row.issue_date)}</span><span data-label="Kaynak / Çıktı"><small>{sourceLabel(row.source_type)}</small></span><span data-label="Toplam"><strong>{money(row.payable_total, row.currency)}</strong><small>{row.currency || "TRY"}</small></span><span data-label="Kontrol" className={`eb-chip ${Number(row.issue_count || 0) > 0 ? "review_required" : "ready"}`}>{Number(row.issue_count || 0) > 0 ? `${row.issue_count} kontrol` : statusLabel(row.status)}</span></button>)}
+          {dashboard.recent.slice(0,3).map((row) => <button type="button" className="eb-tr" key={row.id} onClick={() => setSelectedId(row.id)}><span data-label="Belge"><strong>{row.document_no || "Belge No Yok"}</strong><small>{typeLabel(row.document_type)}</small></span><span data-label="Cari"><strong>{row.party_name || "Cari eşleşmesi bekliyor"}</strong><small>{row.direction === "OUTGOING" ? "Giden" : "Gelen"}</small></span><span data-label="Tarih">{dateText(row.issue_date)}</span><span data-label="Kaynak / Çıktı"><small>{sourceLabel(row.source_type)}</small></span><span data-label="Toplam"><strong>{money(row.payable_total, row.currency)}</strong><small>{row.currency || "TRY"}</small></span><span data-label="Kontrol" className={`eb-chip ${Number(row.issue_count || 0) > 0 ? "review_required" : "ready"}`}>{Number(row.issue_count || 0) > 0 ? `${row.issue_count} kontrol` : (row.approval_ready?"Onaya Hazır":statusLabel(row.status))}</span></button>)}
         </div></div> : <Empty title="Henüz belge yok" text="Belge Havuzu'ndan ilk dosyaları yükleyin." />}
       </section>
       </>}
@@ -1126,7 +1129,7 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
                  <><small>{sourceLabel(row.source_type)}</small><em>{view==="archive"&&isIncomingAccountingInvoice(row)
                   ? (printStatusError ? "Çıktı durumu okunamadı" : printStatuses[row.id]?.status==="PRINTED" ? "Çıktı alındı" : printStatuses[row.id]?.status==="PENDING" ? "Çıktı bekliyor" : "Durum yükleniyor")
                   : (row.archive_status || "Arşiv durumunu belgede kontrol et")}</em></>}
-                 </span><span data-label="Toplam"><strong>{money(row.payable_total, row.currency)}</strong><small>{row.currency || "TRY"}</small></span><span data-label="Kontrol" className={`eb-chip ${hasIssue ? "review_required" : posted ? "posted" : "ready"}`}>{hasIssue ? `${row.issue_count} kontrol` : statusLabel(row.status)}</span></button>;
+                 </span><span data-label="Toplam"><strong>{money(row.payable_total, row.currency)}</strong><small>{row.currency || "TRY"}</small></span><span data-label="Kontrol" className={`eb-chip ${hasIssue ? "review_required" : posted ? "posted" : "ready"}`}>{hasIssue ? `${row.issue_count} kontrol` : (row.approval_ready?"Onaya Hazır":statusLabel(row.status))}</span></button>;
             return view==="archive" ? <div className="eb-archive-select-row" key={row.id}>
               <label aria-label={`${row.document_no||"Belge"} seç`}>
                 <input type="checkbox" checked={archiveSelectedIds.includes(row.id)}
@@ -1165,7 +1168,7 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
         <div className="eb-bulk-confirm-body">
           <p>Bu işlem <strong>yalnız ekranda görünen belge sayfasını değil</strong>, seçili ana firmaya ait henüz muhasebeleşmemiş uygun faturaları yeniden kontrol eder ve belge/irsaliye eşleşmelerini güncelleyebilir.</p>
           <p>Her çalışma en fazla <strong>500 uygun belgeyi</strong> kapsar; sunucu her belgeyi ayrı makbuzla işler. Resmî gönderim, ödeme veya kesin muhasebe kaydı yapılmaz.</p>
-          {matchingReceiptError?<p role="alert">{matchingReceiptError}</p>:matchingReceipt===undefined?<p role="status">Mevcut makbuz okunuyor…</p>:matchingReceipt?<div role="status"><strong>Makbuz: {matchingReceipt.jobId}</strong><p>{matchingReceipt.state==="COMPLETE"?"Tamamlandı":matchingReceipt.state==="RUNNING"?"Sürdürülebilir":matchingReceipt.state==="IN_PROGRESS"?"Bir belge işleniyor":matchingReceipt.state==="CLOSED_REVIEW"?"İnceleme kapatıldı (işlenmeyen kayıtlar korunuyor)":"İnceleme gerekli"} · {matchingReceipt.completed}/{matchingReceipt.total} · Kalan: {matchingReceipt.remaining}</p>{matchingReceipt.lastProgressAt&&<small>Son ilerleme: {new Date(matchingReceipt.lastProgressAt).toLocaleString("tr-TR")}</small>}{matchingReceipt.error&&<p role="alert">{matchingReceipt.error} — Belge kontrolü gerekli; otomatik tekrar yok.</p>}{matchingReceipt.state==="REVIEW_REQUIRED"&&matchingReceipt.mayCloseReview&&<button type="button" disabled={matching} onClick={closeMatchingReview}>İnceleme sonrası yalnız makbuzu kapat</button>}{matchingReceipt.results?.filter(row=>row.status==="ERROR").map(row=><p key={row.documentId}>{matchingReceipt.documentLabels?.[row.documentId]||row.documentId}: {row.code==="RECONCILE_OUTCOME_REVIEW"?"Eşleştirme sonucu incelenmeli":row.code||"Kontrol gerekli"} <button type="button" disabled={matching} onClick={()=>{setMatchingConfirmOpen(false);setArchiveQueue({items:[],index:0});setAutoPdfDocumentId("");setSelectedId(row.documentId);}}>Belgeyi İncele</button></p>)}</div>:<p>Kalıcı makbuz bulunamadı. Eski sürümdeki belirsiz istekler otomatik tekrarlanmaz.</p>}
+          {matchingReceiptError?<p role="alert">{matchingReceiptError}</p>:matchingReceipt===undefined?<p role="status">Mevcut makbuz okunuyor…</p>:matchingReceipt?<div role="status"><strong>Makbuz: {matchingReceipt.jobId}</strong><p>{matchingReceipt.state==="COMPLETE"?"Tamamlandı":matchingReceipt.state==="RUNNING"?"Sürdürülebilir":matchingReceipt.state==="IN_PROGRESS"?"Bir belge işleniyor":matchingReceipt.state==="CLOSED_REVIEW"?"İnceleme kapatıldı (işlenmeyen kayıtlar korunuyor)":"İnceleme gerekli"} · {matchingReceipt.completed}/{matchingReceipt.total} · Kalan: {matchingReceipt.remaining}</p>{matchingReceipt.lastProgressAt&&<small>Son ilerleme: {new Date(matchingReceipt.lastProgressAt).toLocaleString("tr-TR")}</small>}{matchingReceipt.error&&<p role="alert">{matchingReceipt.error} — Belge kontrolü gerekli; otomatik tekrar yok.</p>}{matchingReceipt.state==="REVIEW_REQUIRED"&&matchingReceipt.mayCloseReview&&<button type="button" disabled={matching} onClick={closeMatchingReview}>İnceleme sonrası yalnız makbuzu kapat</button>}{matchingReceipt.results?.filter(row=>row.status==="ERROR").map(row=><p key={row.documentId}>{matchingReceipt.documentLabels?.[row.documentId]||row.documentId}: {issueLabel(row.code)} <button type="button" disabled={matching} onClick={()=>{setMatchingConfirmOpen(false);setArchiveQueue({items:[],index:0});setAutoPdfDocumentId("");setSelectedId(row.documentId);}}>Belgeyi İncele</button></p>)}</div>:<p>Kalıcı makbuz bulunamadı. Eski sürümdeki belirsiz istekler otomatik tekrarlanmaz.</p>}
           <label><input type="checkbox" disabled={matching} checked={matchingApproved} onChange={(event) => setMatchingApproved(event.target.checked)} /> Açık belgelerin eşleştirmelerinin güncellenmesini onaylıyorum.</label>
         </div>
         <footer><button type="button" disabled={matching} onClick={() => setMatchingConfirmOpen(false)}>Vazgeç</button><button type="button" className="eb-primary" disabled={matching || (!matchingApproved&&matchingReceipt?.state!=="RUNNING") || matchingReceipt===undefined || Boolean(matchingReceiptError) || ["REVIEW_REQUIRED","IN_PROGRESS"].includes(matchingReceipt?.state)} onClick={runMatching}>{matching ? "Kontrol Ediliyor..." : matchingReceipt?.state==="RUNNING"?"Onayla ve Sürdür":["COMPLETE","CLOSED_REVIEW"].includes(matchingReceipt?.state)?"Onayla ve Yeni Kontrol":"Onayla ve Kontrol Et"}</button></footer>
