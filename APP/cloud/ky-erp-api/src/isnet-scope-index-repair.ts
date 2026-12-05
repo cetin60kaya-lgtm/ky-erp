@@ -1,6 +1,6 @@
 // Explicit, owner-authorized repair of existing e-Belge index metadata only.
 // No Drive write; no change to a document's XML/PDF pointer or relation.
-import {classifyScopeIndex,readScopeIndexRows,loadScopeRecord,replaceScopeRecord,scopeView,assertScopeSnapshotCurrent,stepScopeProof,type ScopeProof,type ScopeSource,type ScopeCandidate} from "./isnet-archive-scope.ts";
+import {classifyScopeIndex,readScopeIndexRows,loadScopeRecord,replaceScopeRecord,scopeView,assertScopeSnapshotCurrent,stepScopeProof,scopeFailure,expireScopeRepair,repairExpired,type ScopeProof,type ScopeSource,type ScopeCandidate} from "./isnet-archive-scope.ts";
 import {validateOfficeArchiveXml} from "./isnet-office-archive-identity.ts";
 import {archiveDirectionFolder} from "./e-belge-archive-folders.ts";
 import {officeFenceCondition,type OfficeFence} from "./isnet-office-coordinator.ts";
@@ -81,13 +81,18 @@ async function applyOne(db:DB,tenant:string,p:ScopeProof,source:RepairSource,ite
 // relation, move a Drive original, or silently mark the proof READY.
 export type ScopeRepairRequest={proofId:string;expectedMissingPdf?:number;expectedPathDiff?:number;resumeOnly?:boolean;lease?:OfficeFence};
 const sameItem=(a:ScopeCandidate,b:ScopeCandidate)=>a.kind===b.kind&&a.oldPath===b.oldPath&&JSON.stringify(a.node)===JSON.stringify(b.node);
-export async function repairScopeIndexStep(db:DB,tenant:string,source:RepairSource,input:ScopeRepairRequest){
+export async function repairScopeIndexStep(db:DB,tenant:string,sourceOrFactory:RepairSource|(()=>Promise<RepairSource>),input:ScopeRepairRequest){
  let record=await loadScopeRecord(db,tenant);
  if(!record)throw Error("DRIVE_SCOPE_NOT_READY");
  const p=JSON.parse(record.data) as ScopeProof;
  if(p.id!==input.proofId||p.config.root!==EXACT_ROOT||p.state!=="REVIEW_REQUIRED"||!["DRIVE_SCOPE_INDEX_MISMATCH","DRIVE_SCOPE_UNLINKED_XML"].includes(p.error||""))throw Error("DRIVE_SCOPE_NOT_READY");
  if(input.resumeOnly&&(!p.repair||!input.lease))throw Error("DRIVE_SCOPE_REPAIR_CONFIRM_REQUIRED");
  if(p.repair?.state==="REVIEW_REQUIRED")throw Error(p.repair.error||"DRIVE_SCOPE_REPAIR_RACE");
+ if(repairExpired(p)){await expireScopeRepair(db,tenant);throw Error("DRIVE_SCOPE_REPAIR_EXPIRED")}
+ if(p.repair?.retry&&p.repair.retry.nextAt>Date.now())return {scope:scopeView(p),remaining:p.repair.remaining??p.repair.items.length,repaired:0};
+ let phase="SNAPSHOT";
+ try{
+ const source=typeof sourceOrFactory==="function"?await sourceOrFactory():sourceOrFactory;
  await assertScopeSnapshotCurrent(p,source);
  const plan=classifyScopeIndex(p,await readScopeIndexRows(db,tenant,p));
  if(!p.repair){
@@ -95,31 +100,39 @@ export async function repairScopeIndexStep(db:DB,tenant:string,source:RepairSour
   // D1 change may block the plan; it cannot expand it without a new proof.
   if(!Number.isSafeInteger(input.expectedMissingPdf)||!Number.isSafeInteger(input.expectedPathDiff)||input.expectedMissingPdf!==plan.diff.missingPdf||input.expectedPathDiff!==plan.diff.pathDiff||plan.candidates.length<1)throw Error("DRIVE_SCOPE_REPAIR_CONFIRM_REQUIRED");
   if(plan.candidates.length>MAX_REPAIRS)throw Error("DRIVE_SCOPE_LIMIT");
-  p.repair={id:crypto.randomUUID(),state:"ACTIVE",items:plan.candidates,authorizedAt:Date.now()};
+  p.repair={id:crypto.randomUUID(),state:"ACTIVE",items:plan.candidates,authorizedAt:Date.now(),lastProgressAt:Date.now(),remaining:plan.candidates.length};
   if(!await replaceScopeRecord(db,tenant,record.data,p,record.updated_at))throw Error("DRIVE_SCOPE_REPAIR_RACE");
   record={data:JSON.stringify(p),updated_at:""};
  }
  if(!input.resumeOnly)return {scope:scopeView(p),remaining:plan.candidates.length,repaired:0};
- try{
   if(plan.candidates.some(x=>!p.repair!.items.some(y=>sameItem(x,y))))throw Error("DRIVE_SCOPE_REPAIR_PLAN_CHANGED");
   const item=plan.candidates[0];
   if(!item){
    // Only a brand-new complete traversal is allowed to establish READY.
-   const next=await stepScopeProof(db,tenant,source,true);
+   p.repair!.state="REVIEW_REQUIRED";p.repair!.error="DRIVE_SCOPE_REPAIR_COMPLETED";p.repair!.endedAt=Date.now();p.repair!.lastProgressAt=Date.now();p.repair!.remaining=0;delete p.repair!.retry;
+    if(!await replaceScopeRecord(db,tenant,record.data,p,record.updated_at))throw Error("DRIVE_SCOPE_REPAIR_RACE");
+    const next=await stepScopeProof(db,tenant,source,true);
    return {scope:next,remaining:0,repaired:0};
   }
-  await applyOne(db,tenant,p,source,item,input.lease);
-  const next=classifyScopeIndex(p,await readScopeIndexRows(db,tenant,p));p.diff=next.diff;
+  phase="ITEM";await applyOne(db,tenant,p,source,item,input.lease);
+   phase="CHECKPOINT";
+  const next=classifyScopeIndex(p,await readScopeIndexRows(db,tenant,p));p.diff=next.diff;p.repair!.lastProgressAt=Date.now();p.repair!.remaining=next.candidates.length;delete p.repair!.retry;delete p.repair!.error;
   if(!await replaceScopeRecord(db,tenant,record.data,p,record.updated_at)){
    const current=await loadScopeRecord(db,tenant);return {scope:scopeView(current?JSON.parse(current.data):null),remaining:0,repaired:1};
   }
   return {scope:scopeView(p),remaining:next.candidates.length,repaired:1};
  }catch(e){
-  // An ambiguous result or immutable content mismatch is not retried by an
-  // idle heartbeat. A fresh explicit verification is required.
-  const msg=String((e as Error)?.message||"");
-  p.repair.state="REVIEW_REQUIRED";p.repair.error=/^DRIVE_SCOPE_[A-Z_]{1,55}$/.test(msg)?msg:"DRIVE_SCOPE_PROVIDER_UNAVAILABLE";
-  await replaceScopeRecord(db,tenant,record.data,p,record.updated_at).catch(()=>false);
-  throw Error(p.repair.error);
+   if(!p.repair||p.repair.state!=="ACTIVE")throw e;
+   const failure=scopeFailure(e,phase),attempts=(p.repair.retry?.attempts||0)+1;
+   const now=Date.now();
+   if(input.resumeOnly&&phase!=="CHECKPOINT"&&failure.transient&&attempts<=3&&!repairExpired(p,now)){
+    p.repair.retry={attempts,nextAt:now+10000*2**(attempts-1),phase,code:failure.code,...(failure.httpStatus?{httpStatus:failure.httpStatus}:{})};
+   }else{
+    const expired=repairExpired(p,now);p.repair.state="REVIEW_REQUIRED";p.repair.error=expired?"DRIVE_SCOPE_REPAIR_EXPIRED":failure.code;p.repair.endedAt=now;delete p.repair.retry;
+   }
+   if(!await replaceScopeRecord(db,tenant,record.data,p,record.updated_at))throw Error("DRIVE_SCOPE_REPAIR_RACE");
+   console.info(JSON.stringify({event:"ISNET_SCOPE_REPAIR",proofId:p.id,repairId:p.repair.id,state:p.repair.state,phase,code:p.repair.error||failure.code,attempts}));
+   if(p.repair.state==="ACTIVE")return {scope:scopeView(p),remaining:p.repair.remaining??p.repair.items.length,repaired:0};
+   throw Error(p.repair.error);
  }
 }

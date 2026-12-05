@@ -12,14 +12,17 @@ export type ScopeDiff={missingPdf:number;pathDiff:number;missingOther:number;con
 export type ScopeCandidate={kind:"PDF_INDEX"|"PATH_ONLY";node:ScopeNode;oldPath?:string};
 type Folder={id:string;path:string;token:string};
 type Chain={id:string;parentId:string;name:string};
-export type ScopeProof={id:string;config:ScopeConfig;state:"SCANNING"|"READY"|"REVIEW_REQUIRED";startedAt:number;completedAt?:number;queue:Folder[];nodes:Node[];chain:Chain[];changeToken:string;pages:number;error?:string;diff?:ScopeDiff;checkpoint?:string;requestId?:string;lastProgressAt?:number;retry?:{attempts:number;nextAt:number;phase:string;code:string;httpStatus?:number};repair?:{id:string;state:"ACTIVE"|"REVIEW_REQUIRED";items:ScopeCandidate[];authorizedAt:number;error?:string}};
+export type ScopeProof={id:string;config:ScopeConfig;state:"SCANNING"|"READY"|"REVIEW_REQUIRED";startedAt:number;completedAt?:number;queue:Folder[];nodes:Node[];chain:Chain[];changeToken:string;pages:number;error?:string;diff?:ScopeDiff;checkpoint?:string;requestId?:string;lastProgressAt?:number;retry?:{attempts:number;nextAt:number;phase:string;code:string;httpStatus?:number};repair?:{id:string;state:"ACTIVE"|"REVIEW_REQUIRED";items:ScopeCandidate[];authorizedAt:number;error?:string;lastProgressAt?:number;endedAt?:number;remaining?:number;retry?:ScopeProof["retry"]}};
 export type ScopeSource={config:ScopeConfig;resolve:()=>Promise<{chain:Chain[];token:string}>;children:(id:string,token:string)=>Promise<{files:Row[];nextPageToken?:string;incompleteSearch?:boolean}>;changes:(token:string)=>Promise<{changes:Row[];nextPageToken?:string;newStartPageToken?:string}>};
 const key=(tenant:string)=>SCOPE_PROOF+":"+tenant;
 const fold=(s:string)=>s.normalize("NFC").toLocaleLowerCase("en-US");
 const part=(s:unknown):s is string=>typeof s==="string"&&s.length>0&&s.length<=250&&s===s.trim()&&!/[\\/\x00-\x1f]/.test(s)&&s!=="."&&s!=="..";
 const same=(a:ScopeConfig,b:ScopeConfig)=>a.connectionId===b.connectionId&&a.root===b.root&&a.remoteRootId===b.remoteRootId&&a.accountId===b.accountId&&a.baseId===b.baseId&&a.driveId===b.driveId;
 const isFolder=(n:Node)=>n[2]===GOOGLE_FOLDER;
-export const scopeView=(p:ScopeProof|null)=>p?{state:p.state,root:p.config.root,files:p.nodes.filter(n=>!isFolder(n)).length,folders:p.nodes.filter(isFolder).length,pages:p.pages,pendingFolders:p.queue.length,completedAt:p.completedAt||null,error:p.error||null,unlinkedXml:p.state==="READY"?0:p.diff?.unlinkedXml??null,proofId:p.id,diff:p.diff??null,requestId:p.requestId||null,retry:p.retry||null,lastProgressAt:p.lastProgressAt||p.startedAt,repair:p.repair?{state:p.repair.state,error:p.repair.error||null}:null}:null;
+export const SCOPE_REPAIR_HISTORY="ISNET_SCOPE_REPAIR_HISTORY_V1";
+export const repairExpired=(p:ScopeProof,now=Date.now())=>p.repair?.state==="ACTIVE"&&(!Number.isSafeInteger(p.startedAt)||p.startedAt>now||now-p.startedAt>=SCAN_TTL);
+const repairView=(p:ScopeProof)=>p.repair?{id:p.repair.id,state:p.repair.state,error:p.repair.error||null,lastProgressAt:p.repair.lastProgressAt||p.repair.authorizedAt,endedAt:p.repair.endedAt||null,remaining:p.repair.remaining??null,retry:p.repair.retry||null,expired:repairExpired(p)}:null;
+export const scopeView=(p:ScopeProof|null)=>p?{state:p.state,root:p.config.root,files:p.nodes.filter(n=>!isFolder(n)).length,folders:p.nodes.filter(isFolder).length,pages:p.pages,pendingFolders:p.queue.length,completedAt:p.completedAt||null,error:p.error||null,unlinkedXml:p.state==="READY"?0:p.diff?.unlinkedXml??null,proofId:p.id,diff:p.diff??null,requestId:p.requestId||null,retry:p.retry||null,lastProgressAt:p.lastProgressAt||p.startedAt,repair:repairView(p)}:null;
 export function addScopePage(p:ScopeProof,raw:{files:Row[];nextPageToken?:string;incompleteSearch?:boolean}){
  const folder=p.queue[0];if(!folder||raw.incompleteSearch||!Array.isArray(raw.files))throw Error("DRIVE_SCOPE_INCOMPLETE");
  const paths=new Set(p.nodes.map(n=>fold(n[1]))),ids=new Set([p.config.baseId,...p.chain.map(x=>x.id),...p.nodes.map(n=>n[0])]);
@@ -151,9 +154,30 @@ export async function replaceScopeRecord(db:DB,tenant:string,before:string|null,
  if(new TextEncoder().encode(data).byteLength>MAX_BYTES)throw Error("DRIVE_SCOPE_LIMIT");
  const stamp=new Date().toISOString(),id=key(tenant);
  if(previous&&!previous.checkpoint&&legacyUpdatedAt===undefined)throw Error("DRIVE_SCOPE_CHECKPOINT_REQUIRED");
+ // Preserve the full previous proof in a separate tenant-scoped row atomically.
+ if(previous?.repair&&previous.id!==p.id){
+  if(previous.repair.state==="ACTIVE")throw Error("DRIVE_SCOPE_REFRESH_REQUIRED");
+  const guard="id=? AND scope=? AND main_company_slug=? AND json_extract(data,'$.id')=? AND COALESCE(json_extract(data,'$.checkpoint'),'')=? AND (?<>'' OR updated_at=?)";
+  const args=[id,SCOPE_PROOF,tenant,previous.id,previous.checkpoint||"",previous.checkpoint||"",legacyUpdatedAt??""];
+  const historyId=SCOPE_REPAIR_HISTORY+":"+tenant+":"+previous.id;
+  const results=await db.batch([
+   db.prepare("INSERT OR IGNORE INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) SELECT ?,?,main_company_slug,?,data,?,? FROM json_store WHERE "+guard).bind(historyId,SCOPE_REPAIR_HISTORY,historyId,stamp,stamp,...args),
+   db.prepare("UPDATE json_store SET data=?,updated_at=? WHERE "+guard+" AND EXISTS(SELECT 1 FROM json_store h WHERE h.id=? AND h.scope=? AND h.main_company_slug=? AND json_extract(h.data,'$.id')=? AND COALESCE(json_extract(h.data,'$.checkpoint'),'')=?)").bind(data,stamp,...args,historyId,SCOPE_REPAIR_HISTORY,tenant,previous.id,previous.checkpoint||"")
+  ]);
+  const changed=Number(results[1]?.meta.changes)===1;if(changed)p.checkpoint=checkpoint;return changed;
+ }
  const q=before===null?await db.prepare("INSERT OR IGNORE INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) VALUES(?,?,?,?,?,?,?)").bind(id,SCOPE_PROOF,tenant,id,data,stamp,stamp).run():
  await db.prepare("UPDATE json_store SET data=?,updated_at=? WHERE id=? AND scope=? AND main_company_slug=? AND json_extract(data,'$.id')=? AND COALESCE(json_extract(data,'$.checkpoint'),'')=? AND (?<>'' OR updated_at=?)").bind(data,stamp,id,SCOPE_PROOF,tenant,previous!.id,previous!.checkpoint||"",previous!.checkpoint||"",legacyUpdatedAt??"").run();
  const changed=Number(q.meta.changes)===1;if(changed)p.checkpoint=checkpoint;return changed;
+}
+export async function expireScopeRepair(db:DB,tenant:string,now=Date.now()){
+ const record=await loadScopeRecord(db,tenant);if(!record)return false;
+ const p=JSON.parse(record.data) as ScopeProof;
+ if(!repairExpired(p,now))return false;
+ p.repair!.state="REVIEW_REQUIRED";p.repair!.error="DRIVE_SCOPE_REPAIR_EXPIRED";p.repair!.endedAt=now;delete p.repair!.retry;
+ const changed=await replaceScopeRecord(db,tenant,record.data,p,record.updated_at);
+ if(changed)scopeTrace(p,"REPAIR_REVIEW_REQUIRED",{code:p.repair!.error});
+ return changed;
 }
 export function scopeFailure(e:unknown,phase:string){
  const err=e as {message?:string;name?:string;code?:string;status?:number}|null;
@@ -175,11 +199,11 @@ async function advanceChanges(p:ScopeProof,source:ScopeSource){
 // Status is a small projection. A multi-megabyte inventory is never sent
 // through the D1 response just to render the control screen.
 export async function getScopeProofView(db:DB,tenant:string){
- const row=await db.prepare("SELECT json_extract(data,'$.id') proofId,json_extract(data,'$.state') state,json_extract(data,'$.config.root') root,json_array_length(data,'$.nodes') nodes,(SELECT COUNT(*) FROM json_each(json_store.data,'$.nodes') WHERE json_extract(value,'$[2]')=?) folders,json_extract(data,'$.pages') pages,json_array_length(data,'$.queue') pendingFolders,json_extract(data,'$.completedAt') completedAt,json_extract(data,'$.error') error,json_extract(data,'$.diff') diff,json_extract(data,'$.requestId') requestId,json_extract(data,'$.retry') retry,json_extract(data,'$.lastProgressAt') lastProgressAt,json_extract(data,'$.startedAt') startedAt,json_extract(data,'$.repair.state') repairState,json_extract(data,'$.repair.error') repairError FROM json_store WHERE id=? AND scope=? AND main_company_slug=?").bind(GOOGLE_FOLDER,key(tenant),SCOPE_PROOF,tenant).first<Row>();
+ const row=await db.prepare("SELECT json_extract(data,'$.id') proofId,json_extract(data,'$.state') state,json_extract(data,'$.config.root') root,json_array_length(data,'$.nodes') nodes,(SELECT COUNT(*) FROM json_each(json_store.data,'$.nodes') WHERE json_extract(value,'$[2]')=?) folders,json_extract(data,'$.pages') pages,json_array_length(data,'$.queue') pendingFolders,json_extract(data,'$.completedAt') completedAt,json_extract(data,'$.error') error,json_extract(data,'$.diff') diff,json_extract(data,'$.requestId') requestId,json_extract(data,'$.retry') retry,json_extract(data,'$.lastProgressAt') lastProgressAt,json_extract(data,'$.startedAt') startedAt,json_extract(data,'$.repair.state') repairState,json_extract(data,'$.repair.error') repairError,json_extract(data,'$.repair.id') repairId,json_extract(data,'$.repair.authorizedAt') repairAuthorizedAt,json_extract(data,'$.repair.lastProgressAt') repairLastProgressAt,json_extract(data,'$.repair.endedAt') repairEndedAt,json_extract(data,'$.repair.remaining') repairRemaining,json_extract(data,'$.repair.retry') repairRetry FROM json_store WHERE id=? AND scope=? AND main_company_slug=?").bind(GOOGLE_FOLDER,key(tenant),SCOPE_PROOF,tenant).first<Row>();
  if(!row)return null;
  if(!row.proofId||!["SCANNING","READY","REVIEW_REQUIRED"].includes(row.state)||typeof row.nodes!=="number"||typeof row.pendingFolders!=="number")throw Error("DRIVE_SCOPE_STATUS_INVALID");
  const diff=row.diff?JSON.parse(row.diff):null;
- return {proofId:row.proofId,state:row.state,root:row.root,files:row.nodes-Number(row.folders),folders:Number(row.folders),pages:Number(row.pages||0),pendingFolders:row.pendingFolders,completedAt:row.completedAt||null,error:row.error||null,diff,unlinkedXml:row.state==="READY"?0:diff?.unlinkedXml??null,requestId:row.requestId||null,retry:row.retry?JSON.parse(row.retry):null,lastProgressAt:row.lastProgressAt||row.startedAt,repair:row.repairState?{state:row.repairState,error:row.repairError||null}:null};
+ return {proofId:row.proofId,state:row.state,root:row.root,files:row.nodes-Number(row.folders),folders:Number(row.folders),pages:Number(row.pages||0),pendingFolders:row.pendingFolders,completedAt:row.completedAt||null,error:row.error||null,diff,unlinkedXml:row.state==="READY"?0:diff?.unlinkedXml??null,requestId:row.requestId||null,retry:row.retry?JSON.parse(row.retry):null,lastProgressAt:row.lastProgressAt||row.startedAt,repair:row.repairState?{id:row.repairId,state:row.repairState,error:row.repairError||null,lastProgressAt:row.repairLastProgressAt||row.repairAuthorizedAt,endedAt:row.repairEndedAt||null,remaining:row.repairRemaining??null,retry:row.repairRetry?JSON.parse(row.repairRetry):null,expired:row.repairState==="ACTIVE"&&Date.now()-Number(row.startedAt)>=SCAN_TTL}:null};
 }
 type BindingConfig=Omit<ScopeConfig,"baseId"|"driveId">;
 const sameBinding=(a:BindingConfig,b:BindingConfig)=>a.connectionId===b.connectionId&&a.root===b.root&&a.remoteRootId===b.remoteRootId&&a.accountId===b.accountId;
@@ -188,6 +212,7 @@ const uuid=(v:unknown)=>typeof v==="string"&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0
 // Active traversals are never replaced by a lost or repeated response.
 export async function queueScopeVerification(db:DB,tenant:string,config:BindingConfig,input:{requestId:string;expectedProofId:string|null;restart:boolean},now=Date.now()){
  if(!uuid(input.requestId))throw Error("DRIVE_SCOPE_REQUEST_REQUIRED");
+ await expireScopeRepair(db,tenant,now);
  const before=await loadScopeRecord(db,tenant),p=before?JSON.parse(before.data) as ScopeProof:null;
  if(p&&p.requestId===input.requestId)return scopeView(p);
  if(p&&p.state==="SCANNING"&&now-p.startedAt<=SCAN_TTL){
@@ -209,6 +234,7 @@ export async function queueScopeVerification(db:DB,tenant:string,config:BindingC
 // proof. An index/identity mismatch is never automatically waived or repaired.
 export function scopeRefreshDecision(p:ScopeProof|null,now:number,archiveCompletedAt=0){
  if(!p)return "NONE";
+ if(p.repair?.state==="ACTIVE")return "NONE";
  if(p.state==="SCANNING")return now-p.startedAt>SCAN_TTL?"RESTART":p.retry&&p.retry.nextAt>now?"NONE":"CONTINUE";
  if(p.state==="READY"&&(!p.completedAt||now-p.completedAt>TTL-5*60000||archiveCompletedAt>p.completedAt))return "RESTART";
  if(p.state==="REVIEW_REQUIRED"&&!p.repair&&!p.diff&&["DRIVE_SCOPE_INDEX_MISMATCH","DRIVE_SCOPE_UNLINKED_XML"].includes(p.error||"")&&now-p.startedAt>5*60000)return "RESTART";
@@ -225,6 +251,7 @@ export async function assertScopeSnapshotCurrent(p:ScopeProof,source:ScopeSource
 export async function stepScopeProof(db:DB,tenant:string,source:ScopeSource,restart:boolean,clock=Date.now){
  let before=await loadScopeRecord(db,tenant),p=before?JSON.parse(before.data) as ScopeProof:null;
  const started=clock();
+ if(p?.repair?.state==="ACTIVE"){await expireScopeRepair(db,tenant,started);return getScopeProofView(db,tenant)}
  const currentView=async()=>getScopeProofView(db,tenant);
  const pending=p&&p.state==="SCANNING"&&!p.config.baseId&&!p.pages&&!p.chain.length&&sameBinding(p.config,source.config);
  if(!p||(!same(p.config,source.config)&&!pending)||p.state!=="SCANNING"||started-p.startedAt>SCAN_TTL){
