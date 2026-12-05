@@ -21,14 +21,16 @@ test("durable batch start is idempotent, concurrent step has one write, stale cu
  assert.notEqual(next?.jobId,a?.jobId);assert.equal(sql.prepare("SELECT COUNT(*) n FROM json_store WHERE scope=?").get(MATCH_JOB_SCOPE+"_HISTORY")?.n,1);
  }finally{sql.close()}
 });
-test("uncertain partial result stops without replay or a replacement start",async()=>{
+test("document error is recorded once and does not stop the next independent document",async()=>{
  const {db,sql}=fixture();try{
  const a=await startMatchJob(db,"tenant",{requestId:crypto.randomUUID(),expectedJobId:null},async()=>["d1","d2"]);
  let writes=0;const run=async()=>{writes++;throw Error("uncertain after write")};
  const result=await stepMatchJob(db,"tenant",{jobId:a!.jobId,expectedCursor:0},run);
- assert.equal(result?.state,"REVIEW_REQUIRED");assert.equal(result?.remaining,1);assert.equal(result?.results[0]?.code,"RECONCILE_OUTCOME_REVIEW");
- await stepMatchJob(db,"tenant",{jobId:a!.jobId,expectedCursor:1},run);assert.equal(writes,1);
+ assert.equal(result?.state,"RUNNING");assert.equal(result?.remaining,1);assert.equal(result?.failed,1);assert.equal(result?.results[0]?.code,"RECONCILE_OUTCOME_REVIEW");
+ await stepMatchJob(db,"tenant",{jobId:a!.jobId,expectedCursor:0},run);assert.equal(writes,1);
  assert.equal((await startMatchJob(db,"tenant",{requestId:crypto.randomUUID(),expectedJobId:a!.jobId},async()=>["d3"]))?.jobId,a?.jobId);
+ const done=await stepMatchJob(db,"tenant",{jobId:a!.jobId,expectedCursor:1},async id=>{assert.equal(id,"d2");writes++;return{status:"MATCHED"}});
+ assert.equal(writes,2);assert.equal(done?.state,"COMPLETE");assert.equal(done?.failed,1);assert.equal(done?.successful,1);assert.equal(done?.remaining,0);
  }finally{sql.close()}
 });
 test("lost result checkpoint leaves claim inspectable; time expiry does not replay",async()=>{
@@ -53,5 +55,18 @@ test("only explicitly reviewed exact expired receipt can close; history preserve
  assert.equal(closed?.state,"CLOSED_REVIEW");assert.equal(closed?.completed,0);assert.equal(closed?.remaining,2);assert.equal(closed?.closedReview?.claim?.documentId,"d1");
  const next=await startMatchJob(db,"tenant",{requestId:crypto.randomUUID(),expectedJobId:a!.jobId},async()=>["d2"],()=>now+180002);assert.notEqual(next?.jobId,a?.jobId);
  assert.equal(sql.prepare("SELECT COUNT(*) n FROM json_store WHERE scope=?").get(MATCH_JOB_SCOPE+"_HISTORY")?.n,1);
+ }finally{sql.close()}
+});
+
+test("legacy 20 of 51 receipt continues exactly the remaining 31 without replaying the failed document",async()=>{
+ const {db,sql}=fixture();try{
+ const ids=Array.from({length:51},(_,i)=>"d"+(i+1)),input={requestId:crypto.randomUUID(),expectedJobId:null};
+ const start=await startMatchJob(db,"tenant",input,async()=>ids);
+ const j=JSON.parse(String(sql.prepare("SELECT data FROM json_store").get()?.data));
+ j.cursor=20;j.results=ids.slice(0,20).map((documentId,i)=>({documentId,status:i===19?"ERROR":"MATCHED",...(i===19?{code:"RECONCILE_OUTCOME_REVIEW"}:{})}));j.state="REVIEW_REQUIRED";j.error="RECONCILE_OUTCOME_REVIEW";
+ sql.prepare("UPDATE json_store SET data=?").run(JSON.stringify(j));
+ const before=await readMatchJob(db,"tenant");assert.equal(before?.state,"RUNNING");assert.equal(before?.completed,20);assert.equal(before?.failed,1);assert.equal(before?.remaining,31);
+ const seen:string[]=[];for(let i=20;i<51;i++){await stepMatchJob(db,"tenant",{jobId:start!.jobId,expectedCursor:i},async id=>{seen.push(id);return{status:"MATCHED"}})}
+ const done=await readMatchJob(db,"tenant");assert.equal(done?.jobId,start?.jobId);assert.deepEqual(seen,ids.slice(20));assert.equal(done?.state,"COMPLETE");assert.equal(done?.completed,51);assert.equal(done?.failed,1);assert.equal(done?.successful,50);assert.equal(done?.results[19]?.documentId,"d20");assert.equal(done?.remaining,0);
  }finally{sql.close()}
 });
