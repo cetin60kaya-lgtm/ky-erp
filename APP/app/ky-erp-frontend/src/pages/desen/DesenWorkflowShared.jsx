@@ -1454,8 +1454,9 @@ function DesignFileTile({ file, onRoleChange }) {
         <div className="dsg-file-actions">
           {!isImage && (file.previewUrl || (isPsd && id)) ? <button type="button" className="dsg-btn" disabled={busy} onClick={openThumbnail}>{busy ? "Hazırlanıyor…" : isPsd ? "PSD Önizle" : "Küçük Önizleme"}</button> : null}
           {isPdf && cloudPath ? <button type="button" className="dsg-btn" disabled={busy} onClick={openPdf}>{busy ? "Açılıyor…" : "PDF Görüntüle"}</button> : null}
-          {cloudPath ? <button type="button" className="dsg-btn" disabled={busy} onClick={downloadOriginal}><Download size={15} /> Orijinali İndir</button> : null}
+          {cloudPath && !isPsd ? <button type="button" className="dsg-btn" disabled={busy} onClick={downloadOriginal}><Download size={15} /> Orijinali İndir</button> : null}
         </div>
+        {isPsd&&imageUrl?<a className="dsg-btn" href={imageUrl} download={fileName.replace(/\.[^.]+$/,"")+"_ONIZLEME.jpg"}>Önizlemeyi indir</a>:null}
         {pdfUrl ? <iframe className="dsg-file-pdf" src={pdfUrl} title={fileName + " PDF önizlemesi"} loading="lazy" /> : null}
         {error ? <small className="dsg-file-error" role="alert">{error}</small> : null}
         {file.fileHubManaged && !cloudPath ? <small>Orijinal dosya için File Hub üzerinden erişim gerekir.</small> : null}
