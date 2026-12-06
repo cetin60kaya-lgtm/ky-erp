@@ -1,7 +1,7 @@
 ﻿// @ts-nocheck
 import type { Context, Hono } from "hono";
 import { analyzeAccountingDocument, accountingDocumentIntelligenceStatus } from "./accounting-document-intelligence";
-import { postAccountingDocumentAtomic } from "./accounting-document-posting-atomic";
+import { postAccountingDocumentAtomic, readAccountingPostingEvidence } from "./accounting-document-posting-atomic";
 import { postPhysicalReceipt, postPhysicalCostLink, reconcileProvisionalReceipt, readPhysicalDocumentStatus } from "./accounting-physical-journal";
 import { claimEBelgeFinalization, reclaimEBelgeFinalization, markEBelgeFinalization } from "./e-belge-finalize-guard";
 import { getAuthenticatedUser } from "./auth-cloud";
@@ -792,7 +792,7 @@ async function routePhysicalJournal(c:Context<AppEnv>,slug:string,doc:Row,lines:
 }
 
 const invoiceTypeSql="(d.document_type LIKE '%FATURA%' OR d.document_type LIKE '%ARSIV%' OR d.document_type LIKE '%INVOICE%' OR d.document_type LIKE '%IADE%')";
-function poolFilter(filter:string){const f=upper(filter);if(f==="INCOMING_INVOICE")return{sql:`d.direction='INCOMING' AND ${invoiceTypeSql}`};if(f==="OUTGOING_INVOICE")return{sql:`d.direction='OUTGOING' AND ${invoiceTypeSql}`};if(f==="OUTGOING_EINVOICE")return{sql:`d.direction='OUTGOING' AND ${invoiceTypeSql} AND d.document_type NOT LIKE '%ARSIV%'`};if(f==="OUTGOING_ARCHIVE")return{sql:"d.direction='OUTGOING' AND d.document_type LIKE '%ARSIV%'"};if(f==="INCOMING_DISPATCH")return{sql:"d.direction='INCOMING' AND d.document_type LIKE '%IRSALIYE%'"};if(f==="OUTGOING_DISPATCH")return{sql:"d.direction='OUTGOING' AND d.document_type LIKE '%IRSALIYE%'"};if(f==="MATCHING_WAIT")return{sql:"EXISTS(SELECT 1 FROM accounting_document_issues i WHERE i.main_company_slug=d.main_company_slug AND i.document_id=d.id AND i.is_resolved=0 AND i.issue_code LIKE 'DISPATCH_%')"};if(f==="ISSUE")return{sql:"EXISTS(SELECT 1 FROM accounting_document_issues i WHERE i.main_company_slug=d.main_company_slug AND i.document_id=d.id AND i.is_resolved=0 AND UPPER(COALESCE(i.severity,'')) IN ('WARNING','ERROR','CRITICAL'))"};if(f==="REVIEW")return{sql:"d.status IN ('INGESTED','REVIEW_REQUIRED','READY_FOR_APPROVAL','APPROVED')"};if(f==="APPROVAL_WAIT")return{sql:expenseApprovalSql};if(f==="MISSING_ORIGINAL")return{sql:"(NOT "+originalPresentSql("XML")+" OR NOT "+originalPresentSql("PDF")+")"};if(f==="HISTORY")return{sql:"d.status='POSTED'"};return{sql:"1=1"}}
+function poolFilter(filter:string){const f=upper(filter);if(f==="INCOMING_INVOICE")return{sql:`d.direction='INCOMING' AND ${invoiceTypeSql}`};if(f==="OUTGOING_INVOICE")return{sql:`d.direction='OUTGOING' AND ${invoiceTypeSql}`};if(f==="OUTGOING_EINVOICE")return{sql:`d.direction='OUTGOING' AND ${invoiceTypeSql} AND d.document_type NOT LIKE '%ARSIV%'`};if(f==="OUTGOING_ARCHIVE")return{sql:"d.direction='OUTGOING' AND d.document_type LIKE '%ARSIV%'"};if(f==="INCOMING_DISPATCH")return{sql:"d.direction='INCOMING' AND d.document_type LIKE '%IRSALIYE%'"};if(f==="OUTGOING_DISPATCH")return{sql:"d.direction='OUTGOING' AND d.document_type LIKE '%IRSALIYE%'"};if(f==="MATCHING_WAIT")return{sql:"EXISTS(SELECT 1 FROM accounting_document_issues i WHERE i.main_company_slug=d.main_company_slug AND i.document_id=d.id AND i.is_resolved=0 AND i.issue_code LIKE 'DISPATCH_%')"};if(f==="ISSUE")return{sql:"EXISTS(SELECT 1 FROM accounting_document_issues i WHERE i.main_company_slug=d.main_company_slug AND i.document_id=d.id AND i.is_resolved=0 AND UPPER(COALESCE(i.severity,'')) IN ('WARNING','ERROR','CRITICAL'))"};if(f==="REVIEW")return{sql:"d.status IN ('INGESTED','REVIEW_REQUIRED','READY_FOR_APPROVAL','APPROVED')"};if(f==="APPROVAL_WAIT")return{sql:expenseApprovalSql};if(f==="FINANCE_REVIEW")return{sql:"d.posted_at IS NULL AND d.status IN ('FINALIZE_RETRY','FINALIZING','APPROVED')"};if(f==="MISSING_ORIGINAL")return{sql:"(NOT "+originalPresentSql("XML")+" OR NOT "+originalPresentSql("PDF")+")"};if(f==="HISTORY")return{sql:"d.status='POSTED'"};return{sql:"1=1"}}
 
 export function registerEBelgeCenterRoutes(app:Hono<AppEnv>){
   registerEBelgeDraftRoutes(app);
@@ -913,8 +913,9 @@ export function registerEBelgeCenterRoutes(app:Hono<AppEnv>){
     try{physicalOperations=await readPhysicalDocumentStatus(c.env.DB,slug,id)}
     catch(e:any){if(text(e?.code)==="PHYSICAL_SCHEMA_APPROVAL_REQUIRED")physicalStatus="SCHEMA_APPROVAL_REQUIRED";
       else throw e}
+    const postingEvidence=["POSTED","FINALIZE_RETRY","FINALIZING","APPROVED"].includes(upper(doc.status))?await readAccountingPostingEvidence(c.env.DB,slug,doc).catch(()=>({state:"UNVERIFIED"})):null;
     return c.json({ok:true,data:{...doc,raw_metadata:safeJson(doc.raw_metadata),
-      physicalOperations,physicalStatus,
+      physicalOperations,physicalStatus,postingEvidence,
       lines:(lines.results||[]).map(x=>({...x,raw_metadata:safeJson(x.raw_metadata)})),
       issues:(issues.results||[]).map(issue=>({...issue,production_followup:isModelFollowup(issue,doc.direction)})),relations:relations.results||[],files:files.results||[],
       archiveJobs:archive.results||[]}})});
@@ -1186,6 +1187,7 @@ export function registerEBelgeCenterRoutes(app:Hono<AppEnv>){
     if(!claim.ok)return c.json(error(claim.code,"Belge başka işlemde olabilir veya sürümü değişmiş; güncel belgeyi açıp yeniden kontrol edin.",claim),claim.code==="NOT_FOUND"?404:409);
     let phase="VALIDATING";
     try {
+      if(existing?.status==="FINALIZE_RETRY"&&b.retryPhysical===true)await resolveIssues(c,slug,id,["FINANCIAL_FINALIZE_REVIEW"]);
       const {doc,lines}=await validateForFinal(c,slug,id);
       if(b.confirmPhysicalReceipt===true){
         if(upper(doc.direction)!=="INCOMING"||!isInvoice(doc.document_type))
@@ -1218,9 +1220,12 @@ export function registerEBelgeCenterRoutes(app:Hono<AppEnv>){
       // A DB/R2/physical failure cannot be silently presented as POSTED.
       // Partial stocks/financial effects require explicit review, not automatic blind retry.
       const state=phase==="VALIDATING"?"REVIEW_REQUIRED":"FINALIZE_RETRY";
+      const diagnostic=/^[A-Z_]{1,40}$/.test(String(e.diagnostic||""))?String(e.diagnostic):null;
       await markEBelgeFinalization(c.env.DB,slug,id,state).catch(()=>undefined);
+      // Persist only safe technical categories, never raw D1 messages.
+      if(state==="FINALIZE_RETRY")await addIssue(c,slug,id,"FINANCIAL_FINALIZE_REVIEW","Kesin kayıt sonucu kontrol edilmeli. Aşama: "+phase+(diagnostic?" / "+diagnostic:"")+".","ERROR","finance").catch(()=>undefined);
       return c.json(error(text(e.code)||"FINALIZE_RETRY_REQUIRED",text(e.message)||"Kesin kayıt tamamlanamadı.",{
-        state,phase,retryRequiresReview:state==="FINALIZE_RETRY",
+        state,phase,diagnostic,retryRequiresReview:state==="FINALIZE_RETRY",
       }),409);
     }
   });

@@ -22,8 +22,8 @@ export async function runApprovalBatch(items,{tenant,currentTenant,finalize,read
   const same=actual?.id===row.id&&actual?.main_company_slug===tenant;
   const posted=same&&actual.status==="POSTED"&&Boolean(actual.posted_at);
   const changed=same&&actual.updated_at!==row.version;
-  const state=posted?(response?.idempotent?"ALREADY_POSTED":"POSTED"):same&&["REVIEW_REQUIRED","INGESTED","READY_FOR_APPROVAL"].includes(actual.status)?"REVIEW":"UNKNOWN";
-  results.push({...row,state,reason:posted?"":reason||(changed?"Belge değişti; yeniden inceleyin.":"Kesin kayıt doğrulanamadı.")});
+  const state=posted?(actual.postingEvidence&&actual.postingEvidence.state!=="RECORDED"?"REVIEW":response?.idempotent?"ALREADY_POSTED":"POSTED"):same&&["REVIEW_REQUIRED","INGESTED","READY_FOR_APPROVAL","FINALIZE_RETRY"].includes(actual.status)?"REVIEW":"UNKNOWN";
+  results.push({...row,state,reason:posted&&state!=="REVIEW"?"":reason||(changed?"Belge değişti; yeniden inceleyin.":"Kesin kayıt doğrulanamadı.")});
   onProgress([...results]);
  }
  return results;
