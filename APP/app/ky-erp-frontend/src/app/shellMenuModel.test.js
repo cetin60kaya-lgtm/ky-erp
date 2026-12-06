@@ -59,10 +59,11 @@ test("Tüm modüllerin ilk ve tek işlem grupları doğrudan, kalanları açıl�
   }
 });
 
-test("e-Belge tek günlük merkez; eski 30 rota kayıtlı, ayrı menü zorunluluğu yok", () => {
+test("e-Belge tek işlem merkezi; dört doğrudan belge menüsü ve üç taslak türü", () => {
  const module=MODULES.find(m=>m.key==="e-belge");
  const sections=buildShellMenuSections(module,getModuleGroups(module));
- assert.deepEqual(sections[0].tabs.map(t=>t[0]),["belge-havuzu","olustur","belgeleri-al"]);
+ assert.deepEqual(sections[0].tabs.map(t=>t[0]),["genel-bakis","belge-havuzu","olustur","gelen-faturalar","giden-faturalar","gelen-irsaliyeler","giden-irsaliyeler"]);
+ assert.deepEqual(sections.find(s=>s.label==="Taslaklar").tabs.map(t=>t[0]),["fatura-taslaklari","irsaliye-taslaklari","earchive-drafts"]);
  const registered=getModuleTabs(module).map(t=>t[0]);
  assert.equal(registered.length,30);
  assert.equal(new Set(registered).size,30);
