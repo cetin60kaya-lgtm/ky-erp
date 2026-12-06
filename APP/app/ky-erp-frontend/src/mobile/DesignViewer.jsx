@@ -63,6 +63,7 @@ function DesignCatalog({device}){
   const [sort,setSort]=useState(()=>initial.get("sirala")==="name"?"name":"recent");
   const [page,setPage]=useState(0),[data,setData]=useState(null),[companies,setCompanies]=useState([]);
   const [loading,setLoading]=useState(true),[error,setError]=useState(""),[retry,setRetry]=useState(0);
+  const firmsLoaded=useRef(false);
   const [photoTerms,setPhotoTerms]=useState([]),[photoBusy,setPhotoBusy]=useState(false),[photoError,setPhotoError]=useState("");
   const photoRequest=useRef(null),camera=useRef(null),gallery=useRef(null);
   useEffect(()=>()=>photoRequest.current?.abort(),[device]);
@@ -86,11 +87,11 @@ function DesignCatalog({device}){
     window.history.replaceState(window.history.state,"",catalogPath+(params.size?"?"+params.toString():""));
     const timer=setTimeout(async()=>{
       try{
-        const next=await personnelRequest("employee-portal/design-viewer/catalog",{method:"POST",body:{q,companyId,sort,page,photoTerms},device,signal:controller.signal});
+        const next=await personnelRequest("employee-portal/design-viewer/catalog",{method:"POST",body:{q,companyId,sort,page,photoTerms,includeCompanies:!firmsLoaded.current},device,signal:controller.signal});
         if(controller.signal.aborted)return;
-        if(!Array.isArray(next?.models)||!Array.isArray(next?.companies))throw Error("Liste doğrulanamadı.");
-        setData(next);setCompanies(next.companies);
-      }catch(e){if(!controller.signal.aborted){setError(e?.message||"Liste alınamadı.");setCompanies([]);}}
+        if(!Array.isArray(next?.models)||(!firmsLoaded.current&&!Array.isArray(next?.companies)))throw Error("Liste doğrulanamadı.");
+        setData(next);if(Array.isArray(next.companies)){setCompanies(next.companies);firmsLoaded.current=true;}
+      }catch(e){if(!controller.signal.aborted){setError(e?.message||"Liste alınamadı.");}}
       finally{if(!controller.signal.aborted)setLoading(false);}
     },220);
     return()=>{clearTimeout(timer);controller.abort();};
