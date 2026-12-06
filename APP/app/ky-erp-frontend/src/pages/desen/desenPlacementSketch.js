@@ -33,7 +33,7 @@ export function movePlacement(row,direction){
 }
 export function placementPreset(area,position){
  const common={horizontal:"CENTER",horizontalOffset:0};
- if(area==="FRONT")return {...common,part:position==="CHEST"?"Ön göğüs":"Ön orta",vertical:"FRONT_NECK"};
+ if(area==="FRONT")return position==="CHEST"?{part:"Ön göğüs",vertical:"FRONT_NECK"}:{...common,part:"Ön orta",vertical:"FRONT_NECK"};
  if(area==="BACK"||area==="NECK"||area==="NECK_LABEL")return {...common,part:area==="BACK"?"Arka":"Ense",vertical:"BACK_NECK"};
  if(area.endsWith("_LEG"))return {part:area==="LEFT_LEG"?"Sol paça":"Sağ paça",vertical:"LEG_HEM"};
  if(area.endsWith("_SLEEVE"))return {part:area==="LEFT_SLEEVE"?"Sol kol":"Sağ kol",vertical:"SLEEVE_OPENING"};
