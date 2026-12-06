@@ -3,14 +3,14 @@
   "target": "production",
   "component": "worker",
   "sourceBranch": "codex/model-uretim-kontrol-merkezi-final",
-  "sourceCommit": "8ca6e688a559442389f57f56ad3d19661a47025f",
+  "sourceCommit": "40d517f9d6f0166acd19cc18e7c330550d2c0f88",
   "requestedAt": "2026-12-06",
-  "attempt": 74,
+  "attempt": 75,
   "scope": [
     "PR783_DESEN_DAILY_UI_MODEL_SOURCE_DATE",
     "NO_D1_MIGRATION_NO_FINANCIAL_POSTING"
   ],
-  "note": "PR #783 CI 47658676709 success. Attempt 73 stopped at D1 Time Travel with Cloudflare 7429; subsequent authorized EV read-only bookmark probe succeeded. Retry latest canonical HEAD, preserve parallel commits, no migrations or export.",
+  "note": "PR #783 CI 47658676709 success. Attempt 74 D1 Time Travel/schema passed, deployment blocked by R2 10136. Existing R2 subscription reactivated by user; EV wrangler bucket list confirmed ky-erp-files. Code-only release, no migration/export.",
   "applyMigrations": false,
   "migrationApprovedByUser": false,
   "applyPhysical0062": false,
