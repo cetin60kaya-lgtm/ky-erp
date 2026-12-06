@@ -76,7 +76,7 @@ export default function ModelFilesPanel({ modelId, modelName = "", activeMainCom
       setError(err?.message || "Dosyalar listelenemedi.");
     } finally { setLoading(false); }
   }, [modelId, query, slug]);
-  useEffect(() => { setFiles([]); setIncoming([]); setFolderPreview(null); setSelectedFolderIds([]); setError(""); setNotice("");setPreview(null);setToolsOpen(false); refresh(); }, [refresh]);
+  useEffect(() => { setFiles([]); setIncoming([]); setFolderPreview(null); setSelectedFolderIds([]); setError(""); setNotice("");setPreview(null);setPreviewBusy("");setToolsOpen(false); refresh(); }, [refresh]);
 
   const options = useMemo(() => {
     const list = [{ id: String(modelId), modelName: String(modelName || "") }, ...models];
@@ -230,8 +230,9 @@ export default function ModelFilesPanel({ modelId, modelName = "", activeMainCom
       const path="/file-hub/files/"+encodeURIComponent(file.id)+"/preview";
       let blob;
       if(isPsdFile(file)){
-        try{blob=await apiFetch(path,{params:query,responseType:"blob",timeoutMs:15000});}
-        catch(e){if(Number(e?.status)!==404)throw e;await apiFetch(path+"/request",{method:"POST",params:query,timeoutMs:15000});throw Error("Kalıp önizlemesi hazırlama sırasına alındı. Hazır olduğunda Önizle düğmesiyle açılır.");}
+        const result=await apiFetch(path+"/request",{method:"POST",params:query,timeoutMs:15000});
+        if(result?.data?.status!=="READY")throw Error("Kalıp önizlemesi hazırlama sırasına alındı. Hazır olduğunda Önizle düğmesiyle açılır.");
+        blob=await apiFetch(path,{params:query,responseType:"blob",timeoutMs:15000});
       }else if(extension(file)==="pdf"){
         blob=await apiFetch(filePath(modelId,file.id),{params:query,responseType:"blob",timeoutMs:25000});
       }else{
