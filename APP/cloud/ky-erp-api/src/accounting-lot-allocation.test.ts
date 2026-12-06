@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   requiredLotCoverageComplete,
   resolveAllocatedLotEvidence,
+  sourceDocumentLot,
 } from "./accounting-lot-allocation.ts";
 
 test("100 KG invoice can be allocated to dispatch LOT-A 60 + LOT-B 40", () => {
@@ -95,3 +96,5 @@ test("partial 60/100 physical allocation is never treated as full lot coverage",
     false,
   );
 });
+
+test("LOT yalnız faturada veya irsaliyede olabilir; tekrar kontrol türetilmiş LOT'u kaynak yapmaz",()=>{const invoice={invoiceLotNo:"",dispatchLotNo:"",lotNo:"A",lotReconciliationStatus:"FROM_DISPATCH"};assert.equal(sourceDocumentLot(invoice,"INVOICE"),"");assert.equal(sourceDocumentLot({invoiceLotNo:"A",lotNo:"B"},"INVOICE"),"A");assert.equal(sourceDocumentLot({dispatchLotNo:"A",lotNo:"B"},"DISPATCH"),"A");assert.equal(sourceDocumentLot({lotNo:"A"},"INVOICE"),"A");const a=resolveAllocatedLotEvidence({policy:"REQUIRED",invoiceLotNo:sourceDocumentLot(invoice,"INVOICE"),invoicedQuantity:10,allocations:[{quantity:10,lotNo:"B"}]});assert.equal(a.status,"FROM_DISPATCH");assert.equal(a.resolvedLotNo,"B");const b=resolveAllocatedLotEvidence({policy:"REQUIRED",invoiceLotNo:"A",invoicedQuantity:10,allocations:[]});assert.equal(b.status,"FROM_INVOICE");assert.equal(b.canPostStock,true);});

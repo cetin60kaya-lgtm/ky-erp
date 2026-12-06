@@ -23,3 +23,5 @@ test("missing and malformed file lists do not crash document review", () => {
   assert.deepEqual(selectOriginalEBelgeFiles(null),{xml:null,pdf:null,other:[]});
   assert.deepEqual(selectOriginalEBelgeFiles([{},null]),{xml:null,pdf:null,other:[]});
 });
+
+test("ana kimlik dışındaki ek ve inceleme dosyaları orijinal olarak gösterilmez",()=>{const files=[{id:"old",extension:"PDF",relation_type:"PDF"},{id:"p",extension:"PDF",relation_type:"PDF"},{id:"x",extension:"XML",relation_type:"XML"},{id:"review",extension:"XML",relation_type:"SOURCE_REVIEW"}];const a=selectOriginalEBelgeFiles(files,{pdf_file_asset_id:"p",xml_file_asset_id:"x"});assert.equal(a.pdf.id,"p");assert.equal(a.xml.id,"x");assert.equal(selectOriginalEBelgeFiles(files,{pdf_file_asset_id:null,xml_file_asset_id:"review"}).xml,null);assert.equal(selectOriginalEBelgeFiles(files).pdf,null);});

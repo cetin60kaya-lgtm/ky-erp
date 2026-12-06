@@ -16,3 +16,5 @@ test("eksik ve belirsiz kalem bilgisi sessizce muaf sayılmaz",()=>{
  assert.equal(decide([],[]).required,true);
  assert.equal(decide([],[{raw_metadata:"not-json"}]).required,true);
 });
+
+test("LOT gerekmeyen gider kalemi önceki stok izin bayrağı nedeniyle irsaliye istemez",()=>{const expense={raw_metadata:{routingType:"EXPENSE",lotPolicy:"NONE",lotRequired:false,lotCanPostStock:true,lotReconciliationStatus:"NO_LOT"}};assert.deepEqual(decide([], [expense]),{required:false,reason:"EXPENSE_ONLY"});assert.equal(decide(["IRS-1"],[expense]).required,true);assert.equal(decide([], [{raw_metadata:{...expense.raw_metadata,lotPolicy:"REQUIRED"}}]).required,true);});
