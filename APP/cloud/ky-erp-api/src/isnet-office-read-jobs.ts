@@ -169,7 +169,13 @@ export async function settleOfficeAutoArchive(db:DB,lease:OfficeFence,id:string,
  const x=await db.prepare("UPDATE json_store SET data=?,updated_at=? WHERE id=? AND scope=? AND main_company_slug=? AND data=?"+guard.sql).bind(JSON.stringify(j),new Date(now).toISOString(),key(lease.tenant),SCOPE,lease.tenant,s.raw,...guard.args).run();return Number(x.meta.changes)===1;
 }
 
-const AUTO_SCOPE="ISNET_OFFICE_AUTOMATION_V1",AUTO_INTERVAL=60*60*1000;
+const AUTO_SCOPE="ISNET_OFFICE_AUTOMATION_V1";
+export const OFFICE_AUTOMATION_POLICY={intervalMinutes:20,weekdaysOnly:true,lookbackDays:14,timeZone:"Europe/Istanbul"} as const;
+const AUTO_INTERVAL=OFFICE_AUTOMATION_POLICY.intervalMinutes*60*1000;
+export function officeAutomationWeekday(now:number){
+ const day=new Intl.DateTimeFormat("en-US",{timeZone:OFFICE_AUTOMATION_POLICY.timeZone,weekday:"short"}).format(new Date(now));
+ return !["Sat","Sun"].includes(day);
+}
 type Automation={enabled:boolean;autoArchive:boolean};
 export async function getOfficeAutomation(db:DB,tenant:string):Promise<Automation>{
  const row=await db.prepare("SELECT data FROM json_store WHERE id=? AND scope=? AND main_company_slug=?").bind(AUTO_SCOPE+":"+tenant,AUTO_SCOPE,tenant).first<{data:string}>();
@@ -184,13 +190,13 @@ export async function saveOfficeAutomation(db:DB,tenant:string,input:Automation,
 }
 export function officeAutomationRange(now:number){
  const day=new Intl.DateTimeFormat("sv-SE",{timeZone:"Europe/Istanbul",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date(now));
- const from=new Date(Date.parse(day+"T00:00:00Z")-13*86400000).toISOString().slice(0,10);
+ const from=new Date(Date.parse(day+"T00:00:00Z")-(OFFICE_AUTOMATION_POLICY.lookbackDays-1)*86400000).toISOString().slice(0,10);
  return {from,to:day};
 }
 // Called only by the existing authorized leader heartbeat. A manual or scheduled
 // live job and its archive handoff cannot be overwritten. No send or ledger write.
 export async function maybeQueueOfficeScheduledRead(db:DB,tenant:string,archive:{state?:string;error?:string|null}|null,now=Date.now(),lease?:OfficeFence){
- const config=await getOfficeAutomation(db,tenant);if(!config.enabled)return null;
+ const config=await getOfficeAutomation(db,tenant);if(!config.enabled||!officeAutomationWeekday(now))return null;
  if(archive&&["QUEUED","RUNNING"].includes(archive.state||""))return null;
  const prior=await current(db,tenant);
  if(prior?.job.state==="REVIEW_REQUIRED"&&prior.job.autoArchive!==true&&prior.job.counts.some(c=>c.complete)&&prior.job.counts.some(c=>!c.complete)){

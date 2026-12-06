@@ -1,5 +1,9 @@
 # KY ERP — PROJE KONTROL MERKEZİ
 
+## 06.12.2026 — İşNet hafta içi otomatik belge aktarım düzeni
+
+Mevcut yetkili sabit-IP ofis ajanı/leader heartbeat ve tek firma kuyruğu korunur. İstanbul saatine göre Pazartesi–Cuma, son sorgu hareketinden en az 20 dakika sonra, son 14 günlük beş belge türü karşılaştırması; hafta sonu yeni otomatik sorgu başlatılmaz, mevcut işler kesilmez. Manuel 31 günlük sorgu her gün kullanılabilir. Otomatik arşiv yalnız ayrı firma ayarı ve mevcut Drive/kaynak kimliği güvenlik kapılarıyla; açık belirsiz arşiv ve kurtarma kilidi atlanmaz. Resmî gönderim ve kesin muhasebe ayrı. Arayüz sunucunun doğruladığı periyodu ve son sorgu hareketini gösterir. Kullanıcı ayarı canlıda değiştirilmedi, eski arşiv mutabakatı ve gerçek ofis kabulü açık. CI/yayın kanıtı ayrı tutulur.
+
 ## 06.12.2026 — e-Belge model açıklaması ve LOT ayrımı
 
 UBL mal/hizmet adı, açıklama ve not ayrı kanıt; firma kapsamlı tam kelime model eşleştirmesi, satışta isimden kimyasal/tedarikçi çıkarımı yok, açık ürün kartı LOT politikası korunur. Mevcut resmî çıkış belgelerinde XML kimliği ve satır/tutarlar doğrulanırsa yalnız metadata yenilenir. Eksik sıfır kalem onarımı ve bağlı irsaliye miktarının gerçek canlı kabulü ayrıca açık; kesin kayıt ve kaynak dosyalar değiştirilmedi. CI ve yayın kanıtı bekleniyor.
