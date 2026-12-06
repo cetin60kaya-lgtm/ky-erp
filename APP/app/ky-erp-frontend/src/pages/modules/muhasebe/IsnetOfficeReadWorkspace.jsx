@@ -53,6 +53,23 @@ const pdfEvidenceStatus={
  CONTENT_DIFFERS:"İki özgün PDF’in SHA-256 değerleri farklı. Eşleştirme yapılamaz.",
  EXACT_BYTES_ONLY:"İki özgün PDF’in baytları aynı. Bu, eski kaydı kaldırma veya bağlantıyı değiştirme onayı değildir.",
 };
+const intakeFailureLabels={
+ DOCUMENT_READ_FAILED:"İşNet özgün belge okuması başarısız.",
+ DOCUMENT_XML_MISSING:"İşNet XML dosyası döndürmedi.",
+ UBL_FILE_REQUIRED:"Özgün XML teslim edilmedi.",
+ UBL_IDENTITY_INVALID:"XML belge kimliği veya tarihi doğrulanamadı.",
+ UBL_KIND_MISMATCH:"XML türü sorgudaki belge türüyle uyuşmuyor.",
+ UBL_TENANT_MISMATCH:"XML firma/yön kimliği uyuşmuyor.",
+ UBL_TR_REQUIRED_FIELDS_MISSING:"XML belge numarası, tarihi veya kalemleri eksik.",
+ INTAKE_XML_REVIEW:"XML kimliği veya kalemleri doğrulanamadı.",
+ INTAKE_ORIGINAL_CONFLICT:"Özgün dosyanın bütünlük kontrolü uyuşmadı.",
+ INTAKE_EXISTING_REVIEW:"Mevcut belge kimliği inceleme gerektiriyor.",
+ INTAKE_PARTIAL_REVIEW:"ERP belge veya kalem bağlantısı yeniden doğrulanmalı.",
+ INTAKE_RESULT_UNCERTAIN:"İşlem sonucu kesinleşmedi; kayıt kontrolü gerekli.",
+ INTAKE_DOCUMENT_REVIEW:"Alım sırasında sınıflandırılmamış hata; teknik inceleme gerekli.",
+ INTAKE_STORAGE_UNAVAILABLE:"Alım kuyruğu depolaması geçici olarak erişilemiyor.",
+ COMPANY_IDENTITY_CHANGED:"Firma kimliği değişmiş.",
+};
 const states={QUEUED:"Sırada",RUNNING:"Devam ediyor",COMPLETE:"Tamamlandı",REVIEW_REQUIRED:"Kontrol gerekli",EXPIRED:"Süre doldu"};
 const stageNames={XML_ARCHIVE_INDEX:"XML Drive yazma / hash / indeks",PDF_ARCHIVE_INDEX:"PDF Drive yazma / hash / indeks",VALIDATE_SOURCE:"İşNet orijinal doğrulaması",PDF_SOURCE:"İşNet PDF kaynağı"};
 const running=j=>["QUEUED","RUNNING"].includes(j?.state);
@@ -210,7 +227,9 @@ function OfficeWorkspace({slug,openModule}){
   :!loaded?{label:"Belge bağlantısı okunuyor",disabled:true}
   :{label:"Belgeleri Aktar",run:()=>start("read"),disabled:invalid};
  const scopeStatus=scanning?"Arşiv taraması sürüyor":repairing?"Arşiv dizini düzenleniyor":!scopeKnown?"Arşiv durumu okunamadı":ready?"Arşiv hazır":"Arşiv kontrolü gerekli";
- const dailyStatus=running(intake)?"Belgeler ERP’ye alınıyor":running(job)?"İşNet belgeleri okunuyor":autoWaiting?"ERP aktarım sırası hazırlanıyor":running(archive)?"Önceki arşiv işlemi tamamlanıyor":!loaded?"Belge bağlantısı okunuyor":intake?.state==="REVIEW_REQUIRED"?"ERP aktarımı: bazı belgeler kontrol bekliyor":intake?.state==="COMPLETE"?"ERP aktarımı tamamlandı":complete&&missing>0?"Eksik belgeler bulundu":complete?"Sorgu tamamlandı":"Aktarım başlatılabilir";
+ const intakeFailures=Object.entries(intake?.failureCodes||{}).filter(([code,n])=>/^[A-Z][A-Z0-9_]{1,79}$/.test(code)&&Number.isSafeInteger(n)&&n>0).sort((a,b)=>b[1]-a[1]);
+ const allFailed=Boolean(intake?.state==="REVIEW_REQUIRED"&&intake.total>0&&intake.failed===intake.total&&intake.registered===0&&intake.existing===0);
+ const dailyStatus=running(intake)?"Belgeler ERP’ye alınıyor":running(job)?"İşNet belgeleri okunuyor":autoWaiting?"ERP aktarım sırası hazırlanıyor":running(archive)?"Önceki arşiv işlemi tamamlanıyor":!loaded?"Belge bağlantısı okunuyor":allFailed?"ERP aktarımı başarısız — hiçbir belge doğrulanmadı":intake?.state==="REVIEW_REQUIRED"?"ERP aktarımı: bazı belgeler kontrol bekliyor":intake?.state==="COMPLETE"?"ERP aktarımı tamamlandı":complete&&missing>0?"Eksik belgeler bulundu":complete?"Sorgu tamamlandı":"Aktarım başlatılabilir";
  const archivePanel=archive&&<div className="io-archive-content"><div className="io-section-head"><div><h4>Aktarım sonucu</h4><small>{archive.from} – {archive.to}</small></div><strong>{states[archive.state]||"Kontrol gerekli"}</strong></div><div className="io-progress"><progress max={Math.max(1,archive.total)} value={archive.processed}/><strong>{archive.processed} / {archive.total}</strong></div><div className="io-metrics"><div><small>XML arşivlenen</small><strong>{archive.xml}</strong></div><div><small>{archive.archiveOnly?"PDF arşivlenen":"PDF bağlı"}</small><strong>{archive.pdf}</strong></div><div><small>Zaten kayıtlı</small><strong>{archive.existing}</strong></div><div><small>Kontrol gereken</small><strong>{archive.failed+archive.pdfPending+(archive.blockedCurrent?1:0)}</strong></div></div>{archive.recovery&&<div className="io-alert" role="status"><strong>Tek belge mutabakatı: {archive.recovery.state==="QUEUED"?"İş kaydedildi, ofis ön kontrolü bekleniyor":archive.recovery.state==="RUNNING"?"Ofis kontrolü sürüyor":archive.recovery.xmlVerified?"XML kimliği ve bütünlüğü doğrulandı":"XML doğrulaması bekliyor"}</strong><span>{archive.recovery.pdfState==="MISSING"?"PDF sağlayıcıda yok / bekliyor":archive.recovery.pdfState==="LINK_PENDING"?"PDF arşivlendi; ERP ilişkisi bekliyor":archive.recovery.pdfState==="VERIFIED"?"PDF ve ERP ilişkisi doğrulandı":"PDF kontrolü bekliyor"} {archive.recovery.code||""}{archive.recovery.failureStage?` · Aşama: ${archive.recovery.failureStage}`:""}{archive.recovery.failureHttpStatus?` · HTTP ${archive.recovery.failureHttpStatus}`:""}</span>{archive.recovery.pdfChecks&&<small>Yeni İşNet PDF karşılaştırması: Boyut {archive.recovery.pdfChecks.size} · MIME {archive.recovery.pdfChecks.mime} · SHA-256 {archive.recovery.pdfChecks.sha256}. {archive.recovery.pdfChecks.proof==="PRESERVED_REVISION"?"Önceden doğrulanmış, değişmemiş Drive revizyonu ve gerçek SHA-256 okuması kabul edildi.":archive.recovery.pdfChecks.proof==="EXACT"?"Birebir orijinal doğrulandı.":""}</small>}</div>}{uncertain&&<button type="button" className="io-primary" disabled={!loaded||busy||active} onClick={()=>start("reconcile")}>Yalnız Kilitli Belgeyi Mutabıkla</button>}{resumeRequired&&<div className="io-alert" role="status">Tek belge mutabakatı kaydedildi. Toplu aktarım başlatılmadı. Yeni salt okunur sorgudan sonra ayrı arşiv işlemi başlatılabilir.</div>}{archive.error&&!resumeRequired&&<div className="io-alert" role="alert"><strong>Aktarım kontrol gerektiriyor.</strong><span>{archive.blockedCurrent?"Sıradaki orijinal kısmen yazılmış olabilir. ":""}Önce arşiv ve Belge Havuzunu kontrol edin.</span></div>}{(archive.error||Object.keys(archive.failureCodes||{}).length>0)&&<details className="io-details"><summary>Teknik hata ayrıntıları</summary><p>{archive.error||""} {archive.failureStage?stageNames[archive.failureStage]||archive.failureStage:""} {archive.failureCode||""} {archive.failureSource?sources.find(s=>s[0]===archive.failureSource)?.[1]||archive.failureSource:""}</p>{Object.entries(archive.failureCodes||{}).map(([code,n])=><p key={code}>{code}: {n}</p>)}</details>}{archive.archiveOnly&&<small>File Hub işleme sırasına verilen: {archive.pendingIntake??"—"}. ERP kaydı ve muhasebe onayı ayrı doğrulanır.</small>}</div>;
  return <section className="ebo-workspace ebo-office-read io-workspace">
  <header className="io-header"><div><span className="io-eyebrow">İŞNET / E-BELGE</span><h3>Belge Aktarım Merkezi</h3><p>Canlı firma ve belge sorgusu veya tek işlemle sorgula ve arşivle. Muhasebe onayı ayrı.</p></div><span className="io-state" role="status">{loaded?"Sorgu durumu okundu":busy?"İşlem sürüyor":"Durum doğrulanmadı"}</span></header>
@@ -222,7 +241,8 @@ function OfficeWorkspace({slug,openModule}){
    {intake&&<span>{intake.registered} yeni ERP kaydı · {intake.existing} mevcut · {intake.pdf} PDF doğrulandı · {intake.pdfPending} PDF bekliyor · {intake.failed} belge kontrolü</span>}
    {running(archive)&&<><progress aria-label="Belge aktarım ilerlemesi" max={Math.max(1,archive.total)} value={archive.processed}/><span>{archive.processed} / {archive.total} belge</span></>}
    {running(job)&&<span>{job.counts.filter(c=>c.complete).length} / {job.counts.length} belge türü tamamlandı · {job.counts.reduce((n,c)=>n+c.read,0)} belge okundu</span>}
-   {intake&&<small>Son ERP aktarım hareketi: {showTime(intake.updatedAt)}</small>}
+   {intake&&<small>Son ERP aktarımı: {intake.from} – {intake.to} · {intake.processed} / {intake.total} · {showTime(intake.updatedAt)}</small>}
+   {intake?.failed>0&&<div className="io-alert" role="status"><strong>ERP aktarım hata nedenleri</strong>{intakeFailures.length?intakeFailures.map(([code,n])=><div key={code}><strong>{n} belge · {code}</strong><p>{intakeFailureLabels[code]||"Bu kodun teknik incelemesi gerekli."}</p></div>):<span>Sunucu neden dağılımı döndürmedi; yeniden aktarım yapmadan teknik kayıt kontrol edilmeli.</span>}{allFailed&&<small>Önce ortak hata nedenini inceleyin. Aynı aktarımı tekrar başlatmak sorunu çözmez.</small>}</div>}
    <small>Drive arşivi ayrı: {scopeStatus}. ERP belge alımı arşiv taramasını beklemez.</small>
    {complete&&<span>Son sorgu anı: {totals.provider} belge · {totals.matched} ERP eşleşti · {totals.unmatched} eşleşme bekliyordu</span>}
    {pollError&&<small>Canlı durum güncellenemedi; son kayıt korunuyor.</small>}

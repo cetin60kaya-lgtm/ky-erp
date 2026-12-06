@@ -1,5 +1,9 @@
 # KY ERP — PROJE KONTROL MERKEZİ
 
+## 06.12.2026 — İşNet bağımsız ERP alımı canlı hata teşhisi
+
+İlk canlı alım kabulünde sorgu ve kuyruk ilerlemesi görülmüş, yeni ERP kaydı doğrulanamamıştır. Sunucunun mevcut intake-job makbuzundaki failureCodes dağılımı, gerçek işlem dönemi ve işlenen toplamı ana ekrana salt okunur çıkarılır; tümü başarısızsa kısmi başarı dili kullanılmaz. Bu düzeltme hata nedenini görünür kılar, doğrulama kapılarını gevşetmez. Gerçek kod dağılımı okunmadan kök neden veya başarılı aktarım ilan edilmez. Otomatik aktarım etkinleştirilmedi; mevcut belge/arşiv/mali kayıtlar değiştirilmedi. CI ve canlı yayın ayrı kanıt bekler.
+
 ## 06.12.2026 — İşNet ERP alımı ve Drive arşivinin ayrılması (öncelik)
 
 Mevcut sabit IP/tenant/leader ve native archiveTask taşıması korunarak ayrı ISNET_OFFICE_INTAKE_V1 kuyruğu; tamamlanmış sağlayıcı manifesti, UBL ETTN/yön/VKN/tarih, R2 SHA-256, canonical ERP belge ve kalem readback. Drive taraması/kapsam kanıtı yeni ERP kaydının ön koşulu değil. PDF ve arşiv eksikleri bağımsız bekleyen iş; mevcut orijinal üzerine yazılmaz, eksik/çelişkili belge ayrı kontrol. Kısmi alım kesin mali onaya kapalı. Mevcut teknik Drive arşiv onarımı ve eski kilitler korunur. Yeni kayıtların arşiv kuyruğu mevcut accounting_document_archive_jobs; bağımsız otomatik Drive tüketicisi ve canlı ofis kabulü ayrı açık. Hafta içi 20 dk/14 günlük örtüşme korunur; günlük ekran 7 gün. PR #788 önceki ilk-render test hatası düzeltilerek aynı dalda birleştirilir; yeni CI/yayın kanıtı beklenir.
