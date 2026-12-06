@@ -38,3 +38,6 @@ export function modelTechnicalEvidence(operations:EvidenceRow[],files:EvidenceRo
  const productionPrepared=placement==="READY"&&hasChannels&&operations.every(op=>op.productionReady===true&&(op.totals?.activeChannelCount||0)>0);
  return {placement,hasChannels,dyehouseReady:dyehouse,productionPrepared,operationStates:states};
 }
+
+// SQLite treats INDEXED as a keyword. Explicitly quote the projection alias.
+export const DESEN_ROLE_INDEX_SQL = "WITH sample AS (SELECT l.file_asset_id FROM file_hub_locations l WHERE l.main_company_slug=? AND l.storage_connection_id=? AND l.relative_path>=? AND l.relative_path<? AND l.is_available=1 ORDER BY l.relative_path LIMIT 501), assets AS (SELECT DISTINCT a.id,a.preview_status FROM sample JOIN file_hub_assets a ON a.id=sample.file_asset_id AND a.main_company_slug=? AND a.status='AVAILABLE') SELECT COUNT(*) AS \"indexed\",SUM(CASE WHEN EXISTS(SELECT 1 FROM file_hub_relations r JOIN model_records m ON m.id=r.entity_id AND m.main_company_slug=r.main_company_slug AND m.deleted_at IS NULL WHERE r.main_company_slug=? AND r.file_asset_id=assets.id AND r.entity_type='MODEL' AND (r.relation_type=? OR (?='MODEL_IMAGE' AND r.relation_type='REVISION_IMAGE'))) THEN 1 ELSE 0 END) linked,SUM(CASE WHEN coalesce(preview_status,'')<>'READY' THEN 1 ELSE 0 END) preview_pending,(SELECT COUNT(*) FROM sample) sampled FROM assets";
