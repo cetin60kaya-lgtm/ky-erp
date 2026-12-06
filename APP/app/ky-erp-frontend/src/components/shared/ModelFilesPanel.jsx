@@ -6,8 +6,8 @@ import { folderSubpath, modelSourceFileType, modelFileCategory } from "./model-f
 const CATEGORIES = [
   ["MODEL_IMAGE", "Model Görseli — JPG / PNG"],
   ["MODEL_SOURCE", "Gelen Model Dosyaları — AI / PDF / TIFF / PSD"],
-  ["OUTGOING_DESIGN", "Giden PSD — Birden fazla model / BOY"],
-  ["PLACEMENT", "Yerleşim / Kalıp PDF"],
+  ["OUTGOING_DESIGN", "Giden Kalıplar"],
+  ["PLACEMENT", "Yerleşim / Kalıp"],
 ];
 const PRINT_AREAS = [["", "Baskı bölgesi seçilmedi"], ["FRONT", "Ön"], ["BACK", "Arka"], ["ARM", "Kol"], ["NECK", "Yaka"], ["NECK_LABEL", "Yaka etiketi"], ["LEFT_SLEEVE", "Sol Kol"], ["RIGHT_SLEEVE", "Sağ Kol"], ["LEFT_LEG", "Sol Paça"], ["RIGHT_LEG", "Sağ Paça"], ["POCKET", "Cep"], ["COLLAR", "Yaka Parçası"], ["FRONT_HEM", "Ön Etek Ucu"], ["BACK_HEM", "Arka Etek Ucu"], ["HOOD", "Kapüşon"], ["SIDE_PANEL", "Yan Parça"], ["STRIP", "Şerit"], ["OTHER", "Diğer"]];
 async function filesFromDrop(dataTransfer) {
@@ -59,6 +59,10 @@ export default function ModelFilesPanel({ modelId, modelName = "", activeMainCom
   const [notice, setNotice] = useState("");
   const [expanded, setExpanded] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [preview,setPreview]=useState(null);
+  const [previewBusy,setPreviewBusy]=useState("");
+  const [toolsOpen,setToolsOpen]=useState(false);
+  useEffect(()=>()=>{if(preview?.url)URL.revokeObjectURL(preview.url);},[preview]);
   const [drag, setDrag] = useState(false);
   const query = useMemo(() => ({ mainCompanySlug: slug }), [slug]);
 
@@ -72,7 +76,7 @@ export default function ModelFilesPanel({ modelId, modelName = "", activeMainCom
       setError(err?.message || "Dosyalar listelenemedi.");
     } finally { setLoading(false); }
   }, [modelId, query, slug]);
-  useEffect(() => { setFiles([]); setIncoming([]); setFolderPreview(null); setSelectedFolderIds([]); setError(""); setNotice(""); refresh(); }, [refresh]);
+  useEffect(() => { setFiles([]); setIncoming([]); setFolderPreview(null); setSelectedFolderIds([]); setError(""); setNotice("");setPreview(null);setToolsOpen(false); refresh(); }, [refresh]);
 
   const options = useMemo(() => {
     const list = [{ id: String(modelId), modelName: String(modelName || "") }, ...models];
@@ -217,7 +221,36 @@ export default function ModelFilesPanel({ modelId, modelName = "", activeMainCom
       await refresh();
     } finally { setBusy(false); setBusyFile(""); }
   }
+  const extension=file=>String(file.fileName||"").split(".").pop().toLowerCase();
+  const isPsdFile=file=>["psd","psb"].includes(extension(file));
+  async function openPreview(file){
+    if(previewBusy)return;
+    const scope=folderScope;setPreviewBusy(file.id);setError("");
+    try{
+      const path="/file-hub/files/"+encodeURIComponent(file.id)+"/preview";
+      let blob;
+      if(isPsdFile(file)){
+        try{blob=await apiFetch(path,{params:query,responseType:"blob",timeoutMs:15000});}
+        catch(e){if(Number(e?.status)!==404)throw e;await apiFetch(path+"/request",{method:"POST",params:query,timeoutMs:15000});throw Error("Kalıp önizlemesi hazırlama sırasına alındı. Hazır olduğunda Önizle düğmesiyle açılır.");}
+      }else if(extension(file)==="pdf"){
+        blob=await apiFetch(filePath(modelId,file.id),{params:query,responseType:"blob",timeoutMs:25000});
+      }else{
+        blob=await apiFetch(path,{params:query,responseType:"blob",timeoutMs:15000});
+      }
+      const mime=String(blob?.type||"").toLowerCase();
+      if(!blob?.size||!(mime.startsWith("image/")||mime==="application/pdf")||(isPsdFile(file)&&!mime.startsWith("image/")))throw Error("Doğrulanmış önizleme henüz hazır değil.");
+      if(currentFolderScope.current!==scope)return;
+      setPreview({url:URL.createObjectURL(blob),mime,name:file.fileName,isPsd:isPsdFile(file)});
+    }catch(e){if(currentFolderScope.current===scope)setError(e?.message||"Önizleme açılamadı.");}
+    finally{if(currentFolderScope.current===scope)setPreviewBusy("");}
+  }
+  function downloadPreview(){
+    if(!preview?.url)return;
+    const ext=preview.mime==="application/pdf"?"pdf":preview.mime==="image/png"?"png":preview.mime==="image/webp"?"webp":"jpg";
+    const link=document.createElement("a");link.href=preview.url;link.download=preview.name.replace(/\.[^.]+$/,"")+"_ONIZLEME."+ext;link.click();
+  }
   async function openFile(file) {
+    if(isPsdFile(file)){await openPreview(file);return;}
     setError("");
     try {
       const data = await apiFetch(filePath(modelId, file.id), { params: query, responseType: "blob", timeoutMs: 90000 });
@@ -231,13 +264,13 @@ export default function ModelFilesPanel({ modelId, modelName = "", activeMainCom
   return (
     <section className="ky-model-files" aria-label="Model kartı dosyaları">
       <div className="ky-model-files-head">
-        <div><strong>Model Dosya Arşivi</strong><small>Google Drive · Model klasörü teknik föy + kaynaklar birlikte; PSD tek dosya, birden çok model + BOY</small></div>
+        <div><strong>Model dosyaları</strong><small>{files.length} bağlı dosya</small></div>
         <div className="ky-model-files-actions">
           <button type="button" onClick={refresh} disabled={loading || busy}>{loading ? "Okunuyor…" : "Yenile"}</button>
           {!readOnly && <button type="button" onClick={() => setExpanded((v) => !v)} disabled={busy} aria-expanded={expanded}>{expanded ? "Kapat" : "Dosya Ekle"}</button>}
         </div>
       </div>
-      {!readOnly && <>
+      {!readOnly && <><button type="button" className="ky-model-tools-toggle" onClick={()=>setToolsOpen(v=>!v)} aria-expanded={toolsOpen}>{toolsOpen?"Dosya işlemlerini gizle":"Dosya işlemleri ▾"}</button><div hidden={!toolsOpen&&!expanded}>
         <div className="ky-model-folder-import">
           <div><strong>Drive'daki mevcut model klasörü</strong><small>Örn. MAMBI klasöründeki MAMBI.pdf + MAMBI FT ÖLÇÜ.pdf — kaynaklar kopyalanmaz.</small></div>
           <button type="button" onClick={checkDriveFolder} disabled={folderBusy||busy}>{folderBusy?"Kontrol ediliyor…":"Drive Klasörünü Tara"}</button>
@@ -302,7 +335,7 @@ export default function ModelFilesPanel({ modelId, modelName = "", activeMainCom
             <button type="button" onClick={() => folderInput.current?.click()} disabled={busy}>Klasör Seç</button>
           </div>
           <small>Dosyaları veya model klasörünü bu alana sürükleyebilirsiniz. Klasörün tüm dosyaları kendi adlarıyla tek model paketine girer.</small>
-        </div>
+        </div></div>
       </>}
       {!readOnly && expanded && incoming.length > 0 && (
         <div className="ky-model-files-editor">
@@ -324,17 +357,18 @@ export default function ModelFilesPanel({ modelId, modelName = "", activeMainCom
         {[...CATEGORIES,["OTHER","Diğer bağlı dosyalar"]].map(([code,title])=>{
           const list=files.filter(f=>code==="OTHER"?!CATEGORIES.some(([known])=>known===f.role):f.role===code);
           if(code==="OTHER"&&!list.length)return null;
-          return <details key={code} open>
-            <summary>{title} ({list.length})</summary>
+          return <section key={code} className="ky-file-section">
+            <h4>{title} <span>{list.length}</span></h4>
             {!loading&&!list.length?<p>Bu modelle ilişkilendirilmiş dosya henüz yok.</p>:null}
-            <ul>{list.map((f)=><li key={f.id}>
-              <div><strong>{f.fileName}</strong><small>{f.role==="MODEL_SOURCE"?modelSourceFileType(f.fileName):f.role} · {f.documentNo||""} {f.documentStatus||""}</small>
+            <ul className="ky-file-cards">{list.map((f)=><li key={f.id}>
+              <div><span className="ky-file-kind">{extension(f).toUpperCase()}</span><strong title={f.fileName}>{f.fileName}</strong><small>{/İLAVE|ILAVE/i.test(f.fileName)?"İlave · ":/REV[İI]?Z|REV\d/i.test(f.fileName)?"Revize · ":""}{f.documentNo||""} {f.documentStatus||""}</small>
                 {(f.variants||[]).map((v,i)=><small key={i}>{v.boy||"Boy belirtilmedi"}{v.printArea?" · "+v.printArea:""}</small>)}
-              </div><button type="button" onClick={()=>openFile(f)}>Dosyayı Aç / İndir</button>
+              </div><div className="ky-file-card-actions">{["psd","psb","pdf","jpg","jpeg","png","webp"].includes(extension(f))?<button type="button" disabled={Boolean(previewBusy)} onClick={()=>openPreview(f)}>{previewBusy===f.id?"Açılıyor…":"Önizle"}</button>:null}{!isPsdFile(f)&&<button type="button" onClick={()=>openFile(f)}>İndir</button>}</div>
             </li>)}</ul>
-          </details>;
+          </section>;
         })}
       </div>
+      {preview&&<section className="ky-file-preview" role="region" aria-label="Dosya önizlemesi"><header><strong>{preview.name}</strong><div><button type="button" onClick={downloadPreview}>Önizlemeyi indir</button><button type="button" onClick={()=>setPreview(null)}>Kapat</button></div></header>{preview.mime==="application/pdf"?<iframe src={preview.url} title={preview.name}/>:<img src={preview.url} alt={preview.name}/>}</section>}
     </section>
   );
 }
