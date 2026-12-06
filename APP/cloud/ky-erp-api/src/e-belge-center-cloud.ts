@@ -22,7 +22,7 @@ import { eBelgeProductRouting, getEBelgeProduct, getEBelgeSupplierProfile, match
 import { chooseExactCompanyByTax, verifiedContactEmail, verifiedContactPhone } from "./e-belge-company-identity.ts";
 import { verifiedXmlPartyRecoveryDecision } from "./e-belge-xml-party-recovery";
 import { dispatchRequirement } from "./e-belge-dispatch-policy";
-import { findExistingDocument,attachCanonicalOriginal,originalPresentSql,expenseApprovalSql,modelFollowupSql,isModelFollowup } from "./e-belge-document-integrity.ts";
+import { findExistingDocument,attachCanonicalOriginal,originalPresentSql,expenseApprovalSql,expenseRecoverySql,modelFollowupSql,isModelFollowup } from "./e-belge-document-integrity.ts";
 import { eBelgePoolOrderBy } from "./e-belge-pool-sort";
 import { accountingAccess,accountingTenantReadAllowed } from "./accounting-access-policy";
 import { registerEBelgeDraftRoutes, operatorAccess, operatorReadReady } from "./e-belge-draft-routes";
@@ -1176,19 +1176,28 @@ export function registerEBelgeCenterRoutes(app:Hono<AppEnv>){
     if(existing?.posted_at)return c.json({ok:true,data:{documentId:id,status:"POSTED",postedAt:existing.posted_at,idempotent:true}});
     // Batch confirmation never authorizes physical acceptance or recovery.
     // The normal versioned claim and final validation remain mandatory.
+    const bulkRecovery=b.bulkApproval===true&&b.bulkRecovery===true;
     if(b.bulkApproval===true){
-      if(b.retryPhysical===true||b.confirmPhysicalReceipt===true)return c.json(error("BULK_PHYSICAL_FORBIDDEN","Fiziksel kabul ve kurtarma ayrı onay gerektirir."),409);
-      const ready=await c.env.DB.prepare(`SELECT d.id FROM accounting_documents d WHERE d.id=? AND d.main_company_slug=? AND d.deleted_at IS NULL AND d.updated_at=? AND (${expenseApprovalSql})`).bind(id,slug,expected).first<Row>();
-      if(!ready)return c.json(error("BULK_DOCUMENT_NOT_READY","Belge değişti veya artık toplu mali onaya hazır değil; ayrı inceleyin."),409);
+      if(b.retryPhysical===true||b.confirmPhysicalReceipt===true)return c.json(error("BULK_PHYSICAL_FORBIDDEN","Fiziksel kabul ayrı onay gerektirir."),409);
+      const ready=await c.env.DB.prepare(`SELECT d.* FROM accounting_documents d WHERE d.id=? AND d.main_company_slug=? AND d.deleted_at IS NULL AND d.updated_at=? AND (${bulkRecovery?expenseRecoverySql:expenseApprovalSql})`).bind(id,slug,expected).first<Row>();
+      if(!ready)return c.json(error("BULK_DOCUMENT_NOT_READY","Belge değişti veya mali onaya hazır değil; ayrı inceleyin."),409);
+      if(bulkRecovery){
+        const evidence=await readAccountingPostingEvidence(c.env.DB,slug,ready).catch(()=>null);
+        const physical=await readPhysicalDocumentStatus(c.env.DB,slug,id).catch(()=>null);
+        if(evidence?.state!=="NO_CANONICAL_EFFECTS"||!physical||physical.length)
+          return c.json(error("BULK_RECOVERY_REVIEW_REQUIRED","Önceki mali veya fiziksel işlem sonucu ayrı mutabakat gerektiriyor."),409);
+      }
     }
-    const claim=existing?.status==="FINALIZE_RETRY"&&b.retryPhysical===true
+    const claim=existing?.status==="FINALIZE_RETRY"&&(b.retryPhysical===true||bulkRecovery)
       ?await reclaimEBelgeFinalization(c.env.DB,slug,id,expected,String(user.id))
       :await claimEBelgeFinalization(c.env.DB,slug,id,expected,String(user.id));
     if(!claim.ok)return c.json(error(claim.code,"Belge başka işlemde olabilir veya sürümü değişmiş; güncel belgeyi açıp yeniden kontrol edin.",claim),claim.code==="NOT_FOUND"?404:409);
     let phase="VALIDATING";
     try {
-      if(existing?.status==="FINALIZE_RETRY"&&b.retryPhysical===true)await resolveIssues(c,slug,id,["FINANCIAL_FINALIZE_REVIEW"]);
+      if(existing?.status==="FINALIZE_RETRY"&&(b.retryPhysical===true||bulkRecovery))await resolveIssues(c,slug,id,["FINANCIAL_FINALIZE_REVIEW"]);
       const {doc,lines}=await validateForFinal(c,slug,id);
+      if(b.bulkApproval===true&&lines.some(l=>upper(safeJson(l.raw_metadata).routingType)!=="EXPENSE"))
+        throw Object.assign(new Error("Fiziksel ürün işlemleri ayrı onay gerektirir."),{code:"BULK_PHYSICAL_FORBIDDEN"});
       if(b.confirmPhysicalReceipt===true){
         if(upper(doc.direction)!=="INCOMING"||!isInvoice(doc.document_type))
           throw Object.assign(new Error("Fiziksel teslim kabulü yalnız gelen alış faturalarında yapılabilir."),{code:"PHYSICAL_RECEIPT_NOT_APPLICABLE"});
