@@ -226,8 +226,11 @@ function withOperationalGroups(module) {
         { label: "Servis Kabulü & Ayarlar", tabs: [["entegrasyonlar", "Entegrasyon Yönetimi", "ayarlar"], ["gorsel-sablonlar", "Belge Şablonları", "dosya"], ["other-docs", "Diğer e-Belgeler", "dosya"], ["responses", "Belge Yanıtları", "dosya"], ["send-queue", "Gönderim Takibi", "dosya"], ["earchive-cancel", "İptal ve İtirazlar", "uyari"]] },
     ];
     const groups=[
-      {label:"Günlük İşlemler",tabs:[["belge-havuzu","İşlem Merkezi","file-check"],["olustur","e-Belge Oluştur","dosya"],["belgeleri-al","Belge Aktarımı","upload"]]},
-      {label:"Diğer İşlemler",tabs:[["genel-bakis","Genel Bakış","dashboard"],["is-akislari","Sevk ve Faturalandırma","file-check"],["arsiv-cikti","Belge Arşivi ve Çıktılar","dosya"],["entegrasyonlar","Entegrasyon Yönetimi","ayarlar"]]},
+      {label:"Günlük İşlemler",tabs:[["genel-bakis","Genel Bakış","dashboard"],["belge-havuzu","İşlem Merkezi","file-check"],["olustur","e-Belge Oluştur","dosya"],["gelen-faturalar","Gelen Faturalar","dosya"],["giden-faturalar","Giden Faturalar","dosya"],["gelen-irsaliyeler","Gelen İrsaliyeler","dosya"],["giden-irsaliyeler","Giden İrsaliyeler","dosya"]]},
+      {label:"Taslaklar",tabs:[["fatura-taslaklari","Fatura Taslakları","dosya"],["irsaliye-taslaklari","İrsaliye Taslakları","dosya"],["earchive-drafts","e-Arşiv Taslakları","dosya"]]},
+      {label:"Belge Aktarımı",tabs:[["belgeleri-al","Belge Aktarımı","upload"]]},
+      {label:"Arşiv ve Raporlar",tabs:[["arsiv-cikti","Belge Arşivi ve Çıktılar","dosya"],["reports","Raporlar","raporlar"]]},
+      {label:"Diğer İşlemler",tabs:[["is-akislari","Sevk ve Faturalandırma","file-check"],["entegrasyonlar","Entegrasyon Yönetimi","ayarlar"]]},
     ];
     const visible=new Set(groups.flatMap(g=>g.tabs.map(t=>t[0])));
     return {...module,label:"e-Belge Merkezi",groups,hiddenTabs:legacyGroups.flatMap(g=>g.tabs).filter(t=>!visible.has(t[0]))};
