@@ -1,6 +1,6 @@
 import type {Context} from "hono";
 import {archiveRoles,archiveRoleForPath,archiveId,archiveSha,type Row} from "./desen-archive-preview-core.ts";
-import {sourceModelFolder} from "./desen-source-health-core.ts";
+import {sourceModelFolder,DESEN_ROLE_INDEX_SQL} from "./desen-source-health-core.ts";
 import {readDesenArchiveDriveProof} from "./file-hub-cloud-oauth";
 type Env={Bindings:Cloudflare.Env;Variables:{requestId:string}};
 const text=(v:unknown)=>v==null?"":String(v).trim();
@@ -24,7 +24,7 @@ export async function readDesenSourceOverview(c:Context<Env>,slug:string,offsetV
   if(!active(b))return {...base,readStatus:"INACTIVE"};
   const [lo,hi]=bounds(b.root_path);if(lo==="/")return {...base,readStatus:"REVIEW"};
   try{
-   const data=await c.env.DB.prepare("WITH sample AS (SELECT l.file_asset_id FROM file_hub_locations l WHERE l.main_company_slug=? AND l.storage_connection_id=? AND l.relative_path>=? AND l.relative_path<? AND l.is_available=1 ORDER BY l.relative_path LIMIT 501), assets AS (SELECT DISTINCT a.id,a.preview_status FROM sample JOIN file_hub_assets a ON a.id=sample.file_asset_id AND a.main_company_slug=? AND a.status='AVAILABLE') SELECT COUNT(*) indexed,SUM(CASE WHEN EXISTS(SELECT 1 FROM file_hub_relations r JOIN model_records m ON m.id=r.entity_id AND m.main_company_slug=r.main_company_slug AND m.deleted_at IS NULL WHERE r.main_company_slug=? AND r.file_asset_id=assets.id AND r.entity_type='MODEL' AND (r.relation_type=? OR (?='MODEL_IMAGE' AND r.relation_type='REVISION_IMAGE'))) THEN 1 ELSE 0 END) linked,SUM(CASE WHEN coalesce(preview_status,'')<>'READY' THEN 1 ELSE 0 END) preview_pending,(SELECT COUNT(*) FROM sample) sampled FROM assets").bind(slug,b.storage_connection_id,lo,hi,slug,slug,role,role).first<Row>();
+   const data=await c.env.DB.prepare(DESEN_ROLE_INDEX_SQL).bind(slug,b.storage_connection_id,lo,hi,slug,slug,role,role).first<Row>();
    const indexed=Number(data?.indexed||0),linked=Number(data?.linked||0);
    return {...base,readStatus:"OK",indexed,linked,unlinked:indexed-linked,previewPending:role==="MODEL_IMAGE"?Number(data?.preview_pending||0):null,sampleLimited:Number(data?.sampled||0)>=501};
   }catch{return {...base,readStatus:"READ_ERROR"};}
