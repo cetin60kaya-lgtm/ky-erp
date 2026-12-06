@@ -3,14 +3,14 @@
   "target": "production",
   "component": "worker",
   "sourceBranch": "codex/model-uretim-kontrol-merkezi-final",
-  "sourceCommit": "40d517f9d6f0166acd19cc18e7c330550d2c0f88",
+  "sourceCommit": "4498d0342df9f25da7f8a0b845ecd57ec69699d3",
   "requestedAt": "2026-12-06",
-  "attempt": 75,
+  "attempt": 76,
   "scope": [
-    "PR783_DESEN_DAILY_UI_MODEL_SOURCE_DATE",
+    "PR785_DESEN_FAST_CATALOG_PREVIEW",
     "NO_D1_MIGRATION_NO_FINANCIAL_POSTING"
   ],
-  "note": "PR #783 CI 47658676709 success. Attempt 74 D1 Time Travel/schema passed, deployment blocked by R2 10136. Existing R2 subscription reactivated by user; EV wrangler bucket list confirmed ky-erp-files. Code-only release, no migration/export.",
+  "note": "PR #785 canonical acceptance 47668376006 frontend and Worker success. Code-only release: compact catalog, list read safety, four concurrent previews, placement UX, PSD image-only download. No migration/export. Staff PSD preview source proof remains open.",
   "applyMigrations": false,
   "migrationApprovedByUser": false,
   "applyPhysical0062": false,
