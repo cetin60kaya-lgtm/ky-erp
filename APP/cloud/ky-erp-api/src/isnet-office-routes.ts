@@ -6,7 +6,7 @@ import {selections} from "./e-belge-adapter-company-routes";
 import {accountingAccess,accountingTenantReadAllowed,accountingTenantCandidates} from "./accounting-access-policy";
 import {authorizeOfficeDevice,heartbeatOfficeDevice,officeRegistry,officeStatus,officeLeaseKey,OFFICE_LEASE_SCOPE,type OfficeFence} from "./isnet-office-coordinator.ts";
 import {getOfficeArchiveJob,queueOfficeArchiveJob,queueOfficeArchiveRecovery,officeArchiveTick,maybeQueueOfficeAutoArchive,acceptOfficeArchiveDocument,OFFICE_ARCHIVE_MAX_BYTES} from "./isnet-office-archive-jobs.ts";
-import {getOfficeReadJob,queueOfficeReadJob,officeReadTick,getOfficeAutomation,saveOfficeAutomation,maybeQueueOfficeScheduledRead} from "./isnet-office-read-jobs.ts";
+import {getOfficeReadJob,queueOfficeReadJob,officeReadTick,getOfficeAutomation,saveOfficeAutomation,maybeQueueOfficeScheduledRead,OFFICE_AUTOMATION_POLICY} from "./isnet-office-read-jobs.ts";
 import {LIVE_ENDPOINTS,LIVE_NOT_BEFORE,normalizeLiveProbe} from "./isnet-live-contract.ts";
 import {requestIsnetDriveScope,verifyIsnetDriveScopeStep,requireIsnetDriveScope,repairIsnetDriveScopeStep,maintainIsnetDriveScope,reconcileIsnetScopeXml,isnetScopeXmlReadSteps,isnetScopeConflictEvidenceSource} from "./file-hub-cloud-oauth.ts";
 import {getScopeIndexConflictDetails,getScopeProofView} from "./isnet-archive-scope.ts";
@@ -223,7 +223,7 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
   c.header("Cache-Control","no-store");
   const user=await getAuthenticatedUser(c),tenants=accountingTenantCandidates(c.req.query("mainCompanySlug")||"",c.req.header("X-KYERP-Tenant-Slug")||"",{});
   if(tenants.length!==1||!user||!accountingTenantReadAllowed(user,tenants[0]!)||!accountingAccess(user,"GET",c.req.path))return c.json(error("FORBIDDEN"),403);
-  try{return c.json({ok:true,data:{mainCompanySlug:tenants[0],automation:await getOfficeAutomation(c.env.DB,tenants[0]!)}})}catch{return c.json(error("OFFICE_AUTOMATION_UNAVAILABLE"),503)}
+  try{return c.json({ok:true,data:{mainCompanySlug:tenants[0],automation:{...await getOfficeAutomation(c.env.DB,tenants[0]!),policy:OFFICE_AUTOMATION_POLICY}}})}catch{return c.json(error("OFFICE_AUTOMATION_UNAVAILABLE"),503)}
  });
  app.put("/api/isnet/office/automation",async c=>{
   c.header("Cache-Control","no-store");
@@ -233,7 +233,7 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
   if(typeof body?.enabled!=="boolean"||typeof body?.autoArchive!=="boolean"||(!body.enabled&&body.autoArchive))return c.json(error("AUTOMATION_INVALID"),400);
   const tenant=tenants[0]!;
   try{const selected=await selections(c,tenant);if(body.enabled&&(selected.selected.ISNET!==true||selected.enabled.ISNET!==true))return c.json(error("ISNET_ADAPTER_INACTIVE"),409);
-   return c.json({ok:true,data:{mainCompanySlug:tenant,automation:await saveOfficeAutomation(c.env.DB,tenant,{enabled:body.enabled,autoArchive:body.autoArchive})}})
+   return c.json({ok:true,data:{mainCompanySlug:tenant,automation:{...await saveOfficeAutomation(c.env.DB,tenant,{enabled:body.enabled,autoArchive:body.autoArchive}),policy:OFFICE_AUTOMATION_POLICY}}})
   }catch{return c.json(error("OFFICE_AUTOMATION_UNAVAILABLE"),503)}
  });
  app.get("/api/isnet/office/read-job",async c=>{

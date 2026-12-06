@@ -1,5 +1,5 @@
 import test from "node:test";import assert from "node:assert/strict";import {DatabaseSync} from "node:sqlite";
-import {queueOfficeReadJob,getOfficeReadJob,officeReadTick,validateOfficeReadRange,completedOfficeReadManifest,getOfficeAutoArchiveCandidate,settleOfficeAutoArchive,getOfficeAutomation,saveOfficeAutomation,maybeQueueOfficeScheduledRead,officeAutomationRange,resumePartialOfficeRead} from "./isnet-office-read-jobs.ts";
+import {queueOfficeReadJob,getOfficeReadJob,officeReadTick,validateOfficeReadRange,completedOfficeReadManifest,getOfficeAutoArchiveCandidate,settleOfficeAutoArchive,getOfficeAutomation,saveOfficeAutomation,maybeQueueOfficeScheduledRead,officeAutomationRange,resumePartialOfficeRead,officeAutomationWeekday,OFFICE_AUTOMATION_POLICY} from "./isnet-office-read-jobs.ts";
 import {authorizeOfficeDevice,heartbeatOfficeDevice,officeRegistry} from "./isnet-office-coordinator.ts";
 class DB{sql=new DatabaseSync(":memory:");constructor(){this.sql.exec("CREATE TABLE json_store(id TEXT PRIMARY KEY,scope TEXT,main_company_slug TEXT,file_name TEXT,data TEXT,created_at TEXT,updated_at TEXT); CREATE TABLE main_companies(slug TEXT,tax_number TEXT,is_active INTEGER); INSERT INTO main_companies VALUES('firm-a','1234567890',1),('firm-b','2345678901',1); CREATE TABLE accounting_documents(main_company_slug TEXT,uuid TEXT,direction TEXT,document_type TEXT,deleted_at TEXT,xml_file_asset_id TEXT,pdf_file_asset_id TEXT,posted_at TEXT);");}prepare(q:string){return{bind:(...a:any[])=>({run:async()=>({meta:{changes:this.sql.prepare(q).run(...a).changes}}),first:async()=>this.sql.prepare(q).get(...a)||null,all:async()=>({results:this.sql.prepare(q).all(...a)})})}}}
 const sha=async(s:string)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(s))),n=>n.toString(16).padStart(2,"0")).join("");
@@ -29,7 +29,7 @@ test("expired automatic handoff is visible as review without an online agent; li
 });
 
 test("background automation requires explicit tenant setting and uses Istanbul rolling 14 days",async()=>{
- const {db,now}=await fixture();
+ const {db}=await fixture();const now=Date.parse("2026-12-07T07:00:00Z");
  assert.deepEqual(await getOfficeAutomation(db,"firm-a"),{enabled:false,autoArchive:false});
  assert.equal(await maybeQueueOfficeScheduledRead(db,"firm-a",null,now),null);
  assert.deepEqual(officeAutomationRange(Date.parse("2026-11-29T21:30:00Z")),{from:"2026-11-17",to:"2026-11-30"});
@@ -43,7 +43,7 @@ test("background automation requires explicit tenant setting and uses Istanbul r
  assert.equal(await maybeQueueOfficeScheduledRead(db,"firm-a",null,now+3600000),null);
 });
 test("enabled archive consent starts a single scheduled read, never an archive directly",async()=>{
- const {db,now}=await fixture();await saveOfficeAutomation(db,"firm-a",{enabled:true,autoArchive:true},now);
+ const {db}=await fixture();const now=Date.parse("2026-12-07T07:00:00Z");await saveOfficeAutomation(db,"firm-a",{enabled:true,autoArchive:true},now);
  const job=await maybeQueueOfficeScheduledRead(db,"firm-a",null,now);
  assert.equal(job?.state,"QUEUED");assert.equal(job?.autoArchive,true);assert.equal(job?.companyVerified,false);
  assert.equal(await maybeQueueOfficeScheduledRead(db,"firm-a",null,now),null);
@@ -93,4 +93,24 @@ test("permanent provider authorization failure is not retried; incomplete result
  const first=(await officeReadTick(db,lease,null,now))!,page=(await officeReadTick(db,lease,{...first,ok:true,companyVerified:true},now))!;
  assert.equal(await officeReadTick(db,lease,{...page,ok:false,error:"NETWORK_HTTP_ERROR",diagnostic:{httpStatus:403,phase:"SOAP_HTTP"}},now),null);
  const result=(await getOfficeReadJob(db,"firm-a",now))!;assert.equal(result.state,"REVIEW_REQUIRED");assert.equal(result.retry,null);await assert.rejects(completedOfficeReadManifest(db,"firm-a",result.id,now));
+});
+
+
+test("weekday automation uses Istanbul boundary and never starts a weekend job",async()=>{
+ const {db}=await fixture();const friday=Date.parse("2026-12-04T20:59:59Z"),saturday=friday+1000,monday=Date.parse("2026-12-06T21:00:00Z");
+ assert.equal(officeAutomationWeekday(friday),true);assert.equal(officeAutomationWeekday(saturday),false);assert.equal(officeAutomationWeekday(monday-1),false);assert.equal(officeAutomationWeekday(monday),true);
+ await saveOfficeAutomation(db,"firm-a",{enabled:true,autoArchive:true},friday);
+ assert.equal(await maybeQueueOfficeScheduledRead(db,"firm-a",null,saturday),null);
+ const job=await maybeQueueOfficeScheduledRead(db,"firm-a",null,monday);assert.ok(job);assert.equal(job.autoArchive,true);assert.equal(job.counts.length,5);
+ assert.deepEqual(officeAutomationRange(monday),{from:"2026-11-24",to:"2026-12-07"});
+});
+test("20 minute cadence waits for completion, blocks overlap and preserves uncertain archive",async()=>{
+ const {db,sql}=await fixture();const now=Date.parse("2026-12-07T07:00:00Z");await saveOfficeAutomation(db,"firm-a",{enabled:true,autoArchive:true},now);
+ const first=await maybeQueueOfficeScheduledRead(db,"firm-a",null,now);assert.ok(first);
+ assert.equal(await maybeQueueOfficeScheduledRead(db,"firm-a",null,now+20*60000),null);
+ sql.prepare("UPDATE json_store SET data=json_set(data,'$.state','COMPLETE','$.autoArchiveState','NOTHING','$.updatedAt',?) WHERE scope='ISNET_OFFICE_READ_V1'").run(now);
+ assert.equal(OFFICE_AUTOMATION_POLICY.intervalMinutes,20);
+ assert.equal(await maybeQueueOfficeScheduledRead(db,"firm-a",null,now+20*60000-1),null);
+ assert.equal(await maybeQueueOfficeScheduledRead(db,"firm-a",{state:"RUNNING"},now+20*60000),null);
+ const next=await maybeQueueOfficeScheduledRead(db,"firm-a",{state:"REVIEW_REQUIRED",error:"ARCHIVE_RECONCILED_MANUAL_RESUME"},now+20*60000);assert.ok(next);assert.equal(next.autoArchive,false);assert.notEqual(next.id,first.id);
 });
