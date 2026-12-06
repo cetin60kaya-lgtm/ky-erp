@@ -12,3 +12,5 @@ test("dört belge türü bağımsız durum filtresi, aynı havuz ve doğrulanmı
  assert.doesNotMatch(page,/Belge türü \/ durum<select/);
  assert.match(page,/scope:"ALL_COMPANY"/);
 });
+
+test("liste hatası yeni çalışma alanına taşınmaz; eski asenkron yanıtlar geçersiz",()=>{assert.match(page,/const refreshId=\+\+refreshRequestSeq\.current/);assert.match(page,/if\(refreshId!==refreshRequestSeq\.current\)return/);assert.match(page,/if\(refreshId===refreshRequestSeq\.current\)setBusy\(false\)/);assert.match(page,/includes\(view\)\) \{setError\(""\);setBusy\(false\);return;\}/);assert.match(page,/getEBelgePool\(params,\{forceFresh:true\}\)/);});
