@@ -279,6 +279,8 @@ function registerDesignViewerRoutes(app:any){
     const rows=await publishedViewerRows(c,scope,id);
     if(rows.length!==1)return err(c,404,"FILE_NOT_FOUND","Dosya bulunamadı veya yayımlanmamış.");
     const {row,file}=rows[0];
+    // Staff must never receive the source Photoshop binary from the viewer.
+    if(["PSD","PSB"].includes(file.extension))return err(c,409,"VIEWER_PSD_PREVIEW_REQUIRED","Bu kalıbın doğrulanmış PNG önizlemesi henüz yayımlanmadı.");
     if(!viewerSizeAllowed(file.sizeBytes))return err(c,413,"VIEWER_FILE_TOO_LARGE","Dosya 50 MB sınırını aşıyor veya boyutu doğrulanamadı. PDF/JPG önizlemesini kullanın.");
     try{
       const body=await streamPublishedDesignViewerFile(c,scope.slug,row);
