@@ -36,7 +36,7 @@ export default function DesenImage({ src, alt = "", className = "", style, ...pr
     apiFetch(requestPath, {
       method: "GET",
       responseType: "blob",
-      timeoutMs: 45000,
+      timeoutMs: 15000,
       signal:controller.signal,
       headers: { Accept: "image/*" },
     }).then((blob) => {
