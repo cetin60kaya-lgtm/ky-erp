@@ -1,4 +1,3 @@
-import DesenSourceOverview from "./DesenSourceOverview";
 import { useState } from "react";
 import "../modules/cleanWorkflow.css";
 import "./desenWorkflow.css";
@@ -36,7 +35,7 @@ const SCREEN_COPY = {
   "gelen-desenler": {
     title: "Gelen Desenler",
     description:
-      "Drive kaynak indeksini, kart açma adaylarını ve ayrıca manuel R2 yüklemelerini tek ekranda izleyin.",
+      "Yeni gelen desenleri ve çalışma dosyalarını görüntüleyin.",
   },
 };
 
@@ -88,8 +87,7 @@ export default function DesenPage({ activeTab, activeMainCompany, openModule }) 
             />
           ) : null}
         </header>
-        {showFolderSettings ? <DesenFolderSettingsBar activeMainCompany={activeMainCompany} /> : isInbox ? <details className="dw-storage-details"><summary>Dosya kaynakları ve depolama ayarları</summary><DesenFolderSettingsBar activeMainCompany={activeMainCompany}/></details> : null}
-        {isInbox?<DesenSourceOverview activeMainCompany={activeMainCompany}/>:null}
+        {showFolderSettings ? <DesenFolderSettingsBar activeMainCompany={activeMainCompany} /> : null}
         {page}
       </section>
     </div>
