@@ -1074,6 +1074,37 @@ async function syncDyehouse(c: Context<AppEnv>, model: Row, slug: string) {
 }
 
 
+
+// Read-only File Hub projection: source timestamps and existing relations, not index timestamps.
+// Never creates a model, changes its workflow, or assigns a new file.
+async function projectDesignSources(c:Context<AppEnv>,slug:string,models:Row[]):Promise<Row[]>{
+ if(!models.length)return models;
+ const result=await c.env.DB.prepare(`SELECT r.entity_id model_id,r.relation_type,a.id asset_id,a.file_name,a.extension,a.mime_type,a.size_bytes,
+ CASE WHEN json_valid(a.metadata) THEN json_extract(a.metadata,'$.providerCreatedAt') END source_created,
+ l.provider_modified_at,l.relative_path
+ FROM file_hub_relations r JOIN file_hub_assets a ON a.id=r.file_asset_id AND a.main_company_slug=r.main_company_slug AND a.status='AVAILABLE'
+ JOIN model_records m ON m.id=r.entity_id AND m.main_company_slug=r.main_company_slug AND m.deleted_at IS NULL
+ LEFT JOIN file_hub_locations l ON l.id=(SELECT t.id FROM file_hub_locations t WHERE t.main_company_slug=a.main_company_slug AND t.file_asset_id=a.id AND t.is_available=1 ORDER BY t.provider_modified_at DESC,t.id LIMIT 1)
+ WHERE r.main_company_slug=? AND r.entity_type='MODEL' AND r.relation_type IN ('MODEL_IMAGE','MODEL_SOURCE','PLACEMENT','OUTGOING_DESIGN','REVISION_IMAGE')`).bind(slug).all<Row>();
+ const grouped=new Map<string,Row[]>();
+ for(const row of result.results||[]){const id=text(row.model_id);const entries=grouped.get(id)||[];entries.push(row);grouped.set(id,entries);}
+ return models.map(model=>{
+  const linked=grouped.get(text(model.id))||[];
+  const dates=linked.filter(f=>f.relation_type!=="REVISION_IMAGE").map(f=>text(f.source_created)).filter(s=>Number.isFinite(Date.parse(s))).sort((a,b)=>Date.parse(a)-Date.parse(b));
+  const existing=Array.isArray(model.files)?model.files:[];
+  const files=[...existing];
+  const known=new Set(existing.map(f=>text(f.fileHubAssetId||f.id)));
+  for(const f of linked){
+   const id=text(f.asset_id);if(known.has(id))continue;
+   const role=f.relation_type==="PLACEMENT"?(upper(f.extension)==="PDF"?"PLACEMENT_PDF":"PLACEMENT_FILE"):f.relation_type;
+   files.push({id,fileHubAssetId:id,role,fileName:text(f.file_name),contentType:text(f.mime_type),size:num(f.size_bytes),fileHubManaged:true,sourceRelativePath:text(f.relative_path),sourceCreatedAt:text(f.source_created),sourceModifiedAt:text(f.provider_modified_at),previewUrl:"/api/file-hub/files/"+encodeURIComponent(id)+"/preview"});
+   known.add(id);
+  }
+  const cover=linked.filter(f=>f.relation_type==="MODEL_IMAGE").map(f=>({id:text(f.asset_id),fileHubAssetId:text(f.asset_id),role:"MODEL_IMAGE",fileName:text(f.file_name),contentType:text(f.mime_type),sourceRelativePath:text(f.relative_path),sourceCreatedAt:text(f.source_created),sourceModifiedAt:text(f.provider_modified_at),previewUrl:"/api/file-hub/files/"+encodeURIComponent(text(f.asset_id))+"/preview",thumbnailUrl:"/api/file-hub/files/"+encodeURIComponent(text(f.asset_id))+"/preview"})).find(isDesignCover);
+  return {...model,files,mainImage:cover||model.mainImage,modelDate:dates[0]||"",modelDateSource:dates.length?"DRIVE_CREATED_AT":"UNKNOWN"};
+ });
+}
+
 function isoDateKey(value: unknown) {
   const raw = text(value);
   if (!raw) return "";
@@ -1088,10 +1119,10 @@ function filterModelRows(c: Context<AppEnv>, rows: Row[]) {
   const printAreaCode = text(c.req.query("printAreaCode"));
   const placementStatus = text(c.req.query("placementStatus"));
   const dyehouseStatus = text(c.req.query("dyehouseStatus"));
-  const dateField = text(c.req.query("dateField") || "createdAt");
+  const dateField = text(c.req.query("dateField") || "modelDate");
   const dateFrom = text(c.req.query("dateFrom"));
   const dateTo = text(c.req.query("dateTo"));
-  const sort = text(c.req.query("sort") || "created_desc");
+  const sort = text(c.req.query("sort") || "model_date_desc");
 
   const filtered = rows
     .filter((row) => row.status !== "ARCHIVE" || status === "ARCHIVE")
@@ -1127,7 +1158,7 @@ function filterModelRows(c: Context<AppEnv>, rows: Row[]) {
     .filter((row) => {
       if (!dateFrom && !dateTo) return true;
       const value =
-        dateField === "lastFileAddedAt" ? row.lastFileAddedAt : dateField === "sourceModifiedAt"
+        dateField === "modelDate" ? row.modelDate : dateField === "lastFileAddedAt" ? row.lastFileAddedAt : dateField === "sourceModifiedAt"
           ? row.sourceModifiedAt
           : dateField === "updatedAt"
             ? row.updatedAt
@@ -1146,6 +1177,7 @@ function filterModelRows(c: Context<AppEnv>, rows: Row[]) {
   filtered.sort((a, b) => {
     if (sort === "name_asc")
       return text(a.modelName).localeCompare(text(b.modelName), "tr");
+    if (sort === "model_date_desc") return byTime(b.modelDate)-byTime(a.modelDate)||text(a.modelName).localeCompare(text(b.modelName),"tr")||text(a.id).localeCompare(text(b.id));
     if (sort === "file_added_desc")
       return byTime(b.lastFileAddedAt)-byTime(a.lastFileAddedAt)||byTime(b.createdAt)-byTime(a.createdAt)||text(a.id).localeCompare(text(b.id));
     if (sort === "source_desc")
@@ -1318,7 +1350,7 @@ export function registerDesenWorkflowRoutes(app: Hono<AppEnv>) {
     );
     const allRows = filterModelRows(
       c,
-      await listWorkflowModels(c, slug),
+      await projectDesignSources(c,slug,await listWorkflowModels(c, slug)),
     );
     const rows = allRows.slice(0, limit);
     return c.json({
@@ -1331,7 +1363,7 @@ export function registerDesenWorkflowRoutes(app: Hono<AppEnv>) {
   app.get("/api/desen/workflow/models/:id", async (c) => {
     const row = await getModel(c, c.req.param("id"), slugOf(c));
     if (!row) return c.json(errorBody("NOT_FOUND", "Desen modeli bulunamadı."), 404);
-    return c.json({ ok: true, success: true, data: row });
+    return c.json({ ok: true, success: true, data: (await projectDesignSources(c,slugOf(c),[row]))[0] });
   });
 
   app.post("/api/desen/workflow/models", async (c) => {
@@ -1732,7 +1764,7 @@ export function registerDesenWorkflowRoutes(app: Hono<AppEnv>) {
     const slug = slugOf(c);
     const rows = filterModelRows(
       c,
-      await listWorkflowModels(c, slug),
+      await projectDesignSources(c,slug,await listWorkflowModels(c, slug)),
     );
     return c.json({
       ok: true,
@@ -1745,7 +1777,7 @@ export function registerDesenWorkflowRoutes(app: Hono<AppEnv>) {
     const slug = slugOf(c);
     const rows = filterModelRows(
       c,
-      await listWorkflowModels(c, slug),
+      await projectDesignSources(c,slug,await listWorkflowModels(c, slug)),
     );
     const escape = (value: unknown) => `"${text(value).replace(/"/g, '""')}"`;
     const lines = [
@@ -1763,8 +1795,9 @@ export function registerDesenWorkflowRoutes(app: Hono<AppEnv>) {
         "Teknik Yerleşim Kanıtı",
         "Görsel Analizi",
         "Üretim Hazırlığı (aktif üretim değil)",
+        "Model Tarihi (kaynak oluşturulma)",
         "ERP Eklenme",
-        "Dosya Tarihi",
+        "Dosya Değişiklik Tarihi",
         "Son Güncelleme",
       ].map(escape).join(";"),
       ...rows.map((row) =>
@@ -1782,6 +1815,7 @@ export function registerDesenWorkflowRoutes(app: Hono<AppEnv>) {
           ({READY:"Hazır",WAITING:"Teknik iş bekliyor",REVIEW:"Teknik kanıt eksik",REVISION_PENDING:"Revize bekliyor",ARCHIVE_CLOSED:"—"} as Row)[row.technicalEvidence?.placement]||"Doğrulanmadı",
           row.aiReviewStatus,
           row.technicalEvidence?.productionPrepared?"Hazırlık tamam":"Doğrulanmadı",
+          row.modelDate,
           row.createdAt,
           row.sourceModifiedAt,
           row.updatedAt,
