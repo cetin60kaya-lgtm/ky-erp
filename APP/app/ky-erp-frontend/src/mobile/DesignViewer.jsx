@@ -2,6 +2,7 @@ import {useCallback,useEffect,useRef,useState} from "react";
 import {personnelRequest,trustedPersonnelDevice,registerPersonnelDevice} from "../services/employeePortalApi";
 import {getStaffSession,clearStaffSession} from "./personnelSession";
 import MobileLogin from "./MobileLogin";
+import {designQrPath,designRoleAllowed,designDeviceApproved} from "./designEntry.js";
 import "./design-viewer.css";
 
 const labels={IMAGE:"Model görseli",ARCHIVE_IMAGE:"Onaylı arşiv görselleri",SOURCE:"Model klasörü / orijinal dosyalar",OUTGOING:"Giden desen / üretim PSD",PLACEMENT:"Yerleşim dosyaları"};
@@ -57,7 +58,7 @@ async function searchPhotoJpeg(file){
     throw Error("Fotoğraf arama boyutuna indirilemedi.");
   }finally{URL.revokeObjectURL(url);}
 }
-function DesignCatalog({device}){
+function DesignCatalog({device,home=false}){
   const initial=new URLSearchParams(window.location.search);
   const [q,setQ]=useState(()=>initial.get("q")||""),[companyId,setCompanyId]=useState(()=>initial.get("firma")||"");
   const [sort,setSort]=useState(()=>initial.get("sirala")==="name"?"name":"recent");
@@ -83,7 +84,7 @@ function DesignCatalog({device}){
   function clearPhoto(){photoRequest.current?.abort();setPhotoTerms([]);setPhotoBusy(false);setPhotoError("");setPage(0);}
   useEffect(()=>{
     const controller=new AbortController();setLoading(true);setError("");setData(null);
-    const params=new URLSearchParams();if(q.trim())params.set("q",q.trim());if(companyId)params.set("firma",companyId);if(sort==="name")params.set("sirala","name");
+    const params=new URLSearchParams();if(!home)params.set("view","models");if(q.trim())params.set("q",q.trim());if(companyId)params.set("firma",companyId);if(sort==="name")params.set("sirala","name");
     window.history.replaceState(window.history.state,"",catalogPath+(params.size?"?"+params.toString():""));
     const timer=setTimeout(async()=>{
       try{
@@ -95,9 +96,9 @@ function DesignCatalog({device}){
       finally{if(!controller.signal.aborted)setLoading(false);}
     },220);
     return()=>{clearTimeout(timer);controller.abort();};
-  },[q,companyId,sort,page,device,retry,photoTerms]);
+  },[q,companyId,sort,page,device,retry,photoTerms,home]);
   return <section className="kd-catalog">
-    <h1>Modeller</h1>
+    <h1>{home?"Son eklenen modeller":"Model arşivi"}</h1>
     <label className="kd-search-label">Model adı, kod, Pantone veya desen özelliği<input type="search" value={q} maxLength={160} placeholder="Model veya Pantone ara" onChange={e=>{setQ(e.target.value);setPage(0);}}/></label>
     <div className="kd-catalog-sort">
       <button type="button" disabled={photoBusy} onClick={()=>camera.current?.click()}>📷 Fotoğrafla ara</button>
@@ -124,6 +125,10 @@ function DesignCatalog({device}){
 
 export default function DesignViewer({modelId}){
   const [session,setSession]=useState(()=>getStaffSession());
+  const [installPrompt,setInstallPrompt]=useState(null);
+  const [qr,setQr]=useState("");
+  const [qrError,setQrError]=useState("");
+  const tab=new URLSearchParams(window.location.search).get("view")||"home";
   const [account,setAccount]=useState(null),[device,setDevice]=useState(null),[model,setModel]=useState(null);
   const [loading,setLoading]=useState(false),[message,setMessage]=useState(""),[opened,setOpened]=useState(null),[zoom,setZoom]=useState(100);
   const [busyFile,setBusyFile]=useState("");
@@ -143,7 +148,7 @@ export default function DesignViewer({modelId}){
       const local=await trustedPersonnelDevice(current);
       if(controller.signal.aborted)return;
       setAccount(current);setDevice(local);
-      const approved=current.accountApproved&&local&&current.devices.some(d=>d.id===local.deviceId&&d.status==="APPROVED");
+      const approved=designDeviceApproved(current,local);
       if(!approved||!modelId)return;
       const result=await personnelRequest(prefix(modelId),{device:local,signal:controller.signal});
       if(controller.signal.aborted)return;
@@ -165,8 +170,15 @@ export default function DesignViewer({modelId}){
     const openedUrls=urls.current;
     return()=>{request.current?.abort();fileRequest.current?.abort();for(const url of openedUrls)URL.revokeObjectURL(url);openedUrls.clear();if(coverUrl.current)URL.revokeObjectURL(coverUrl.current);coverUrl.current=null;};
   },[session,reload]);
+  useEffect(()=>{
+    const offer=e=>{e.preventDefault();setInstallPrompt(e);};
+    const installed=()=>setInstallPrompt(null);
+    window.addEventListener("beforeinstallprompt",offer);window.addEventListener("appinstalled",installed);
+    return()=>{window.removeEventListener("beforeinstallprompt",offer);window.removeEventListener("appinstalled",installed);};
+  },[]);
+  async function install(){if(!installPrompt)return;try{await installPrompt.prompt();}finally{setInstallPrompt(null);}}
   async function register(){
-    if(!account||loading)return;
+    if(!account||loading||!designRoleAllowed(account.occupation))return;
     setLoading(true);setMessage("");
     try{
       const kind=/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent)?"MOBILE":"WORKPLACE";
@@ -186,22 +198,29 @@ export default function DesignViewer({modelId}){
     }catch(error){if(!controller.signal.aborted)setMessage(error?.message||"Dosya açılamadı.");}
     finally{if(!controller.signal.aborted)setBusyFile("");}
   }
-  if(!session)return <MobileLogin personnelOnly onLogin={()=>setSession(getStaffSession())}/>;
+  if(!session)return <MobileLogin personnelOnly designMode onLogin={()=>setSession(getStaffSession())}/>;
   const deviceStatus=account?.devices?.find(d=>d.id===device?.deviceId)?.status;
-  const approved=Boolean(account?.accountApproved&&deviceStatus==="APPROVED");
-  const showCatalog=!modelId&&approved&&!loading;
+  const approved=designDeviceApproved(account,device);
+  const showCatalog=!modelId&&approved&&!loading&&["home","models"].includes(tab);
+  const kind=/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent)?"MOBILE":"WORKPLACE";
+  const eligible=designRoleAllowed(account?.occupation)&&(kind==="MOBILE"?account?.mobileEnabled:account?.workplaceEnabled);
+  const logout=()=>{request.current?.abort();clearOpened();if(coverUrl.current)URL.revokeObjectURL(coverUrl.current);coverUrl.current=null;clearStaffSession();setCover(null);setModel(null);setAccount(null);setDevice(null);setSession(null);};
   return <main className="ky-design-viewer">
-    <header><strong>KY DESEN</strong>{modelId?<a href={catalogPath}>Tüm modeller</a>:null}<button type="button" onClick={reload} disabled={loading}>Yenile</button></header>
+    <header className="kd-brand"><img src="/ky-desen-icon.svg" alt="" width="44" height="44"/><div><strong>KY DESEN</strong><small>Desen &amp; Kalıp Merkezi</small></div><button type="button" onClick={reload} disabled={loading}>Yenile</button></header>
+    {approved&&!modelId&&tab==="home"?<section className="kd-card kd-home"><h1>Desen merkezi</h1><p className="kd-sub">Onaylı cihaz · Yalnız yetkili model dosyaları</p><div className="kd-actions"><a href={catalogPath+"?view=qr"}>QR ile model aç</a><a href={catalogPath+"?view=models"}>Tüm modeller</a></div></section>:null}
+    {approved&&!modelId&&tab==="qr"?<section className="kd-card"><h1>QR ile model aç</h1><p>Telefonunuzun kamerasından KYERP model QR kodunu okutun. Açılan resmi bağlantıya dokunun veya bağlantıyı buraya yapıştırın.</p><form className="kd-qr-form" onSubmit={e=>{e.preventDefault();const path=designQrPath(qr);if(!path){setQrError("Geçerli KYERP model QR bağlantısı gerekli.");return;}window.location.assign(path);}}><label>Model QR bağlantısı<input type="url" required value={qr} onChange={e=>{setQr(e.target.value);setQrError("");}} placeholder="https://kyerp.net/mobile/desen/…"/></label><button type="submit">Modeli aç</button>{qrError?<p role="alert">{qrError}</p>:null}</form></section>:null}
+    {approved&&!modelId&&tab==="account"?<section className="kd-card"><h1>Hesabım</h1><p>Firma: {account.companySlug==="mecit-hakan"?"Hakan Emprime":account.companySlug}</p><p>Görev: {({MAKINACI:"Makinacı",NUMUNECI:"Numuneci",BOYACI:"Boyacı"})[String(account.occupation).toUpperCase().replace(/İ/g,"I")]||account.occupation}</p><p>Bu cihaz: Onaylı</p><p className="kd-sub">Model görüntüleme yetkisi · Hesap ve cihaz yönetimi KYERP üzerinden yapılır.</p><button type="button" onClick={logout}>Çıkış yap</button></section>:null}
+    {!modelId&&tab==="account"?<section className="kd-card"><h2>Telefona kur</h2>{installPrompt?<button type="button" onClick={install}>KY DESEN'i yükle</button>:<p>Android Chrome: ⋮ → Uygulamayı yükle / Ana ekrana ekle. iPhone Safari: Paylaş → Ana Ekrana Ekle.</p>}<p className="kd-sub">Kurulum, personel veya cihaz onayının yerine geçmez.</p></section>:null}
     {message?<p className="kd-notice" role="alert">{message}</p>:null}
     {loading?<p role="status">{modelId?"Model yükleniyor…":"Cihaz doğrulanıyor…"}</p>:null}
-    {showCatalog?<DesignCatalog device={device}/>:null}
+    {showCatalog?<DesignCatalog device={device} home={tab==="home"}/>:null}
     {!model&&!approved&&account&&!loading?<section className="kd-card">
-      {!account.accountApproved?<p>Personel hesabınız onay bekliyor.</p>:null}
+      <h2>Personel ve cihaz doğrulaması</h2>{!account.accountApproved?<p>Personel hesabınız firma yetkilisinin onayını bekliyor.</p>:null}{!eligible?<p>Bu görev veya cihaz türü için DESEN erişimi açık değil. Firma yetkilinize başvurun.</p>:null}
       {deviceStatus==="PENDING"?<p>Telefonunuz onay bekliyor. Onaydan sonra Yenile'ye dokunun.</p>:null}
-      {(!device||!deviceStatus||["REVOKED","DENIED"].includes(deviceStatus))?<button type="button" onClick={register}>Bu cihazı tanımla</button>:null}
+      {eligible&&account.accountApproved&&(!device||!deviceStatus||["REVOKED","DENIED"].includes(deviceStatus))?<button type="button" onClick={register}>Bu cihaz için onay iste</button>:null}
     </section>:null}
-    {!model&&!showCatalog&&!loading?<button type="button" className="kd-secondary" onClick={()=>{clearOpened();clearStaffSession();setAccount(null);setDevice(null);setSession(null);}}>Yeniden giriş yap</button>:null}
-    {model?<><h1>{model.modelName}</h1><p className="kd-sub">{[model.companyName,model.modelCode].filter(Boolean).join(" · ")}</p>
+    {!approved&&!loading?<button type="button" className="kd-secondary" onClick={logout}>Yeniden giriş yap</button>:null}
+    {model&&approved?<><h1>{model.modelName}</h1><p className="kd-sub">{[model.companyName,model.modelCode].filter(Boolean).join(" · ")}</p>
       {cover?<button className="kd-cover" type="button" onClick={()=>{clearOpened();setOpened(cover);setZoom(100);}}><img src={cover.url} alt={model.modelName+" model kartı"}/><span>Görseli büyüt</span></button>:null}
       {groups.map(group=><section className="kd-card" key={group}>
         <h2>{labels[group]}</h2>
@@ -210,7 +229,8 @@ export default function DesignViewer({modelId}){
         </button>)}
         {!model.files.some(f=>fileGroup(f)===group)?<p className="kd-sub">Onaylı dosya henüz yok.</p>:null}
       </section>)}</>:null}
-    {opened?<div className="kd-overlay" role="dialog" aria-modal="true" aria-label={opened.file.name} onKeyDown={e=>{if(e.key==="Escape")clearOpened();}}>
+    {approved?<nav className="kd-bottom" aria-label="KY DESEN ana menü">{[["home","Ana ekran"],["models","Modeller"],["qr","QR okut"],["account","Hesabım"]].map(([id,label])=><a key={id} href={catalogPath+(id==="home"?"":"?view="+id)} aria-current={!modelId&&tab===id?"page":undefined}>{label}</a>)}</nav>:null}
+    {opened&&approved?<div className="kd-overlay" role="dialog" aria-modal="true" aria-label={opened.file.name} onKeyDown={e=>{if(e.key==="Escape")clearOpened();}}>
       <section className="kd-dialog">
         <div className="kd-toolbar"><strong>{opened.file.name}</strong><button type="button" onClick={clearOpened} autoFocus>Kapat</button></div>
         <div className="kd-toolbar">
