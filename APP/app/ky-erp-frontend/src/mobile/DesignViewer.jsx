@@ -2,6 +2,7 @@ import {useCallback,useEffect,useRef,useState} from "react";
 import {personnelRequest,trustedPersonnelDevice,registerPersonnelDevice} from "../services/employeePortalApi";
 import {getStaffSession,clearStaffSession} from "./personnelSession";
 import MobileLogin from "./MobileLogin";
+import {designQrPath,designDeviceApproved,designRoleAllowed,createDesignImageGate} from "./designEntry.js";
 import "./design-viewer.css";
 
 const labels={IMAGE:"Model görseli",ARCHIVE_IMAGE:"Onaylı arşiv görselleri",SOURCE:"Model klasörü / orijinal dosyalar",OUTGOING:"Giden desen / üretim PSD",PLACEMENT:"Yerleşim dosyaları"};
@@ -13,13 +14,7 @@ const isPsd=file=>["PSD","PSB"].includes(file.extension);
 function download(blobUrl,name){const a=document.createElement("a");a.href=blobUrl;a.download=name;a.click();}
 
 const catalogPath="/mobile/desen";
-function qrModelPath(value){
-  try {
-    const url=new URL(String(value||"").trim());
-    if(url.origin!=="https://kyerp.net"||url.username||url.password||url.search||url.hash||!/^\/mobile\/desen\/[A-Za-z0-9_-]{8,80}\/?$/.test(url.pathname))return "";
-    return url.pathname.replace(/\/$/,"");
-  }catch{return "";}
-}
+const catalogImageGate=createDesignImageGate(4);
 const designTabs=[["home","Ana ekran","M3 10 12 3l9 7v11h-6v-7H9v7H3z"],["models","Modeller","M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"],["qr","QR okut","M3 8V3h5 M16 3h5v5 M21 16v5h-5 M8 21H3v-5 M5 12h14"],["account","Hesabım","M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8 M4 21a8 8 0 0 1 16 0"]];
 function DesignIcon({path}){return <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={path}/></svg>;}
 function DesignQr(){
@@ -27,7 +22,7 @@ function DesignQr(){
   const video=useRef(null),scan=useRef(null);
   const stop=useCallback(()=>{const active=scan.current;scan.current=null;if(active){clearTimeout(active.timer);active.stream?.getTracks().forEach(t=>t.stop());}if(video.current)video.current.srcObject=null;},[]);
   useEffect(()=>()=>stop(),[stop]);
-  function open(value){const path=qrModelPath(value);if(!path){setError("Geçerli KYERP model QR bağlantısı gerekli.");return false;}stop();window.location.assign(path);return true;}
+  function open(value){const path=designQrPath(value);if(!path){setError("Geçerli KYERP model QR bağlantısı gerekli.");return false;}stop();window.location.assign(path);return true;}
   async function start(){
     if(scan.current)return;
     setError("");
@@ -59,7 +54,7 @@ function CatalogImage({item,device}){
     const load=async()=>{
       if(started||controller.signal.aborted)return;started=true;observer?.disconnect();
       try{
-        const blob=await personnelRequest(prefix(item.modelId)+"/files/"+encodeURIComponent(item.imageId),{device,responseType:"blob",signal:controller.signal});
+        const blob=await catalogImageGate(()=>personnelRequest(prefix(item.modelId)+"/files/"+encodeURIComponent(item.imageId),{device,responseType:"blob",signal:controller.signal}),controller.signal);
         if(controller.signal.aborted)return;
         if(!blob.size||!blob.type.startsWith("image/"))throw Error("Görsel doğrulanamadı.");
         objectUrl=URL.createObjectURL(blob);setUrl(objectUrl);
@@ -181,7 +176,7 @@ export default function DesignViewer({modelId}){
       const local=await trustedPersonnelDevice(current);
       if(controller.signal.aborted)return;
       setAccount(current);setDevice(local);
-      const approved=current.accountApproved&&local&&current.devices.some(d=>d.id===local.deviceId&&d.status==="APPROVED");
+      const approved=designDeviceApproved(current,local);
       if(!approved||!modelId)return;
       const result=await personnelRequest(prefix(modelId),{device:local,signal:controller.signal});
       if(controller.signal.aborted)return;
@@ -204,7 +199,7 @@ export default function DesignViewer({modelId}){
     return()=>{request.current?.abort();fileRequest.current?.abort();for(const url of openedUrls)URL.revokeObjectURL(url);openedUrls.clear();if(coverUrl.current)URL.revokeObjectURL(coverUrl.current);coverUrl.current=null;};
   },[session,reload]);
   async function register(){
-    if(!account||loading)return;
+    if(!account||loading||!designRoleAllowed(account.occupation))return;
     setLoading(true);setMessage("");
     try{
       const kind=/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent)?"MOBILE":"WORKPLACE";
@@ -226,7 +221,9 @@ export default function DesignViewer({modelId}){
   }
   if(!session)return <MobileLogin personnelOnly onLogin={()=>setSession(getStaffSession())}/>;
   const deviceStatus=account?.devices?.find(d=>d.id===device?.deviceId)?.status;
-  const approved=Boolean(account?.accountApproved&&deviceStatus==="APPROVED");
+  const approved=designDeviceApproved(account,device);
+  const kind=/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent)?"MOBILE":"WORKPLACE";
+  const eligible=designRoleAllowed(account?.occupation)&&(kind==="MOBILE"?account?.mobileEnabled:account?.workplaceEnabled);
   const showCatalog=!modelId&&approved&&!loading&&["home","models"].includes(tab);
   const logout=()=>{request.current?.abort();clearOpened();if(coverUrl.current)URL.revokeObjectURL(coverUrl.current);coverUrl.current=null;clearStaffSession();setCover(null);setModel(null);setAccount(null);setDevice(null);setSession(null);};
   return <main className="ky-design-viewer">
@@ -240,10 +237,11 @@ export default function DesignViewer({modelId}){
       {!account.accountApproved?<p>Personel hesabınız onay bekliyor.</p>:null}
       {deviceStatus==="PENDING"?<p>Telefonunuz onay bekliyor. Onaydan sonra Yenile'ye dokunun.</p>:null}
       <button type="button" onClick={reload} disabled={loading}>Durumu yenile</button>
-      {(!device||!deviceStatus||["REVOKED","DENIED"].includes(deviceStatus))?<button type="button" onClick={register}>Bu cihazı tanımla</button>:null}
+      {!eligible?<p>Bu görev veya cihaz türü için DESEN erişimi açık değil.</p>:null}
+      {eligible&&account.accountApproved&&(!device||!deviceStatus||["REVOKED","DENIED"].includes(deviceStatus))?<button type="button" onClick={register}>Bu cihazı tanımla</button>:null}
     </section>:null}
     {!approved&&!loading?<button type="button" className="kd-secondary" onClick={logout}>Yeniden giriş yap</button>:null}
-    {model?<><h1>{model.modelName}</h1><p className="kd-sub">{[model.companyName,model.modelCode].filter(Boolean).join(" · ")}</p>
+    {model&&approved?<><h1>{model.modelName}</h1><p className="kd-sub">{[model.companyName,model.modelCode].filter(Boolean).join(" · ")}</p>
       {cover?<button className="kd-cover" type="button" onClick={()=>{clearOpened();setOpened(cover);setZoom(100);}}><img src={cover.url} alt={model.modelName+" model kartı"}/><span>Görseli büyüt</span></button>:null}
       {groups.map(group=><section className="kd-card" key={group}>
         <h2>{labels[group]}</h2>
