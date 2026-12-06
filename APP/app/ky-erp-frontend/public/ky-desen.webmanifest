@@ -1,0 +1,19 @@
+{
+  "name": "KY DESEN",
+  "short_name": "KY DESEN",
+  "id": "/mobile/desen",
+  "start_url": "/mobile/desen",
+  "scope": "/mobile/desen",
+  "display": "standalone",
+  "lang": "tr",
+  "background_color": "#f5f7f8",
+  "theme_color": "#174d3c",
+  "icons": [
+    {
+      "src": "/ky-desen-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

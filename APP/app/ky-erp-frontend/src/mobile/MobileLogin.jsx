@@ -3,7 +3,7 @@ import { mobileApiPost, mobileApiGet } from "./mobileApi";
 import { API_BASE } from "../utils/api";
 import {saveStaffSession} from "./personnelSession";
 
-export default function MobileLogin({ onLogin, personnelOnly = false }) {
+export default function MobileLogin({ onLogin, personnelOnly = false, designMode = false }) {
   const [username, setUsername] = useState("");
   const [personnelMode, setPersonnelMode] = useState(personnelOnly);
   const [companies, setCompanies] = useState([]);
@@ -92,17 +92,17 @@ export default function MobileLogin({ onLogin, personnelOnly = false }) {
           color: "#fff", marginBottom: 20, fontSize: 36,
           boxShadow: "0 8px 24px rgba(29,78,216,0.4)"
         }}>
-          🏭
+          {designMode?<img src="/ky-desen-icon.svg" alt="" width="72" height="72"/>:"🏭"}
         </div>
 
         <h1 style={{ fontSize: 26, fontWeight: 900, color: "#0f172a", marginBottom: 4, textAlign: "center" }}>
-          KY ERP Mobil
+          {designMode?"KY DESEN":"KY ERP Mobil"}
         </h1>
         <p style={{ fontSize: 14, color: "#64748b", marginBottom: 8, textAlign: "center" }}>
-          {personnelMode ? "Personel Öz Servis" : "Firma Yonetimi"}
+          {designMode?"Desen & Kalıp Merkezi":personnelMode ? "Personel Öz Servis" : "Firma Yonetimi"}
         </p>
         <p style={{ fontSize: 11, color: "#94a3b8", marginBottom: 28, textAlign: "center" }}>
-          {API_BASE}
+          {designMode?"Mevcut KYERP personel hesabınızla giriş yapın.":API_BASE}
         </p>
 
         {error && (
@@ -132,7 +132,7 @@ export default function MobileLogin({ onLogin, personnelOnly = false }) {
               type="text"
               value={username}
               onChange={e => setUsername(e.target.value)}
-              placeholder="admin"
+              placeholder={designMode?"Personel kullanıcı adı":"admin"}
               autoCapitalize="none"
               autoCorrect="off"
               autoComplete="username"
