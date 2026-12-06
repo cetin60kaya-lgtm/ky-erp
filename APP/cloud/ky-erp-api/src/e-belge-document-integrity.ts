@@ -56,7 +56,7 @@ export function isModelFollowup(issue:Record<string,unknown>,direction:unknown){
 // This is an advisory readiness projection, not permission to post. Only
 // expense invoices with complete verified originals and no open issues enter
 // automatically. Physical invoices retain explicit physical acceptance.
-export const expenseApprovalSql=`d.posted_at IS NULL AND d.status IN ('INGESTED','REVIEW_REQUIRED','READY_FOR_APPROVAL') AND d.direction IN ('INCOMING','OUTGOING')
+function expenseReadinessSql(recovery=false){return `d.posted_at IS NULL AND ${recovery?"d.status='FINALIZE_RETRY'":"d.status IN ('INGESTED','REVIEW_REQUIRED','READY_FOR_APPROVAL')"}  AND d.direction IN ('INCOMING','OUTGOING')
  AND (d.document_type LIKE '%FATURA%' OR d.document_type LIKE '%INVOICE%' OR d.document_type LIKE '%ARSIV%')
  AND COALESCE(d.record_scope,'OFFICIAL')='OFFICIAL'
  AND json_extract(CASE WHEN json_valid(d.raw_metadata) THEN d.raw_metadata ELSE '{}' END,'$.ublVerified')=1
@@ -66,4 +66,7 @@ export const expenseApprovalSql=`d.posted_at IS NULL AND d.status IN ('INGESTED'
  AND ${originalPresentSql("XML")} AND ${originalPresentSql("PDF")}
  AND EXISTS(SELECT 1 FROM accounting_document_lines l WHERE l.main_company_slug=d.main_company_slug AND l.document_id=d.id)
  AND NOT EXISTS(SELECT 1 FROM accounting_document_lines l WHERE l.main_company_slug=d.main_company_slug AND l.document_id=d.id AND (COALESCE(json_extract(CASE WHEN json_valid(l.raw_metadata) THEN l.raw_metadata ELSE '{}' END,'$.routingType'),'')<>'EXPENSE' OR COALESCE(json_extract(CASE WHEN json_valid(l.raw_metadata) THEN l.raw_metadata ELSE '{}' END,'$.lotRequired'),0)=1 OR COALESCE(json_extract(CASE WHEN json_valid(l.raw_metadata) THEN l.raw_metadata ELSE '{}' END,'$.productIdentityNeedsReview'),0)=1))
- AND NOT EXISTS(SELECT 1 FROM accounting_document_issues i WHERE i.main_company_slug=d.main_company_slug AND i.document_id=d.id AND i.is_resolved=0 AND UPPER(COALESCE(i.severity,'')) IN ('WARNING','ERROR','CRITICAL') AND NOT ${modelFollowupSql()})`;
+ AND NOT EXISTS(SELECT 1 FROM accounting_document_issues i WHERE i.main_company_slug=d.main_company_slug AND i.document_id=d.id AND i.is_resolved=0 AND UPPER(COALESCE(i.severity,'')) IN ('WARNING','ERROR','CRITICAL') AND NOT ${modelFollowupSql()} ${recovery?"AND COALESCE(i.issue_code,'')<>'FINANCIAL_FINALIZE_REVIEW'":""})`;}
+export const expenseApprovalSql=expenseReadinessSql();
+export const expenseRecoverySql=expenseReadinessSql(true);
+

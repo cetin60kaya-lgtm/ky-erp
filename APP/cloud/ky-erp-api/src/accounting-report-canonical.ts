@@ -148,7 +148,7 @@ async function companies(c:Context<AppEnv>,slug:string){
 }
 async function standaloneCurrent(c:Context<AppEnv>,slug:string,startDate:string,endDate:string,firmId:string){
   if(!(await tableExists(c,"current_account_movements")))return[];
-  const rows=await c.env.DB.prepare(`SELECT * FROM current_account_movements WHERE main_company_slug=? AND document_id IS NULL AND movement_date>=? AND movement_date<=? ORDER BY movement_date DESC LIMIT 10000`).bind(slug,startDate,`${endDate}T23:59:59`).all<Row>();
+  const rows=await c.env.DB.prepare(`SELECT * FROM current_account_movements WHERE main_company_slug=? AND document_id IS NULL AND NOT (COALESCE(source_type,'')='CANONICAL_DOCUMENT' AND id LIKE 'EDOC-MOVEMENT:%') AND movement_date>=? AND movement_date<=? ORDER BY movement_date DESC LIMIT 10000`).bind(slug,startDate,`${endDate}T23:59:59`).all<Row>();
   return(rows.results||[]).filter(row=>!firmId||text(row.company_id)===firmId);
 }
 

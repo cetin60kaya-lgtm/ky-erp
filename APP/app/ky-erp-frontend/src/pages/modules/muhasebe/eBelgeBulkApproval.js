@@ -1,8 +1,8 @@
 // A batch is a fixed user-approved list, never an open-ended query.
 // No automatic retry; check actual posted state after an uncertain response.
-export function approvalSnapshot(rows){
+export function approvalSnapshot(rows,recovery=false){
  const seen=new Set();
- return (rows||[]).filter(r=>r?.id&&Number(r.approval_ready)===1&&r.updated_at&&!r.posted_at&&r.status!=="POSTED"&&!seen.has(r.id)&&seen.add(r.id)).map(r=>({id:r.id,documentNo:r.document_no,version:r.updated_at,direction:r.direction,currency:r.currency,amount:Number(r.payable_total),tax:Number(r.tax_total)}));
+ return (rows||[]).filter(r=>r?.id&&(recovery?r.status==="FINALIZE_RETRY":Number(r.approval_ready)===1)&&r.updated_at&&!r.posted_at&&r.status!=="POSTED"&&!seen.has(r.id)&&seen.add(r.id)).map(r=>({id:r.id,documentNo:r.document_no,version:r.updated_at,recovery,direction:r.direction,currency:r.currency,amount:Number(r.payable_total),tax:Number(r.tax_total)}));
 }
 export function approvalTotals(rows){
  const totals=new Map();
@@ -14,7 +14,7 @@ export async function runApprovalBatch(items,{tenant,currentTenant,finalize,read
  for(const row of items){
   if(!isActive()||currentTenant()!==tenant)break;
   let response,reason="";
-  try{response=await finalize(row.id,{confirmed:true,expectedUpdatedAt:row.version,bulkApproval:true,mainCompanySlug:tenant});}
+  try{response=await finalize(row.id,{confirmed:true,expectedUpdatedAt:row.version,bulkApproval:true,bulkRecovery:row.recovery===true,mainCompanySlug:tenant});}
   catch(e){reason=e?.message||"İşlem yanıtı alınamadı."}
   if(currentTenant()!==tenant||!isActive()){results.push({...row,state:"UNKNOWN",reason:"Firma veya ekran değişti; belge durumunu okuyun."});onProgress([...results]);break}
   let actual;

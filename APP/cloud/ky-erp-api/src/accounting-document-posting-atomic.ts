@@ -63,11 +63,18 @@ export async function postAccountingDocumentAtomic(db:any,tenant:string,document
   const needsVat=scope==="OFFICIAL";
   if(needsVat&&(Number(company.vat_tracking_enabled??1)===0||/GAYRI|GAYRİ|UNOFFICIAL/i.test(str(company.default_record_type))))
     throw bad("FINANCIAL_VAT_PROFILE_REVIEW","Resmî faturanın KDV kaydı firma profili tarafından engelleniyor. Firma ayarını doğrulayın.");
+  let movementDocumentId:string|null=documentId;
   if(track){
     const fk=(await db.prepare("PRAGMA foreign_key_list(current_account_movements)").all()).results||[];
     if(fk.some((f:Row)=>f.from==="document_id"&&f.table==="documents")){
-      const legacy=await db.prepare("SELECT id,main_company_slug FROM documents WHERE id=? AND main_company_slug=?").bind(documentId,tenant).first();
-      if(!legacy)throw bad("FINANCIAL_LEGACY_LINK_REQUIRED","Eski cari tablosu belge kimliğini kabul etmiyor. Kaynak bağlantısı düzeltilmeden mali kayıt yapılmadı.");
+      // Do not invent a legacy invoice or bypass SQLite foreign keys.
+      // A canonical source is identified by its deterministic movement ID
+      // and explicit raw canonicalDocumentId; the unrelated legacy FK is NULL.
+      const columns=(await db.prepare("PRAGMA table_info(current_account_movements)").all()).results||[];
+      const legacyColumn=columns.find((f:Row)=>f.name==="document_id");
+      if(!legacyColumn||Number(legacyColumn.notnull)!==0||!["source_type","raw","document_no"].every(name=>columns.some((f:Row)=>f.name===name)))
+        throw bad("FINANCIAL_SCHEMA_NOT_READY","Cari hareket tablosunda güvenli belge bağlantısı desteklenmiyor.");
+      movementDocumentId=null;
     }
   }
   const companyCols=await fields(db,"companies");
@@ -81,6 +88,10 @@ export async function postAccountingDocumentAtomic(db:any,tenant:string,document
     if(existing)throw bad("DOCUMENT_LEGACY_PARTIAL_REVIEW","Belge için geçmişte yazılmış cari/defter/KDV kaydı var; elle mutabakat gerekli.");
   }
   const idLedger="EDOC-LEDGER:"+documentId,idMove="EDOC-MOVEMENT:"+documentId,idVat="EDOC-VAT:"+documentId;
+  if(track){
+    const prior=await db.prepare("SELECT id FROM current_account_movements WHERE main_company_slug=? AND (id=? OR document_id=? OR (company_id=? AND document_no=? AND COALESCE(document_no,'')<>'' AND UPPER(COALESCE(movement_type,''))='FATURA')) LIMIT 1").bind(tenant,idMove,documentId,companyId,doc.document_no).first();
+    if(prior)throw bad("DOCUMENT_LEGACY_PARTIAL_REVIEW","Aynı belge için mevcut cari hareketi bulundu; ikinci kayıt yapılmadı.");
+  }
   const issue=str(doc.issue_date)||ts.slice(0,10),effect=incoming?-total:total;
   let meta:Row={};try{meta=JSON.parse(str(doc.raw_metadata)||"{}")}catch{}
   meta.posting={ledgerEntryId:idLedger,currentMovementId:track?idMove:null,vatRecordId:needsVat?idVat:null,postedBy:actorId};
@@ -93,9 +104,9 @@ export async function postAccountingDocumentAtomic(db:any,tenant:string,document
     statements.push(await insert(db,"current_account_movements",{
       id:idMove,main_company_slug:tenant,company_id:companyId,movement_date:issue,
       movement_type:"FATURA",source_type:"CANONICAL_DOCUMENT",document_no:doc.document_no,
-      document_id:documentId,description:(str(doc.document_no)||"Belge")+" cari kaydı",
+      document_id:movementDocumentId,description:(str(doc.document_no)||"Belge")+" cari kaydı",
       debit:incoming?0:total,credit:incoming?total:0,amount:total,effect,
-      balance_after:0,raw:{recordScope:scope,providerType:doc.provider_type,processedBy:actorId},
+      balance_after:0,raw:{canonicalDocumentId:documentId,recordScope:scope,providerType:doc.provider_type,processedBy:actorId},
       created_at:ts,updated_at:ts,
     },required.movement));
     statements.push(db.prepare("UPDATE companies SET current_balance=ROUND("+computedBalance+",2),updated_at=? WHERE id=? AND main_company_slug=? AND deleted_at IS NULL").bind(companyId,tenant,ts,companyId,tenant));
@@ -122,7 +133,7 @@ export async function postAccountingDocumentAtomic(db:any,tenant:string,document
   const proofs=[
     proof("SELECT 1 FROM accounting_ledger_entries WHERE id=? AND main_company_slug=? AND source_document_id=? AND debit=? AND credit=?",[idLedger,tenant,documentId,incoming?total:0,incoming?0:total]),
     ...(track?[
-      proof("SELECT 1 FROM current_account_movements m JOIN companies c ON c.id=m.company_id AND c.main_company_slug=m.main_company_slug WHERE m.id=? AND m.main_company_slug=? AND m.document_id=? AND m.effect=? AND m.amount=? AND m.balance_after=c.current_balance",[idMove,tenant,documentId,effect,total]),
+      proof("SELECT 1 FROM current_account_movements m JOIN companies c ON c.id=m.company_id AND c.main_company_slug=m.main_company_slug WHERE m.id=? AND m.main_company_slug=? AND m.document_id IS ? AND m.company_id=? AND m.source_type='CANONICAL_DOCUMENT' AND json_extract(m.raw,'$.canonicalDocumentId')=? AND m.effect=? AND m.amount=? AND m.balance_after=c.current_balance",[idMove,tenant,movementDocumentId,companyId,documentId,effect,total]),
       proof("SELECT 1 FROM companies WHERE id=? AND main_company_slug=? AND ABS(current_balance-ROUND("+computedBalance+",2))<0.005",[companyId,tenant,companyId,tenant])
     ]:[]),
     ...(needsVat?[proof("SELECT 1 FROM vat_records WHERE id=? AND main_company_slug=? AND document_id=? AND incoming_vat=? AND outgoing_vat=?",[idVat,tenant,documentId,incoming?vat:0,incoming?0:vat])]:[]),
@@ -148,7 +159,7 @@ export async function readAccountingPostingEvidence(db:any,tenant:string,doc:Row
   const id=str(doc.id);
   const [ledger,movement,vat]=await Promise.all([
     db.prepare("SELECT COUNT(*) n FROM accounting_ledger_entries WHERE main_company_slug=? AND source_document_id=?").bind(tenant,id).first(),
-    db.prepare("SELECT COUNT(*) n FROM current_account_movements WHERE main_company_slug=? AND document_id=?").bind(tenant,id).first(),
+    db.prepare("SELECT COUNT(*) n FROM current_account_movements WHERE main_company_slug=? AND (document_id=? OR id=?)").bind(tenant,id,"EDOC-MOVEMENT:"+id).first(),
     db.prepare("SELECT COUNT(*) n FROM vat_records WHERE main_company_slug=? AND document_id=?").bind(tenant,id).first()
   ]);
   const counts={ledger:Number(ledger?.n||0),movement:Number(movement?.n||0),vat:Number(vat?.n||0)};
