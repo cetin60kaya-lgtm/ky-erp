@@ -3,14 +3,14 @@
   "target": "production",
   "component": "worker",
   "sourceBranch": "codex/model-uretim-kontrol-merkezi-final",
-  "sourceCommit": "4498d0342df9f25da7f8a0b845ecd57ec69699d3",
+  "sourceCommit": "2850e34040d82cf1d40a776a6e811ac32954fed2",
   "requestedAt": "2026-12-06",
-  "attempt": 76,
+  "attempt": 77,
   "scope": [
-    "PR785_DESEN_FAST_CATALOG_PREVIEW",
+    "PR786_EBELGE_UBL_MODEL_ROUTING",
     "NO_D1_MIGRATION_NO_FINANCIAL_POSTING"
   ],
-  "note": "PR #785 canonical acceptance 47668376006 frontend and Worker success. Code-only release: compact catalog, list read safety, four concurrent previews, placement UX, PSD image-only download. No migration/export. Staff PSD preview source proof remains open.",
+  "note": "PR #786 canonical frontend and Worker CI 47668985150 successful; code-only model evidence and outgoing LOT classification. Missing lines and actual dispatch reconciliation remain separate acceptance. No migration, export or financial posting.",
   "applyMigrations": false,
   "migrationApprovedByUser": false,
   "applyPhysical0062": false,
