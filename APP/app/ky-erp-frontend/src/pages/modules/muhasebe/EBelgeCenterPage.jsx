@@ -664,6 +664,7 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
   const [sortBy, setSortBy] = useState("DATE");
   const [sortDirection, setSortDirection] = useState("DESC");
   const poolRequestSeq = useRef(0);
+  const refreshRequestSeq = useRef(0);
   const [dashboard, setDashboard] = useState({ summary: {}, recent: [], verified: false });
   const [integrations, setIntegrations] = useState({ mainCompanySlug:"", providers: [], archive: [], fileHub: [] });
   const integrationRequestSeq = useRef(0);
@@ -742,7 +743,7 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
     const requestId = ++poolRequestSeq.current;
     let data;
     try{
-      data = await getEBelgePool(params);
+      data = await getEBelgePool(params,{forceFresh:true});
       if(!Array.isArray(data?.items)||!Number.isSafeInteger(Number(data?.total)))throw Error("Belge listesi doğrulanamadı.");
       if(operations&&documentFamily!=="ALL"&&data.documentFamily!==documentFamily)throw Error("Belge türü sunucuda doğrulanamadı; liste gösterilmedi.");
     }catch(e){if(requestId===poolRequestSeq.current)setPool(old=>({...old,items:[],total:0,loadedKey:""}));throw e}
@@ -808,6 +809,7 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
   }, [mainCompanySlug]);
 
   const refreshCurrent = useCallback(async () => {
+    const refreshId=++refreshRequestSeq.current;
     if (!activeMainCompany?.slug && !activeMainCompany?.id) {
       setPool({ items: [], stats: {}, total: 0 });
       setDashboard({ summary: {}, recent: [], verified: false });
@@ -819,7 +821,7 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
       setError("Bitiş tarihi başlangıç tarihinden önce olamaz.");
       return;
     }
-    if (["workflow", "visual-templates", "receive", "invoice-drafts", "dispatch-drafts", "archive-drafts", "file-inbox", "other-documents", "responses", "send-queue", "reports", "directory", "archive-cancel", "create-hub", "smart-center"].includes(view)) return;
+    if (["workflow", "visual-templates", "receive", "invoice-drafts", "dispatch-drafts", "archive-drafts", "file-inbox", "other-documents", "responses", "send-queue", "reports", "directory", "archive-cancel", "create-hub", "smart-center"].includes(view)) {setError("");setBusy(false);return;}
     setBusy(true);
     setError("");
     try {
@@ -827,11 +829,12 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
       else if (poolViews.includes(view)) await loadPool();
       else if (view === "integrations") await loadIntegrations();
     } catch (e) {
+      if(refreshId!==refreshRequestSeq.current)return;
       const requestId=e?.payload?.error?.requestId||e?.payload?.error?.details?.requestId||"";
       const errorCode=e?.payload?.error?.code||e?.code||"";
       setError((e?.message || "e-Belge verileri yüklenemedi.")+(errorCode?" · "+errorCode:"")+(requestId?" · İstek: "+requestId:""));
     } finally {
-      setBusy(false);
+      if(refreshId===refreshRequestSeq.current)setBusy(false);
     }
   }, [activeMainCompany?.slug, activeMainCompany?.id, from, to, loadDashboard, loadIntegrations, loadPool, poolViews, view]);
 
@@ -855,7 +858,7 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
     setLastUpload(null);
     setQuery("");
   }, [activeMainCompany?.slug, activeMainCompany?.id]);
-  useEffect(() => { void refreshCurrent(); return () => { poolRequestSeq.current += 1; dashboardRequestSeq.current += 1; integrationRequestSeq.current += 1; }; }, [refreshCurrent, activeMainCompany?.slug, activeMainCompany?.id]);
+  useEffect(() => { void refreshCurrent(); return () => { refreshRequestSeq.current += 1; poolRequestSeq.current += 1; dashboardRequestSeq.current += 1; integrationRequestSeq.current += 1; }; }, [refreshCurrent, activeMainCompany?.slug, activeMainCompany?.id]);
   useEffect(() => {
     if (moduleActionContext?.targetModule !== "e-belge" || !moduleActionContext?.documentId) return;
     setSelectedId(String(moduleActionContext.documentId));
@@ -1067,7 +1070,10 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
       <div className="eb-hero-actions">
         {operations?<><button type="button" className="eb-primary" disabled={operationDisabled} onClick={()=>{setMatchingApproved(false);setMatchingConfirmOpen(true)}}><FileCheck2 size={17}/> Kontrol Et ve Hazırla</button><button type="button" disabled={operationDisabled} onClick={()=>void prepareOperationPlan()} title="Bu ana firmanın tüm kayda uygun faturaları; liste filtrelerinden bağımsız">Tüm Hazırları Muhasebeleştir</button><button type="button" disabled={operationDisabled} onClick={()=>setOperationModal("RECEIVE")}><RefreshCw size={17}/> Belge Al</button><button type="button" disabled={operationDisabled} onClick={()=>setOperationModal("UPLOAD")}><Upload size={17}/> Dosya Yükle</button><button type="button" disabled={operationDisabled} onClick={()=>openDraft("INVOICE")}>+ Fatura</button><button type="button" disabled={operationDisabled} onClick={()=>openDraft("DISPATCH")}>+ İrsaliye</button><details className="eb-operation-more"><summary>Diğer işlemler</summary><div><button type="button" disabled={operationDisabled} onClick={runVerifiedCompanyRecovery}>XML'den Carileri Eşleştir</button><button type="button" disabled={operationDisabled} onClick={()=>void refreshCurrent()}>Güncelle</button><button type="button" disabled={operationDisabled} onClick={()=>setOperationModal("FILES")}>Dosya Kutusu</button><button type="button" disabled={operationDisabled} onClick={()=>openEBelgeTab("genel-bakis")}>Genel Bakış</button><button type="button" disabled={operationDisabled} onClick={()=>openEBelgeTab("arsiv-cikti")}>Arşiv ve Çıktılar</button><button type="button" disabled={operationDisabled} onClick={()=>openEBelgeTab("gorsel-sablonlar")}>Belge Şablonları</button><button type="button" disabled={operationDisabled} onClick={()=>setOperationModal("ADVANCED")}>Ayrıntılı Ekranlar</button></div></details></>:<>
         {view==="overview"?<>
-          <button type="button" className="eb-primary" onClick={()=>openEBelgeTab("olustur")}>e-Belge Oluştur</button>
+          <button type="button" className="eb-primary" onClick={()=>openEBelgeTab("belge-havuzu")}>İşlem Merkezi</button>
+          <button type="button" onClick={()=>openEBelgeTab("olustur")}>e-Belge Oluştur</button>
+          <button type="button" onClick={()=>void refreshCurrent()} disabled={busy}><RefreshCw size={17}/> ERP Özetini Yenile</button>
+          <button type="button" onClick={()=>openEBelgeTab("belgeleri-al")}>İşNet / Belge Aktarımı</button>
           <button type="button" onClick={()=>openEBelgeTab("dosya-kutusu")}>Dosya Kutusu</button>
           <button type="button" onClick={()=>openEBelgeTab("ai-center")}>Akıllı İşlem Merkezi</button>
         </>:<>
@@ -1095,6 +1101,7 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
       </div>
     </div>}
 
+    {operations&&<nav className="eb-four-document-nav" aria-label="e-Belge günlük çalışma kısayolları"><button type="button" className="active" aria-current="page">İşlem Merkezi</button><button type="button" disabled={operationDisabled} onClick={()=>openEBelgeTab("genel-bakis")}>Genel Bakış</button><button type="button" disabled={operationDisabled} onClick={()=>openDraft("INVOICE")}>Fatura Oluştur</button><button type="button" disabled={operationDisabled} onClick={()=>openDraft("DISPATCH")}>İrsaliye Oluştur</button><button type="button" disabled={operationDisabled} onClick={()=>openEBelgeTab("fatura-taslaklari")}>Fatura Taslakları</button><button type="button" disabled={operationDisabled} onClick={()=>openEBelgeTab("irsaliye-taslaklari")}>İrsaliye Taslakları</button><button type="button" disabled={operationDisabled} onClick={()=>setOperationModal("RECEIVE")}>Belge Aktarımı</button><button type="button" disabled={operationDisabled} onClick={()=>openEBelgeTab("arsiv-cikti")}>Arşiv</button></nav>}
     {error && <div className="eb-error" role="alert"><AlertTriangle size={18} /><span>{error}</span><button type="button" disabled={busy} onClick={()=>void refreshCurrent()}>Tekrar Dene</button></div>}
     {view==="integrations"&&integrationError&&<div className="eb-overview-note" role="status"><AlertTriangle size={18}/><span>{integrationError}</span></div>}
     {notice && <div className="eb-overview-note"><CheckCircle2 size={18} /><div><strong>İşlem sonucu</strong><span>{notice}</span></div></div>}
