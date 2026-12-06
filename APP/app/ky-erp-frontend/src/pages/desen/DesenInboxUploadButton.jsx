@@ -29,8 +29,8 @@ export default function DesenInboxUploadButton({
       const rejected = Number(result?.rejected || result?.errors?.length || 0);
       setMessage(
         rejected
-          ? `${uploaded} dosya R2'ye yüklendi, ${rejected} dosya kabul edilmedi.`
-          : `${uploaded} dosya R2 gelen alanına yüklendi ve tarandı.`,
+          ? `${uploaded} dosya yüklendi, ${rejected} dosya kabul edilmedi.`
+          : `${uploaded} desen dosyası alındı.`,
       );
       onUploaded?.();
     } catch (error) {
@@ -53,7 +53,7 @@ export default function DesenInboxUploadButton({
         ) : (
           <UploadCloud size={16} />
         )}
-        {busy ? "Yükleniyor…" : "R2 Gelen Dosya Yükle"}
+        {busy ? "Yükleniyor…" : "Desen yükle"}
       </button>
       <input
         ref={inputRef}

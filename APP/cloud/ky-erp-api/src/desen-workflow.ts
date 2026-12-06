@@ -1,4 +1,4 @@
-import {selectDesignCover,isDesignCover,latestDesignFile,technicalPreviewName} from "./desen-cover-policy.ts";
+import {selectDesignCover,isDesignCover,latestDesignFile,technicalPreviewName,modelSourceCreation} from "./desen-cover-policy.ts";
 import {matchesDesenIssue} from "./desen-issue-filter.ts";
 import {AREAS} from "./desen-placement-engine.ts";
 import {verifiedDesignImageSignature} from "./desen-source-health-core.ts";
@@ -367,7 +367,16 @@ async function listWorkflowModels(c: Context<AppEnv>, slug: string): Promise<Row
   for (const workflow of workflowModels) {
     if (!included.has(text(workflow.id))) rows.push(workflow);
   }
-  return rows;
+  // One tenant-scoped aggregate, not one provider call per model. Never mutate source dates.
+  const facts=await c.env.DB.prepare(`SELECT r.entity_id,
+    MIN(CASE WHEN r.relation_type IN ('MODEL_SOURCE','MODEL_IMAGE') THEN json_extract(a.metadata,'$.providerCreatedAt') END) originalCreatedAt,
+    MIN(json_extract(a.metadata,'$.providerCreatedAt')) anySourceCreatedAt
+    FROM file_hub_relations r JOIN file_hub_assets a ON a.id=r.file_asset_id AND a.main_company_slug=r.main_company_slug AND a.status='AVAILABLE'
+    WHERE r.main_company_slug=? AND r.entity_type='MODEL' AND r.relation_type IN ('MODEL_SOURCE','MODEL_IMAGE','PLACEMENT','OUTGOING_DESIGN')
+    AND json_valid(a.metadata) AND julianday(json_extract(a.metadata,'$.providerCreatedAt')) IS NOT NULL
+    GROUP BY r.entity_id`).bind(slug).all<Row>();
+  const byId=new Map((facts.results||[]).map(f=>[text(f.entity_id),modelSourceCreation(f)]));
+  return rows.map(row=>({...row,modelSourceCreatedAt:byId.get(text(row.id))||""}));
 }
 function inferArea(fileName: string) {
   const value = normalize(fileName);
@@ -1088,10 +1097,10 @@ function filterModelRows(c: Context<AppEnv>, rows: Row[]) {
   const printAreaCode = text(c.req.query("printAreaCode"));
   const placementStatus = text(c.req.query("placementStatus"));
   const dyehouseStatus = text(c.req.query("dyehouseStatus"));
-  const dateField = text(c.req.query("dateField") || "createdAt");
+  const dateField = text(c.req.query("dateField") || "modelSourceCreatedAt");
   const dateFrom = text(c.req.query("dateFrom"));
   const dateTo = text(c.req.query("dateTo"));
-  const sort = text(c.req.query("sort") || "created_desc");
+  const sort = text(c.req.query("sort") || "model_date_desc");
 
   const filtered = rows
     .filter((row) => row.status !== "ARCHIVE" || status === "ARCHIVE")
@@ -1127,7 +1136,7 @@ function filterModelRows(c: Context<AppEnv>, rows: Row[]) {
     .filter((row) => {
       if (!dateFrom && !dateTo) return true;
       const value =
-        dateField === "lastFileAddedAt" ? row.lastFileAddedAt : dateField === "sourceModifiedAt"
+        dateField === "modelSourceCreatedAt" ? row.modelSourceCreatedAt : dateField === "lastFileAddedAt" ? row.lastFileAddedAt : dateField === "sourceModifiedAt"
           ? row.sourceModifiedAt
           : dateField === "updatedAt"
             ? row.updatedAt
@@ -1146,6 +1155,10 @@ function filterModelRows(c: Context<AppEnv>, rows: Row[]) {
   filtered.sort((a, b) => {
     if (sort === "name_asc")
       return text(a.modelName).localeCompare(text(b.modelName), "tr");
+    if (sort === "model_date_desc" || sort === "model_date_asc") {
+      const at=byTime(a.modelSourceCreatedAt),bt=byTime(b.modelSourceCreatedAt);
+      return (!at||!bt?Number(!at)-Number(!bt):sort==="model_date_asc"?at-bt:bt-at)||text(a.modelName).localeCompare(text(b.modelName),"tr")||text(a.id).localeCompare(text(b.id));
+    }
     if (sort === "file_added_desc")
       return byTime(b.lastFileAddedAt)-byTime(a.lastFileAddedAt)||byTime(b.createdAt)-byTime(a.createdAt)||text(a.id).localeCompare(text(b.id));
     if (sort === "source_desc")
@@ -1763,6 +1776,7 @@ export function registerDesenWorkflowRoutes(app: Hono<AppEnv>) {
         "Teknik Yerleşim Kanıtı",
         "Görsel Analizi",
         "Üretim Hazırlığı (aktif üretim değil)",
+        "Model Tarihi",
         "ERP Eklenme",
         "Dosya Tarihi",
         "Son Güncelleme",
@@ -1782,6 +1796,7 @@ export function registerDesenWorkflowRoutes(app: Hono<AppEnv>) {
           ({READY:"Hazır",WAITING:"Teknik iş bekliyor",REVIEW:"Teknik kanıt eksik",REVISION_PENDING:"Revize bekliyor",ARCHIVE_CLOSED:"—"} as Row)[row.technicalEvidence?.placement]||"Doğrulanmadı",
           row.aiReviewStatus,
           row.technicalEvidence?.productionPrepared?"Hazırlık tamam":"Doğrulanmadı",
+          row.modelSourceCreatedAt,
           row.createdAt,
           row.sourceModifiedAt,
           row.updatedAt,
