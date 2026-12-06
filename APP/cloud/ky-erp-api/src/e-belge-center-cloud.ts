@@ -22,7 +22,7 @@ import { eBelgeProductRouting, getEBelgeProduct, getEBelgeSupplierProfile, match
 import { chooseExactCompanyByTax, verifiedContactEmail, verifiedContactPhone } from "./e-belge-company-identity.ts";
 import { verifiedXmlPartyRecoveryDecision } from "./e-belge-xml-party-recovery";
 import { dispatchRequirement } from "./e-belge-dispatch-policy";
-import { findExistingDocument,attachCanonicalOriginal,originalPresentSql,expenseApprovalSql } from "./e-belge-document-integrity.ts";
+import { findExistingDocument,attachCanonicalOriginal,originalPresentSql,expenseApprovalSql,modelFollowupSql,isModelFollowup } from "./e-belge-document-integrity.ts";
 import { eBelgePoolOrderBy } from "./e-belge-pool-sort";
 import { accountingAccess,accountingTenantReadAllowed } from "./accounting-access-policy";
 import { registerEBelgeDraftRoutes, operatorAccess, operatorReadReady } from "./e-belge-draft-routes";
@@ -183,7 +183,7 @@ async function linkDocumentCanonicalModels(c:Context<AppEnv>,slug:string,documen
     return;
   }
   if(!result.modelId&&!result.models.some((m:any)=>m.id)){
-    if(result.fileHint||archiveDocumentIdentity(fileName))await addIssue(c,slug,documentId,"MODEL_NOT_FOUND","DDM/HKN belgesi için dosya veya kalemlerden tek ve kesin model kartı bulunamadı.","ERROR","model");
+    if(result.fileHint||archiveDocumentIdentity(fileName))await addIssue(c,slug,documentId,"MODEL_NOT_FOUND","DDM/HKN belgesi için dosya veya kalemlerden tek ve kesin model kartı bulunamadı.","WARNING","model");
     return;
   }
   const ts=now();
@@ -624,7 +624,7 @@ async function validateForFinal(c:Context<AppEnv>,slug:string,id:string){
         "Ambalajın kilogram karşılığı onaylanmadan fiziksel stok girişi yapılamaz.","ERROR","lines");
     if(upper(raw.routingType)==="BOYAHANE"&&product){const lots=[text(raw.lotNo),...lotAllocations.map((a:Row)=>text(a.lotNo))].filter(Boolean);for(const lotNo of [...new Set(lots)])await validateEBelgeChemicalReceipt(c,slug,{product,lotNo})}
   }
-  const blocking=await c.env.DB.prepare(`SELECT COUNT(*) n FROM accounting_document_issues WHERE main_company_slug=? AND document_id=? AND is_resolved=0 AND severity IN ('ERROR','CRITICAL')`).bind(slug,id).first<Row>();
+  const blocking=await c.env.DB.prepare(`SELECT COUNT(*) n FROM accounting_document_issues i JOIN accounting_documents d ON d.id=i.document_id AND d.main_company_slug=i.main_company_slug WHERE i.main_company_slug=? AND i.document_id=? AND i.is_resolved=0 AND UPPER(COALESCE(i.severity,'')) IN ('ERROR','CRITICAL') AND NOT ${modelFollowupSql()}`).bind(slug,id).first<Row>();
   if(numberValue(blocking?.n)>0)throw Object.assign(new Error("Belgede çözülmemiş kritik kontroller var."),{code:"BLOCKING_ISSUES"});
   if(isInvoice(doc.document_type)&&!text(doc.party_company_id))throw Object.assign(new Error("Fatura firma/cari ile eşleşmeden son onay verilemez."),{code:"COMPANY_REQUIRED"});
   return{doc,lines};
@@ -828,7 +828,7 @@ export function registerEBelgeCenterRoutes(app:Hono<AppEnv>){
     stage="MATCHING";
     const matching=await c.env.DB.prepare(`SELECT COUNT(DISTINCT i.document_id) n FROM accounting_document_issues i JOIN accounting_documents d ON d.id=i.document_id AND d.main_company_slug=i.main_company_slug WHERE i.main_company_slug=? AND d.deleted_at IS NULL AND i.is_resolved=0 AND i.issue_code LIKE 'DISPATCH_%'`).bind(slug).first<Row>();
     stage="RECENT";
-    const recent=await c.env.DB.prepare(`SELECT d.id,d.document_no,d.document_type,d.direction,d.party_name,d.issue_date,d.payable_total,d.currency,d.status,d.source_type,d.created_at,CASE WHEN (${expenseApprovalSql}) THEN 1 ELSE 0 END approval_ready,(SELECT COUNT(*) FROM accounting_document_issues i WHERE i.main_company_slug=d.main_company_slug AND i.document_id=d.id AND i.is_resolved=0 AND UPPER(COALESCE(i.severity,'')) IN ('WARNING','ERROR','CRITICAL')) issue_count FROM accounting_documents d WHERE d.main_company_slug=? AND d.deleted_at IS NULL ORDER BY d.created_at DESC LIMIT 10`).bind(slug).all<Row>();
+    const recent=await c.env.DB.prepare(`SELECT d.id,d.document_no,d.document_type,d.direction,d.party_name,d.issue_date,d.payable_total,d.currency,d.status,d.source_type,d.created_at,d.updated_at,CASE WHEN (${expenseApprovalSql}) THEN 1 ELSE 0 END approval_ready,(SELECT COUNT(*) FROM accounting_document_issues i WHERE i.main_company_slug=d.main_company_slug AND i.document_id=d.id AND i.is_resolved=0 AND UPPER(COALESCE(i.severity,'')) IN ('WARNING','ERROR','CRITICAL') AND NOT ${modelFollowupSql()}) issue_count,(SELECT COUNT(*) FROM accounting_document_issues i WHERE i.main_company_slug=d.main_company_slug AND i.document_id=d.id AND i.is_resolved=0 AND ${modelFollowupSql()}) model_followup_count FROM accounting_documents d WHERE d.main_company_slug=? AND d.deleted_at IS NULL ORDER BY COALESCE(d.updated_at,d.created_at) DESC,d.id DESC LIMIT 10`).bind(slug).all<Row>();
     // Independent read-only REV3 metric families. A missing optional table never
     // breaks the existing overview. Unknown is null, not a fabricated zero.
     const metrics:Row={all:{},month:{},drafts:{}};
@@ -889,7 +889,7 @@ export function registerEBelgeCenterRoutes(app:Hono<AppEnv>){
       AND js.scope='EBELGE_ACCOUNTING_PRINT_V1'
       AND json_extract(CASE WHEN json_valid(js.data) THEN js.data ELSE '{}' END,'$.status')='PRINTED')`);
   }
-  const base=`FROM accounting_documents d WHERE ${where.join(" AND ")}`,count=await c.env.DB.prepare(`SELECT COUNT(*) n ${base}`).bind(...args).first<Row>(),rows=await c.env.DB.prepare(`SELECT d.*,CASE WHEN (${expenseApprovalSql}) THEN 1 ELSE 0 END approval_ready,(SELECT COUNT(*) FROM accounting_document_lines l WHERE l.main_company_slug=d.main_company_slug AND l.document_id=d.id) line_count,(SELECT COUNT(*) FROM accounting_document_issues i WHERE i.main_company_slug=d.main_company_slug AND i.document_id=d.id AND i.is_resolved=0 AND UPPER(COALESCE(i.severity,'')) IN ('WARNING','ERROR','CRITICAL')) issue_count,(SELECT status FROM accounting_document_archive_jobs a WHERE a.main_company_slug=d.main_company_slug AND a.document_id=d.id ORDER BY a.created_at DESC LIMIT 1) archive_status ${base} ORDER BY ${eBelgePoolOrderBy(c.req.query("sortBy"),c.req.query("sortDirection"))} LIMIT ? OFFSET ?`).bind(...args,pageSize,(page-1)*pageSize).all<Row>();const stats=await c.env.DB.prepare(`SELECT COUNT(*) total,SUM(CASE WHEN direction='INCOMING' AND (document_type LIKE '%FATURA%' OR document_type LIKE '%ARSIV%' OR document_type LIKE '%INVOICE%' OR document_type LIKE '%IADE%') THEN 1 ELSE 0 END) incomingInvoices,SUM(CASE WHEN direction='OUTGOING' AND (document_type LIKE '%FATURA%' OR document_type LIKE '%ARSIV%' OR document_type LIKE '%INVOICE%' OR document_type LIKE '%IADE%') THEN 1 ELSE 0 END) outgoingInvoices,SUM(CASE WHEN document_type LIKE '%IRSALIYE%' THEN 1 ELSE 0 END) dispatches,SUM(CASE WHEN status='POSTED' THEN 1 ELSE 0 END) posted FROM accounting_documents WHERE main_company_slug=? AND deleted_at IS NULL`).bind(slug).first<Row>();return c.json({ok:true,data:{items:rows.results||[],page,pageSize,total:numberValue(count?.n),stats}})});
+  const base=`FROM accounting_documents d WHERE ${where.join(" AND ")}`,count=await c.env.DB.prepare(`SELECT COUNT(*) n ${base}`).bind(...args).first<Row>(),rows=await c.env.DB.prepare(`SELECT d.*,CASE WHEN (${expenseApprovalSql}) THEN 1 ELSE 0 END approval_ready,(SELECT COUNT(*) FROM accounting_document_lines l WHERE l.main_company_slug=d.main_company_slug AND l.document_id=d.id) line_count,(SELECT COUNT(*) FROM accounting_document_issues i WHERE i.main_company_slug=d.main_company_slug AND i.document_id=d.id AND i.is_resolved=0 AND UPPER(COALESCE(i.severity,'')) IN ('WARNING','ERROR','CRITICAL') AND NOT ${modelFollowupSql()}) issue_count,(SELECT COUNT(*) FROM accounting_document_issues i WHERE i.main_company_slug=d.main_company_slug AND i.document_id=d.id AND i.is_resolved=0 AND ${modelFollowupSql()}) model_followup_count,(SELECT status FROM accounting_document_archive_jobs a WHERE a.main_company_slug=d.main_company_slug AND a.document_id=d.id ORDER BY a.created_at DESC LIMIT 1) archive_status ${base} ORDER BY ${eBelgePoolOrderBy(c.req.query("sortBy"),c.req.query("sortDirection"))} LIMIT ? OFFSET ?`).bind(...args,pageSize,(page-1)*pageSize).all<Row>();const stats=await c.env.DB.prepare(`SELECT COUNT(*) total,SUM(CASE WHEN direction='INCOMING' AND (document_type LIKE '%FATURA%' OR document_type LIKE '%ARSIV%' OR document_type LIKE '%INVOICE%' OR document_type LIKE '%IADE%') THEN 1 ELSE 0 END) incomingInvoices,SUM(CASE WHEN direction='OUTGOING' AND (document_type LIKE '%FATURA%' OR document_type LIKE '%ARSIV%' OR document_type LIKE '%INVOICE%' OR document_type LIKE '%IADE%') THEN 1 ELSE 0 END) outgoingInvoices,SUM(CASE WHEN document_type LIKE '%IRSALIYE%' THEN 1 ELSE 0 END) dispatches,SUM(CASE WHEN status='POSTED' THEN 1 ELSE 0 END) posted FROM accounting_documents WHERE main_company_slug=? AND deleted_at IS NULL`).bind(slug).first<Row>();return c.json({ok:true,data:{items:rows.results||[],page,pageSize,total:numberValue(count?.n),stats}})});
   app.get("/api/e-belge/file-inbox",async c=>{
     const a=await operatorAccess(c,"GET");if(!a)return c.json(error("FORBIDDEN","Firma erişimi doğrulanamadı."),403);
     const page=safePageInt(c.req.query("page"),1,1000000),pageSize=50;
@@ -916,7 +916,7 @@ export function registerEBelgeCenterRoutes(app:Hono<AppEnv>){
     return c.json({ok:true,data:{...doc,raw_metadata:safeJson(doc.raw_metadata),
       physicalOperations,physicalStatus,
       lines:(lines.results||[]).map(x=>({...x,raw_metadata:safeJson(x.raw_metadata)})),
-      issues:issues.results||[],relations:relations.results||[],files:files.results||[],
+      issues:(issues.results||[]).map(issue=>({...issue,production_followup:isModelFollowup(issue,doc.direction)})),relations:relations.results||[],files:files.results||[],
       archiveJobs:archive.results||[]}})});
   app.get("/api/e-belge/documents/:id/physical-operations",async c=>{
     const slug=slugOf(c),id=c.req.param("id"),user=await getAuthenticatedUser(c);
@@ -1152,7 +1152,7 @@ export function registerEBelgeCenterRoutes(app:Hono<AppEnv>){
       WHERE i.id=? AND i.document_id=? AND i.main_company_slug=? AND d.deleted_at IS NULL LIMIT 1`)
       .bind(issueId,id,slug).first<Row>();
     if(!issue)return c.json(error("ISSUE_NOT_FOUND","Kontrol kaydı bulunamadı."),404);
-    if(["EARLY_DISPATCH_XML_PENDING","EARLY_DISPATCH_SOURCE_CONFLICT","RECONCILE_DOCUMENT_REVIEW"].includes(issue.issue_code))return c.json(error("SOURCE_RECONCILIATION_REQUIRED","Kaynak mutabakatı tamamlanmadan bu kontrol elle kapatılamaz."),409);
+    if(["EARLY_DISPATCH_XML_PENDING","EARLY_DISPATCH_SOURCE_CONFLICT","RECONCILE_DOCUMENT_REVIEW","MODEL_NOT_FOUND","MODEL_MATCH_REVIEW"].includes(issue.issue_code))return c.json(error("SOURCE_RECONCILIATION_REQUIRED","Kaynak mutabakatı tamamlanmadan bu kontrol elle kapatılamaz."),409);
     if(issue.issue_code==="MANUAL_SOURCE_REVIEW_REQUIRED"){
       const user=await getAuthenticatedUser(c),b=await c.req.json<Row>().catch(()=>({}));
       if(!user?.id||!accountingTenantReadAllowed(user,slug)||!accountingAccess(user,"POST",c.req.path))return c.json(error("ACCOUNTING_FORBIDDEN","Bu firmada manuel belge doğrulaması için muhasebe yetkisi gerekir."),403);
