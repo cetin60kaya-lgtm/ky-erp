@@ -3,14 +3,14 @@
   "target": "production",
   "component": "worker",
   "sourceBranch": "codex/model-uretim-kontrol-merkezi-final",
-  "sourceCommit": "b5e29c493a8a050908830bf05b120d8468d1d44c",
+  "sourceCommit": "3189745da83f784a8347a76b67825b58626a3177",
   "requestedAt": "2026-12-06",
-  "attempt": 78,
+  "attempt": 79,
   "scope": [
-    "PR787_ISNET_WEEKDAY_AUTO_SYNC",
+    "PR788_ISNET_DIRECT_ERP_INTAKE",
     "NO_D1_MIGRATION_NO_FINANCIAL_POSTING"
   ],
-  "note": "PR #787 CI 47669700995 frontend and Worker passed. Weekday 20 min policy; no change to tenant automation opt-in, Drive gates, financial or official send.",
+  "note": "PR #788 frontend and Worker CI 47671661378 passed; independent ERP intake and simplified transfer. Existing Drive archival gates retained for Drive writes; automatic archive consumer and live office acceptance remain open. No migration, financial posting or official send.",
   "applyMigrations": false,
   "migrationApprovedByUser": false,
   "applyPhysical0062": false,
