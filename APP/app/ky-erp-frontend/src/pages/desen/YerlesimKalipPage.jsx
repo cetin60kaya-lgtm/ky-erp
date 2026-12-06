@@ -8,7 +8,6 @@ import DesenPlateFinder from "./DesenPlateFinder";
 import {openModel360Card} from "../../components/shared/model360Bridge";
 import {createDesignOperation,getDesignModel,getDesignModels,updateDesignOperation,uploadDesignWorkflowFile} from "../../services/desenWorkflowApi";
 import {DesenImage,EmptyState,ImagePreview,Pager,WideModal} from "./DesenWorkflowShared";
-const technicalLabel={READY:"Yerleşim hazır",WAITING:"Teknik iş bekliyor",REVIEW:"Teknik kanıt eksik",REVISION_PENDING:"Revize bekliyor",ARCHIVE_CLOSED:"—"};
 const OPEN=new Set(["WAITING","REVIEW","REVISION_PENDING"]);
 export default function YerlesimKalipPage({activeMainCompany}){
  const [models,setModels]=useState([]),[mode,setMode]=useState(()=>new URLSearchParams(window.location.search).get("modelId")?"NEW":"ALL"),[q,setQ]=useState(""),[company,setCompany]=useState(""),[modelId,setModelId]=useState(()=>new URLSearchParams(window.location.search).get("modelId")||""),[active,setActive]=useState(null),[page,setPage]=useState(0),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[message,setMessage]=useState(""),[pending,setPending]=useState(null);
