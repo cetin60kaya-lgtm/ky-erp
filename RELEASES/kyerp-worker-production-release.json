@@ -3,14 +3,14 @@
   "target": "production",
   "component": "worker",
   "sourceBranch": "codex/model-uretim-kontrol-merkezi-final",
-  "sourceCommit": "2850e34040d82cf1d40a776a6e811ac32954fed2",
+  "sourceCommit": "b5e29c493a8a050908830bf05b120d8468d1d44c",
   "requestedAt": "2026-12-06",
-  "attempt": 77,
+  "attempt": 78,
   "scope": [
-    "PR786_EBELGE_UBL_MODEL_ROUTING",
+    "PR787_ISNET_WEEKDAY_AUTO_SYNC",
     "NO_D1_MIGRATION_NO_FINANCIAL_POSTING"
   ],
-  "note": "PR #786 canonical frontend and Worker CI 47668985150 successful; code-only model evidence and outgoing LOT classification. Missing lines and actual dispatch reconciliation remain separate acceptance. No migration, export or financial posting.",
+  "note": "PR #787 CI 47669700995 frontend and Worker passed. Weekday 20 min policy; no change to tenant automation opt-in, Drive gates, financial or official send.",
   "applyMigrations": false,
   "migrationApprovedByUser": false,
   "applyPhysical0062": false,
