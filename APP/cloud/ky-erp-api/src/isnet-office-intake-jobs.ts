@@ -56,7 +56,7 @@ export async function acceptOfficeIntakeDocument(db:DB,lease:OfficeFence,form:Fo
  if(!entry||form.get("jobId")!==j.id||form.get("source")!==entry.source||form.get("ettn")!==entry.ettn||form.get("fence")!==lease.fence)throw Error("INTAKE_TASK_MISMATCH");
  const tax=await officeReadCompanyTax(db,lease.tenant,j.taxHash);
  let xml:ArrayBuffer,identity:Identity,pdf:ArrayBuffer|null=null;
- try{const x=form.get("xml"),p=form.get("pdf");if(form.get("result")!=="OK"||!(x instanceof File)||x.size>OFFICE_ARCHIVE_MAX_BYTES)throw Error("UBL_FILE_REQUIRED");
+ try{const x=form.get("xml"),p=form.get("pdf");if(form.get("result")==="FAILED")throw Error(String(form.get("errorCode")||"DOCUMENT_READ_FAILED"));if(form.get("result")!=="OK"||!(x instanceof File)||x.size>OFFICE_ARCHIVE_MAX_BYTES)throw Error("UBL_FILE_REQUIRED");
  xml=await x.arrayBuffer();identity=validateOfficeArchiveXml(xml,entry,tax,j.from,j.to);
  // Optional PDF cannot suppress an independently valid XML. An invalid or
  // missing PDF remains visibly pending and is never attached to the document.
