@@ -26,7 +26,7 @@ export async function readDesenSourceOverview(c:Context<Env>,slug:string,offsetV
   try{
    const data=await c.env.DB.prepare(DESEN_ROLE_INDEX_SQL).bind(slug,b.storage_connection_id,lo,hi,slug,slug,role,role).first<Row>();
    const indexed=Number(data?.indexed||0),linked=Number(data?.linked||0);
-   return {...base,readStatus:"OK",indexed,linked,unlinked:indexed-linked,previewPending:role==="MODEL_IMAGE"?Number(data?.preview_pending||0):null,sampleLimited:Number(data?.sampled||0)>=501};
+   return {...base,readStatus:"OK",indexed,linked,unlinked:indexed-linked,previewPending:role==="MODEL_IMAGE"?Number(data?.preview_pending||0):null,sampleLimited:false};
   }catch{return {...base,readStatus:"READ_ERROR"};}
  }));
  let candidates:Row[]=[];let nextOffset:number|null=null;let candidateStatus="OK";
@@ -35,7 +35,7 @@ export async function readDesenSourceOverview(c:Context<Env>,slug:string,offsetV
   const [lo,hi]=bounds(b[0].root_path);
   try{
    if(lo==="/")throw Error("SOURCE_ROOT_REQUIRED");
-   const rows=(await c.env.DB.prepare("WITH page AS (SELECT l.* FROM file_hub_locations l WHERE l.main_company_slug=? AND l.storage_connection_id=? AND l.relative_path>=? AND l.relative_path<? AND l.is_available=1 ORDER BY l.relative_path,l.id LIMIT 31 OFFSET ?) SELECT page.id location_id,page.relative_path,page.provider_file_id,page.provider_modified_at,a.id asset_id,a.file_name,CASE WHEN json_valid(a.metadata) THEN json_extract(a.metadata,'$.providerSha256') END provider_sha256,a.status,EXISTS(SELECT 1 FROM file_hub_relations r WHERE r.main_company_slug=a.main_company_slug AND r.file_asset_id=a.id AND r.entity_type IN ('MODEL','DOCUMENT')) linked FROM page LEFT JOIN file_hub_assets a ON a.id=page.file_asset_id AND a.main_company_slug=page.main_company_slug ORDER BY page.relative_path,page.id").bind(slug,b[0].storage_connection_id,lo,hi,offset).all<Row>()).results||[];
+   const rows=(await c.env.DB.prepare("WITH page AS (SELECT l.* FROM file_hub_locations l WHERE l.main_company_slug=? AND l.storage_connection_id=? AND l.relative_path>=? AND l.relative_path<? AND l.is_available=1 ORDER BY l.provider_modified_at DESC,l.id LIMIT 31 OFFSET ?) SELECT page.id location_id,page.relative_path,page.provider_file_id,page.provider_modified_at,a.id asset_id,a.file_name,CASE WHEN json_valid(a.metadata) THEN json_extract(a.metadata,'$.providerSha256') END provider_sha256,a.status,EXISTS(SELECT 1 FROM file_hub_relations r WHERE r.main_company_slug=a.main_company_slug AND r.file_asset_id=a.id AND r.entity_type IN ('MODEL','DOCUMENT')) linked FROM page LEFT JOIN file_hub_assets a ON a.id=page.file_asset_id AND a.main_company_slug=page.main_company_slug ORDER BY page.relative_path,page.id").bind(slug,b[0].storage_connection_id,lo,hi,offset).all<Row>()).results||[];
    nextOffset=rows.length>30?offset+30:null;
    candidates=rows.slice(0,30).filter(r=>r.status==="AVAILABLE"&&!Number(r.linked)).map(r=>({assetId:r.asset_id,locationId:r.location_id,fileName:r.file_name,relativePath:r.relative_path,modelName:sourceModelFolder(text(r.relative_path),text(b[0].root_path)),providerFileId:r.provider_file_id,providerModifiedAt:r.provider_modified_at,sha256:r.provider_sha256,canReview:!!sourceModelFolder(text(r.relative_path),text(b[0].root_path))&&archiveSha(r.provider_sha256)&&archiveRoleForPath([{module_code:"DESEN",purpose_code:"MODEL_SOURCE",root_path:b[0].root_path}],text(r.relative_path),text(r.file_name))==="MODEL_SOURCE"}));
   }catch{candidateStatus="READ_ERROR";}
