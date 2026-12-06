@@ -331,22 +331,9 @@ async function upsertCanonicalModel(c: Context<AppEnv>, id: string, data: Row, s
 }
 
 async function listWorkflowModels(c: Context<AppEnv>, slug: string): Promise<Row[]> {
-  const workflowModels = (await storeList(c, MODEL_SCOPE, slug)).map(modelView);
-  let canonicalRows: Row[] = [];
-  try {
-    canonicalRows = await canonicalModelRows(c, slug);
-  } catch {
-    canonicalRows = [];
-  }
-  const canonicalIds = new Set(canonicalRows.map((row) => text(row.id)).filter(Boolean));
-  for (const workflow of workflowModels) {
-    if (!canonicalIds.has(text(workflow.id))) {
-      await upsertCanonicalModel(c, text(workflow.id), workflow, slug);
-    }
-  }
-  if (workflowModels.some((row) => !canonicalIds.has(text(row.id)))) {
-    canonicalRows = await canonicalModelRows(c, slug);
-  }
+  // List reads never create, restore or update canonical models, even on a transient D1 failure.
+  const [workflowData,canonicalRows]=await Promise.all([storeList(c,MODEL_SCOPE,slug),canonicalModelRows(c,slug)]);
+  const workflowModels=workflowData.map(modelView);
   const workflowById = new Map(workflowModels.map((row) => [text(row.id), row]));
   const rows = canonicalRows.map((row) => {
     const canonical = canonicalRecordView(row);
@@ -363,10 +350,6 @@ async function listWorkflowModels(c: Context<AppEnv>, slug: string): Promise<Row
       sourceType: workflow.sourceType || canonical.sourceType,
     });
   });
-  const included = new Set(rows.map((row) => text(row.id)));
-  for (const workflow of workflowModels) {
-    if (!included.has(text(workflow.id))) rows.push(workflow);
-  }
   // One tenant-scoped aggregate, not one provider call per model. Never mutate source dates.
   const facts=await c.env.DB.prepare(`SELECT r.entity_id,
     MIN(CASE WHEN r.relation_type IN ('MODEL_SOURCE','MODEL_IMAGE') THEN json_extract(a.metadata,'$.providerCreatedAt') END) originalCreatedAt,
@@ -1159,13 +1142,13 @@ function filterModelRows(c: Context<AppEnv>, rows: Row[]) {
       const at=byTime(a.modelSourceCreatedAt),bt=byTime(b.modelSourceCreatedAt);
       return (!at||!bt?Number(!at)-Number(!bt):sort==="model_date_asc"?at-bt:bt-at)||text(a.modelName).localeCompare(text(b.modelName),"tr")||text(a.id).localeCompare(text(b.id));
     }
-    if (sort === "file_added_desc")
-      return byTime(b.lastFileAddedAt)-byTime(a.lastFileAddedAt)||byTime(b.createdAt)-byTime(a.createdAt)||text(a.id).localeCompare(text(b.id));
-    if (sort === "source_desc")
-      return byTime(b.sourceModifiedAt) - byTime(a.sourceModifiedAt);
+    if (sort === "file_added_desc" || sort === "file_added_asc")
+      return (sort==="file_added_asc"?byTime(a.lastFileAddedAt)-byTime(b.lastFileAddedAt):byTime(b.lastFileAddedAt)-byTime(a.lastFileAddedAt))||text(a.id).localeCompare(text(b.id));
+    if (sort === "source_desc" || sort === "source_asc")
+      return (sort==="source_asc"?byTime(a.sourceModifiedAt)-byTime(b.sourceModifiedAt):byTime(b.sourceModifiedAt)-byTime(a.sourceModifiedAt))||text(a.id).localeCompare(text(b.id));
     if (sort === "updated_desc")
       return byTime(b.updatedAt) - byTime(a.updatedAt);
-    return byTime(b.createdAt) - byTime(a.createdAt);
+    return (sort==="created_asc"?byTime(a.createdAt)-byTime(b.createdAt):byTime(b.createdAt)-byTime(a.createdAt))||text(a.id).localeCompare(text(b.id));
   });
   return filtered;
 }
