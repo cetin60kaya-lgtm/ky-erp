@@ -1,3 +1,4 @@
+import {compactDesenModel} from "./desen-list-summary.ts";
 import {selectDesignCover,isDesignCover,latestDesignFile,technicalPreviewName,modelSourceCreation} from "./desen-cover-policy.ts";
 import {matchesDesenIssue} from "./desen-issue-filter.ts";
 import {AREAS} from "./desen-placement-engine.ts";
@@ -1316,7 +1317,8 @@ export function registerDesenWorkflowRoutes(app: Hono<AppEnv>) {
       c,
       await listWorkflowModels(c, slug),
     );
-    const rows = allRows.slice(0, limit);
+    const selected = allRows.slice(0, limit);
+    const rows = c.req.query("view")==="compact" ? selected.map(compactDesenModel) : selected;
     return c.json({
       ok: true,
       success: true,
