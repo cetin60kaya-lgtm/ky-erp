@@ -59,14 +59,14 @@ test("Tüm modüllerin ilk ve tek işlem grupları doğrudan, kalanları açıl�
   }
 });
 
-test("e-Belge 30 rotanın tamamını korur, günlük işler önde ve servis kabulü ayrı", () => {
-  const module = MODULES.find(m => m.key === "e-belge");
-  const sections = buildShellMenuSections(module, getModuleGroups(module));
-  assert.deepEqual(sections[0].tabs.map(t => t[0]), ["genel-bakis","olustur","belgeleri-al","belge-havuzu","is-akislari"]);
-  const keys = sections.flatMap(s => s.tabs.map(t => t[0]));
-  assert.equal(keys.length, 30);
-  assert.equal(new Set(keys).size, 30);
-  const technical = sections.find(s => s.label === "Servis Kabulü & Ayarlar");
-  assert.equal(technical.direct, false);
-  assert.deepEqual(technical.tabs.map(t => t[0]), ["entegrasyonlar","gorsel-sablonlar","other-docs","responses","send-queue","earchive-cancel"]);
+test("e-Belge tek günlük merkez; eski 30 rota kayıtlı, ayrı menü zorunluluğu yok", () => {
+ const module=MODULES.find(m=>m.key==="e-belge");
+ const sections=buildShellMenuSections(module,getModuleGroups(module));
+ assert.deepEqual(sections[0].tabs.map(t=>t[0]),["belge-havuzu","olustur","belgeleri-al"]);
+ const registered=getModuleTabs(module).map(t=>t[0]);
+ assert.equal(registered.length,30);
+ assert.equal(new Set(registered).size,30);
+ const visible=sections.flatMap(s=>s.tabs.map(t=>t[0]));
+ for(const key of ["eslestirmeler","onay-sorunlar","muhasebe-onayi","eksik-orijinaller"]){assert.ok(registered.includes(key));assert.ok(!visible.includes(key))}
+ assert.ok(visible.includes("entegrasyonlar"));
 });

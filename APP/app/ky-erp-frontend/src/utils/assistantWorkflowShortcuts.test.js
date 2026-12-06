@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {allowedAssistantShortcuts,assistantShortcut} from "../pages/modules/aiErpShortcuts.js";
-import {MODULES} from "../app/moduleRegistry.js";
+import {MODULES,findTab} from "../app/moduleRegistry.js";
 
 test("all offered shortcuts target existing tabs; untrusted targets aren't accepted",()=>{
  const owner={role:"SUPER_ADMIN"};
@@ -10,7 +10,7 @@ test("all offered shortcuts target existing tabs; untrusted targets aren't accep
  assert.equal(links.length,4);
  for(const link of links){
   const m=MODULES.find(m=>m.key===link.module);
-  assert.ok(m?.groups.some(g=>g.tabs.some(t=>t[0]===link.tabKey)),link.tabKey);
+  assert.ok(findTab(m,link.tabKey),link.tabKey);
  }
  assert.equal(assistantShortcut("/e-belge/muhasebe-onayi",owner),null);
  assert.equal(assistantShortcut({code:"INVOICE_DRAFT"},owner),null);

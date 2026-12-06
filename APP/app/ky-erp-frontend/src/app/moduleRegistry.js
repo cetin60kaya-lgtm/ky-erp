@@ -216,10 +216,7 @@ function withOperationalGroups(module) {
     };
   }
   if (module.key === "e-belge") {
-    return {
-      ...module,
-      label: "e-Belge Merkezi",
-      groups: [
+    const legacyGroups=[
         { label: "Günlük İşlemler", tabs: [["genel-bakis", "Genel Bakış", "dashboard"], ["olustur", "e-Belge Oluştur", "dosya"], ["belgeleri-al", "Belge Aktarımı", "upload"], ["belge-havuzu", "Belge Havuzu", "upload"], ["is-akislari", "Sevk ve Faturalandırma", "file-check"]] },
         { label: "Faturalar", tabs: [["gelen-faturalar", "Gelen Faturalar", "dosya"], ["okunmamis-faturalar", "Okunmamış Faturalar", "dosya"], ["giden-faturalar", "Giden Faturalar", "dosya"], ["earchive-out", "Giden e-Arşiv", "dosya"]] },
         { label: "İrsaliyeler", tabs: [["gelen-irsaliyeler", "Gelen İrsaliyeler", "dosya"], ["okunmamis-irsaliyeler", "Okunmamış İrsaliyeler", "dosya"], ["giden-irsaliyeler", "Giden İrsaliyeler", "dosya"]] },
@@ -227,8 +224,13 @@ function withOperationalGroups(module) {
         { label: "Kontrol & Onay", tabs: [["eslestirmeler", "Belge Eşleştirme", "file-check"], ["onay-sorunlar", "Belge Kontrol ve Onay", "uyari"], ["muhasebe-onayi", "Muhasebe Onayı Bekleyenler", "file-check"], ["eksik-orijinaller", "Eksik XML / PDF", "uyari"]] },
         { label: "Dosya, Arşiv & Başvuru", tabs: [["dosya-kutusu", "Dosya Kutusu", "dosya"], ["arsiv-cikti", "Belge Arşivi ve Çıktılar", "dosya"], ["reports", "Raporlar", "raporlar"], ["directory", "Cari / Ürün / Adres", "firma-kartlari"]] },
         { label: "Servis Kabulü & Ayarlar", tabs: [["entegrasyonlar", "Entegrasyon Yönetimi", "ayarlar"], ["gorsel-sablonlar", "Belge Şablonları", "dosya"], ["other-docs", "Diğer e-Belgeler", "dosya"], ["responses", "Belge Yanıtları", "dosya"], ["send-queue", "Gönderim Takibi", "dosya"], ["earchive-cancel", "İptal ve İtirazlar", "uyari"]] },
-      ],
-    };
+    ];
+    const groups=[
+      {label:"Günlük İşlemler",tabs:[["belge-havuzu","İşlem Merkezi","file-check"],["olustur","e-Belge Oluştur","dosya"],["belgeleri-al","Belge Aktarımı","upload"]]},
+      {label:"Diğer İşlemler",tabs:[["genel-bakis","Genel Bakış","dashboard"],["is-akislari","Sevk ve Faturalandırma","file-check"],["arsiv-cikti","Belge Arşivi ve Çıktılar","dosya"],["entegrasyonlar","Entegrasyon Yönetimi","ayarlar"]]},
+    ];
+    const visible=new Set(groups.flatMap(g=>g.tabs.map(t=>t[0])));
+    return {...module,label:"e-Belge Merkezi",groups,hiddenTabs:legacyGroups.flatMap(g=>g.tabs).filter(t=>!visible.has(t[0]))};
   }
   if (module.key === "asistan") return { ...module, label: "Asistan" };
   return module;

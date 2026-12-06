@@ -1,5 +1,10 @@
 # KY ERP — GÜNCEL DEVAM + YAPILAN İŞLER ANA KAYNAĞI
 
+## 06.12.2026 — e-Belge tek günlük işlem merkezi
+
+Belge Havuzu günlük ana merkez, eski rotalar korunur. Kontrol ve eşleştirme makbuzu sonrası sabit mali onay listesi; mevcut server yetki ve mali kanıt kapıları korunur. Fatura/irsaliye taslakları, aktarım, yükleme ve dosya kutusu ortalanmış pencereler. Ayrıntılar: [KY_EBELGE_TEK_ISLEM_MERKEZI_20261206.md](KY_EBELGE_TEK_ISLEM_MERKEZI_20261206.md). CI/yayın ve canlı kabul bekliyor; gerçek belgeler değiştirilmedi.
+
+
 ## 06.12.2026 — DESEN tek çalışma merkezi
 
 Görsel baskı bölgesi seçimi, mevcut modele bağlı teknik giriş, Drive PDF arşivi, ayrı bölge önizlemesi, dört bağımsız indeks sağlık okuması ve rapor/CSV kontrol filtreleri. Mevcut canonical model/QR/Drive sync korunur. Ayrıntı: [DESEN_TEK_CALISMA_MERKEZI_20261206.md](DESEN_TEK_CALISMA_MERKEZI_20261206.md). CI ve gerçek canlı kabul ayrı; eski dosya belirsizlikleri otomatik onaylanmaz.
