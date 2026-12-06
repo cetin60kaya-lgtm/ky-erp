@@ -1,5 +1,9 @@
 # KY ERP — PROJE KONTROL MERKEZİ
 
+## 06.12.2026 — e-Belge model açıklaması ve LOT ayrımı
+
+UBL mal/hizmet adı, açıklama ve not ayrı kanıt; firma kapsamlı tam kelime model eşleştirmesi, satışta isimden kimyasal/tedarikçi çıkarımı yok, açık ürün kartı LOT politikası korunur. Mevcut resmî çıkış belgelerinde XML kimliği ve satır/tutarlar doğrulanırsa yalnız metadata yenilenir. Eksik sıfır kalem onarımı ve bağlı irsaliye miktarının gerçek canlı kabulü ayrıca açık; kesin kayıt ve kaynak dosyalar değiştirilmedi. CI ve yayın kanıtı bekleniyor.
+
 ## 06.12.2026 — e-Belge belge türüne göre nihai sol menü
 
 Kullanıcı onaylı görünüm: Genel Bakış / İşlem Merkezi / e-Belge Oluştur doğrudan; e-Fatura ve e-İrsaliye kendi gelen/giden/taslakları ile açılır grup; e-Arşiv giden/taslak ayrı grup. Aktarım, arşiv ve raporlar, diğer işlemler korunur. #784 çalışma alanı, 30 mevcut rota, veri ve API motoru değişmez. Kaynak kontrolleri ve regresyon sözleşmesi güncellendi; Cloudflare test/build ve gerçek canlı kabul ayrı kanıt gerektirir.

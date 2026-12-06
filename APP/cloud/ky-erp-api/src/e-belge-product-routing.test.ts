@@ -81,3 +81,14 @@ test("kimyasal kalem LOT ve gider sinifini birlikte tasir", () => {
   assert.equal(result.lotRequired, true);
   assert.equal(result.expenseCategoryName, "Kimya / Boya");
 });
+
+
+test("word boundaries and outgoing service never invent chemical inventory",()=>{
+  for(const description of ["Kesimden baskıya sevk","123/SIMSAL/MAT YESIL/100","Boya baskı hizmeti"]){
+    const row=eBelgeProductRouting(null,{description,documentDirection:"OUTGOING"},{isChemicalSupplier:true,requireLot:true});
+    assert.equal(row.routing,"EXPENSE");assert.equal(row.lotRequired,false);
+  }
+  assert.equal(eBelgeProductRouting(null,{description:"Kesimden baskıya sevk"},{}).chemical,false);
+  assert.equal(eBelgeProductRouting(null,{description:"SIM pigment"},{}).lotRequired,true);
+  assert.equal(eBelgeProductRouting({name:"SIM",raw:{routingType:"BOYAHANE"}},{description:"SIM",documentDirection:"OUTGOING"},{}).lotRequired,true);
+});

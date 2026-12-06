@@ -51,7 +51,7 @@ function xmlTag(xml: string, names: string[]) {
 
 /** Only root-level UBL basic fields can identify a document.
  * Supplier/customer PartyIdentification IDs must never become document IDs. */
-function xmlRootField(xml: string, name: "ID" | "IssueDate") {
+function xmlRootField(xml: string, name: "ID" | "IssueDate" | "Note") {
   const tags = /<(\/?)(?:[A-Za-z0-9_]+:)?([A-Za-z0-9_]+)\b[^>]*>/g;
   let depth = 0;
   let rootStarted = false;
@@ -212,7 +212,10 @@ export function parseCanonicalEBelgeUbl(xml: string, directionInput: string): Ro
       )?.[1],
     );
 
-    const description=xmlTag(item, ["Name", "Description"]);
+    const itemName=xmlTag(item, ["Name"]);
+    const itemDescription=xmlTag(item, ["Description"]);
+    const lineNote=xmlTag(block, ["Note"]);
+    const description=itemName||itemDescription;
     const packaging=packageWeightFromItem(description,quantity,unitCode);
     return {
       lineNo: index + 1,
@@ -221,6 +224,7 @@ export function parseCanonicalEBelgeUbl(xml: string, directionInput: string): Ro
         nestedId(item, "StandardItemIdentification"),
       supplierProductCode: nestedId(item, "SellersItemIdentification"),
       description,
+      itemName,itemDescription,lineNote,
       ...packaging,
       quantity,
       unitCode,
@@ -279,6 +283,7 @@ export function parseCanonicalEBelgeUbl(xml: string, directionInput: string): Ro
     lines,
     parserVersion: "ubl-tr-e-belge-v2",
     rawMetadata: {
+      documentNote: xmlRootField(xml,"Note"),
       profileId: xmlTag(xml, ["ProfileID"]),
       invoiceTypeCode: xmlTag(xml, ["InvoiceTypeCode"]),
       dispatchReferences: [...new Set(dispatchReferences)],

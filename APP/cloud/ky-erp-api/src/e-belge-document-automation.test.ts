@@ -84,3 +84,15 @@ test("UBL incoming chemical: LOT, quantity, address and supplier contact extract
   assert.equal(result.rawMetadata.supplierDetails.phone,"02120000000");
   assert.match(result.rawMetadata.supplierDetails.address,/ÖRNEK CADDE/);
 });
+
+
+test("UBL distinct name, description and note; exact customer model token",()=>{
+ const xml='<Invoice><ID>HKN2026000000001</ID><IssueDate>2026-01-01</IssueDate><Note>MODEL: ORNEK</Note><InvoiceLine><InvoicedQuantity unitCode="C62">12</InvoicedQuantity><Note>satır notu</Note><Item><Name>Kesimden baskıya sevk</Name><Description>2LI ORNEK-E-UST,27Y</Description></Item></InvoiceLine></Invoice>';
+ const p=parseCanonicalEBelgeUbl(xml,"OUTGOING");
+ assert.equal(p.lines[0].description,"Kesimden baskıya sevk");assert.equal(p.lines[0].itemDescription,"2LI ORNEK-E-UST,27Y");assert.equal(p.lines[0].lineNote,"satır notu");assert.equal(p.rawMetadata.documentNote,"MODEL: ORNEK");
+ const models=[{id:"a",model_name:"ORNEK",company_id:"c"},{id:"b",model_name:"ORNEK",company_id:"other"}];
+ assert.equal(chooseCanonicalDocumentModels({models,companyId:"c",lines:p.lines}).modelId,"a");
+ assert.equal(chooseCanonicalDocumentModels({models,companyId:"c",lines:[{description:"ORNEKLER"}]}).modelId,"");
+ assert.equal(chooseCanonicalDocumentModels({models,companyId:"c",lines:[{description:"Hizmet"}],documentNote:"MODEL: ORNEK"}).modelId,"a");
+ assert.equal(chooseCanonicalDocumentModels({models:[...models,{id:"c2",model_name:"IKINCI",company_id:"c"}],companyId:"c",lines:[{description:"ORNEK",itemDescription:"IKINCI"}]}).status,"AMBIGUOUS");
+});
