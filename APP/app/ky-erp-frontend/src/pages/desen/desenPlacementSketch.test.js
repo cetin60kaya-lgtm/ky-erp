@@ -1,0 +1,6 @@
+import test from "node:test";import assert from "node:assert/strict";
+import {placementSketch,movePlacement,placementPreset} from "./desenPlacementSketch.js";
+const r={width:10,height:8,garmentWidth:40,garmentHeight:50,horizontal:"CENTER",horizontalOffset:0,vertical:"LEG_HEM",verticalOffset:5};
+test("real pattern and hem dimensions determine blue region",()=>{assert.deepEqual(placementSketch(r),{x:15,y:37,w:10,h:8,gw:40,gh:50});assert.equal(movePlacement(r,"left").horizontalOffset,14.5);assert.equal(movePlacement(r,"up").verticalOffset,5.5);});
+test("unknown or out of bounds dimensions never create a measured position",()=>{assert.equal(placementSketch({...r,garmentWidth:""}),null);assert.equal(placementSketch({...r,width:41}),null);assert.equal(movePlacement({...r,vertical:"FRONT_NECK"},"up"),null);assert.equal(movePlacement({...r,horizontal:"FROM_LEFT_SEAM",horizontalOffset:0},"left"),null);assert.equal(placementSketch({...r,vertical:"SHOULDER"}).y,null);});
+test("presets do not invent physical measurements",()=>{assert.equal(placementPreset("LEFT_LEG").vertical,"LEG_HEM");assert.equal(placementPreset("FRONT","CHEST").part,"Ön göğüs");assert.equal(placementPreset("FRONT").width,undefined);assert.equal(placementPreset("POCKET").verticalOffset,undefined);});
