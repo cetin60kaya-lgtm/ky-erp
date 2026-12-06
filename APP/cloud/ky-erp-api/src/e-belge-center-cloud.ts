@@ -105,7 +105,7 @@ function productRouting(product:Row|null,line:Row,supplierProfile:Row={}){return
 async function rerouteDocumentLines(c:Context<AppEnv>,slug:string,documentId:string,companyId:string){
   const [supplierProfile,doc]=await Promise.all([
     getEBelgeSupplierProfile(c,slug,companyId),
-    c.env.DB.prepare(`SELECT document_type FROM accounting_documents WHERE id=? AND main_company_slug=? LIMIT 1`).bind(documentId,slug).first<Row>(),
+    c.env.DB.prepare(`SELECT document_type,direction FROM accounting_documents WHERE id=? AND main_company_slug=? LIMIT 1`).bind(documentId,slug).first<Row>(),
   ]);
   const lines=(await c.env.DB.prepare(`SELECT * FROM accounting_document_lines WHERE main_company_slug=? AND document_id=? ORDER BY line_no`).bind(slug,documentId).all<Row>()).results||[];
   await resolveIssues(c,slug,documentId,["PRODUCT_UNMATCHED","LOT_REQUIRED","LOT_CONFLICT"]);
@@ -114,7 +114,7 @@ async function rerouteDocumentLines(c:Context<AppEnv>,slug:string,documentId:str
     let product=text(line.product_id)?await getEBelgeProduct(c,slug,text(line.product_id)):null;
     const match=product?{productId:text(product.id),product,status:"EXISTING",source:"EXISTING"}:await productMatch(c,slug,line,companyId);
     if(!product&&match.product)product=match.product;
-    const routing=productRouting(product,line,supplierProfile);
+    const routing=productRouting(product,{...line,documentDirection:doc?.direction},supplierProfile);
     const lotPolicy=resolveProductLotPolicy(product,routing.routing);
     const expense=await resolveEBelgeExpenseCategory(c,slug,{companyId,productId:match.productId||text(line.product_id),description:text(line.description),fallbackId:routing.expenseCategoryId,fallbackName:routing.expenseCategoryName});
     const previous=safeJson(line.raw_metadata),sourceLot=sourceDocumentLot(previous,isDispatch(doc?.document_type)?"DISPATCH":"INVOICE");
@@ -178,7 +178,7 @@ async function linkDocumentCanonicalModels(c:Context<AppEnv>,slug:string,documen
   const list=lines.results||[],current=safeJson(doc.raw_metadata);
   const result=chooseCanonicalDocumentModels({models:models.results||[],lines:list,fileName,
     documentNo:text(doc.document_no),companyId:text(doc.party_company_id),
-    explicitModelName:text(current.modelName||current.modelAdi||current.documentModelName)});
+    explicitModelName:text(current.modelName||current.modelAdi||current.documentModelName),documentNote:text(current.documentNote)});
   if(result.status==="CONFLICT"||result.status==="AMBIGUOUS"){
     await addIssue(c,slug,documentId,"MODEL_MATCH_REVIEW","Belge model adı birden fazla kartla eşleşti veya kalemlerle çelişti.","ERROR","model");
     return;
@@ -276,7 +276,7 @@ async function createDocument(c:Context<AppEnv>,slug:string,p:Row,asset:Row){
   await insertDynamic(c,"accounting_documents",{id,main_company_slug:slug,direction:p.direction,document_type:p.documentType,provider_type:providerType,provider_document_id:text(p.providerDocumentId)||null,source_type:sourceType,status:text(p.status)||"REVIEW_REQUIRED",record_scope:text(p.recordScope)||"OFFICIAL",document_no:text(p.documentNo)||null,uuid:text(p.uuid)||null,issue_date:text(p.issueDate)||null,due_date:text(p.dueDate)||null,currency:text(p.currency)||"TRY",party_company_id:match.companyId||null,party_name:text(p.partyName)||null,party_tax_no:cleanTax(p.partyTaxNo)||null,subtotal:numberValue(p.subtotal),tax_total:numberValue(p.taxTotal),discount_total:numberValue(p.discountTotal),payable_total:numberValue(p.payableTotal),file_asset_id:asset.id,xml_file_asset_id:asset.ext==="XML"?asset.id:null,pdf_file_asset_id:asset.ext==="PDF"?asset.id:null,parser_version:text(p.parserVersion)||null,raw_metadata:meta,created_at:ts,updated_at:ts});
   const lines=Array.isArray(p.lines)?p.lines:[];
   for(let i=0;i<lines.length;i++){
-    const l=lines[i],pm=await productMatch(c,slug,l,match.companyId),routing=productRouting(pm.product,l,supplierProfile),lotPolicy=resolveProductLotPolicy(pm.product,routing.routing),expense=await resolveEBelgeExpenseCategory(c,slug,{companyId:match.companyId,productId:pm.productId,description:text(l.description),fallbackId:routing.expenseCategoryId,fallbackName:routing.expenseCategoryName}),sourceLot=text(l.lotNo),raw={lotNo:sourceLot,invoiceLotNo:isInvoice(p.documentType)?sourceLot:"",dispatchLotNo:isDispatch(p.documentType)?sourceLot:"",productMatchSource:pm.source,routingType:routing.routing,chemical:routing.chemical,lotPolicy,lotRequired:lotPolicy==="REQUIRED",expenseCategoryId:expense?.categoryId||routing.expenseCategoryId||null,expenseCategoryName:expense?.categoryName||routing.expenseCategoryName||null,expenseCategorySource:expense?.source||null,expenseRuleId:expense?.ruleId||null,warehouse:routing.warehouse||null,extractionConfidence:l.extractionConfidence||null,packageWeightKg:numberValue(l.packageWeightKg),packageCount:numberValue(l.packageCount),calculatedKg:numberValue(l.calculatedKg),stockUnitReviewRequired:l.requiresStockUnitReview===true,packageReviewRequired:l.requiresStockUnitReview===true||pm.packageReviewRequired===true,packageReviewConfirmedAt:null,productIdentityNeedsReview:["AMBIGUOUS","PACKAGE_CONFLICT"].includes(text(pm.source))||pm.status==="AMBIGUOUS",productMatchNote:text(pm.matchNote),productMatchStatus:pm.status};
+    const l=lines[i],pm=await productMatch(c,slug,l,match.companyId),routing=productRouting(pm.product,{...l,documentDirection:p.direction},supplierProfile),lotPolicy=resolveProductLotPolicy(pm.product,routing.routing),expense=await resolveEBelgeExpenseCategory(c,slug,{companyId:match.companyId,productId:pm.productId,description:text(l.description),fallbackId:routing.expenseCategoryId,fallbackName:routing.expenseCategoryName}),sourceLot=text(l.lotNo),raw={itemName:text(l.itemName),itemDescription:text(l.itemDescription),lineNote:text(l.lineNote),lotNo:sourceLot,invoiceLotNo:isInvoice(p.documentType)?sourceLot:"",dispatchLotNo:isDispatch(p.documentType)?sourceLot:"",productMatchSource:pm.source,routingType:routing.routing,chemical:routing.chemical,lotPolicy,lotRequired:lotPolicy==="REQUIRED",expenseCategoryId:expense?.categoryId||routing.expenseCategoryId||null,expenseCategoryName:expense?.categoryName||routing.expenseCategoryName||null,expenseCategorySource:expense?.source||null,expenseRuleId:expense?.ruleId||null,warehouse:routing.warehouse||null,extractionConfidence:l.extractionConfidence||null,packageWeightKg:numberValue(l.packageWeightKg),packageCount:numberValue(l.packageCount),calculatedKg:numberValue(l.calculatedKg),stockUnitReviewRequired:l.requiresStockUnitReview===true,packageReviewRequired:l.requiresStockUnitReview===true||pm.packageReviewRequired===true,packageReviewConfirmedAt:null,productIdentityNeedsReview:["AMBIGUOUS","PACKAGE_CONFLICT"].includes(text(pm.source))||pm.status==="AMBIGUOUS",productMatchNote:text(pm.matchNote),productMatchStatus:pm.status};
     await c.env.DB.prepare(`INSERT INTO accounting_document_lines(id,main_company_slug,document_id,line_no,product_id,product_code,supplier_product_code,description,quantity,unit_code,unit_price,discount_total,tax_rate,tax_amount,line_total,match_status,match_confidence,raw_metadata,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(crypto.randomUUID(),slug,id,Number(l.lineNo||i+1),pm.productId||null,text(l.productCode)||null,text(l.supplierProductCode)||null,text(l.description)||null,numberValue(l.quantity),text(l.unitCode)||routing.defaultUnit||null,numberValue(l.unitPrice),numberValue(l.discountTotal),numberValue(l.taxRate),numberValue(l.taxAmount),numberValue(l.lineTotal),pm.productId?"AUTO_MATCHED":"UNMATCHED",pm.productId?1:0,JSON.stringify(raw),ts,ts).run();
     if(!pm.productId&&routing.routing!=="EXPENSE")await addIssue(c,slug,id,"PRODUCT_UNMATCHED",`${text(l.description)||`Kalem ${i+1}`} stok/Boyahane kalemi; ürün kartıyla eşleşmeden LOT/stok akışına alınamaz.`,"ERROR","lines");
     if(raw.productIdentityNeedsReview)await addIssue(c,slug,id,"PRODUCT_IDENTITY_REVIEW",
@@ -560,13 +560,66 @@ async function autoReconcileInvoicesAfterDispatch(c:Context<AppEnv>,slug:string,
 function lineLotNo(line:Row,kind:"INVOICE"|"DISPATCH"){return sourceDocumentLot(safeJson(line.raw_metadata),kind)}
 function rowDocument(row:Row,lines:Row[]){return{id:text(row.id),documentNo:text(row.document_no),partyCompanyId:text(row.party_company_id),partyTaxNo:cleanTax(row.party_tax_no),direction:text(row.direction),issueDate:row.issue_date,lines:lines.map(l=>({id:text(l.id),productId:text(l.product_id),productCode:text(l.product_code),supplierProductCode:text(l.supplier_product_code),description:text(l.description),quantity:numberValue(l.quantity),unitCode:text(l.unit_code),lotNo:lineLotNo(l,isDispatch(row.document_type)?"DISPATCH":"INVOICE")}))}}
 
+
+// Source evidence repair: existing official outgoing HKN/DDM, never a new document.
+// Existing nonempty lines are not replaced. Zero-line recovery is deliberately
+// fail-closed until the separately verified source/financial repair is available.
+async function refreshOutgoingModelEvidence(c:Context<AppEnv>,slug:string,doc:Row){
+  if(upper(doc.direction)!=="OUTGOING"||!archiveDocumentIdentity(text(doc.document_no))||doc.posted_at||
+    ["POSTED","FINALIZING","FINALIZE_RETRY","APPROVED"].includes(upper(doc.status)))return;
+  const id=text(doc.id),meta=safeJson(doc.raw_metadata);
+  const rows=(await c.env.DB.prepare("SELECT * FROM accounting_document_lines WHERE main_company_slug=? AND document_id=? ORDER BY line_no").bind(slug,id).all<Row>()).results||[];
+  if(!rows.length){
+    await addIssue(c,slug,id,"LINES_MISSING","Orijinal XML ile kalem mutabakatı ve güvenli kalem onarımı gerekli.","ERROR","lines");
+    return;
+  }
+  if(!text(doc.xml_file_asset_id)||meta.modelEvidenceVersion===1)return;
+  const asset=await readFileHubAssetForMail(c,slug,text(doc.xml_file_asset_id),20*1024*1024);
+  if(!/\.xml$/i.test(text(asset.fileName))&&!/xml/i.test(text(asset.mimeType)))throw Object.assign(Error("Orijinal XML doğrulanamadı."),{code:"MODEL_SOURCE_XML_REQUIRED"});
+  const raw=parseCanonicalEBelgeUbl(new TextDecoder("utf-8",{fatal:true}).decode(asset.bytes),"OUTGOING");
+  const parsed=await resolveManualDirection(c,slug,"AUTO",raw,isDispatch(raw.documentType)?"IRSALIYE":"FATURA");
+  const check=verifiedXmlPartyRecoveryDecision({...doc,party_company_id:null},parsed);
+  const money=(a:unknown,b:unknown)=>a!=null&&b!=null&&Number.isFinite(Number(a))&&Number.isFinite(Number(b))&&Math.abs(Number(a)-Number(b))<0.005;
+  const sameEttn=Boolean(normalizedEttn(doc.uuid)&&normalizedEttn(doc.uuid)===normalizedEttn(parsed.uuid));
+  const owner=await mainCompanyIdentity(c,slug);
+  if(!check.ok||!sameEttn||!owner.taxNos.includes(cleanTax(parsed.supplierTaxNo))||
+    upper(doc.currency)!==upper(parsed.currency)||!money(doc.payable_total,parsed.payableTotal)||
+    !money(doc.subtotal,parsed.subtotal)||!money(doc.tax_total,parsed.taxTotal)||
+    !money(doc.discount_total,parsed.discountTotal)||!equalSourceLines(rows,parsed.lines)||
+    rows.length!==parsed.lines.length)
+    throw Object.assign(Error("XML ile mevcut belge/kalem kimliği uyuşmadı; belge değiştirilmedi."),{code:"MODEL_SOURCE_EVIDENCE_CONFLICT"});
+  const sourceRows=new Map(parsed.lines.map((line:Row)=>[Number(line.lineNo),line]));
+  const pairs=rows.map(row=>({row,line:sourceRows.get(Number(row.line_no))}));
+  if(pairs.some(({row,line})=>!line||!equalSourceLines([row],[line])||
+    (isInvoice(doc.document_type)&&(!money(row.line_total,line.lineTotal)||!money(row.tax_amount,line.taxAmount)||!money(row.unit_price,line.unitPrice)||!money(row.discount_total,line.discountTotal)))))
+    throw Object.assign(Error("XML satır sırası veya tutarları uyuşmadı."),{code:"MODEL_SOURCE_LINE_CONFLICT"});
+  const ts=now(),guard="EXISTS(SELECT 1 FROM accounting_documents d WHERE d.id=? AND d.main_company_slug=? AND d.updated_at=? AND d.posted_at IS NULL AND d.status NOT IN ('POSTED','FINALIZING','FINALIZE_RETRY','APPROVED'))";
+  const statements=pairs.map(({row,line})=>c.env.DB.prepare("UPDATE accounting_document_lines SET raw_metadata=?,updated_at=? WHERE id=? AND main_company_slug=? AND document_id=? AND updated_at=? AND "+guard)
+    .bind(JSON.stringify({...safeJson(row.raw_metadata),itemName:text(line.itemName),itemDescription:text(line.itemDescription),lineNote:text(line.lineNote)}),ts,row.id,slug,id,row.updated_at,id,slug,doc.updated_at));
+  // Update document evidence only if every source line is still current.
+  const lineGuard=rows.map(()=>"(id=? AND updated_at=?)").join(" OR ");
+  statements.push(c.env.DB.prepare("UPDATE accounting_documents SET raw_metadata=?,updated_at=? WHERE id=? AND main_company_slug=? AND updated_at=? AND posted_at IS NULL AND status NOT IN ('POSTED','FINALIZING','FINALIZE_RETRY','APPROVED') AND (SELECT COUNT(*) FROM accounting_document_lines WHERE main_company_slug=? AND document_id=? AND ("+lineGuard+"))=?")
+    .bind(JSON.stringify({...meta,documentNote:text(parsed.rawMetadata?.documentNote),dispatchReferences:safeArray(parsed.rawMetadata?.dispatchReferences),modelEvidenceVersion:1}),ts,id,slug,doc.updated_at,slug,id,...rows.flatMap(row=>[row.id,ts]),rows.length));
+  // Limit D1 bound parameters and keep metadata only; no financial mutations.
+  if(rows.length>35)throw Object.assign(Error("Kalem kapsamı otomatik kanıt yenileme sınırını aştı."),{code:"MODEL_SOURCE_LINE_LIMIT"});
+  const results=await c.env.DB.batch(statements);
+  if(results.some(x=>Number(x.meta?.changes)!==1))throw Object.assign(Error("Belge veya kalemler eşzamanlı değişti; yeniden kontrol gerekli."),{code:"MODEL_SOURCE_VERSION_CONFLICT"});
+}
+
 async function reconcileOne(c:Context<AppEnv>,slug:string,id:string,internalFinalize=false){
-  const invoice=await c.env.DB.prepare(`SELECT * FROM accounting_documents WHERE id=? AND main_company_slug=? AND deleted_at IS NULL LIMIT 1`).bind(id,slug).first<Row>();
+  let invoice=await c.env.DB.prepare(`SELECT * FROM accounting_documents WHERE id=? AND main_company_slug=? AND deleted_at IS NULL LIMIT 1`).bind(id,slug).first<Row>();
   if(!invoice)throw Object.assign(new Error("Belge bulunamadı."),{code:"NOT_FOUND"});
   if(invoice.posted_at||upper(invoice.status)==="POSTED")throw Object.assign(new Error("Muhasebeleştirilmiş belge yeniden eşleştirilemez; gerekirse yetkili düzeltme fişi kullanın."),{code:"DOCUMENT_ALREADY_POSTED"});
   if(["FINALIZING","APPROVED","FINALIZE_RETRY"].includes(upper(invoice.status)) &&
      !(internalFinalize&&upper(invoice.status)==="FINALIZING"))
     throw Object.assign(new Error("Kesin kayıt başlamış belge doğrudan eşleştirilemez."),{code:"DOCUMENT_FINALIZATION_LOCKED"});
+  if(!internalFinalize&&upper(invoice.direction)==="OUTGOING"&&archiveDocumentIdentity(text(invoice.document_no))){
+    await refreshOutgoingModelEvidence(c,slug,invoice);
+    const latest=await c.env.DB.prepare("SELECT * FROM accounting_documents WHERE id=? AND main_company_slug=? AND deleted_at IS NULL LIMIT 1").bind(id,slug).first<Row>();
+    if(!latest||latest.posted_at||["POSTED","FINALIZING","FINALIZE_RETRY","APPROVED"].includes(upper(latest.status)))throw Object.assign(Error("Belge değişti."),{code:"DOCUMENT_FINALIZATION_LOCKED"});
+    await linkDocumentCanonicalModels(c,slug,id,text(safeJson(latest.raw_metadata).originalFileName)||text(latest.document_no)+".xml");
+    invoice=await c.env.DB.prepare("SELECT * FROM accounting_documents WHERE id=? AND main_company_slug=? AND deleted_at IS NULL LIMIT 1").bind(id,slug).first<Row>()||latest;
+  }
   if(text(invoice.party_company_id))await rerouteDocumentLines(c,slug,id,text(invoice.party_company_id));
   if(!isInvoice(invoice.document_type))return{documentId:id,status:"NOT_INVOICE",confidence:0,notes:["İrsaliye eşleştirmesi yalnız faturalarda çalışır."]};
   if(!["INCOMING","OUTGOING"].includes(upper(invoice.direction))){await addIssue(c,slug,id,"DIRECTION_UNRESOLVED","Fatura/irsaliye eşleştirmesi için belge yönü netleşmelidir.","ERROR","direction");return{documentId:id,status:"DIRECTION_UNRESOLVED",confidence:0,notes:["Belge yönü otomatik doğrulanamadı."]}}
@@ -613,6 +666,7 @@ async function validateForFinal(c:Context<AppEnv>,slug:string,id:string){
   if(incomingDispatch(doc)&&safeJson(safeJson(doc.raw_metadata).earlySource).state==="XML_PENDING")throw Object.assign(new Error("Resmî XML mutabakatı tamamlanmadan kesin kayıt yapılamaz."),{code:"EARLY_DISPATCH_XML_PENDING"});
   if(isInvoice(doc.document_type))await reconcileOne(c,slug,id,true);
   const lines=(await c.env.DB.prepare(`SELECT * FROM accounting_document_lines WHERE main_company_slug=? AND document_id=? ORDER BY line_no`).bind(slug,id).all<Row>()).results||[];
+  if(!lines.length)throw Object.assign(Error("Belge kalemleri eksik; kesin kayıt yapılamaz."),{code:"LINES_MISSING"});
   for(const l of lines){
     const raw=safeJson(l.raw_metadata),product=text(l.product_id)?await getEBelgeProduct(c,slug,text(l.product_id)):null,lotPolicy=resolveProductLotPolicy(product,raw.routingType),lotAllocations=safeArray(raw.lotAllocations||raw.reconciliation?.allocations);
     if(raw.lotReconciliationStatus==="CONFLICT")await addIssue(c,slug,id,"LOT_CONFLICT",`${text(l.description)||"Ürün"} fatura/irsaliye LOT bilgileri çelişiyor.`,"ERROR","lines");

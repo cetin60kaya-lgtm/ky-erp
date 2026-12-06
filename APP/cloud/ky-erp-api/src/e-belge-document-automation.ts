@@ -18,7 +18,7 @@ export function modelHintFromArchiveName(fileName:unknown) {
 }
 
 export function chooseCanonicalDocumentModels(input:{
-  models:Row[]; lines:Row[]; fileName?:string; companyId?:string; documentNo?:string; explicitModelName?:string;
+  models:Row[]; lines:Row[]; fileName?:string; companyId?:string; documentNo?:string; explicitModelName?:string; documentNote?:string;
 }) {
   const companyId=txt(input.companyId),rows=input.models.filter(m=>!txt(m.deleted_at)&&txt(m.id));
   const eligible=rows.filter(m=>!companyId||!txt(m.company_id||m.customer_id)||txt(m.company_id||m.customer_id)===companyId);
@@ -29,17 +29,37 @@ export function chooseCanonicalDocumentModels(input:{
     if(!key)return [];
     return eligible.filter(m=>modelKey(m.model_name)===key||modelKey(m.model_code)===key);
   };
+  const evidence=(values:unknown[])=>{
+    const ids=new Map<string,Row>();
+    for(const value of values){
+      const name=txt(value),key=modelKey(name);
+      if(!key)continue;
+      const explicit=name.match(/(?:^|\s)(?:MODEL|MODEL ADI)\s*[:=-]\s*([^;|,]+)(?:$|[;|,])/i);
+      const exact=[...find(name),...(explicit?find(explicit[1]):[])];
+      for(const m of exact)ids.set(txt(m.id),m);
+      // Complete normalized tokens only; never substring/fuzzy. Embedded
+      // hints require an identified customer and a customer-owned model.
+      if(!companyId)continue;
+      for(const m of eligible){
+        if(txt(m.company_id||m.customer_id)!==companyId)continue;
+        const keys=[modelKey(m.model_name),modelKey(m.model_code)].filter(k=>k.length>=4&&/[A-Z]/.test(k));
+        if(keys.some(k=>(" "+key+" ").includes(" "+k+" ")))ids.set(txt(m.id),m);
+      }
+    }
+    return [...ids.values()];
+  };
   const lineMatches=input.lines.map(line=>{
-    const name=txt(line.description);
-    const exact=find(name);
-    // Only a delimited, explicit model field may be used as a second source.
-    const explicit=name.match(/(?:^|\s)(?:MODEL|MODEL ADI)\s*[:=-]\s*([^;|,]+)(?:$|[;|,])/i);
-    const found=exact.length?exact:explicit?find(explicit[1]):[];
+    let raw:Row={};
+    try{raw=typeof line.raw_metadata==="string"?JSON.parse(line.raw_metadata):line.raw_metadata||{}}catch{}
+    const found=evidence([line.description,line.itemName,line.itemDescription,line.lineNote,raw.itemName,raw.itemDescription,raw.lineNote]);
     return found.length===1?{id:txt(found[0].id),name:txt(found[0].model_name),source:"LINE_EXACT"}:
       {id:"",name:"",source:found.length>1?"AMBIGUOUS":"UNMATCHED"};
   });
-  const fileMatches=hint&&(!input.documentNo||modelKey(hint.documentNo)===modelKey(input.documentNo))
-    ?find(hint.modelName):declaredModel?find(declaredModel):[];
+  const fileMatches=[...new Map([
+    ...(hint&&(!input.documentNo||modelKey(hint.documentNo)===modelKey(input.documentNo))?evidence([hint.modelName]):[]),
+    ...(declaredModel?find(declaredModel):[]),
+    ...evidence([input.documentNote]),
+  ].map(m=>[txt(m.id),m])).values()];
   const fileModel=fileMatches.length===1?fileMatches[0]:null;
   const lineIds=new Set(lineMatches.map(x=>x.id).filter(Boolean));
   const conflict=Boolean(fileModel&&lineIds.size&&[...lineIds].some(id=>id!==txt(fileModel.id)));
@@ -49,7 +69,7 @@ export function chooseCanonicalDocumentModels(input:{
   const one=ids.size===1?[...ids][0]:"";
   const selected=eligible.find(m=>txt(m.id)===one);
   return {
-    status:conflict?"CONFLICT":ambiguous?"AMBIGUOUS":one?"MATCHED":hint||declaredModel?"MODEL_NOT_FOUND":"NO_MODEL_HINT",
+    status:conflict?"CONFLICT":ambiguous?"AMBIGUOUS":one?"MATCHED":hint||declaredModel||txt(input.documentNote)?"MODEL_NOT_FOUND":"NO_MODEL_HINT",
     modelId:!conflict&&!ambiguous?one:"",
     modelName:!conflict&&!ambiguous?txt(selected?.model_name):"",
     models:effectiveLines,
