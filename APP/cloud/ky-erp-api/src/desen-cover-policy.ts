@@ -29,3 +29,10 @@ export function latestDesignFile(model:Row,files:Row[]){
  }).filter(f=>Number.isFinite(f.ms)).sort((a,b)=>b.ms-a.ms||a.fileName.localeCompare(b.fileName,"tr"));
  return rows[0]||{fileName:"",role:"",addedAt:"",sourceModifiedAt:"",ms:0};
 }
+
+// The first verified source creation is the model's chronological reference, not a later import/revision.
+export function modelSourceCreation(row:Row){
+ const values=[row.originalCreatedAt,row.anySourceCreatedAt];
+ for(const v of values){const stamp=text(v);if(stamp&&Number.isFinite(Date.parse(stamp)))return stamp;}
+ return "";
+}
