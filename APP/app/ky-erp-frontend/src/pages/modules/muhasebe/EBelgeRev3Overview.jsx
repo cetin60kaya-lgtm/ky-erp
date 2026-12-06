@@ -19,13 +19,13 @@ export default function EBelgeRev3Overview({dashboard,openModule}){
  const draft=(kind,label,tab)=>metric(label,drafts[kind]?.active,tab,{draftState:"ACTIVE"},"teal",true);
  const groups=[
   {title:"e-Fatura",items:[
-   metric("Gelen faturalar",data.INCOMING_INVOICE,"gelen-faturalar"),
-   metric("Giden faturalar",data.OUTGOING_EINVOICE,"giden-faturalar"),
+   metric("Gelen faturalar",data.INCOMING_INVOICE,"gelen-faturalar",dateOpts,"",true),
+   metric("Giden faturalar",data.OUTGOING_EINVOICE,"giden-faturalar",dateOpts,"",true),
    metric("Okunmamış",data.INCOMING_INVOICE_UNREAD,"okunmamis-faturalar",dateOpts,"blue",true),
    draft("INVOICE","Fatura taslakları","fatura-taslaklari")]},
   {title:"e-İrsaliye",items:[
-   metric("Gelen irsaliyeler",data.INCOMING_DISPATCH,"gelen-irsaliyeler"),
-   metric("Giden irsaliyeler",data.OUTGOING_DISPATCH,"giden-irsaliyeler"),
+   metric("Gelen irsaliyeler",data.INCOMING_DISPATCH,"gelen-irsaliyeler",dateOpts,"",true),
+   metric("Giden irsaliyeler",data.OUTGOING_DISPATCH,"giden-irsaliyeler",dateOpts,"",true),
    metric("Okunmamış",data.INCOMING_DISPATCH_UNREAD,"okunmamis-irsaliyeler",dateOpts,"blue",true),
    draft("DISPATCH","İrsaliye taslakları","irsaliye-taslaklari"),
    metric("Sevk bağı bekleyen",customerCount(x=>x.dispatchLinkStatus==="DISPATCH_LINK_MISSING"),"gelen-irsaliyeler",{...dateOpts,billingFilter:"CUSTOMER_DISPATCH_MISSING"},"amber",true),
@@ -33,7 +33,7 @@ export default function EBelgeRev3Overview({dashboard,openModule}){
    metric("Resmî XML bekleyen",datedRows?datedRows.filter(x=>x.xmlPending===true).length:null,"gelen-irsaliyeler",{...dateOpts,billingFilter:"XML_PENDING"},"amber",true),
    metric("Cari türü kontrolü",datedRows?datedRows.filter(x=>x.status==="ROLE_REVIEW").length:null,"gelen-irsaliyeler",{...dateOpts,billingFilter:"ROLE_REVIEW"},"amber",true)]},
   {title:"e-Arşiv",items:[
-   metric("Giden e-Arşiv",data.OUTGOING_ARCHIVE,"earchive-out"),
+   metric("Giden e-Arşiv",data.OUTGOING_ARCHIVE,"earchive-out",dateOpts,"",true),
    draft("ARCHIVE","e-Arşiv taslakları","earchive-drafts")]},
   {title:"KYERP Otomasyon Merkezi",items:[
    metric("Eşleştirme bekleyen",data.MATCHING_WAIT,"eslestirmeler",dateOpts,"blue"),
@@ -42,7 +42,7 @@ export default function EBelgeRev3Overview({dashboard,openModule}){
    metric("Belge kontrolü",data.ISSUE,"onay-sorunlar",dateOpts,"amber")]}
  ];
  return <section className="eb-rev3-overview eb-rev3-compact">
-  <div className="eb-rev3-filter"><label>Dönem <select value={period} onChange={e=>setPeriod(e.target.value)}><option value="all">Tüm kayıtlar</option><option value="month">Bu ay</option></select></label><span>—: sayaç doğrulanmadı · Taslaklar tüm dönem</span></div>
+  <div className="eb-rev3-filter"><label>Dönem <select value={period} onChange={e=>setPeriod(e.target.value)}><option value="all">Tüm kayıtlar</option><option value="month">Bu ay</option></select></label><span>Kaynak: KYERP kayıtları · İşNet portal toplamı değildir · —: doğrulanmadı · Taslaklar tüm dönem</span></div>
   <div className="eb-rev3-dashboard">
    {groups.map(({title,items})=>{
     const available=items.filter(x=>verified(x.value)||x.always);
