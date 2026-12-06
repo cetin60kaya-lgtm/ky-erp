@@ -1173,6 +1173,13 @@ export function registerEBelgeCenterRoutes(app:Hono<AppEnv>){
     if(!expected)return c.json(error("FINALIZE_VERSION_REQUIRED","Belge sürümünü yeniden okuyup onaylayın."),412);
     const existing=await c.env.DB.prepare("SELECT status,posted_at FROM accounting_documents WHERE id=? AND main_company_slug=? AND deleted_at IS NULL LIMIT 1").bind(id,slug).first<Row>();
     if(existing?.posted_at)return c.json({ok:true,data:{documentId:id,status:"POSTED",postedAt:existing.posted_at,idempotent:true}});
+    // Batch confirmation never authorizes physical acceptance or recovery.
+    // The normal versioned claim and final validation remain mandatory.
+    if(b.bulkApproval===true){
+      if(b.retryPhysical===true||b.confirmPhysicalReceipt===true)return c.json(error("BULK_PHYSICAL_FORBIDDEN","Fiziksel kabul ve kurtarma ayrı onay gerektirir."),409);
+      const ready=await c.env.DB.prepare(`SELECT d.id FROM accounting_documents d WHERE d.id=? AND d.main_company_slug=? AND d.deleted_at IS NULL AND d.updated_at=? AND (${expenseApprovalSql})`).bind(id,slug,expected).first<Row>();
+      if(!ready)return c.json(error("BULK_DOCUMENT_NOT_READY","Belge değişti veya artık toplu mali onaya hazır değil; ayrı inceleyin."),409);
+    }
     const claim=existing?.status==="FINALIZE_RETRY"&&b.retryPhysical===true
       ?await reclaimEBelgeFinalization(c.env.DB,slug,id,expected,String(user.id))
       :await claimEBelgeFinalization(c.env.DB,slug,id,expected,String(user.id));

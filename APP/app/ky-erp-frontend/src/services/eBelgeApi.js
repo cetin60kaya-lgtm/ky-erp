@@ -71,8 +71,10 @@ export const setEBelgeAccountingPrintStatus = (id, mainCompanySlug, action, reas
     mainCompanySlug, action, reason, confirmed: true,
   }).then(unwrap);
 
-export const getEBelgeDetail = (id) =>
-  apiGet(`/e-belge/documents/${encodeURIComponent(id)}`, undefined, { timeoutMs: 60_000 }).then(unwrap);
+export const getEBelgeDetail = (id,mainCompanySlug=getApiActiveMainCompanySlug()) => {
+  requireCurrentTenant(mainCompanySlug);
+  return apiGet(`/e-belge/documents/${encodeURIComponent(id)}`, {mainCompanySlug}, { timeoutMs: 60_000,forceFresh:true }).then(unwrap);
+};
 
 export async function uploadEBelge(files, { direction = "AUTO", documentKind = "AUTO", manualOnly = false, manualData = null, mainCompanySlug = getApiActiveMainCompanySlug() } = {}) {
   requireCurrentTenant(mainCompanySlug);
@@ -184,8 +186,11 @@ export const updateEBelge = (id, payload) =>
   apiPatch(`/e-belge/documents/${encodeURIComponent(id)}`, payload).then(unwrap);
 
 
-export const finalizeEBelge = (id, payload = {}) =>
-  apiPost(`/e-belge/documents/${encodeURIComponent(id)}/finalize`, payload, { timeoutMs: 120_000 }).then(unwrap);
+export const finalizeEBelge = (id, payload = {}) => {
+  const mainCompanySlug=payload.mainCompanySlug||getApiActiveMainCompanySlug();
+  requireCurrentTenant(mainCompanySlug);
+  return apiPost(`/e-belge/documents/${encodeURIComponent(id)}/finalize`, {...payload,mainCompanySlug}, { timeoutMs: 120_000 }).then(unwrap);
+};
 
 export const resolveEBelgeIssue = (id, issueId, confirmed = false) =>
   apiPost(`/e-belge/documents/${encodeURIComponent(id)}/issues/${encodeURIComponent(issueId)}/resolve`, {confirmed}).then(unwrap);
