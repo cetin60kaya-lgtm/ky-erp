@@ -1,5 +1,6 @@
 import test from "node:test";import assert from "node:assert/strict";import {DatabaseSync} from "node:sqlite";
 import {queueOfficeReadJob,getOfficeReadJob,officeReadTick,validateOfficeReadRange,completedOfficeReadManifest,getOfficeAutoArchiveCandidate,settleOfficeAutoArchive,getOfficeAutomation,saveOfficeAutomation,maybeQueueOfficeScheduledRead,officeAutomationRange,resumePartialOfficeRead,officeAutomationWeekday,OFFICE_AUTOMATION_POLICY} from "./isnet-office-read-jobs.ts";
+import {getOfficeIntakeJob,queueOfficeIntakeJob,officeIntakeTick,acceptOfficeIntakeDocument,maybeQueueOfficeDirectIntake} from "./isnet-office-intake-jobs.ts";
 import {authorizeOfficeDevice,heartbeatOfficeDevice,officeRegistry} from "./isnet-office-coordinator.ts";
 class DB{sql=new DatabaseSync(":memory:");constructor(){this.sql.exec("CREATE TABLE json_store(id TEXT PRIMARY KEY,scope TEXT,main_company_slug TEXT,file_name TEXT,data TEXT,created_at TEXT,updated_at TEXT); CREATE TABLE main_companies(slug TEXT,tax_number TEXT,is_active INTEGER); INSERT INTO main_companies VALUES('firm-a','1234567890',1),('firm-b','2345678901',1); CREATE TABLE accounting_documents(main_company_slug TEXT,uuid TEXT,direction TEXT,document_type TEXT,deleted_at TEXT,xml_file_asset_id TEXT,pdf_file_asset_id TEXT,posted_at TEXT);");}prepare(q:string){return{bind:(...a:any[])=>({run:async()=>({meta:{changes:this.sql.prepare(q).run(...a).changes}}),first:async()=>this.sql.prepare(q).get(...a)||null,all:async()=>({results:this.sql.prepare(q).all(...a)})})}}}
 const sha=async(s:string)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(s))),n=>n.toString(16).padStart(2,"0")).join("");
@@ -113,4 +114,29 @@ test("20 minute cadence waits for completion, blocks overlap and preserves uncer
  assert.equal(await maybeQueueOfficeScheduledRead(db,"firm-a",null,now+20*60000-1),null);
  assert.equal(await maybeQueueOfficeScheduledRead(db,"firm-a",{state:"RUNNING"},now+20*60000),null);
  const next=await maybeQueueOfficeScheduledRead(db,"firm-a",{state:"REVIEW_REQUIRED",error:"ARCHIVE_RECONCILED_MANUAL_RESUME"},now+20*60000);assert.ok(next);assert.equal(next.autoArchive,false);assert.notEqual(next.id,first.id);
+});
+
+test("independent intake runs with uncertain legacy archive and no Drive tables",async()=>{
+ const {db,sql,lease,now}=await fixture();
+ const ids=["11111111-2222-3333-4444-555555555555","11111111-2222-3333-4444-555555555556"];
+ sql.prepare("INSERT INTO json_store VALUES(?,?,?,?,?,?,?)").run("ISNET_OFFICE_ARCHIVE_V1:firm-a","ISNET_OFFICE_ARCHIVE_V1","firm-a","old",JSON.stringify({state:"REVIEW_REQUIRED",error:"ARCHIVE_RESULT_UNCERTAIN"}),"old","old");
+ await queueOfficeReadJob(db,"firm-a",{from:"2026-12-01",to:"2026-12-06",sources:["INVOICE_IN"],autoArchive:true,directIntake:true},now);
+ const company=(await officeReadTick(db,lease,null,now))!,page=(await officeReadTick(db,lease,{...company,ok:true,companyVerified:true},now))!;
+ assert.equal(await officeReadTick(db,lease,{...page,ok:true,total:2,ids},now),null);
+ const manifest=(await getOfficeReadJob(db,"firm-a",now))!;
+ await maybeQueueOfficeDirectIntake(db,lease,now);
+ const j=(await getOfficeIntakeJob(db,"firm-a",now))!;assert.equal(j.total,2);assert.equal(j.queryId,manifest.id);
+ await assert.rejects(()=>queueOfficeIntakeJob(db,lease,manifest.id,now));
+ assert.equal(await getOfficeIntakeJob(db,"firm-b",now),null);
+ const party=(tag:string,tax:string)=>"<cac:"+tag+"><cac:Party><cac:PartyIdentification><cbc:ID schemeID='VKN'>"+tax+"</cbc:ID></cac:PartyIdentification></cac:Party></cac:"+tag+">";
+ const xml=(id:string)=>'<Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2" xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2" xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"><cbc:ID>ABC2026000000001</cbc:ID><cbc:UUID>'+id+'</cbc:UUID><cbc:IssueDate>2026-12-01</cbc:IssueDate>'+party("AccountingSupplierParty","2345678901")+party("AccountingCustomerParty","1234567890")+"</Invoice>";
+ const task=(await officeIntakeTick(db,lease,now)).task!;assert.equal(task.ettn,ids[0]);let writes=0;
+ const form=new FormData();for(const k of ["jobId","source","ettn","fence"] as const)form.set(k,task[k]);form.set("result","OK");form.set("xml",new Blob([xml(ids[0]!)],{type:"application/xml"}),"original.xml");
+ const first=await acceptOfficeIntakeDocument(db,lease,form,async input=>{writes++;assert.equal(input.identity.ettn,ids[0]);assert.equal(input.pdf,null);return {existing:false,pdf:false}},now);
+ assert.equal(first?.registered,1);assert.equal(first?.pdfPending,1);
+ await assert.rejects(()=>acceptOfficeIntakeDocument(db,lease,form,async()=>{writes++;return {existing:false,pdf:false}},now),/INTAKE_TASK_MISMATCH/);
+ const next=(await officeIntakeTick(db,lease,Date.now())).task!;assert.equal(next.ettn,ids[1]);for(const k of ["jobId","source","ettn","fence"] as const)form.set(k,next[k]);form.set("xml",new Blob([xml(ids[0]!)],{type:"application/xml"}),"wrong.xml");
+ const final=await acceptOfficeIntakeDocument(db,lease,form,async()=>{writes++;return {existing:false,pdf:false}},Date.now());
+ assert.equal(writes,1);assert.equal(final?.processed,2);assert.equal(final?.failed,1);assert.equal(final?.state,"REVIEW_REQUIRED");
+ assert.equal(JSON.parse(String(sql.prepare("SELECT data FROM json_store WHERE scope='ISNET_OFFICE_ARCHIVE_V1'").get()!.data)).error,"ARCHIVE_RESULT_UNCERTAIN");
 });

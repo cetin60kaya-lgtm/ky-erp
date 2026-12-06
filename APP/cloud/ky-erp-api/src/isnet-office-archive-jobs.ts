@@ -231,7 +231,7 @@ export async function acceptOfficeArchiveDocument(c:Context<Env>,lease:OfficeFen
 // Runs on the already-authorized native heartbeat. Never repeats an archive
 // for a consumed manifest; index readiness may be rechecked without writes.
 export async function maybeQueueOfficeAutoArchive(db:DB,lease:OfficeFence,now=Date.now(),verifyScope?:ScopeGate){
- const candidate=await getOfficeAutoArchiveCandidate(db,lease.tenant,now);if(!candidate)return;
+ const candidate=await getOfficeAutoArchiveCandidate(db,lease.tenant,now);if(!candidate||candidate.directIntake)return;
  const prior=await stored(db,lease.tenant);
  if(prior?.job.state==="REVIEW_REQUIRED"&&["ARCHIVE_RESULT_UNCERTAIN","ARCHIVE_RECONCILED_MANUAL_RESUME"].includes(prior.job.error||"")){await settleOfficeAutoArchive(db,lease,candidate.id,"REVIEW",prior.job.error!,now);return;}
  if(prior?.job.queryId===candidate.id){await settleOfficeAutoArchive(db,lease,candidate.id,"QUEUED","",now);return;}

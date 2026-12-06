@@ -1,5 +1,13 @@
 # KY ERP — GÜNCEL DEVAM + YAPILAN İŞLER ANA KAYNAĞI
 
+## 06.12.2026 — İşNet ERP alımı ve Drive arşivinin ayrılması (öncelik)
+
+Mevcut sabit IP/tenant/leader ve native archiveTask taşıması korunarak ayrı ISNET_OFFICE_INTAKE_V1 kuyruğu; tamamlanmış sağlayıcı manifesti, UBL ETTN/yön/VKN/tarih, R2 SHA-256, canonical ERP belge ve kalem readback. Drive taraması/kapsam kanıtı yeni ERP kaydının ön koşulu değil. PDF ve arşiv eksikleri bağımsız bekleyen iş; mevcut orijinal üzerine yazılmaz, eksik/çelişkili belge ayrı kontrol. Kısmi alım kesin mali onaya kapalı. Mevcut teknik Drive arşiv onarımı ve eski kilitler korunur. Yeni kayıtların arşiv kuyruğu mevcut accounting_document_archive_jobs; bağımsız otomatik Drive tüketicisi ve canlı ofis kabulü ayrı açık. Hafta içi 20 dk/14 günlük örtüşme korunur; günlük ekran 7 gün. PR #788 önceki ilk-render test hatası düzeltilerek aynı dalda birleştirilir; yeni CI/yayın kanıtı beklenir.
+
+## 06.12.2026 — İşNet tek günlük aktarım ekranı
+
+Varsayılan son 7 gün, tüm belge türleri; özel tarih ve tür seçimi isteğe bağlı. Tek ana işlem düğmesi sunucunun durumuna göre aktarım, arşiv doğrulama, onaylı dizin onarımı veya gerekli güvenli kontrolü açar. Aktif işlemde ikinci istek yok; gerçek dosya/sayfa/klasör sayaçları, son ilerleme ve aktarım makbuzu görünür. Teknik ayrıntılar ayrı açılır, mevcut tüm kontrol ve onay kapıları korunur. Otomatik hafta içi 20 dakika / 14 günlük geriye dönük kapsama dokunulmadı. Canlı arşiv onarımı ve yeni belgelerin kabulü ayrı; veri mutasyonu yok.
+
 ## 06.12.2026 — İşNet hafta içi otomatik belge aktarım düzeni
 
 Mevcut yetkili sabit-IP ofis ajanı/leader heartbeat ve tek firma kuyruğu korunur. İstanbul saatine göre Pazartesi–Cuma, son sorgu hareketinden en az 20 dakika sonra, son 14 günlük beş belge türü karşılaştırması; hafta sonu yeni otomatik sorgu başlatılmaz, mevcut işler kesilmez. Manuel 31 günlük sorgu her gün kullanılabilir. Otomatik arşiv yalnız ayrı firma ayarı ve mevcut Drive/kaynak kimliği güvenlik kapılarıyla; açık belirsiz arşiv ve kurtarma kilidi atlanmaz. Resmî gönderim ve kesin muhasebe ayrı. Arayüz sunucunun doğruladığı periyodu ve son sorgu hareketini gösterir. Kullanıcı ayarı canlıda değiştirilmedi, eski arşiv mutabakatı ve gerçek ofis kabulü açık. CI/yayın kanıtı ayrı tutulur.

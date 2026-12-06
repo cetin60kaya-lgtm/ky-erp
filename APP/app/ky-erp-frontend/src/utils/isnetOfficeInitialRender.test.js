@@ -20,6 +20,8 @@ test("İşNet Belge Aktarımı renders before any scope or XML transport state e
   );
   const html = renderToStaticMarkup(createElement(OfficeWorkspace, { slug: "synthetic" }));
   assert.match(html, /Belge Aktarım Merkezi/);
-  assert.match(html, /e-Belge Drive arşivini doğrula/);
+  assert.match(html, /Belge bağlantısı okunuyor/);
+  assert.match(html, /Aktarım ayrıntıları/);
+  assert.doesNotMatch(html, /e-Belge Drive arşivini doğrula/);
   assert.doesNotMatch(html, /XML doğrulama isteğinin kaydı bekleniyor/);
 });
