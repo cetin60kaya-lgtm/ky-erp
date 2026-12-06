@@ -44,6 +44,15 @@ export async function attachCanonicalOriginal(db:DB,tenant:string,documentId:str
  const read=await db.prepare("SELECT 1 ok FROM accounting_documents d WHERE d.id=? AND d.main_company_slug=? AND d."+field+"=? AND "+originalPresentSql(ext)).bind(documentId,tenant,assetId).first<Row>();
  if(!read?.ok)throw fail("DOCUMENT_ORIGINAL_LINK_REVIEW","Dosya bağlantısı yeniden okunamadı; inceleme gerekli.");
 }
+// Eksik model kartı bir üretim takip konusudur. Belge/cari/LOT/ürün
+// kimliği çelişkileri veya kritik kontroller bu istisnaya girmez.
+export function modelFollowupSql(issue="i",document="d"){
+ return "("+document+".direction='OUTGOING' AND COALESCE("+issue+".issue_code,'')='MODEL_NOT_FOUND' AND COALESCE("+issue+".field_name,'')='model' AND UPPER(COALESCE("+issue+".severity,'')) IN ('WARNING','ERROR'))";
+}
+export function isModelFollowup(issue:Record<string,unknown>,direction:unknown){
+ return direction==="OUTGOING"&&issue.issue_code==="MODEL_NOT_FOUND"&&issue.field_name==="model"&&["WARNING","ERROR"].includes(String(issue.severity).toUpperCase());
+}
+
 // This is an advisory readiness projection, not permission to post. Only
 // expense invoices with complete verified originals and no open issues enter
 // automatically. Physical invoices retain explicit physical acceptance.
@@ -57,4 +66,4 @@ export const expenseApprovalSql=`d.posted_at IS NULL AND d.status IN ('INGESTED'
  AND ${originalPresentSql("XML")} AND ${originalPresentSql("PDF")}
  AND EXISTS(SELECT 1 FROM accounting_document_lines l WHERE l.main_company_slug=d.main_company_slug AND l.document_id=d.id)
  AND NOT EXISTS(SELECT 1 FROM accounting_document_lines l WHERE l.main_company_slug=d.main_company_slug AND l.document_id=d.id AND (COALESCE(json_extract(CASE WHEN json_valid(l.raw_metadata) THEN l.raw_metadata ELSE '{}' END,'$.routingType'),'')<>'EXPENSE' OR COALESCE(json_extract(CASE WHEN json_valid(l.raw_metadata) THEN l.raw_metadata ELSE '{}' END,'$.lotRequired'),0)=1 OR COALESCE(json_extract(CASE WHEN json_valid(l.raw_metadata) THEN l.raw_metadata ELSE '{}' END,'$.productIdentityNeedsReview'),0)=1))
- AND NOT EXISTS(SELECT 1 FROM accounting_document_issues i WHERE i.main_company_slug=d.main_company_slug AND i.document_id=d.id AND i.is_resolved=0 AND UPPER(COALESCE(i.severity,'')) IN ('WARNING','ERROR','CRITICAL'))`;
+ AND NOT EXISTS(SELECT 1 FROM accounting_document_issues i WHERE i.main_company_slug=d.main_company_slug AND i.document_id=d.id AND i.is_resolved=0 AND UPPER(COALESCE(i.severity,'')) IN ('WARNING','ERROR','CRITICAL') AND NOT ${modelFollowupSql()})`;

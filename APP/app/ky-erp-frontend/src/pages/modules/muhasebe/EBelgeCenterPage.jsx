@@ -136,6 +136,7 @@ const sourceLabel = (value) => ({
 }[String(value || "").toUpperCase()] || value || "-");
 
 const issueLabel = code => ({
+ MODEL_NOT_FOUND:"Model kartı eşleşmesi bekliyor",MODEL_MATCH_REVIEW:"Model kartı çelişkisi",
  DISPATCH_UNMATCHED:"Uygun irsaliye bulunamadı",DISPATCH_QUANTITY_MISMATCH:"Fatura ve irsaliye miktarları farklı",DISPATCH_REFERENCE_MISSING:"Faturada belirtilen irsaliye eksik",LOT_REQUIRED:"LOT bilgisi veya miktar kapsamı eksik",LOT_CONFLICT:"Fatura ve irsaliyede LOT farklı",RECONCILE_OUTCOME_REVIEW:"Eşleştirme sonucu incelenmeli",RECONCILE_DOCUMENT_REVIEW:"Belge yeniden kontrol edilmeli",PARTY_UNMATCHED:"Cari eşleşmesi bekliyor",PRODUCT_UNMATCHED:"Ürün eşleşmesi bekliyor",CANONICAL_ARCHIVE_PENDING:"Arşiv aktarımı bekliyor",RECONCILE_OUTCOME_UNCERTAIN:"Önceki işlem sonucu doğrulanamadı"
 }[code]||"Belge kontrolü gerekli");
 const statusLabel = (value) => ({
@@ -490,7 +491,7 @@ function DetailDrawer({ id, onClose, onChanged, mainCompanySlug, onOpenMailDraft
           <div><span>Toplam</span><strong>{money(detail.payable_total, detail.currency)}</strong><small>KDV {money(detail.tax_total, detail.currency)}</small></div>
           <div><span>Durum</span><strong>{statusLabel(detail.status)}</strong><small>{detail.direction === "OUTGOING" ? "Giden" : "Gelen"}</small></div>
         </section>
-        {openIssues.length>0&&<section className="eb-overview-note" aria-label="Belge kontrol özeti"><div><strong>Belge kontrolleri · {openIssues.length}</strong>{openIssues.map(issue=><p key={issue.id}><strong title={issue.issue_code}>{issue.severity==="ERROR"||issue.severity==="CRITICAL"?"Engel: ":"Uyarı: "}{issueLabel(issue.issue_code)}</strong> — {issue.message}</p>)}<button type="button" disabled={Boolean(busy)||["FINALIZING","FINALIZE_RETRY","APPROVED","POSTED"].includes(detail.status)} onClick={()=>action("match",()=>reconcileEBelge(id))}>Belgeyi Yeniden Kontrol Et</button></div></section>}
+        {openIssues.length>0&&<section className="eb-document-control-summary" aria-label="Belge kontrol özeti"><header><strong>Belge kontrolleri · {openIssues.length}</strong><button type="button" disabled={Boolean(busy)||["FINALIZING","FINALIZE_RETRY","APPROVED","POSTED"].includes(detail.status)} onClick={()=>action("match",()=>reconcileEBelge(id))}>Yeniden Kontrol</button></header>{openIssues.map(issue=><div className="eb-document-control-row" key={issue.id}><strong title={issue.issue_code}>{issue.production_followup?"Üretim takibi":issue.severity==="ERROR"||issue.severity==="CRITICAL"?"Muhasebe engeli":"Uyarı"}</strong><span><b>{issueLabel(issue.issue_code)}</b><small>{issue.production_followup?"Model bağlantısı ayrıca tamamlanmalı; tek başına mali onayı engellemez.":issue.message}</small></span></div>)}</section>}
         <section className="eb-original-archive" aria-label="Orijinal belge arşivi">
           <div className="eb-original-archive-head">
             <div><strong>Orijinal Belge Arşivi</strong>
@@ -574,7 +575,7 @@ function DetailDrawer({ id, onClose, onChanged, mainCompanySlug, onOpenMailDraft
                     Manuel Kaynağı Doğrula
                   </button>
                 </>}
-                {issue.severity !== "ERROR" && <button type="button" onClick={() => action(`issue-${issue.id}`, () => resolveEBelgeIssue(id, issue.id))}>Çözüldü</button>}</div>)}</div> : <div className="eb-good"><CheckCircle2 size={17} /> Açık sorun yok.</div>}</div>
+                {!issue.production_followup && !["MODEL_NOT_FOUND","MODEL_MATCH_REVIEW"].includes(issue.issue_code) && !["ERROR","CRITICAL"].includes(issue.severity) && <button type="button" onClick={() => action(`issue-${issue.id}`, () => resolveEBelgeIssue(id, issue.id))}>Çözüldü</button>}</div>)}</div> : <div className="eb-good"><CheckCircle2 size={17} /> Açık sorun yok.</div>}</div>
             </details>
             <details className="eb-fold">
               <summary><strong>Fatura – İrsaliye Bağı</strong><span>{relationCount}</span></summary>
@@ -1045,10 +1046,10 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
       {!dashboard.verified?<div className="eb-overview-note" role="status"><AlertTriangle size={18}/><span>{busy?"Belge özeti doğrulanıyor…":"Belge özeti okunamadı. Kayıt sayıları ve tutarlar doğrulanana kadar gösterilmiyor."}</span></div>:<>
       <EBelgeRev3Overview dashboard={dashboard} openModule={openModule}/>
       <section className="eb-pool eb-recent-pool eb-dashboard-recent">
-        <div className="eb-section-title"><div><strong>Son İşlemler</strong><span>Son 3 belge ve kontrol durumu</span></div><button type="button" onClick={() => openEBelgeTab("belge-havuzu")}>Belge Havuzunu Aç</button></div>
+        <div className="eb-section-title"><div><strong>Son İşlemler</strong><span>Son güncellenen 3 belge ve kontrol durumu</span></div><button type="button" onClick={() => openEBelgeTab("belge-havuzu")}>Belge Havuzunu Aç</button></div>
         {busy && !dashboard.recent?.length ? <div className="eb-loading"><LoaderCircle className="eb-spin" /> Özet yükleniyor</div> : dashboard.recent?.length ? <div className="eb-pool-table-scroll eb-dashboard-table-scroll"><div className="eb-table">
           <div className="eb-tr eb-th"><span>Belge</span><span>Firma / Cari</span><span>Tarih</span><span>Kaynak</span><span>Toplam</span><span>Durum</span></div>
-          {dashboard.recent.slice(0,3).map((row) => <button type="button" className="eb-tr" key={row.id} onClick={() => setSelectedId(row.id)}><span data-label="Belge"><strong>{row.document_no || "Belge No Yok"}</strong><small>{typeLabel(row.document_type)}</small></span><span data-label="Cari"><strong>{row.party_name || "Cari eşleşmesi bekliyor"}</strong><small>{row.direction === "OUTGOING" ? "Giden" : "Gelen"}</small></span><span data-label="Tarih">{dateText(row.issue_date)}</span><span data-label="Kaynak / Çıktı"><small>{sourceLabel(row.source_type)}</small></span><span data-label="Toplam"><strong>{money(row.payable_total, row.currency)}</strong><small>{row.currency || "TRY"}</small></span><span data-label="Kontrol" className={`eb-chip ${Number(row.issue_count || 0) > 0 ? "review_required" : "ready"}`}>{Number(row.issue_count || 0) > 0 ? `${row.issue_count} kontrol` : (row.approval_ready?"Onaya Hazır":statusLabel(row.status))}</span></button>)}
+          {dashboard.recent.slice(0,3).map((row) => <button type="button" className="eb-tr" key={row.id} onClick={() => setSelectedId(row.id)}><span data-label="Belge"><strong>{row.document_no || "Belge No Yok"}</strong><small>{typeLabel(row.document_type)}</small></span><span data-label="Cari"><strong>{row.party_name || "Cari eşleşmesi bekliyor"}</strong><small>{row.direction === "OUTGOING" ? "Giden" : "Gelen"}</small></span><span data-label="Tarih">{dateText(row.issue_date)}<small>Güncelleme: {dateText(row.updated_at||row.created_at)}</small></span><span data-label="Kaynak / Çıktı"><small>{sourceLabel(row.source_type)}</small></span><span data-label="Toplam"><strong>{money(row.payable_total, row.currency)}</strong><small>{row.currency || "TRY"}</small></span><span data-label="Kontrol" className={`eb-chip ${Number(row.issue_count || 0) > 0 ? "review_required" : "ready"}`}>{Number(row.issue_count || 0) > 0 ? `${row.issue_count} kontrol` : (row.approval_ready?"Onaya Hazır":statusLabel(row.status))}{Number(row.model_followup_count||0)>0&&<small>Model takibi</small>}{null}</span></button>)}
         </div></div> : <Empty title="Henüz belge yok" text="Belge Havuzu'ndan ilk dosyaları yükleyin." />}
       </section>
       </>}
@@ -1129,7 +1130,7 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
                  <><small>{sourceLabel(row.source_type)}</small><em>{view==="archive"&&isIncomingAccountingInvoice(row)
                   ? (printStatusError ? "Çıktı durumu okunamadı" : printStatuses[row.id]?.status==="PRINTED" ? "Çıktı alındı" : printStatuses[row.id]?.status==="PENDING" ? "Çıktı bekliyor" : "Durum yükleniyor")
                   : (row.archive_status || "Arşiv durumunu belgede kontrol et")}</em></>}
-                 </span><span data-label="Toplam"><strong>{money(row.payable_total, row.currency)}</strong><small>{row.currency || "TRY"}</small></span><span data-label="Kontrol" className={`eb-chip ${hasIssue ? "review_required" : posted ? "posted" : "ready"}`}>{hasIssue ? `${row.issue_count} kontrol` : (row.approval_ready?"Onaya Hazır":statusLabel(row.status))}</span></button>;
+                 </span><span data-label="Toplam"><strong>{money(row.payable_total, row.currency)}</strong><small>{row.currency || "TRY"}</small></span><span data-label="Kontrol" className={`eb-chip ${hasIssue ? "review_required" : posted ? "posted" : "ready"}`}>{hasIssue ? `${row.issue_count} kontrol` : (row.approval_ready?"Onaya Hazır":statusLabel(row.status))}{Number(row.model_followup_count||0)>0&&<small>Model takibi</small>}{null}</span></button>;
             return view==="archive" ? <div className="eb-archive-select-row" key={row.id}>
               <label aria-label={`${row.document_no||"Belge"} seç`}>
                 <input type="checkbox" checked={archiveSelectedIds.includes(row.id)}
