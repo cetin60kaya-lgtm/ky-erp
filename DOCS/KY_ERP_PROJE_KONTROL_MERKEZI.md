@@ -1,5 +1,9 @@
 # KY ERP — PROJE KONTROL MERKEZİ
 
+## 06.12.2026 — İşNet alımında ortak hata durdurucu ve tek işlem disiplini
+
+İlk doğrulanmış canonical kayıt ön kontrol olarak gösterilir. Üç ardışık aynı hata veya belirsiz ERP yazma/kısmi kayıt ilk hatada alımı durdurur; kalan manifest ve hata adetleri korunur. Otomatik 20 dk sorgu çalışabilir, durdurulmuş alım kendiliğinden yeniden oynatılmaz; açık yeni kullanıcı işlemi gerekir. Önceki tümü başarısız makbuz da salt okunur duraklatılır. Staging ve ERP yazma hatası ayrı güvenli kod; gerçek kök neden canlı hata makbuzu görülmeden kesinleşmedi. Arşiv bağımsızlığı, kimlik ve mali onay kapıları korunur. Test/yayın ve gerçek belge kabulü açık.
+
 ## 06.12.2026 — İşNet bağımsız ERP alımı canlı hata teşhisi
 
 İlk canlı alım kabulünde sorgu ve kuyruk ilerlemesi görülmüş, yeni ERP kaydı doğrulanamamıştır. Sunucunun mevcut intake-job makbuzundaki failureCodes dağılımı, gerçek işlem dönemi ve işlenen toplamı ana ekrana salt okunur çıkarılır; tümü başarısızsa kısmi başarı dili kullanılmaz. Bu düzeltme hata nedenini görünür kılar, doğrulama kapılarını gevşetmez. Gerçek kod dağılımı okunmadan kök neden veya başarılı aktarım ilan edilmez. Otomatik aktarım etkinleştirilmedi; mevcut belge/arşiv/mali kayıtlar değiştirilmedi. CI ve canlı yayın ayrı kanıt bekler.

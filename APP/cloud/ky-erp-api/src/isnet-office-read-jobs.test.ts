@@ -140,3 +140,28 @@ test("independent intake runs with uncertain legacy archive and no Drive tables"
  assert.equal(writes,1);assert.equal(final?.processed,2);assert.equal(final?.failed,1);assert.equal(final?.state,"REVIEW_REQUIRED");
  assert.equal(JSON.parse(String(sql.prepare("SELECT data FROM json_store WHERE scope='ISNET_OFFICE_ARCHIVE_V1'").get()!.data)).error,"ARCHIVE_RESULT_UNCERTAIN");
 });
+
+test("three consecutive failures halt remaining intake; automatic query remains read-only",async()=>{
+ const {db,sql,lease,now}=await fixture();
+ const ids=Array.from({length:6},(_,i)=>"11111111-2222-3333-4444-"+String(555555555550+i));
+ await queueOfficeReadJob(db,"firm-a",{from:"2026-12-01",to:"2026-12-06",sources:["INVOICE_IN"],autoArchive:true,directIntake:true},now);
+ const company=(await officeReadTick(db,lease,null,now))!,page=(await officeReadTick(db,lease,{...company,ok:true,companyVerified:true},now))!;
+ await officeReadTick(db,lease,{...page,ok:true,total:6,ids},now);
+ await maybeQueueOfficeDirectIntake(db,lease,now);
+ for(let i=0;i<3;i++){
+  const task=(await officeIntakeTick(db,lease,now)).task!;assert.ok(task);
+  const form=new FormData();for(const k of ["jobId","source","ettn","fence"] as const)form.set(k,task[k]);form.set("result","FAILED");form.set("errorCode","DOCUMENT_READ_FAILED");
+  await acceptOfficeIntakeDocument(db,lease,form,async()=>{throw Error("unexpected ingest")},now);
+ }
+ const result=(await getOfficeIntakeJob(db,"firm-a",now))!;assert.equal(result.state,"REVIEW_REQUIRED");assert.equal(result.processed,3);assert.equal(result.remaining,3);assert.equal(result.failed,3);assert.equal(result.haltReason,"DOCUMENT_READ_FAILED");assert.equal(result.autoPaused,true);assert.equal(result.preflightVerified,false);
+ assert.equal((await officeIntakeTick(db,lease,now)).task,null);
+ const monday=Date.parse("2026-12-07T09:00:00Z");await saveOfficeAutomation(db,"firm-a",{enabled:true,autoArchive:true},monday);
+ sql.prepare("UPDATE json_store SET data=json_set(data,'$.updatedAt',?) WHERE scope='ISNET_OFFICE_READ_V1'").run(monday-21*60000);
+ const next=await maybeQueueOfficeScheduledRead(db,"firm-a",null,monday,undefined,true,result.autoPaused);assert.ok(next);assert.equal(next.autoArchive,false);
+ assert.equal((await getOfficeIntakeJob(db,"firm-a",monday))?.id,result.id);
+});
+test("legacy all-failure receipt is paused and no invented success",async()=>{
+ const {db,sql,now}=await fixture();
+ sql.prepare("INSERT INTO json_store VALUES(?,?,?,?,?,?,?)").run("ISNET_OFFICE_INTAKE_V1:firm-a","ISNET_OFFICE_INTAKE_V1","firm-a","old",JSON.stringify({state:"REVIEW_REQUIRED",entries:[{}, {}, {}],cursor:3,registered:0,existing:0,failed:3,pdf:0,pdfPending:0,failureCodes:{DOCUMENT_READ_FAILED:3},updatedAt:now}),"old","old");
+ const result=(await getOfficeIntakeJob(db,"firm-a",now))!;assert.equal(result.autoPaused,true);assert.equal(result.preflightVerified,false);assert.equal(result.remaining,0);
+});
