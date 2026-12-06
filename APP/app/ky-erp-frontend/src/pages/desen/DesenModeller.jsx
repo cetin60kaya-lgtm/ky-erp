@@ -26,6 +26,7 @@ import {
   downloadDesignReport,
   getDesignCompanies,
   getDesignModels,
+  getDesignModel,
   syncDesignDyehouse,
   updateDesignModel,
   uploadDesignWorkflowFile,
@@ -69,6 +70,7 @@ export default function DesenModeller({ activeMainCompany, openModule }) {
   const [onlyMissingImages, setOnlyMissingImages] = useState(false);
   const [onlyAiPending,setOnlyAiPending]=useState(false);
   const [dataReady,setDataReady]=useState(false);
+  const [staleList,setStaleList]=useState(false);
   const loadSeq=useRef(0);
   const activeScope = useRef(null);
   const tenantKey = String(activeMainCompany?.slug || activeMainCompany?.id || "");
@@ -78,6 +80,8 @@ export default function DesenModeller({ activeMainCompany, openModule }) {
   }, [tenantKey]);
   const [selectedIds, setSelectedIds] = useState([]);
   const [detail, setDetail] = useState(null);
+  const detailSeq=useRef(0);
+  const [detailLoading,setDetailLoading]=useState(null);
   const [imageZoom,setImageZoom]=useState(null);
   const [editor, setEditor] = useState(null);
   const [newModel, setNewModel] = useState(false);
@@ -93,24 +97,23 @@ export default function DesenModeller({ activeMainCompany, openModule }) {
   const load = useCallback(async () => {
     if (!activeMainCompany?.slug && !activeMainCompany?.id) return;
     const seq=++loadSeq.current;
-    setLoading(true); setDataReady(false); setMessage("");
+    setLoading(true); setDataReady(false); setStaleList(false); setMessage("");
     try {
       const tenant = activeMainCompany?.slug || activeMainCompany?.id;
       const result = await loadModuleData({
         scope: `desen:${tenant}:modeller:${JSON.stringify(filters)}`,
         sources: {
-          models: { critical: true, load: () => getDesignModels(activeMainCompany, filters) },
+          models: { critical: true, load: () => getDesignModels(activeMainCompany, {...filters,view:"compact"}) },
           companies: { fallback: [], load: () => getDesignCompanies(activeMainCompany) },
         },
       });
       if(seq!==loadSeq.current)return false;
       setDataReady(result.states.models.status==="success" && Array.isArray(result.data.models?.rows));
+      setStaleList(result.states.models.status==="stale" && Array.isArray(result.data.models?.rows));
       if (result.states.models.status !== "error") {
         const modelPayload = result.data.models;
         setModels(modelPayload?.rows || []);
-        setDetail((current) => current
-          ? (modelPayload?.rows || []).find((item) => item.id === current.id) || null
-          : current);
+
       }
       if (result.states.companies.status !== "error") setCompanies(result.data.companies || []);
       setMessage(moduleLoadMessage(
@@ -122,22 +125,33 @@ export default function DesenModeller({ activeMainCompany, openModule }) {
     finally { if(seq===loadSeq.current)setLoading(false); }
   }, [activeMainCompany, filters]);
 
-  useEffect(() => { setDataReady(false);setSelectedIds([]);const timer = window.setTimeout(load, 220); return () => {window.clearTimeout(timer);loadSeq.current+=1;}; }, [activeMainCompany?.slug, filters.q, filters.companyId, filters.status, filters.printAreaCode, filters.placementStatus, filters.dateField, filters.dateFrom, filters.dateTo, filters.sort, load]);
-  useEffect(() => { setUploadingModelId("");setEditor(null);setNewModel(false);setArchiveScope(null);setImageZoom(null); }, [tenantKey]);
+  useEffect(() => { setDataReady(false);setStaleList(false);setSelectedIds([]);const timer = window.setTimeout(load, 220); return () => {window.clearTimeout(timer);loadSeq.current+=1;}; }, [activeMainCompany?.slug, filters.q, filters.companyId, filters.status, filters.printAreaCode, filters.placementStatus, filters.dateField, filters.dateFrom, filters.dateTo, filters.sort, load]);
+  useEffect(() => { detailSeq.current++;setDetailLoading(null);setDetail(null);setUploadingModelId("");setEditor(null);setNewModel(false);setArchiveScope(null);setImageZoom(null); }, [tenantKey]);
   useEffect(() => { setPage(0); }, [view, filters.q, filters.companyId, filters.status, filters.printAreaCode, filters.placementStatus, filters.dateField, filters.dateFrom, filters.dateTo, filters.sort]);
 
   const missingImagesCount = models.filter((model) => !model.mainImage).length;
   const pendingAiCount=models.filter(aiPending).length;
   const displayedModels = onlyMissingImages ? models.filter((model) => !model.mainImage) : onlyAiPending ? models.filter(aiPending) : models;
-  const pageSize = view === "cards" ? 24 : 100;
+  const pageSize = view === "cards" ? 24 : 30;
   const pageCount = Math.ceil(displayedModels.length / pageSize);
   const visibleModels = displayedModels.slice(page * pageSize, page * pageSize + pageSize);
 
   const toggleSelection = (id) => setSelectedIds((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id]);
   const openImage=model=>{if(model.mainImage)setImageZoom(model);};
-  const openDetail = (model) => { setDetail(model); setEditor(null); };
+  const readDetail=async(model,edit=false)=>{
+    const id=++detailSeq.current,scope=activeScope.current;
+    setDetailLoading(model);setMessage("");
+    try{const full=await getDesignModel(activeMainCompany,model.id);
+      if(activeScope.current!==scope||detailSeq.current!==id)return;
+      if(full?.id!==model.id)throw Error("Model detayı doğrulanamadı.");
+      if(edit){setEditor(full);setDetail(null);}else{setDetail(full);setEditor(null);}
+    }catch(e){if(activeScope.current===scope&&detailSeq.current===id)setMessage(e?.message||"Model detayı okunamadı.");}
+    finally{if(activeScope.current===scope&&detailSeq.current===id)setDetailLoading(null);}
+  };
+  const openDetail=model=>void readDetail(model);
+  const refreshDetail=async()=>{if(detail)await readDetail(detail);await load();};
   const openUnified = (model) => openModel360Card({modelId:model.id,tab:"general",source:"desen"});
-  const openEditor = (model) => { setEditor(model); setDetail(null); };
+  const openEditor = model=>void readDetail(model,true);
   const openTechnical = model => { window.history.pushState({}, "", "/desen/desen-yerlesim-is-akisi?modelId="+encodeURIComponent(model.id));window.dispatchEvent(new PopStateEvent("popstate")); };
   const goInbox = () => { window.history.pushState({}, "", "/desen/gelen-desenler"); window.dispatchEvent(new PopStateEvent("popstate")); };
   const archive = async (model) => {
@@ -234,11 +248,12 @@ export default function DesenModeller({ activeMainCompany, openModule }) {
     </section>
     {filters.q.trim().length>=2 && <DesenPlateFinder activeMainCompany={activeMainCompany} query={filters.q} />}
     {message && <div className="dsg-page-message">{message}</div>}
-    <section className="dsg-results-head"><div><strong>{dataReady?displayedModels.length:"—"}</strong><span>{onlyMissingImages ? "görselsiz model" : onlyAiPending?"AI kontrol bekleyen":"model bulundu"}</span></div><span>{dataReady?`${models.length} model · ${missingImagesCount} ana görsel kaydı yok`:"Güncel liste doğrulanamadı"}</span><div className="dsg-result-filters"><label>Sırala<select aria-label="Model sıralaması" value={filters.sort} onChange={e=>setFilters(v=>({...v,sort:e.target.value}))}><option value="model_date_desc">Yeni modeller</option><option value="model_date_asc">Eski modeller</option><option value="name_asc">Model A-Z</option><option value="source_desc">Dosya değişikliği</option><option value="file_added_desc">ERP'ye son eklenen</option><option value="created_desc">ERP kart tarihi</option><option value="updated_desc">Son güncellenen</option></select></label><details className="dsg-date-dropdown"><summary>Tarih filtresi{filters.dateFrom||filters.dateTo?" •":""}</summary><div><label>Tarih türü<select value={filters.dateField} onChange={e=>setFilters(v=>({...v,dateField:e.target.value}))}><option value="modelSourceCreatedAt">Model tarihi</option><option value="sourceModifiedAt">Dosya değişikliği</option><option value="createdAt">ERP kart tarihi</option><option value="lastFileAddedAt">ERP dosya eklenme</option><option value="updatedAt">Son güncelleme</option></select></label><label>Başlangıç<input type="date" value={filters.dateFrom} onChange={e=>setFilters(v=>({...v,dateFrom:e.target.value}))}/></label><label>Bitiş<input type="date" value={filters.dateTo} onChange={e=>setFilters(v=>({...v,dateTo:e.target.value}))}/></label><button className="dsg-btn" onClick={()=>setFilters(v=>({...v,dateFrom:"",dateTo:"",dateField:"modelSourceCreatedAt",sort:"model_date_desc"}))}>Temizle</button></div></details></div></section>
-    {loading ? <div className="dsg-loading"><LoaderCircle className="spin" /> Desen modelleri yükleniyor…</div> : !dataReady ? <EmptyState icon={FileImage} title="Güncel model listesi doğrulanamadı" text="Güvenli işlem için listeyi yenileyin." action={<button className="dsg-btn" onClick={load}>Yenile</button>}/> : !displayedModels.length ? <EmptyState icon={FileImage} title={onlyMissingImages ? "Görselsiz model yok" : "Filtreye uygun model yok"} text={onlyMissingImages ? "Bu filtrede eksik görsel görünmüyor. Model kartları güncel listeyle kontrol edildi." : "Gelen klasörü tarayarak veya Yeni Model düğmesiyle ilk kaydı oluşturabilirsiniz."} action={!onlyMissingImages ? <button className="dsg-btn primary" onClick={() => setNewModel(true)}><Plus size={16} /> Yeni Model</button> : null} /> : <>{view === "cards" ? <div className="dsg-model-grid">{visibleModels.map((model) => <ModelCard key={model.id} model={model} selected={selectedIds.includes(model.id)} onSelect={() => toggleSelection(model.id)} onImage={()=>openImage(model)} onDetail={() => openDetail(model)} onTechnical={()=>openTechnical(model)} onUnified={() => openUnified(model)} onUpload={(file) => uploadPreview(model, file)} uploadBusy={Boolean(uploadingModelId)} onEdit={() => openEditor(model)} onDyehouse={() => syncDyehouse(model)} onProduction={() => sendToProduction(model)} productionBusy={Boolean(sendingModelId)} />)}</div> : <ModelTable models={visibleModels} selectedIds={selectedIds} onSelect={toggleSelection} onImage={openImage} onDetail={openDetail} onTechnical={openTechnical} onUnified={openUnified} onEdit={openEditor} onProduction={sendToProduction} productionBusy={Boolean(sendingModelId)} />}<Pager index={page} count={pageCount} onPrevious={() => setPage((value) => Math.max(0, value - 1))} onNext={() => setPage((value) => Math.min(pageCount - 1, value + 1))} /></>}
+    <section className="dsg-results-head"><div><strong>{dataReady?displayedModels.length:"—"}</strong><span>{onlyMissingImages ? "görselsiz model" : onlyAiPending?"AI kontrol bekleyen":"model bulundu"}</span></div><span>{dataReady?`${models.length} model · ${missingImagesCount} ana görsel kaydı yok`:"Güncel liste doğrulanamadı"}</span><div className="dsg-result-filters"><label>Sırala<select aria-label="Model sıralaması" value={filters.sort} onChange={e=>setFilters(v=>({...v,sort:e.target.value}))}><option value="model_date_desc">Yeni modeller</option><option value="model_date_asc">Eski modeller</option><option value="name_asc">Model A-Z</option><option value="source_desc">Dosya tarihi · azalan</option><option value="source_asc">Dosya tarihi · artan</option><option value="file_added_desc">Son eklenen dosyalar</option><option value="file_added_asc">İlk eklenen dosyalar</option><option value="created_desc">ERP kart tarihi · azalan</option><option value="created_asc">ERP kart tarihi · artan</option><option value="updated_desc">Son güncellenen</option></select></label><details className="dsg-date-dropdown"><summary>Tarih filtresi{filters.dateFrom||filters.dateTo?" •":""}</summary><div><label>Tarih türü<select value={filters.dateField} onChange={e=>setFilters(v=>({...v,dateField:e.target.value}))}><option value="modelSourceCreatedAt">Model tarihi</option><option value="sourceModifiedAt">Dosya değişikliği</option><option value="createdAt">ERP kart tarihi</option><option value="lastFileAddedAt">ERP dosya eklenme</option><option value="updatedAt">Son güncelleme</option></select></label><label>Başlangıç<input type="date" value={filters.dateFrom} onChange={e=>setFilters(v=>({...v,dateFrom:e.target.value}))}/></label><label>Bitiş<input type="date" value={filters.dateTo} onChange={e=>setFilters(v=>({...v,dateTo:e.target.value}))}/></label><button className="dsg-btn" onClick={()=>setFilters(v=>({...v,dateFrom:"",dateTo:"",dateField:"modelSourceCreatedAt",sort:"model_date_desc"}))}>Temizle</button></div></details></div></section>
+    {loading ? <div className="dsg-loading"><LoaderCircle className="spin" /> Desen modelleri yükleniyor…</div> : !dataReady && !staleList ? <EmptyState icon={FileImage} title="Güncel model listesi doğrulanamadı" text="Güvenli işlem için listeyi yenileyin." action={<button className="dsg-btn" onClick={load}>Yenile</button>}/> : !displayedModels.length ? <EmptyState icon={FileImage} title={onlyMissingImages ? "Görselsiz model yok" : "Filtreye uygun model yok"} text={onlyMissingImages ? "Bu filtrede eksik görsel görünmüyor. Model kartları güncel listeyle kontrol edildi." : "Gelen klasörü tarayarak veya Yeni Model düğmesiyle ilk kaydı oluşturabilirsiniz."} action={!onlyMissingImages ? <button className="dsg-btn primary" onClick={() => setNewModel(true)}><Plus size={16} /> Yeni Model</button> : null} /> : <>{staleList&&<div className="dsg-page-message" role="status">Son doğrulanan liste · Geçici bağlantı sorunu. İşlemler için yeniden doğrulayın. <button className="dsg-btn" onClick={load}>Yenile</button></div>}<fieldset disabled={!dataReady} style={{border:0,padding:0,margin:0,minWidth:0}}>{view === "cards" ? <div className="dsg-model-grid">{visibleModels.map((model) => <ModelCard key={model.id} model={model} selected={selectedIds.includes(model.id)} onSelect={() => toggleSelection(model.id)} onImage={()=>openImage(model)} onDetail={() => openDetail(model)} onTechnical={()=>openTechnical(model)} onUnified={() => openUnified(model)} onUpload={(file) => uploadPreview(model, file)} uploadBusy={Boolean(uploadingModelId)} onEdit={() => openEditor(model)} onDyehouse={() => syncDyehouse(model)} onProduction={() => sendToProduction(model)} productionBusy={Boolean(sendingModelId)} />)}</div> : <ModelTable models={visibleModels} selectedIds={selectedIds} onSelect={toggleSelection} onImage={openImage} onDetail={openDetail} onTechnical={openTechnical} onUnified={openUnified} onEdit={openEditor} onProduction={sendToProduction} productionBusy={Boolean(sendingModelId)} />}<Pager index={page} count={pageCount} onPrevious={() => setPage((value) => Math.max(0, value - 1))} onNext={() => setPage((value) => Math.min(pageCount - 1, value + 1))} /></fieldset></>}
     {(newModel || editor) && <ModelEditorModal key={tenantKey} activeMainCompany={activeMainCompany} companies={companies} model={editor} onClose={() => { setNewModel(false); setEditor(null); }} onSaved={(saved) => { setNewModel(false); setEditor(null); if (saved?.id) openUnified(saved); void load(); }} />}
     {imageZoom&&<WideModal title={imageZoom.modelName+" · Model görseli"} subtitle={imageZoom.companyName} onClose={()=>setImageZoom(null)}><ImagePreview src={imageZoom.mainImage?.previewUrl||imageZoom.mainImage?.thumbnailUrl} alt={imageZoom.modelName}/></WideModal>}
-    {detail && <ModelDetailModal model={detail} activeMainCompany={activeMainCompany} models={models} onFilesUpdated={load} onClose={() => setDetail(null)} onEdit={() => openEditor(detail)} onArchive={() => archive(detail)} onDyehouse={() => syncDyehouse(detail)} onInvoiceMail={() => openModule?.("muhasebe", { tabKey: "musteri-belgeleri", actionContext: { mailModelId: detail.id, mailModelName: detail.modelName, mailCompanyName: detail.companyName } })} />}
+    {detailLoading&&!detail&&<WideModal size="small" title={detailLoading.modelName} onClose={()=>{detailSeq.current++;setDetailLoading(null);}}><div className="dsg-loading"><LoaderCircle className="spin"/> Model bilgileri okunuyor…</div></WideModal>}
+    {detail && <ModelDetailModal model={detail} activeMainCompany={activeMainCompany} models={models} onFilesUpdated={refreshDetail} onClose={() => setDetail(null)} onEdit={() => openEditor(detail)} onArchive={() => archive(detail)} onDyehouse={() => syncDyehouse(detail)} onInvoiceMail={() => openModule?.("muhasebe", { tabKey: "musteri-belgeleri", actionContext: { mailModelId: detail.id, mailModelName: detail.modelName, mailCompanyName: detail.companyName } })} />}
     {archiveScope===tenantKey && <DesenArchivePreview key={tenantKey} activeMainCompany={activeMainCompany} models={models} onClose={()=>setArchiveScope(null)} />}
     {bulkOpen && <BulkEditModal activeMainCompany={activeMainCompany} models={models.filter((model) => selectedIds.includes(model.id))} onClose={() => setBulkOpen(false)} onSaved={async () => { setBulkOpen(false); setSelectedIds([]); await load(); }} />}
   </>;

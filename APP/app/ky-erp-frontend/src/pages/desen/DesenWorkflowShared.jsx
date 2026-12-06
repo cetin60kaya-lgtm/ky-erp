@@ -1382,6 +1382,7 @@ function DesignFileTile({ file, onRoleChange }) {
   const size = Number(file.size || file.fileSize || 0);
   const [pdfUrl, setPdfUrl] = useState("");
   const [imageUrl, setImageUrl] = useState("");
+  const [imageExtension,setImageExtension]=useState("jpg");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => () => { if (pdfUrl) URL.revokeObjectURL(pdfUrl); }, [pdfUrl]);
@@ -1404,10 +1405,11 @@ function DesignFileTile({ file, onRoleChange }) {
       const path = isPsd && id ? "/file-hub/files/" + encodeURIComponent(id) + "/preview" : file.previewUrl;
       if (isPsd && id) {
         // The source PSD stays in Drive; conversion runs in the existing File Hub Agent.
-        await apiFetch(path + "/request", { method: "POST", timeoutMs: 30000 });
+        const result=await apiFetch(path + "/request", { method: "POST", timeoutMs: 15000 });
+        if(result?.data?.status!=="READY")throw Error("Tam kalıp önizlemesi hazırlama sırasına alındı. Hazır olduğunda tekrar açın.");
       }
       let blob = null;
-      const maxAttempts = isPsd ? 16 : 1;
+      const maxAttempts = 1;
       for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
         try {
           blob = await apiFetch(path, { responseType: "blob", timeoutMs: 45000, headers: { Accept: "image/*" } });
@@ -1419,6 +1421,7 @@ function DesignFileTile({ file, onRoleChange }) {
         }
       }
       if (!blob) throw new Error("Önizleme henüz hazırlanamadı.");
+      setImageExtension(blob.type==="image/png"?"png":blob.type==="image/webp"?"webp":"jpg");
       setImageUrl(URL.createObjectURL(blob));
     } catch (err) {
       setError(isPsd ? "PSD önizlemesi henüz hazır değil. File Hub işlemcisinin çalıştığını kontrol edip tekrar deneyin. " + (err?.message || "") : err?.message || "Sağlayıcı bu dosya için önizleme sağlayamadı.");
@@ -1454,8 +1457,9 @@ function DesignFileTile({ file, onRoleChange }) {
         <div className="dsg-file-actions">
           {!isImage && (file.previewUrl || (isPsd && id)) ? <button type="button" className="dsg-btn" disabled={busy} onClick={openThumbnail}>{busy ? "Hazırlanıyor…" : isPsd ? "PSD Önizle" : "Küçük Önizleme"}</button> : null}
           {isPdf && cloudPath ? <button type="button" className="dsg-btn" disabled={busy} onClick={openPdf}>{busy ? "Açılıyor…" : "PDF Görüntüle"}</button> : null}
-          {cloudPath ? <button type="button" className="dsg-btn" disabled={busy} onClick={downloadOriginal}><Download size={15} /> Orijinali İndir</button> : null}
+          {cloudPath && !isPsd ? <button type="button" className="dsg-btn" disabled={busy} onClick={downloadOriginal}><Download size={15} /> Orijinali İndir</button> : null}
         </div>
+        {isPsd&&imageUrl?<a className="dsg-btn" href={imageUrl} download={fileName.replace(/\.[^.]+$/,"")+"_ONIZLEME."+imageExtension}>Önizlemeyi indir</a>:null}
         {pdfUrl ? <iframe className="dsg-file-pdf" src={pdfUrl} title={fileName + " PDF önizlemesi"} loading="lazy" /> : null}
         {error ? <small className="dsg-file-error" role="alert">{error}</small> : null}
         {file.fileHubManaged && !cloudPath ? <small>Orijinal dosya için File Hub üzerinden erişim gerekir.</small> : null}

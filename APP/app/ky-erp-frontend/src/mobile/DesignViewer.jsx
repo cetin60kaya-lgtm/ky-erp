@@ -9,6 +9,7 @@ const groups=["IMAGE","ARCHIVE_IMAGE","SOURCE","OUTGOING","PLACEMENT"];
 const fileGroup=file=>file.group==="DESIGN"?(file.role==="OUTGOING_DESIGN"||file.role==="RIP_PDF"?"OUTGOING":"SOURCE"):file.group;
 const prefix=id=>"employee-portal/design-viewer/"+encodeURIComponent(id);
 const isImage=file=>["JPG","JPEG","PNG","WEBP"].includes(file.extension);
+const isPsd=file=>["PSD","PSB"].includes(file.extension);
 function download(blobUrl,name){const a=document.createElement("a");a.href=blobUrl;a.download=name;a.click();}
 
 const catalogPath="/mobile/desen";
@@ -63,6 +64,7 @@ function DesignCatalog({device}){
   const [sort,setSort]=useState(()=>initial.get("sirala")==="name"?"name":"recent");
   const [page,setPage]=useState(0),[data,setData]=useState(null),[companies,setCompanies]=useState([]);
   const [loading,setLoading]=useState(true),[error,setError]=useState(""),[retry,setRetry]=useState(0);
+  const firmsLoaded=useRef(false);
   const [photoTerms,setPhotoTerms]=useState([]),[photoBusy,setPhotoBusy]=useState(false),[photoError,setPhotoError]=useState("");
   const photoRequest=useRef(null),camera=useRef(null),gallery=useRef(null);
   useEffect(()=>()=>photoRequest.current?.abort(),[device]);
@@ -86,11 +88,11 @@ function DesignCatalog({device}){
     window.history.replaceState(window.history.state,"",catalogPath+(params.size?"?"+params.toString():""));
     const timer=setTimeout(async()=>{
       try{
-        const next=await personnelRequest("employee-portal/design-viewer/catalog",{method:"POST",body:{q,companyId,sort,page,photoTerms},device,signal:controller.signal});
+        const next=await personnelRequest("employee-portal/design-viewer/catalog",{method:"POST",body:{q,companyId,sort,page,photoTerms,includeCompanies:!firmsLoaded.current},device,signal:controller.signal});
         if(controller.signal.aborted)return;
-        if(!Array.isArray(next?.models)||!Array.isArray(next?.companies))throw Error("Liste doğrulanamadı.");
-        setData(next);setCompanies(next.companies);
-      }catch(e){if(!controller.signal.aborted){setError(e?.message||"Liste alınamadı.");setCompanies([]);}}
+        if(!Array.isArray(next?.models)||(!firmsLoaded.current&&!Array.isArray(next?.companies)))throw Error("Liste doğrulanamadı.");
+        setData(next);if(Array.isArray(next.companies)){setCompanies(next.companies);firmsLoaded.current=true;}
+      }catch(e){if(!controller.signal.aborted){setError(e?.message||"Liste alınamadı.");}}
       finally{if(!controller.signal.aborted)setLoading(false);}
     },220);
     return()=>{clearTimeout(timer);controller.abort();};
@@ -203,8 +205,8 @@ export default function DesignViewer({modelId}){
       {cover?<button className="kd-cover" type="button" onClick={()=>{clearOpened();setOpened(cover);setZoom(100);}}><img src={cover.url} alt={model.modelName+" model kartı"}/><span>Görseli büyüt</span></button>:null}
       {groups.map(group=><section className="kd-card" key={group}>
         <h2>{labels[group]}</h2>
-        {model.files.filter(f=>fileGroup(f)===group).map(file=><button className="kd-file" type="button" key={file.id} disabled={!!busyFile||file.sizeBytes>50_000_000} onClick={()=>openFile(file)}>
-          <span>{group==="IMAGE"?"▧":file.extension==="PDF"?"PDF":file.extension}</span><span>{file.name}<small>{file.sizeBytes>50_000_000?"50 MB üstü · PDF/JPG önizlemesini kullanın":busyFile===file.id?"Açılıyor…":file.previewable?"Görüntüle / indir":"Dosyayı al"}</small>{file.modifiedAt?<small>Dosya güncelleme: {catalogDate(file.modifiedAt)}</small>:null}</span><b>›</b>
+        {model.files.filter(f=>fileGroup(f)===group).map(file=><button className="kd-file" type="button" key={file.id} disabled={!!busyFile||isPsd(file)||file.sizeBytes>50_000_000} onClick={()=>openFile(file)}>
+          <span>{group==="IMAGE"?"▧":file.extension==="PDF"?"PDF":file.extension}</span><span>{file.name}<small>{isPsd(file)?"PNG önizlemesi yayımlanmayı bekliyor":file.sizeBytes>50_000_000?"50 MB üstü · PDF/JPG önizlemesini kullanın":busyFile===file.id?"Açılıyor…":file.previewable?"Görüntüle / indir":"Dosyayı al"}</small>{file.modifiedAt?<small>Dosya güncelleme: {catalogDate(file.modifiedAt)}</small>:null}</span><b>›</b>
         </button>)}
         {!model.files.some(f=>fileGroup(f)===group)?<p className="kd-sub">Onaylı dosya henüz yok.</p>:null}
       </section>)}</>:null}
