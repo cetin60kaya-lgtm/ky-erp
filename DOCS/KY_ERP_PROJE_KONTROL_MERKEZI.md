@@ -1,5 +1,9 @@
 # KY ERP — PROJE KONTROL MERKEZİ
 
+## 06.12.2026 — e-Belge belge türüne göre nihai sol menü
+
+Kullanıcı onaylı görünüm: Genel Bakış / İşlem Merkezi / e-Belge Oluştur doğrudan; e-Fatura ve e-İrsaliye kendi gelen/giden/taslakları ile açılır grup; e-Arşiv giden/taslak ayrı grup. Aktarım, arşiv ve raporlar, diğer işlemler korunur. #784 çalışma alanı, 30 mevcut rota, veri ve API motoru değişmez. Kaynak kontrolleri ve regresyon sözleşmesi güncellendi; Cloudflare test/build ve gerçek canlı kabul ayrı kanıt gerektirir.
+
 ## 06.12.2026 — e-Belge tek günlük işlem merkezi
 
 Belge Havuzu günlük ana merkez, eski rotalar korunur. Kontrol ve eşleştirme makbuzu sonrası sabit mali onay listesi; mevcut server yetki ve mali kanıt kapıları korunur. Fatura/irsaliye taslakları, aktarım, yükleme ve dosya kutusu ortalanmış pencereler. Ayrıntılar: [KY_EBELGE_TEK_ISLEM_MERKEZI_20261206.md](KY_EBELGE_TEK_ISLEM_MERKEZI_20261206.md). CI/yayın ve canlı kabul bekliyor; gerçek belgeler değiştirilmedi.

@@ -226,8 +226,10 @@ function withOperationalGroups(module) {
         { label: "Servis Kabulü & Ayarlar", tabs: [["entegrasyonlar", "Entegrasyon Yönetimi", "ayarlar"], ["gorsel-sablonlar", "Belge Şablonları", "dosya"], ["other-docs", "Diğer e-Belgeler", "dosya"], ["responses", "Belge Yanıtları", "dosya"], ["send-queue", "Gönderim Takibi", "dosya"], ["earchive-cancel", "İptal ve İtirazlar", "uyari"]] },
     ];
     const groups=[
-      {label:"Günlük İşlemler",tabs:[["genel-bakis","Genel Bakış","dashboard"],["belge-havuzu","İşlem Merkezi","file-check"],["olustur","e-Belge Oluştur","dosya"],["gelen-faturalar","Gelen Faturalar","dosya"],["giden-faturalar","Giden Faturalar","dosya"],["gelen-irsaliyeler","Gelen İrsaliyeler","dosya"],["giden-irsaliyeler","Giden İrsaliyeler","dosya"]]},
-      {label:"Taslaklar",tabs:[["fatura-taslaklari","Fatura Taslakları","dosya"],["irsaliye-taslaklari","İrsaliye Taslakları","dosya"],["earchive-drafts","e-Arşiv Taslakları","dosya"]]},
+      {label:"Günlük İşlemler",tabs:[["genel-bakis","Genel Bakış","dashboard"],["belge-havuzu","İşlem Merkezi","file-check"],["olustur","e-Belge Oluştur","dosya"]]},
+      {label:"e-Fatura",tabs:[["gelen-faturalar","Gelen Faturalar","dosya"],["giden-faturalar","Giden Faturalar","dosya"],["fatura-taslaklari","Fatura Taslakları","dosya"]]},
+      {label:"e-İrsaliye",tabs:[["gelen-irsaliyeler","Gelen İrsaliyeler","dosya"],["giden-irsaliyeler","Giden İrsaliyeler","dosya"],["irsaliye-taslaklari","İrsaliye Taslakları","dosya"]]},
+      {label:"e-Arşiv",tabs:[["earchive-out","Giden e-Arşiv","dosya"],["earchive-drafts","e-Arşiv Taslakları","dosya"]]},
       {label:"Belge Aktarımı",tabs:[["belgeleri-al","Belge Aktarımı","upload"]]},
       {label:"Arşiv ve Raporlar",tabs:[["arsiv-cikti","Belge Arşivi ve Çıktılar","dosya"],["reports","Raporlar","raporlar"]]},
       {label:"Diğer İşlemler",tabs:[["is-akislari","Sevk ve Faturalandırma","file-check"],["entegrasyonlar","Entegrasyon Yönetimi","ayarlar"]]},
