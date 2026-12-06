@@ -1,3 +1,5 @@
+import DesenPlacementRegionEditor from "./DesenPlacementRegionEditor";
+import {placementPreset} from "./desenPlacementSketch.js";
 import {useEffect,useState} from "react";
 import {apiFetch,apiGet,apiPost} from "../../utils/api";
 import {companyParams} from "../../services/desenWorkflowApi";
@@ -9,7 +11,7 @@ export default function DesenPlacementPlan({activeMainCompany,model,operation,fi
  const [sources,setSources]=useState([]),[selected,setSelected]=useState(selectedPlacementId),[busy,setBusy]=useState(false),[page,setPage]=useState(1),[notice,setNotice]=useState(""),[vision,setVision]=useState(true),[suggestions,setSuggestions]=useState(null);
  const slug=activeMainCompany?.slug||activeMainCompany?.id||"";
  useEffect(()=>{let active=true;apiGet("/model-files/"+encodeURIComponent(model.id),{mainCompanySlug:slug},{forceFresh:true}).then(r=>{if(!active)return;const d=r?.data||r;const list=Array.isArray(d)?d:d?.items||[];const candidates=[...(model.files||[])].filter(x=>/\.pdf$/i.test(x.fileName||"")&&[x.role,x.category,x.relationType,x.relation_type,x.fileRole].some(v=>["PLACEMENT","PLACEMENT_PDF","PLACEMENT_IMAGE","PLACEMENT_FILE"].includes(v))&&(!x.operationId||x.operationId===operation.id)&&(!x.fileHubAssetId||list.some(y=>y.id===x.fileHubAssetId)));setSources([...new Map(candidates.map(x=>[x.id,x])).values()]);}).catch(()=>{if(active)setNotice("Bağlı PDF listesi okunamadı. Yeni PDF seçebilir veya elle girebilirsiniz.");});return()=>{active=false;};},[model,operation.id,slug]);
- const newRow=()=>({...empty(operation.printAreaCode),...(preferredPosition==="CENTER"?{part:"Ön orta",horizontal:"CENTER",horizontalOffset:0,vertical:"FRONT_NECK"}:preferredPosition==="CHEST"?{part:"Ön göğüs",vertical:"FRONT_NECK"}:{})});
+ const newRow=()=>({...empty(operation.printAreaCode),...placementPreset(operation.printAreaCode,preferredPosition)});
  const patch=(i,k,v)=>onChange(rows.map((r,n)=>n===i?{...r,[k]:v,...(k==="horizontal"&&v==="CENTER"?{horizontalOffset:0}:{})}:r));
  async function analyze(){
   if(busy)return;setBusy(true);setSuggestions(null);setNotice("");
@@ -33,7 +35,7 @@ export default function DesenPlacementPlan({activeMainCompany,model,operation,fi
  }
  const input=(r,i,k,placeholder,type="text")=><input aria-label={placeholder} type={type} step={type==="number"?"0.01":undefined} value={r[k]??""} placeholder={placeholder} onChange={e=>patch(i,k,e.target.value)} />;
  return <section className="dsg-card" style={{marginTop:12}}>
-  <header className="dsg-card-head"><div><h2>Beden / yaş yerleşim motoru</h2><p>Ölçü ve konum ayrı kaydedilir. PDF yüklemek şart değildir. Sol/sağ giyen kişinin yönüdür.</p></div></header>
+  <header className="dsg-card-head"><div><h2>Yerleşim Bölgeleri · Beden / yaş</h2><p>Ölçü ve konum ayrı kaydedilir. PDF yüklemek şart değildir. Sol/sağ giyen kişinin yönüdür.</p></div></header>
   <div className="dsg-form-grid four">
    <label>Bağlı yerleşim PDF<select value={selected} onChange={e=>{setSelected(e.target.value);onSelectPlacement?.(e.target.value);}}><option value="">Yukarıdan seçilen PDF</option>{sources.map(s=><option key={s.id} value={s.id}>{s.fileName}</option>)}</select></label>
    <label>PDF sayfası<input type="number" min="1" max="100" value={page} onChange={e=>setPage(e.target.value)}/></label>
@@ -43,7 +45,7 @@ export default function DesenPlacementPlan({activeMainCompany,model,operation,fi
   {notice&&<p role="status">{notice}</p>}
   {suggestions&&<div><p>{suggestions.candidates.length} öneri satırı · {suggestions.source}</p>{suggestions.uncertain?.map((x,i)=><small key={i} style={{display:"block"}}>{x}</small>)}<button type="button" className="dsg-btn" disabled={!suggestions.candidates.some(r=>r.area===operation.printAreaCode)} onClick={()=>{onChange([...rows,...suggestions.candidates.filter(r=>r.area===operation.printAreaCode)]);setSuggestions(null);}}>Bu baskı bölgesinin önerilerini ekle</button></div>}
   <p>Ölçüler cm. Tüm bedenler aynıysa beden alanına TÜM BEDENLER yazın. Beden başına farklı mesafe varsa ayrı satır ekleyin. Bilinmeyen ölçüyü boş bırakın.</p>
-  {rows.map((r,i)=><fieldset key={i} className="dsg-card" style={{margin:"8px 0",padding:12}}><legend>{i+1}. beden / parça</legend><div className="dsg-form-grid four">
+  {rows.map((r,i)=><fieldset key={i} className="dsg-card" style={{margin:"8px 0",padding:12}}><legend>{i+1}. beden / parça</legend><DesenPlacementRegionEditor row={r} onChange={value=>onChange(rows.map((item,n)=>n===i?value:item))}/><div className="dsg-form-grid four">
    <label>Beden / yaş{input(r,i,"size","XS / 3-6 ay / TÜM BEDENLER")}</label><label>Parça{input(r,i,"part","Ana desen")}</label>
    <label>Baskı bölgesi<select value={r.area||""} onChange={e=>patch(i,"area",e.target.value)}><option value="">Seçin</option>{Object.entries(areaLabels).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>
    <label>Baskı eni{input(r,i,"width","En cm","number")}</label><label>Baskı boyu{input(r,i,"height","Boy cm","number")}</label>
