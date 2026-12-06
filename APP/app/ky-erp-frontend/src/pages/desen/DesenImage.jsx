@@ -1,6 +1,21 @@
 import { useEffect, useRef, useState } from "react";
 import { API_BASE, apiFetch, apiUrl } from "../../utils/api";
 
+// Limit authenticated preview fan-out; an unmounted card never starts a queued request.
+const previewQueue=[];
+let previewActive=0;
+function drainPreviews(){
+  while(previewActive<4&&previewQueue.length){
+    const job=previewQueue.shift();
+    if(job.signal.aborted){job.reject(new DOMException("Aborted","AbortError"));continue;}
+    previewActive++;
+    Promise.resolve().then(job.run).then(job.resolve,job.reject).finally(()=>{previewActive--;drainPreviews();});
+  }
+}
+function boundedPreview(signal,run){
+  return new Promise((resolve,reject)=>{previewQueue.push({signal,run,resolve,reject});drainPreviews();});
+}
+
 // A private File Hub/R2 preview needs the same bearer/tenant headers as every ERP API
 // request. Keep tokens out of image URLs and release temporary object URLs on unmount.
 export default function DesenImage({ src, alt = "", className = "", style, ...props }) {
@@ -33,13 +48,13 @@ export default function DesenImage({ src, alt = "", className = "", style, ...pr
     const requestPath = sourceUrl.startsWith(`${API_BASE}/`)
       ? sourceUrl.slice(API_BASE.length)
       : rawSource;
-    apiFetch(requestPath, {
+    boundedPreview(controller.signal,()=>apiFetch(requestPath, {
       method: "GET",
       responseType: "blob",
       timeoutMs: 15000,
       signal:controller.signal,
       headers: { Accept: "image/*" },
-    }).then((blob) => {
+    })).then((blob) => {
       if (!blob?.type?.toLowerCase().startsWith("image/")) {
         throw new Error("Bu dosya için resim önizlemesi henüz hazır değil.");
       }
