@@ -295,6 +295,63 @@ async function createDocument(c:Context<AppEnv>,slug:string,p:Row,asset:Row){
   await linkFile(c,slug,asset.id,id,asset.ext);if(!asset.canonicalSource)await queueArchive(c,slug,id,asset.id,p.documentType);await linkDocumentCanonicalModels(c,slug,id,text(asset.fileName));if(isDispatch(p.documentType))await autoReconcileInvoicesAfterDispatch(c,slug,id);return{documentId:id,duplicate:false,status:"REVIEW_REQUIRED"};
 }
 
+
+/** Strict, independently verified office XML -> existing canonical document engine.
+ * Archive remains the existing separate per-file queue. No Drive scan on intake.
+ * A partially committed source stays explicitly blocked from financial finalization.
+ */
+async function stageOfficeOriginal(c:Context<AppEnv>,slug:string,ettn:string,no:string,ext:"XML"|"PDF",bytes:ArrayBuffer){
+ const sha=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");
+ const logicalKey="isnet-office-intake:"+ettn+":"+ext,storageKey="accounting-intake/"+slug+"/isnet-office/"+ettn+"/"+sha+"."+ext.toLowerCase(),fileName=no+"."+ext.toLowerCase(),mime=ext==="XML"?"application/xml":"application/pdf";
+ const find=()=>c.env.DB.prepare("SELECT * FROM file_hub_assets WHERE main_company_slug=? AND logical_key=? LIMIT 2").bind(slug,logicalKey).all<Row>();
+ let rows=(await find()).results||[];
+ if(!rows.length){
+  const stable=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(slug+"|"+logicalKey))),b=>b.toString(16).padStart(2,"0")).join("").slice(0,32),id=stable.slice(0,8)+"-"+stable.slice(8,12)+"-5"+stable.slice(13,16)+"-a"+stable.slice(17,20)+"-"+stable.slice(20,32),ts=now();
+  await c.env.FILES.put(storageKey,bytes,{httpMetadata:{contentType:mime},customMetadata:{sha256:sha,purpose:"TEMP_ACCOUNTING_INTAKE"}});
+  await c.env.DB.prepare("INSERT OR IGNORE INTO file_hub_assets(id,main_company_slug,logical_key,file_name,extension,mime_type,size_bytes,status,source_type,preview_status,preview_storage_key,metadata,first_seen_at,last_seen_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'AVAILABLE','ACCOUNTING_STAGING','READY',?,?,?,?,?,?)").bind(id,slug,logicalKey,fileName,ext,mime,bytes.byteLength,storageKey,JSON.stringify({temporary:true,requiresCanonicalArchive:true,eBelge:true,officeDirectIntake:true,sha256:sha}),ts,ts,ts,ts).run();
+  rows=(await find()).results||[];
+ }
+ const row=rows[0];if(rows.length!==1||!row||upper(row.extension)!==ext||safeJson(row.metadata).sha256!==sha||Number(row.size_bytes)!==bytes.byteLength)throw Object.assign(Error("Office original identity conflict"),{code:"INTAKE_ORIGINAL_CONFLICT"});
+ const actual=await readFileHubAssetForMail(c,slug,text(row.id),8*1024*1024);
+ if(Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",actual.bytes)),b=>b.toString(16).padStart(2,"0")).join("")!==sha)throw Object.assign(Error("Office original readback failed"),{code:"INTAKE_ORIGINAL_CONFLICT"});
+ return {id:text(row.id),ext,fileName};
+}
+export async function ingestVerifiedOfficeEBelge(c:Context<AppEnv>,slug:string,input:{entry:{source:string;ettn:string};identity:{no:string;date:string;ettn:string;direction:string};xml:ArrayBuffer;pdf:ArrayBuffer|null}){
+ const {identity,entry,xml,pdf}=input;
+ const parsed=parseCanonicalEBelgeUbl(new TextDecoder("utf-8",{fatal:true}).decode(xml),identity.direction);
+ if(normalizedEttn(parsed.uuid)!==identity.ettn||parsed.documentNo!==identity.no||parsed.issueDate!==identity.date||!safeJson(parsed.rawMetadata).ublVerified||!parsed.lines.length)throw Object.assign(Error("UBL identity or lines not verified"),{code:"INTAKE_XML_REVIEW"});
+ const p={...parsed,uuid:identity.ettn,documentType:entry.source==="ARCHIVE_OUT"?"GIDEN_E_ARSIV":parsed.documentType,direction:identity.direction,providerType:"ISNET",providerDocumentId:identity.ettn,sourceType:"ISNET_DIRECT",status:"REVIEW_REQUIRED",extractionConfidence:1,rawMetadata:{...parsed.rawMetadata,officeDirectIntake:true,officeDirectIntakePending:true}};
+ let doc=await findExistingDocument(c.env.DB,slug,p),existing=Boolean(doc);
+ if(doc){
+  // A missing ETTN or a competing/partial original is reviewed per document.
+  // Never create a second document or overwrite an established original.
+  if(normalizedEttn(doc.uuid)!==identity.ettn||!text(doc.xml_file_asset_id))throw Object.assign(Error("Existing document needs source review"),{code:"INTAKE_EXISTING_REVIEW"});
+  const original=await readFileHubAssetForMail(c,slug,text(doc.xml_file_asset_id),8*1024*1024);
+  const digest=async(v:ArrayBuffer|Uint8Array)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",v)),b=>b.toString(16).padStart(2,"0")).join("");
+  if(await digest(original.bytes)!==await digest(xml))throw Object.assign(Error("Existing original differs"),{code:"INTAKE_ORIGINAL_CONFLICT"});
+ }else{
+  const asset=await stageOfficeOriginal(c,slug,identity.ettn,identity.no,"XML",xml);
+  const result=await createDocument(c,slug,p,asset);
+  if(result.sourceConflict||!result.documentId)throw Object.assign(Error("Canonical identity review"),{code:"INTAKE_EXISTING_REVIEW"});
+  doc=await c.env.DB.prepare("SELECT * FROM accounting_documents WHERE id=? AND main_company_slug=? AND deleted_at IS NULL").bind(result.documentId,slug).first<Row>();
+  if(!doc||text(doc.xml_file_asset_id)!==asset.id)throw Object.assign(Error("Canonical XML link not verified"),{code:"INTAKE_PARTIAL_REVIEW"});
+ }
+ const id=text(doc.id),lines=(await c.env.DB.prepare("SELECT * FROM accounting_document_lines WHERE main_company_slug=? AND document_id=? ORDER BY line_no").bind(slug,id).all<Row>()).results||[];
+ const verified=await c.env.DB.prepare("SELECT 1 ok FROM accounting_documents d WHERE d.id=? AND d.main_company_slug=? AND "+originalPresentSql("XML")).bind(id,slug).first<Row>();
+ if(!verified?.ok||!equalSourceLines(lines,p.lines))throw Object.assign(Error("Canonical line readback needs review"),{code:"INTAKE_PARTIAL_REVIEW"});
+ if(safeJson(doc.raw_metadata).officeDirectIntakePending===true){
+  const update=await c.env.DB.prepare("UPDATE accounting_documents SET raw_metadata=json_set(raw_metadata,'$.officeDirectIntakePending',json('false')),updated_at=? WHERE id=? AND main_company_slug=? AND updated_at=? AND posted_at IS NULL AND status NOT IN ('POSTED','FINALIZING','FINALIZE_RETRY','APPROVED')").bind(now(),id,slug,doc.updated_at).run();
+  if(Number(update.meta.changes)!==1)throw Object.assign(Error("Canonical readback changed"),{code:"INTAKE_PARTIAL_REVIEW"});
+ }
+ let pdfReady=Boolean(doc.pdf_file_asset_id&& (await c.env.DB.prepare("SELECT 1 ok FROM accounting_documents d WHERE d.id=? AND d.main_company_slug=? AND "+originalPresentSql("PDF")).bind(id,slug).first<Row>())?.ok);
+ if(!pdfReady&&!doc.pdf_file_asset_id&&pdf){
+  try{const a=await stageOfficeOriginal(c,slug,identity.ettn,identity.no,"PDF",pdf);await attachDuplicateFile(c,slug,doc,a);
+   pdfReady=Boolean((await c.env.DB.prepare("SELECT 1 ok FROM accounting_documents d WHERE d.id=? AND d.main_company_slug=? AND d.pdf_file_asset_id=? AND "+originalPresentSql("PDF")).bind(id,slug,a.id).first<Row>())?.ok);
+  }catch{/* XML is already canonical; PDF remains pending for a later verified retry. */}
+ }
+ return {existing,pdf:pdfReady};
+}
+
 async function stageProviderR2Asset(c:Context<AppEnv>,slug:string,input:Row){const providerType=upper(input.providerType)||"ISNET",providerDocumentId=text(input.providerDocumentId||input.sourceId||input.documentNo),storageKey=text(input.storageKey),ext=upper(input.ext),fileName=text(input.fileName)||`${text(input.documentNo)||providerDocumentId||crypto.randomUUID()}.${ext.toLowerCase()}`,logicalKey=`e-belge-provider:${providerType}:${providerDocumentId||normalize(fileName)}:${ext}`;const existing=await c.env.DB.prepare(`SELECT id,main_company_slug,logical_key,file_name,extension,mime_type,size_bytes,status,source_type,preview_status,preview_storage_key FROM file_hub_assets WHERE main_company_slug=? AND logical_key=? LIMIT 1`).bind(slug,logicalKey).first<Row>();if(existing)return{...existing,ext};let sizeBytes=0;try{const head=storageKey?await c.env.FILES.head(storageKey):null;sizeBytes=Number(head?.size||0)}catch{}const id=crypto.randomUUID(),ts=now(),mimeType=text(input.mimeType)||(ext==="XML"?"application/xml":ext==="PDF"?"application/pdf":"application/octet-stream");await c.env.DB.prepare(`INSERT INTO file_hub_assets(id,main_company_slug,logical_key,file_name,extension,mime_type,size_bytes,status,source_type,preview_status,preview_storage_key,metadata,first_seen_at,last_seen_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'AVAILABLE','E_DOCUMENT_PROVIDER','READY',?,?,?,?,?,?)`).bind(id,slug,logicalKey,fileName,ext,mimeType,sizeBytes,storageKey||null,JSON.stringify({providerType,providerDocumentId,providerManaged:true,sourceKey:storageKey||null}),ts,ts,ts,ts).run();return{id,ext,fileName,preview_storage_key:storageKey,mime_type:mimeType,size_bytes:sizeBytes}}
 
 export async function ingestProviderEBelgeXml(c:Context<AppEnv>,slug:string,input:Row){const xmlText=text(input.xmlText);if(!xmlText)throw Object.assign(new Error("Provider XML içeriği olmadan canonical e-Belge oluşturulamaz."),{code:"PROVIDER_XML_REQUIRED"});const providerType=upper(input.providerType)||"ISNET",providerDocumentId=text(input.providerDocumentId||input.sourceId||input.documentNo||input.uuid),direction=directionOf(input.direction),parsed=parseCanonicalEBelgeUbl(xmlText,direction),documentNo=text(parsed.documentNo)||text(input.documentNo),xmlKey=text(input.xmlKey),pdfKey=text(input.pdfKey),rawMetadata={...safeJson(parsed.rawMetadata),...safeJson(input.rawMetadata),providerType,providerDocumentId,providerSourceId:text(input.sourceId),providerAutomationKey:text(input.automationKey),providerStatus:text(input.statusText),providerSyncedAt:now()};const xmlAsset=await stageProviderR2Asset(c,slug,{providerType,providerDocumentId,storageKey:xmlKey,ext:"XML",fileName:`${documentNo||providerDocumentId||"belge"}.xml`,documentNo});const result=await createDocument(c,slug,{...parsed,direction,documentNo,providerType,providerDocumentId,sourceType:text(input.sourceType)||`${providerType}_DIRECT`,status:"REVIEW_REQUIRED",extractionConfidence:1,rawMetadata},xmlAsset);if(pdfKey&&!result.sourceConflict){const pdfAsset=await stageProviderR2Asset(c,slug,{providerType,providerDocumentId,storageKey:pdfKey,ext:"PDF",fileName:`${documentNo||providerDocumentId||"belge"}.pdf`,documentNo});const doc=await c.env.DB.prepare(`SELECT * FROM accounting_documents WHERE id=? AND main_company_slug=? LIMIT 1`).bind(result.documentId,slug).first<Row>();if(doc)await attachDuplicateFile(c,slug,doc,pdfAsset)}return{...result,providerType,providerDocumentId,documentNo}}
@@ -663,6 +720,7 @@ async function reconcileOne(c:Context<AppEnv>,slug:string,id:string,internalFina
 async function validateForFinal(c:Context<AppEnv>,slug:string,id:string){
   const doc=await c.env.DB.prepare(`SELECT * FROM accounting_documents WHERE id=? AND main_company_slug=? AND deleted_at IS NULL LIMIT 1`).bind(id,slug).first<Row>();
   if(!doc)throw Object.assign(new Error("Belge bulunamadı."),{code:"NOT_FOUND"});
+  if(safeJson(doc.raw_metadata).officeDirectIntakePending===true)throw Object.assign(Error("İşNet kaynak ve kalem doğrulaması tamamlanmadı."),{code:"INTAKE_PARTIAL_REVIEW"});
   if(incomingDispatch(doc)&&safeJson(safeJson(doc.raw_metadata).earlySource).state==="XML_PENDING")throw Object.assign(new Error("Resmî XML mutabakatı tamamlanmadan kesin kayıt yapılamaz."),{code:"EARLY_DISPATCH_XML_PENDING"});
   if(isInvoice(doc.document_type))await reconcileOne(c,slug,id,true);
   const lines=(await c.env.DB.prepare(`SELECT * FROM accounting_document_lines WHERE main_company_slug=? AND document_id=? ORDER BY line_no`).bind(slug,id).all<Row>()).results||[];
