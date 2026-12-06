@@ -64,13 +64,14 @@ export function EBelgeCreateHub({openModule}){
   {title:"Taslaklar ve otomasyon",actions:[
    ["Fatura Taslakları","Kayıtlı faturaları açın ve düzenleyin.","fatura-taslaklari",false],
    ["İrsaliye Taslakları","Kayıtlı irsaliyeleri açın ve düzenleyin.","irsaliye-taslaklari",false],
+   ["e-Arşiv Taslakları","Kayıtlı e-Arşiv taslaklarını inceleyin.","earchive-drafts",false],
    ["Akıllı İşlem","Tek komutla taslak hazırlayın.","ai-center",false]
   ]}
  ];
  return <section className="ebo-workspace ebo-quick-hub">
   <div className="ebo-heading"><div><h3>Belge oluştur</h3><small>İşlem seçin; fatura ve irsaliye tek ortak editörde hazırlanır.</small></div></div>
   {groups.map(group=><section className="ebo-create-group" key={group.title}><h4>{group.title}</h4><div className="ebo-create-actions">{group.actions.map(([title,desc,tab,primary,context])=><button className={primary?"ebo-create-tile ebo-create-primary":"ebo-create-tile"} key={title} type="button" onClick={()=>nav(tab,context)}><strong className="ebo-create-title">{title}</strong><span className="ebo-create-description">{desc}</span></button>)}</div></section>)}
-  <details><summary>Diğer belge türleri</summary><p>e-Arşiv, iade ve istisna için sağlayıcı ve vergi kabulü gerekir. Mevcut e-Arşiv kayıtlarını inceleyebilirsiniz.</p><button type="button" onClick={()=>nav("earchive-drafts")}>e-Arşiv Taslakları</button></details>
+  <details><summary>Diğer belge türleri</summary><p>e-Arşiv, iade ve istisna için sağlayıcı ve vergi kabulü gerekir. Mevcut e-Arşiv kayıtlarını inceleyebilirsiniz.</p><button type="button" onClick={()=>nav("other-docs")}>Diğer e-Belge Türleri</button></details>
   <p className="ebo-send-note" role="status">Resmî gönderim kapalı; şu anda taslak hazırlama ve belge kontrolü kullanılabilir.</p>
  </section>
 }
