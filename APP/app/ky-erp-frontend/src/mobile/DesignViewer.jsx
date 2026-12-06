@@ -40,14 +40,14 @@ function DesignQr(){
       active.stream=stream;video.current.srcObject=stream;await video.current.play();
       async function tick(){
         if(scan.current!==active)return;
-        try{const codes=await detector.detect(video.current);if(scan.current!==active)return;if(codes.length&&open(codes[0].rawValue))return;}
+        try{const codes=await detector.detect(video.current);if(scan.current!==active)return;if(codes.length){if(open(codes[0].rawValue))return;stop();setScanning(false);return;}}
         catch{if(scan.current===active){stop();setScanning(false);setError("QR tarama tamamlanamadı. Telefon kamerasını kullanın.");}return;}
         if(scan.current===active)active.timer=setTimeout(tick,250);
       }
       void tick();
     }catch{if(scan.current===active){stop();setScanning(false);setError("Kamera açılamadı. İzinleri kontrol edin veya bağlantıyı yapıştırın.");}}
   }
-  return <section className="kd-card kd-qr"><h1>QR okut</h1><p className="kd-sub">Model 360 üzerindeki KYERP QR kodunu okutun.</p><video ref={video} hidden={!scanning} muted playsInline/><button type="button" onClick={scanning?()=>{stop();setScanning(false);}:start}>{scanning?"Kamerayı kapat":"Kamerayı aç"}</button><form onSubmit={e=>{e.preventDefault();open(value);}}><label className="kd-search-label">Model QR bağlantısı<input type="url" required value={value} onChange={e=>{setValue(e.target.value);setError("");}} placeholder="https://kyerp.net/mobile/desen/…"/></label><button type="submit">Modeli aç</button></form>{error?<p role="alert" className="kd-notice">{error}</p>:null}</section>;
+  return <section className="kd-card kd-qr"><h1>QR okut</h1><p className="kd-sub">Model 360 üzerindeki KYERP QR kodunu okutun. Telefonunuzun kendi kamerasını da kullanabilir veya resmi model bağlantısını aşağıya yapıştırabilirsiniz.</p><video ref={video} hidden={!scanning} muted playsInline/><button type="button" onClick={scanning?()=>{stop();setScanning(false);}:start}>{scanning?"Kamerayı kapat":"Kamerayı aç"}</button><form onSubmit={e=>{e.preventDefault();open(value);}}><label className="kd-search-label">Model QR bağlantısı<input type="url" required value={value} onChange={e=>{setValue(e.target.value);setError("");}} placeholder="https://kyerp.net/mobile/desen/…"/></label><button type="submit">Modeli aç</button></form>{error?<p role="alert" className="kd-notice">{error}</p>:null}</section>;
 }
 function catalogDate(value){const d=new Date(value);return value&&Number.isFinite(d.getTime())?new Intl.DateTimeFormat("tr-TR",{dateStyle:"short",timeStyle:"short",timeZone:"Europe/Istanbul"}).format(d):"Bilinmiyor";}
 function CatalogImage({item,device}){
@@ -160,7 +160,8 @@ function DesignCatalog({device,tab}){
 
 export default function DesignViewer({modelId}){
   const [session,setSession]=useState(()=>getStaffSession());
-  const tab=({"models":"models","qr":"qr","account":"account"})[new URLSearchParams(window.location.search).get("view")]||"home";
+  const requestedTab=new URLSearchParams(window.location.search).get("view");
+  const tab=["models","qr","account"].includes(requestedTab)?requestedTab:"home";
   const [account,setAccount]=useState(null),[device,setDevice]=useState(null),[model,setModel]=useState(null);
   const [loading,setLoading]=useState(false),[message,setMessage]=useState(""),[opened,setOpened]=useState(null),[zoom,setZoom]=useState(100);
   const [busyFile,setBusyFile]=useState("");
@@ -232,12 +233,13 @@ export default function DesignViewer({modelId}){
     <header className="kd-brand"><span className="kd-monogram" aria-hidden="true">KY</span><div><strong>KY DESEN</strong><small>Personel çalışma merkezi</small></div>{modelId?<a href={catalogPath+"?view=models"}>Modeller</a>:<a aria-label="Hesabım" href={catalogPath+"?view=account"}><DesignIcon path={designTabs[3][2]}/></a>}</header>
     {approved&&!modelId&&tab==="qr"?<DesignQr/>:null}
     {account&&!modelId&&tab==="account"&&!loading?<section className="kd-card"><h1>Hesabım</h1><p>Görev: {account.occupation||"Belirtilmemiş"}</p><p>Hesap: {account.accountApproved?"Onaylı":"Onay bekliyor"}</p><p>Cihaz: {deviceStatus==="APPROVED"?"Onaylı":deviceStatus==="PENDING"?"Onay bekliyor":"Onaylı değil"}</p><button type="button" onClick={reload}>Durumu yenile</button><button type="button" onClick={logout}>Çıkış yap</button></section>:null}
-    {message?<p className="kd-notice" role="alert">{message}</p>:null}
+    {message?<div className="kd-notice" role="alert">{message}<button type="button" onClick={reload} disabled={loading}>Tekrar dene</button></div>:null}
     {loading?<p role="status">{modelId?"Model yükleniyor…":"Cihaz doğrulanıyor…"}</p>:null}
     {showCatalog?<DesignCatalog device={device} tab={tab}/>:null}
     {!model&&!approved&&account&&!loading?<section className="kd-card">
       {!account.accountApproved?<p>Personel hesabınız onay bekliyor.</p>:null}
       {deviceStatus==="PENDING"?<p>Telefonunuz onay bekliyor. Onaydan sonra Yenile'ye dokunun.</p>:null}
+      <button type="button" onClick={reload} disabled={loading}>Durumu yenile</button>
       {(!device||!deviceStatus||["REVOKED","DENIED"].includes(deviceStatus))?<button type="button" onClick={register}>Bu cihazı tanımla</button>:null}
     </section>:null}
     {!approved&&!loading?<button type="button" className="kd-secondary" onClick={logout}>Yeniden giriş yap</button>:null}
