@@ -1,5 +1,9 @@
 # KY ERP — PROJE KONTROL MERKEZİ
 
+## 06.12.2026 — İşNet tek günlük aktarım ekranı
+
+Varsayılan son 7 gün, tüm belge türleri; özel tarih ve tür seçimi isteğe bağlı. Tek ana işlem düğmesi sunucunun durumuna göre aktarım, arşiv doğrulama, onaylı dizin onarımı veya gerekli güvenli kontrolü açar. Aktif işlemde ikinci istek yok; gerçek dosya/sayfa/klasör sayaçları, son ilerleme ve aktarım makbuzu görünür. Teknik ayrıntılar ayrı açılır, mevcut tüm kontrol ve onay kapıları korunur. Otomatik hafta içi 20 dakika / 14 günlük geriye dönük kapsama dokunulmadı. Canlı arşiv onarımı ve yeni belgelerin kabulü ayrı; veri mutasyonu yok.
+
 ## 06.12.2026 — İşNet hafta içi otomatik belge aktarım düzeni
 
 Mevcut yetkili sabit-IP ofis ajanı/leader heartbeat ve tek firma kuyruğu korunur. İstanbul saatine göre Pazartesi–Cuma, son sorgu hareketinden en az 20 dakika sonra, son 14 günlük beş belge türü karşılaştırması; hafta sonu yeni otomatik sorgu başlatılmaz, mevcut işler kesilmez. Manuel 31 günlük sorgu her gün kullanılabilir. Otomatik arşiv yalnız ayrı firma ayarı ve mevcut Drive/kaynak kimliği güvenlik kapılarıyla; açık belirsiz arşiv ve kurtarma kilidi atlanmaz. Resmî gönderim ve kesin muhasebe ayrı. Arayüz sunucunun doğruladığı periyodu ve son sorgu hareketini gösterir. Kullanıcı ayarı canlıda değiştirilmedi, eski arşiv mutabakatı ve gerçek ofis kabulü açık. CI/yayın kanıtı ayrı tutulur.
