@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { splitPayment } from "../../../shared/ik-payroll-core.mjs";
+import { readIkContractFile as readFileSync } from "../../../app/ky-erp-frontend/src/pages/modules/ik/monthly/ikContractSource.mjs";
 import { dirname, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -146,7 +147,9 @@ test("payroll print checks bank, cash and earnings without faking a balanced net
 
   assert.match(page, /import \{ payrollPresentation \}/);
   assert.match(page, /function paymentSplitByType\(paymentType, netValue, bankValue = 0, bankDeductionsValue = 0\)/);
-  assert.match(page, /const bank = Math\.min\(Math\.max\(round\(bankPlan - bankDeductions\), 0\), net\)/);
+  assert.match(page, /return coreSplitPayment\(paymentType, netValue, bankValue, bankDeductionsValue\)/);
+  assert.deepEqual(splitPayment("Banka + Elden",1000,800,100),{bank:700,cash:300,mode:"BANKA_ELDEN"});
+  assert.deepEqual(splitPayment("Banka + Elden",1000,2000,0),{bank:1000,cash:0,mode:"BANKA_ELDEN"});
   assert.match(page, /const slipPayment = \(row\) => payrollPresentation\(row\)/);
   assert.match(page, /const autoBalanceFinalPayment = \(\) =>/);
   assert.match(page, /const modalPayment = paymentSplitByType\(modalDraft\.paymentType, preBaseTotals\.net, modalDraft\.bankAmount, movementBankDeductions\)/);
@@ -155,7 +158,7 @@ test("payroll print checks bank, cash and earnings without faking a balanced net
   assert.match(cloud, /PAYMENT_TOTAL_MISMATCH/);
   assert.match(cloud, /PAYMENT_SOURCE_MISMATCH/);
   assert.match(cloud, /function paymentSplitByTypeAndSource/);
-  assert.match(cloud, /bankPlan - bankDeductions/);
+  assert.match(cloud, /return coreSplitPayment\(paymentTypeValue, netValue, bankPlanValue, bankDeductionsValue\)/);
   assert.match(cloud, /calculatePayrollAmounts/);
 });
 
@@ -267,8 +270,9 @@ test("SGK status no longer forces bank payment or legacy fixed bank amount", () 
   assert.doesNotMatch(cloud, /sgk === "YOK" \|\| cashOnly/);
   assert.match(cloud, /const plan = calculatePermanentPaymentPlan\(salary, road, body\.extraPaymentAmount, Boolean\(text\(body\.baseEmployeeId\)\), requestedPayment, enteredBank\)/);
   assert.match(cloud, /const split = paymentSplitByTypeAndSource\(paymentType, total, bankPlan\)/);
-  assert.match(cloud, /if \(onlyCash\) return \{ bank: 0, cash: net, mode: "ELDEN" \}/);
-  assert.match(cloud, /if \(onlyBank\) return \{ bank: net, cash: 0, mode: "BANKA" \}/);
+  assert.match(cloud, /return coreSplitPayment\(paymentTypeValue, netValue, bankPlanValue, bankDeductionsValue\)/);
+  assert.deepEqual(splitPayment("Elden",49780,28075),{bank:0,cash:49780,mode:"ELDEN"});
+  assert.deepEqual(splitPayment("Banka",49780,28075),{bank:49780,cash:0,mode:"BANKA"});
 });
 
 

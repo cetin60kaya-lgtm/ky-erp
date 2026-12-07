@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { splitPayment } from "../../../../../../../shared/ik-payroll-core.mjs";
+import { readIkContractFile as readFileSync } from "./ikContractSource.mjs";
 
 const monthly = readFileSync(new URL("./IkAdvancedMonthly.jsx", import.meta.url), "utf8");
 const app = readFileSync(new URL("../../../../AppV3.jsx", import.meta.url), "utf8");
@@ -133,12 +134,11 @@ test("entry control and final payroll control share the same editable source edi
 
 test("pre-payroll control keeps EK explicit and auto-balances payment channels", () => {
   assert.match(monthly, /function paymentSplitByType\(paymentType, netValue, bankValue = 0, bankDeductionsValue = 0\)/);
-  assert.match(monthly, /if \(onlyCash\) return \{ bank: 0, cash: net, mode: "ELDEN" \}/);
-  assert.match(monthly, /if \(onlyBank\) return \{ bank: net, cash: 0, mode: "BANKA" \}/);
-  assert.match(monthly, /const bankPlan = Math\.max\(round\(bankValue\), 0\)/);
-  assert.match(monthly, /const bankDeductions = Math\.max\(round\(bankDeductionsValue\), 0\)/);
-  assert.match(monthly, /const bank = Math\.min\(Math\.max\(round\(bankPlan - bankDeductions\), 0\), net\)/);
-  assert.match(monthly, /cash: round\(net - bank\)/);
+  assert.match(monthly, /return coreSplitPayment\(paymentType, netValue, bankValue, bankDeductionsValue\)/);
+  assert.deepEqual(splitPayment("Elden",1000,800),{bank:0,cash:1000,mode:"ELDEN"});
+  assert.deepEqual(splitPayment("Banka",1000,800),{bank:1000,cash:0,mode:"BANKA"});
+  assert.deepEqual(splitPayment("Banka + Elden",1000,800,100),{bank:700,cash:300,mode:"BANKA_ELDEN"});
+  assert.deepEqual(splitPayment("Banka + Elden",1000,2000,0),{bank:1000,cash:0,mode:"BANKA_ELDEN"});
   assert.match(monthly, /extraPaymentAmount: sourceExtra/);
   assert.match(monthly, /<Field label="EK Ödeme"/);
   assert.match(monthly, /Bordro Öncesi Giriş Kontrolü/);

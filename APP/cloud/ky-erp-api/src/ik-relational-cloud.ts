@@ -3,6 +3,9 @@ import type { Context, Hono } from "hono";
 import * as XLSX from "xlsx";
 import { sgkDetectLayout, sgkOfficialRowError, sgkStrictAmount } from "./ik-sgk-flexible-columns.ts";
 import { getAuthenticatedUser } from "./auth-cloud.ts";
+import { financePeriodGuard, financeSnapshotGuard, leaveRangeGuard, closeAuditGuard, isIkGuardConflict, financeMutationAuditId } from "./ik-monthly-write-guards.ts";
+import { readIkPersonnelStorageReadiness } from "./ik-monthly-file-hub.ts";
+import { calculatePayrollAmounts as corePayrollAmounts, resolveReferencePay as coreReferencePay, splitPayment as coreSplitPayment } from "../../../shared/ik-payroll-core.mjs";
 
 type Bindings = Cloudflare.Env;
 type Variables = { requestId: string };
@@ -216,28 +219,9 @@ export function calculateOvertimeAmount(baseSalaryValue: unknown, hoursValue: un
 }
 
 export function calculatePayrollAmounts(input: {
-  salary?: unknown;
-  road?: unknown;
-  extra?: unknown;
-  overtime?: unknown;
-  advance?: unknown;
-  deduction?: unknown;
-  garnishment?: unknown;
-}) {
-  const earnings = Math.round((
-    number(input.salary) +
-    number(input.road) +
-    number(input.extra) +
-    number(input.overtime)
-  ) * 100) / 100;
-  const net = Math.max(Math.round((
-    earnings -
-    number(input.advance) -
-    number(input.deduction) -
-    number(input.garnishment)
-  ) * 100) / 100, 0);
-  return { earnings, net };
-}
+  salary?: unknown; road?: unknown; extra?: unknown; overtime?: unknown;
+  advance?: unknown; deduction?: unknown; garnishment?: unknown;
+}) { return corePayrollAmounts(input); }
 
 // Canonical real salary stays in hr_monthly_employees.salary. With a linked
 // KALICI EK: Referanslı personelde kartın EK tutarı önceliklidir.
@@ -245,17 +229,7 @@ export function calculatePayrollAmounts(input: {
 // yalnız geriye uyumluluk için kullanılır; yeni kart kaydında fark sabit EK'ye yazılır.
 // Referanssız personelde maaş ve sabit EK birbirinden bağımsız hakedişlerdir.
 export function resolveReferencePay(actualInput: unknown, referenceInput: unknown, storedExtraInput: unknown, hasReference = false) {
-  const real = Math.max(Math.round(number(actualInput) * 100) / 100, 0);
-  const storedExtra = Math.max(Math.round(number(storedExtraInput) * 100) / 100, 0);
-  if (!hasReference) return { actualSalary: real, salary: real, extra: storedExtra };
-  if (referenceInput === undefined || referenceInput === null) {
-    const extra = storedExtra > 0 ? storedExtra : 0;
-    return { actualSalary: real, salary: Math.max(0, Math.round((real - extra) * 100) / 100), extra, missingReference: true };
-  }
-  const salary = Math.max(Math.round(number(referenceInput) * 100) / 100, 0);
-  const legacyDifference = Math.max(0, Math.round((real - salary) * 100) / 100);
-  const extra = storedExtra > 0 ? storedExtra : legacyDifference;
-  return { actualSalary: Math.round((salary + extra) * 100) / 100, salary, extra, legacyFallback: storedExtra <= 0 && legacyDifference > 0 };
+  return coreReferencePay(actualInput, referenceInput, storedExtraInput, hasReference);
 }
 
 // Her açık ayda sabit EK vardır. Eski hatalı aylık 0 kaydı onu gizleyemez;
@@ -268,16 +242,7 @@ export function resolveMonthlyExtra(permanentValue: unknown, monthValue: unknown
 }
 
 function paymentSplitByTypeAndSource(paymentTypeValue: unknown, netValue: unknown, bankPlanValue: unknown, bankDeductionsValue: unknown = 0) {
-  const net = Math.max(Math.round(number(netValue) * 100) / 100, 0);
-  const type = upper(paymentTypeValue);
-  const onlyCash = type.includes("ELDEN") && !type.includes("BANKA");
-  const onlyBank = type.includes("BANKA") && !type.includes("ELDEN");
-  if (onlyCash) return { bank: 0, cash: net, mode: "ELDEN" };
-  if (onlyBank) return { bank: net, cash: 0, mode: "BANKA" };
-  const bankPlan = Math.max(Math.round(number(bankPlanValue) * 100) / 100, 0);
-  const bankDeductions = Math.max(Math.round(number(bankDeductionsValue) * 100) / 100, 0);
-  const bank = Math.min(net, Math.max(Math.round((bankPlan - bankDeductions) * 100) / 100, 0));
-  return { bank, cash: Math.max(Math.round((net - bank) * 100) / 100, 0), mode: "BANKA_ELDEN" };
+  return coreSplitPayment(paymentTypeValue, netValue, bankPlanValue, bankDeductionsValue);
 }
 
 // A legacy final-control log is not proof that a different payment channel
@@ -494,7 +459,7 @@ function ikAuditStatement(c: Context<AppEnv>, input: Row) {
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
     .bind(
-      crypto.randomUUID(),
+      text(input.id) || crypto.randomUUID(),
       canonicalHrCompanyId(input.mainCompanyId),
       text(input.period),
       text(input.employeeId) || null,
@@ -1064,6 +1029,11 @@ async function saveAdvancedFinance(c: Context<AppEnv>) {
   const status = text(body.status) || "APPROVED";
   const multiplier = overtimeMultiplierValue(body.overtimeMultiplier);
   const statements: D1PreparedStatement[] = [];
+  const clientMutationId = text(body.clientMutationId);
+  if (clientMutationId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(clientMutationId)) return error(c,400,"IK_MUTATION_ID_INVALID","Geçersiz işlem kimliği.");
+  const auditId = clientMutationId ? await financeMutationAuditId(companyId,clientMutationId) : crypto.randomUUID();
+  const alreadyRecorded = () => first(c,"SELECT id FROM hr_monthly_audit_logs WHERE id=? AND main_company_id=?",[auditId,companyId]);
+  if (await alreadyRecorded()) return error(c,409,"IK_MUTATION_ALREADY_RECORDED","Bu hareket işlemi daha önce kaydedildi. Tekrar göndermeyin; listeyi yenileyin.");
 
   for (const employeeId of employeeIds) {
     const absence: AbsenceDeductionResult | null = isAbsence
@@ -1087,6 +1057,7 @@ async function saveAdvancedFinance(c: Context<AppEnv>) {
   }
   const savedCount = statements.length;
   statements.push(ikAuditStatement(c, {
+    id: auditId,
     mainCompanyId: companyId,
     period: date.slice(0, 7),
     employeeId: employeeIds.length === 1 ? employeeIds[0] : undefined,
@@ -1095,7 +1066,13 @@ async function saveAdvancedFinance(c: Context<AppEnv>) {
     summary: `${adjustmentType} kaydı eklendi.`,
     details: { employeeIds, adjustmentType, date, hourOrDay, amount, paymentMethod, payrollEffect },
   }));
-  await c.env.DB.batch(statements);
+  statements.unshift(financePeriodGuard(c.env.DB,companyId,date,employeeIds));
+  try { await c.env.DB.batch(statements); }
+  catch (cause) {
+    if (await alreadyRecorded()) return error(c,409,"IK_MUTATION_ALREADY_RECORDED","Bu hareket işlemi daha önce kaydedildi. Listeyi yenileyin.");
+    if (isIkGuardConflict(cause)) return error(c,409,"IK_FINANCE_PERIOD_CHANGED","Dönem veya ödeme durumu değişti. Hiçbir hareket yazılmadı; listeyi yenileyin.");
+    throw cause;
+  }
   return okData(c, { savedCount, employeeIds, adjustmentType, overtimeMultiplier: isOvertime ? multiplier : undefined });
 }
 
@@ -1162,14 +1139,20 @@ async function updateAdvancedFinance(c: Context<AppEnv>) {
     payroll_effect:isOvertime || isAbsence ? "Bordroya yansir" : text(body.payrollEffect || current.payroll_effect),
     note, status:text(body.status || current.status),
   };
-  await c.env.DB.batch([
+  try { await c.env.DB.batch([
+    financeSnapshotGuard(c.env.DB,companyId,current),
+    financePeriodGuard(c.env.DB,companyId,sourceDate,[text(current.employee_id)]),
+    financePeriodGuard(c.env.DB,companyId,targetDate,[employeeId]),
     c.env.DB.prepare("UPDATE hr_monthly_adjustments_v2 SET employee_id=?,date=?,adjustment_type=?,hour_or_day=?,amount=?,payment_method=?,payroll_effect=?,note=?,status=? WHERE id=?")
       .bind(next.employee_id,next.date,next.adjustment_type,next.hour_or_day,next.amount,next.payment_method,next.payroll_effect,next.note,next.status,id),
     ikAuditStatement(c, {
       mainCompanyId:companyId,period:targetDate.slice(0,7),employeeId,entityType:"HAREKET",
       action:"FINANCE_UPDATE",summary:`${adjustmentType} kaydı düzenlendi.`,details:{id,before:mapAdjustment(current),after:mapAdjustment(next)},
     }),
-  ]);
+  ]); } catch (cause) {
+    if (isIkGuardConflict(cause)) return error(c,409,"IK_FINANCE_SOURCE_CHANGED","Hareket veya dönem başka oturumda değişti. Kayıt yazılmadı; listeyi yenileyin.");
+    throw cause;
+  }
   const saved = await first(c, "SELECT * FROM hr_monthly_adjustments_v2 WHERE id=?", [id]);
   if (!saved) return error(c,409,"FINANCE_READBACK_MISSING","Hareket kaydı doğrulanamadı. Listeyi yenileyin.");
   return okData(c,mapAdjustment(saved));
@@ -1179,14 +1162,16 @@ async function deleteAdvancedFinance(c: Context<AppEnv>) {
   const body = await bodyOf(c);
   const id = text(body.id);
   const companyId = companyIdOf(c, body);
-  const current = await first(c, "SELECT a.id,a.employee_id,a.adjustment_type,a.amount,a.payment_method,a.payroll_effect,a.note,a.date FROM hr_monthly_adjustments_v2 a JOIN hr_monthly_employees e ON e.id=a.employee_id WHERE a.id=? AND e.main_company_id=?", [id, companyId]);
+  const current = await first(c, "SELECT a.* FROM hr_monthly_adjustments_v2 a JOIN hr_monthly_employees e ON e.id=a.employee_id WHERE a.id=? AND e.main_company_id=?", [id, companyId]);
   if (!current) return error(c, 404, "NOT_FOUND", "Mesai/avans/kesinti kaydı bulunamadı.");
   const deleteDate = hrDateOnly(current.date);
   const deleteLock = await rejectAdvancedPeriodLocked(c, companyId, number(deleteDate.slice(0, 4)), number(deleteDate.slice(5, 7)));
   if (deleteLock) return deleteLock;
   const paidFinance = await rejectIkPaidFinance(c, companyId, [text(current.employee_id)], deleteDate);
   if (paidFinance) return paidFinance;
-  await c.env.DB.batch([
+  try { await c.env.DB.batch([
+    financeSnapshotGuard(c.env.DB,companyId,current),
+    financePeriodGuard(c.env.DB,companyId,deleteDate,[text(current.employee_id)]),
     c.env.DB.prepare("DELETE FROM hr_monthly_adjustments_v2 WHERE id=?").bind(id),
     ikAuditStatement(c, {
     mainCompanyId: companyId,
@@ -1197,7 +1182,10 @@ async function deleteAdvancedFinance(c: Context<AppEnv>) {
     summary: `${text(current.adjustment_type)} kaydı silindi.`,
     details: { id, adjustmentType: text(current.adjustment_type), amount: number(current.amount), date: deleteDate },
     }),
-  ]);
+  ]); } catch (cause) {
+    if (isIkGuardConflict(cause)) return error(c,409,"IK_FINANCE_SOURCE_CHANGED","Hareket veya dönem değişti; silme yapılmadı. Listeyi yenileyin.");
+    throw cause;
+  }
   return okData(c, { id, deleted: true });
 }
 
@@ -1376,19 +1364,16 @@ async function advancedSyncState(c: Context<AppEnv>) {
   ];
   const parts: string[] = [];
   let updatedAt = "";
-  const results = await Promise.allSettled(probes.map(probe => first(c, probe.sql, probe.values)));
-  for (const [index, probe] of probes.entries()) {
-    try {
-      const result = results[index];
-      if (result.status !== "fulfilled") throw result.reason;
-      const row = result.value;
-      const stamp = text(row?.stamp);
-      const count = number(row?.count);
-      parts.push(`${probe.key}:${stamp}:${count}`);
-      if (stamp > updatedAt) updatedAt = stamp;
-    } catch {
-      parts.push(`${probe.key}::0`);
-    }
+  // One D1 read request; every probe must be valid.
+  const versionSql = probes.map(probe => `SELECT '${probe.key}' AS probe_key, p.* FROM (${probe.sql}) p`).join(" UNION ALL ");
+  const result = await all(c,versionSql,probes.flatMap(probe=>probe.values));
+  const byKey = new Map(result.map(row=>[text(row.probe_key),row]));
+  for (const probe of probes) {
+    const row = byKey.get(probe.key);
+    if (!row) throw new Error("IK_SYNC_PROBE_MISSING");
+    const stamp = text(row.stamp), count = number(row.count);
+    parts.push(`${probe.key}:${stamp}:${count}`);
+    if (stamp > updatedAt) updatedAt = stamp;
   }
   return okData(c, { mainCompanyId: companyId, version: parts.join("|"), updatedAt });
 }
@@ -1698,6 +1683,7 @@ async function advancedMonth(c: Context<AppEnv>) {
   const employeesWithSgk = mergedEmployees.map(withOfficialSgk);
   const masterEmployeesWithSgk = masterEmployees.map(withOfficialSgk);
   const closeRow = closeRows[0] || {};
+  const fileHubPersonnelStorage = await readIkPersonnelStorageReadiness(c.env.DB,companyId).catch(()=>({state:"UNKNOWN",providerVerified:false}));
   let checks: Row[] = [];
   try {
     const parsed = JSON.parse(text(latestCloseChecks[0]?.details_json) || "{}") as Row;
@@ -1723,6 +1709,7 @@ async function advancedMonth(c: Context<AppEnv>) {
       .map((row) => ({ id: text(row.id), employeeId: text(row.employee_id), salary: number(row.salary), roadAllowance: number(row.road_allowance), bankAmount: number(row.bank_amount), cashAmount: number(row.cash_amount), paymentType: text(row.bank_payment_type), startDate: hrDateOnly(row.contract_start || row.effective_date), endDate: hrDateOnly(row.contract_end), note: text(row.note) })),
     sgkImport: sgkImport ? { id: text(sgkImport.id), fileName: text(sgkImport.file_name), versionNo: number(sgkImport.version_no) || 1, status: text(sgkImport.status) || "CONFIRMED", createdAt: sgkImport.created_at } : null,
     sgkRows,
+    fileHubPersonnelStorage,
     resolvedDays: [],
     checks,
     close: { isLocked: flag(closeRow.is_locked), lockedAt: closeRow.locked_at || null },
@@ -3451,7 +3438,8 @@ async function downloadAdvancedDocument(c: Context<AppEnv>) {
   const headers = new Headers();
   object.writeHttpMetadata(headers);
   headers.set("Cache-Control", "private, no-store");
-  headers.set("Content-Disposition", `inline; filename*=UTF-8''${encodeURIComponent(text(row.file_name) || "evrak")}`);
+  headers.set("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(text(row.file_name) || "evrak")}`);
+  headers.set("X-Content-Type-Options","nosniff");
   if (object.etag) headers.set("ETag", object.etag);
   return new Response(object.body, { status: 200, headers });
 }
@@ -3463,6 +3451,7 @@ async function runAdvancedCloseCheck(c: Context<AppEnv>) {
   const month = number(body.month) || new Date().getMonth() + 1;
   const period = `${year}-${String(month).padStart(2, "0")}`;
   const periodEnd = `${period}-${String(new Date(year, month, 0).getDate()).padStart(2, "0")}`;
+  const auditBaseline = body.lock === true ? number((await first(c,"SELECT COUNT(*) AS n FROM hr_monthly_audit_logs WHERE main_company_id=?",[companyId]))?.n) : 0;
   const [employees, cards, payroll] = await Promise.all([
     monthlyRows(c, companyId),
     all(c, "SELECT employee_id,payroll_included,active_passive,exit_date FROM ik_person_card_settings WHERE main_company_id=?", [companyId]),
@@ -3545,7 +3534,8 @@ async function runAdvancedCloseCheck(c: Context<AppEnv>) {
     }
     const timestamp = nowIso();
     const id = crypto.randomUUID();
-    await c.env.DB.batch([
+    try { await c.env.DB.batch([
+      closeAuditGuard(c.env.DB,companyId,auditBaseline+1),
       c.env.DB.prepare(`INSERT INTO ik_monthly_close
         (id,main_company_id,period_year,period_month,is_locked,locked_at,created_at,updated_at)
         VALUES (?,?,?,?,1,?,?,?)
@@ -3556,7 +3546,7 @@ async function runAdvancedCloseCheck(c: Context<AppEnv>) {
         (id,main_company_id,period_year,period_month,action,reason,old_json,new_json,user_name,created_at)
         VALUES (?,?,?,?,?,?,?,?,?,?)`)
         .bind(crypto.randomUUID(), companyId, year, month, "LOCK", text(body.reason || "Ay sonu kontrolleri tamamlandı."), JSON.stringify({ isLocked: flag(lockRow?.is_locked) }), JSON.stringify({ isLocked: true }), text(body.userName || "Sistem"), timestamp),
-    ]);
+    ]); } catch(cause) { if(isIkGuardConflict(cause))return error(c,409,"IK_CLOSE_SOURCE_CHANGED","Kontrol sırasında İK kaydı değişti. Ay kilitlenmedi; kontrolü yeniden çalıştırın."); throw cause; }
     await audit(c, { mainCompanyId: companyId, period, entityType: "AY_SONU", action: "LOCK", summary: "İK aylık dönem kullanıcı onayıyla kilitlendi.", details: { checks, blockingCount: blocking.length } });
     lockRow = await advancedPeriodLockRow(c, companyId, year, month);
   }
@@ -3566,7 +3556,8 @@ async function runAdvancedCloseCheck(c: Context<AppEnv>) {
 async function auditLogs(c: Context<AppEnv>) {
   const companyId = companyIdOf(c);
   const limit = Math.min(Math.max(number(c.req.query("limit")) || 200, 1), 500);
-  const rows = await all(c, "SELECT * FROM hr_monthly_audit_logs WHERE main_company_id=? ORDER BY created_at DESC LIMIT ?", [companyId, limit]);
+  const period = text(c.req.query("period"));
+  const rows = await all(c, "SELECT * FROM hr_monthly_audit_logs WHERE main_company_id=? AND (?='' OR period=?) ORDER BY created_at DESC LIMIT ?", [companyId, period, period, limit]);
   return okList(c, rows.map((row) => ({ id: text(row.id), mainCompanyId: companyId, period: text(row.period), employeeId: text(row.employee_id), entityType: text(row.entity_type), action: text(row.action), summary: text(row.summary), details: (() => { try { return JSON.parse(text(row.details_json) || "{}"); } catch { return {}; } })(), createdAt: row.created_at })));
 }
 
@@ -3876,8 +3867,12 @@ async function saveAdvancedLeaveRecordV2(c: Context<AppEnv>) {
     const diffDays = Math.max(1, Math.floor((new Date(`${endDate}T00:00:00Z`).getTime() - new Date(`${startDate}T00:00:00Z`).getTime()) / 86400000) + 1);
     const dayCount = number(body.dayCount || body.days) || dates.length || diffDays;
     const id = text(body.id) || crypto.randomUUID();
-    await c.env.DB.prepare(`INSERT INTO hr_leave_records_v2 (id,employee_id,record_type,effect_type,start_date,end_date,day_count,document_path,note,created_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?)`).bind(id, employeeId, recordType, text(body.effectType || body.wageEffect) || "Kayıt", startDate, endDate, dayCount, text(body.documentPath || body.documentId), text(body.note), nowIso()).run();
+    try { await c.env.DB.batch([
+      leaveRangeGuard(c.env.DB,companyId,startDate,endDate),
+      c.env.DB.prepare(`INSERT INTO hr_leave_records_v2 (id,employee_id,record_type,effect_type,start_date,end_date,day_count,document_path,note,created_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?)`).bind(id, employeeId, recordType, text(body.effectType || body.wageEffect) || "Kayıt", startDate, endDate, dayCount, text(body.documentPath || body.documentId), text(body.note), nowIso()),
+      ikAuditStatement(c,{mainCompanyId:companyId,period:startDate.slice(0,7),employeeId,entityType:"IZIN",action:"CREATE",summary:"İzin kaydı oluşturuldu.",details:{id,recordType,startDate,endDate,dayCount}}),
+    ]); } catch(cause) { if(isIkGuardConflict(cause))return error(c,409,"IK_PERIOD_LOCKED","İzin dönemi değişti; kayıt yapılmadı."); throw cause; }
     return okData(c, { id, employeeId, recordType, startDate, endDate, dayCount, status: "TAKEN" }, 201);
   }
 
@@ -3960,8 +3955,10 @@ async function saveAdvancedLeaveRecordV2(c: Context<AppEnv>) {
       (id,employee_id,record_type,effect_type,start_date,end_date,day_count,document_path,note,created_at)
       VALUES (?,?,?,?,?,?,?,?,?,?)`).bind(recordId, employeeId, recordType, effectType, text(preview.startDate), text(preview.lastLeaveDate), number(preview.countedDays), marker, note, nowIso()));
   }
-  await c.env.DB.batch(writeStatements);
-  await audit(c, { mainCompanyId: companyId, period: text(preview.startDate).slice(0, 7), employeeId, entityType: "IZIN", action: status === "PLANNED" ? "PLAN" : "APPROVE", summary: `${recordType}: ${number(preview.countedDays)} gün${excessDays > 0 ? ` · ${excessDays} gün avans/eksi bakiye` : ""}`, details: { planId, recordId, startDate: preview.startDate, lastLeaveDate: preview.lastLeaveDate, returnDate: preview.returnDate, countedDays: preview.countedDays, annualExcessDays: excessDays, advanceLeaveReason, salaryDeductionApplied: false } });
+  writeStatements.unshift(leaveRangeGuard(c.env.DB,companyId,annualStart,text(preview.lastLeaveDate)));
+  if(existingPlan) writeStatements.unshift(leaveRangeGuard(c.env.DB,companyId,text(existingPlan.start_date),text(existingPlan.end_date)));
+  writeStatements.push(ikAuditStatement(c, { mainCompanyId: companyId, period: text(preview.startDate).slice(0, 7), employeeId, entityType: "IZIN", action: status === "PLANNED" ? "PLAN" : "APPROVE", summary: `${recordType}: ${number(preview.countedDays)} gün${excessDays > 0 ? ` · ${excessDays} gün avans/eksi bakiye` : ""}`, details: { planId, recordId, startDate: preview.startDate, lastLeaveDate: preview.lastLeaveDate, returnDate: preview.returnDate, countedDays: preview.countedDays, annualExcessDays: excessDays, advanceLeaveReason, salaryDeductionApplied: false } }));
+  try { await c.env.DB.batch(writeStatements); } catch(cause) { if(isIkGuardConflict(cause))return error(c,409,"IK_PERIOD_LOCKED","İzin dönemi değişti; kayıt yapılmadı."); throw cause; }
   return okData(c, { ...preview, planId, recordId, status, message: status === "PLANNED" ? "Yıllık izin planı kaydedildi." : "Yıllık izin resmi kaydı oluşturuldu." }, 201);
 }
 
@@ -3979,11 +3976,12 @@ async function cancelAdvancedLeaveV2(c: Context<AppEnv>) {
   if (cancelLock) return cancelLock;
   const intervalLock = await rejectIkLockedRange(c, companyId, planStart, hrDateOnly(plan.end_date));
   if (intervalLock) return intervalLock;
-  await c.env.DB.batch([
+  try { await c.env.DB.batch([
+    leaveRangeGuard(c.env.DB,companyId,planStart,hrDateOnly(plan.end_date)),
     c.env.DB.prepare("UPDATE ik_leave_plans SET status='CANCELLED',note=?,updated_at=? WHERE id=?").bind(text(body.reason || plan.note || "İptal edildi"), nowIso(), id),
     c.env.DB.prepare("DELETE FROM hr_leave_records_v2 WHERE document_path=?").bind(`ik-leave-plan:${id}`),
-  ]);
-  await audit(c, { mainCompanyId: companyId, period: hrDateOnly(plan.start_date).slice(0, 7), employeeId: text(plan.employee_id), entityType: "IZIN", action: "CANCEL", summary: "Yıllık izin kaydı iptal edildi.", details: { id, reason: text(body.reason) } });
+    ikAuditStatement(c, { mainCompanyId: companyId, period: hrDateOnly(plan.start_date).slice(0, 7), employeeId: text(plan.employee_id), entityType: "IZIN", action: "CANCEL", summary: "Yıllık izin kaydı iptal edildi.", details: { id, reason: text(body.reason) } }),
+  ]); } catch(cause) { if(isIkGuardConflict(cause))return error(c,409,"IK_PERIOD_LOCKED","İzin dönemi değişti; iptal yapılmadı."); throw cause; }
   return okData(c, { id, cancelled: true, message: "İzin kaydı iptal edildi; izin bakiyesi etkisi geri alındı." });
 }
 
