@@ -18,6 +18,7 @@ import {
   resolveReferencePay,
   resolveMonthlyExtra,
   resolveMonthlyPaymentSource,
+  projectOpenPaymentChannel,
   validatePayrollBatchTransition,
 } from "./ik-relational-cloud.ts";
 
@@ -341,8 +342,18 @@ test("card version guard aborts the transaction for stale, missing and foreign t
 
  test("open monthly payment channel follows the effective card unless a different channel is explicitly confirmed", () => {
   assert.deepEqual(resolveMonthlyPaymentSource("Elden", 0, {paymentType:"BANKA_ELDEN", bankPlan:22000}), {paymentType:"Elden",bankPlan:0,source:"PERIOD_PLAN",reviewRequired:true});
-  assert.deepEqual(resolveMonthlyPaymentSource("Elden", 0, {paymentType:"BANKA_ELDEN", bankPlan:22000,paymentChannelConfirmed:true}), {paymentType:"BANKA_ELDEN",bankPlan:22000,source:"MONTH_OVERRIDE",reviewRequired:false});
+  assert.deepEqual(resolveMonthlyPaymentSource("Elden", 0, {paymentType:"BANKA_ELDEN", bankPlan:22000,paymentChannelConfirmed:true}), {paymentType:"Elden",bankPlan:0,source:"PERIOD_PLAN",reviewRequired:true});
   assert.deepEqual(resolveMonthlyPaymentSource("Elden", 0, null), {paymentType:"Elden",bankPlan:0,source:"PERIOD_PLAN",reviewRequired:false});
-  assert.deepEqual(resolveMonthlyPaymentSource("Banka + Elden", 20000, {paymentType:"BANKA_ELDEN",bankPlan:19000}), {paymentType:"BANKA_ELDEN",bankPlan:19000,source:"MONTH_OVERRIDE",reviewRequired:false});
+  assert.deepEqual(resolveMonthlyPaymentSource("Banka + Elden", 20000, {paymentType:"BANKA_ELDEN",bankPlan:19000}), {paymentType:"Banka + Elden",bankPlan:19000,source:"MONTH_OVERRIDE",reviewRequired:false});
   assert.equal(resolveMonthlyPaymentSource("Banka",50000,{paymentType:"Elden",bankPlan:0}).reviewRequired,true);
+});
+
+test("open period shares master routing without changing dated wages; frozen history stays intact", () => {
+ const past={id:"synthetic",salary:55000,roadAllowance:1680,bankPaymentType:"Banka + Elden",bankAmount:22405.5,cashAmount:34274.5};
+ const master={...past,salary:60000,bankPaymentType:"Elden",bankAmount:0,cashAmount:61680};
+ const [open]=projectIkPermanentPlans([projectOpenPaymentChannel(past,master,false)]);
+ assert.equal(open.salary,55000);assert.equal(open.bankAmount,0);assert.equal(open.cashAmount,56680);assert.equal(open.paymentType,"Elden");
+ assert.deepEqual(projectOpenPaymentChannel(past,master,true),past);
+ const [bank]=projectIkPermanentPlans([projectOpenPaymentChannel(past,{...master,bankPaymentType:"Banka"},false)]);
+ assert.equal(bank.bankAmount,56680);assert.equal(bank.cashAmount,0);
 });

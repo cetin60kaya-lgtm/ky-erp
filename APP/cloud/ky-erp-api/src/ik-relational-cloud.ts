@@ -286,16 +286,23 @@ function paymentSplitByTypeAndSource(paymentTypeValue: unknown, netValue: unknow
 export function resolveMonthlyPaymentSource(periodType: unknown, periodBank: unknown, monthPlan: Row | null) {
   const mode = (value: unknown) => paymentSplitByTypeAndSource(value, 0, 0).mode;
   const differs = Boolean(monthPlan && mode(monthPlan.paymentType) !== mode(periodType));
-  const reviewRequired = differs && monthPlan?.paymentChannelConfirmed !== true;
+  const reviewRequired = differs;
   const useMonthPlan = Boolean(monthPlan && !reviewRequired);
   return {
-    paymentType: useMonthPlan ? text(monthPlan?.paymentType) || text(periodType) : text(periodType),
+    paymentType: text(periodType),
     bankPlan: useMonthPlan ? number(monthPlan?.bankPlan) : number(periodBank),
     source: useMonthPlan ? "MONTH_OVERRIDE" : "PERIOD_PLAN",
     reviewRequired,
   };
 }
 
+// Current payment routing is shared in open periods; historical wage fields and frozen records are preserved.
+export function projectOpenPaymentChannel(historical: Row, master: Row, frozen: boolean): Row {
+  if (frozen) return historical;
+  const type = text(master.bankPaymentType || master.paymentType || master.paymentChannel);
+  return { ...historical, bankPaymentType:type, paymentType:type, paymentChannel:type,
+    bankAmount:number(master.bankAmount), cashAmount:number(master.cashAmount) };
+}
 function overtimeMetaFromNote(value: unknown) {
   const raw = text(value);
   const match = raw.match(/^\[OT:(1\.5|2):(WEEKDAY_50|WEEKEND_100)\]\s*/i);
@@ -1493,7 +1500,8 @@ async function advancedMonth(c: Context<AppEnv>) {
     ...employee,
     deductionHourlyBase: number(calcByEmployee.get(text(employee.id))?.deductionHourlyBase) || 300,
   })));
-  const rawEmployeesWithCalc = projectIkPermanentPlans(currentEmployeesWithCalc.map((employee) => applyHistoricalEmployeeValues(employee, historyRows, periodEnd)));
+  const paidIds = new Set(payroll.filter(row => number(row.year) === year && number(row.month) === month && upper(row.status) === "PAID").map(row => text(row.employeeId)));
+  const rawEmployeesWithCalc = projectIkPermanentPlans(currentEmployeesWithCalc.map((employee) => projectOpenPaymentChannel(applyHistoricalEmployeeValues(employee, historyRows, periodEnd), employee, flag(closeRows[0]?.is_locked) || paidIds.has(text(employee.id)))));
   const cardsByEmployee = new Map(cards.map((row) => [text(row.employee_id), row]));
   const profileByEmployee = new Map(profiles.map((row) => [text(row.employee_id), row]));
   const complianceByEmployee = new Map(compliance.map((row) => [text(row.employee_id), row]));
@@ -1697,7 +1705,8 @@ async function advancedPayroll(c: Context<AppEnv>, selectedYear?: number, select
     all(c, "SELECT employee_id,details_json,created_at FROM hr_monthly_audit_logs WHERE main_company_id=? AND period=? AND entity_type='BORDRO' AND action='FINAL_CONTROL' ORDER BY created_at ASC", [companyId, period]),
     all(c, "SELECT employee_id,field_name,effective_date,created_at FROM ik_employee_change_history WHERE main_company_id=? AND change_type='COMPENSATION'", [companyId]),
   ]);
-  const rawEmployees = projectIkPermanentPlans(currentEmployees.map((employee) => applyHistoricalEmployeeValues(employee, historyRows, periodEnd)));
+  const paidIds = new Set(saved.filter(row => number(row.year) === year && number(row.month) === month && upper(row.status) === "PAID").map(row => text(row.employeeId)));
+  const rawEmployees = projectIkPermanentPlans(currentEmployees.map((employee) => projectOpenPaymentChannel(applyHistoricalEmployeeValues(employee, historyRows, periodEnd), employee, flag(closeRows[0]?.is_locked) || paidIds.has(text(employee.id)))));
   const cardsByEmployee = new Map(cards.map((row) => [text(row.employee_id), row]));
   const employees = rawEmployees.filter((employee) => advancedEmployeeVisible(employee, cardsByEmployee.get(text(employee.id)) || {}, period));
   const byEmployee = new Map(saved.filter((row) => number(row.year) === year && number(row.month) === month).map((row) => [text(row.employeeId), row]));
@@ -1760,7 +1769,8 @@ async function advancedPayroll(c: Context<AppEnv>, selectedYear?: number, select
     const savedFinal = hasSavedFinal ? { salaryPay: number(row.salary), roadPay: number(row.roadAllowance), overtimeAmount: number(row.overtimeAmount), premiumAmount: number(row.premiumAmount), garnishmentAmount: number(row.garnishmentAmount), deductionAmount: number(row.deductionAmount), advanceAmount: number(row.advanceAmount), bank: number(row.bankAmount), cash: number(row.cashAmount), total: number(row.totalAmount) } : null;
     // The personnel card is permanent. An explicit monthly override belongs ONLY to
     // its period. Current finance movements always come from their dated source rows.
-    const monthPlan = monthlyOverride ? latestMonthPlan : null;
+    const latestRoutingChangeAt = compensationChanges.filter(change => text(change.employee_id) === text(employee.id) && ["bankPaymentType","paymentChannel","bankAmount","cashAmount"].includes(text(change.field_name))).map(change => text(change.created_at)).sort().at(-1) || "";
+    const monthPlan = monthlyOverride && !(latestRoutingChangeAt > savedControlAt) ? latestMonthPlan : null;
     const currentSalary = monthlyOverride ? number(row.salary) : salary;
     const currentRoad = monthlyOverride ? number(row.roadAllowance) : number(employee.roadAllowance);
     const currentExtra = resolveMonthlyExtra(extra, row?.premiumAmount, monthlyOverride, latestMonthPlan?.allowMonthlyZeroExtra === true);
@@ -1790,7 +1800,7 @@ async function advancedPayroll(c: Context<AppEnv>, selectedYear?: number, select
     return {
       employeeId: employee.id, code: employee.code, fullName: employee.fullName, department: employee.department,
       system: systemFinal, final, status: hasSavedFinal ? savedStatus : "SYSTEM",
-      paymentType, bankPlan, sourceChangedSinceSave, frozen,
+      paymentType: frozen ? (savedFinal!.bank > 0 && savedFinal!.cash > 0 ? "Banka + Elden" : savedFinal!.bank > 0 ? "Banka" : "Elden") : paymentType, bankPlan, sourceChangedSinceSave, frozen,
       paymentSource: frozen ? "FROZEN" : paymentSource.source,
       periodPaymentType: text(employee.paymentType),
       paymentReviewRequired: !frozen && paymentSource.reviewRequired,
@@ -2426,6 +2436,7 @@ async function saveAdvancedPayrollOverride(c: Context<AppEnv>) {
   if (Math.abs(paymentDiff) > 0.01) {
     return error(c, 409, "PAYMENT_TOTAL_MISMATCH", "Banka + elden toplamı net ödenecek tutara eşit olmalıdır.");
   }
+  if ((defaultPayment.mode === "ELDEN" && bank > 0.01) || (defaultPayment.mode === "BANKA" && cash > 0.01)) return error(c, 409, "PAYMENT_CHANNEL_CARD_REQUIRED", "Ödeme kanalı personel kartından belirlenir.");
   const total = calculatedTotal;
   const timestamp = nowIso();
   const id = text(existing?.id) || crypto.randomUUID();
@@ -2502,15 +2513,11 @@ async function saveAdvancedPayrollFinalControl(c: Context<AppEnv>) {
   const requestedPaymentType = upper(body.paymentType);
   const requestedOnlyCash = requestedPaymentType.includes("ELDEN") && !requestedPaymentType.includes("BANKA");
   const requestedOnlyBank = requestedPaymentType.includes("BANKA") && !requestedPaymentType.includes("ELDEN");
-  const resolvedPaymentType = requestedOnlyCash
-    ? "Elden"
-    : requestedOnlyBank
-      ? "Banka"
-      : desired.bank > 0 && desired.cash > 0
-        ? "BANKA_ELDEN"
-        : desired.bank > 0
-          ? "Banka"
-          : "Elden";
+  const resolvedPaymentType = requestedOnlyCash ? "Elden" : requestedOnlyBank ? "Banka" : "BANKA_ELDEN";
+  const masterMode = paymentSplitByTypeAndSource(employee.bank_payment_type, 0, 0).mode;
+  if (!updatePersonnelCard && paymentSplitByTypeAndSource(resolvedPaymentType, 0, 0).mode !== masterMode) {
+    return error(c, 409, "PAYMENT_CHANNEL_CARD_REQUIRED", "Ödeme tipi tek personel kartından belirlenir. Kartı güncelleyip tekrar kontrol edin.");
+  }
 
   const allAdjustments = await adjustmentRows(c, companyId);
   const normalizeType = (value: unknown) => {
