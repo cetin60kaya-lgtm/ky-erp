@@ -20,3 +20,6 @@
   Cache-Control: no-store, no-cache, must-revalidate
 /desen.html
   Cache-Control: no-store, no-cache, must-revalidate
+
+/desen
+  Cache-Control: no-store, no-cache, must-revalidate

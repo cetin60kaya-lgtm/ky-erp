@@ -39,3 +39,12 @@ export function createDesignImageGate(limit=4){
     queue.push(entry);signal?.addEventListener("abort",entry.cancel,{once:true});drain();
   });
 }
+
+// Cloudflare serves HTML assets at their extensionless paths. Normalize a
+// previously redirected legacy URL without making another network request.
+export function designEntryRoute(pathname){
+  const path=String(pathname||"");
+  if(/^\/desen(?:\.html)?\/?$/i.test(path))return {modelId:"",canonicalPath:"/mobile/desen"};
+  const route=path.match(/^\/mobile\/desen(?:\/([A-Za-z0-9_-]{8,80}))?\/?$/i);
+  return route?{modelId:route[1]||"",canonicalPath:"/mobile/desen"+(route[1]?"/"+route[1]:"")}:null;
+}
