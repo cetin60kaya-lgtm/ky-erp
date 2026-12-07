@@ -11,5 +11,5 @@ export function sharedDesenManagerScope(user:{role?:unknown,mainCompanySlug?:unk
  return own&&own===target?own:"";
 }
 export function canSetSharedDesenPassword(role:unknown){
- return ["ADMIN","SUPER_ADMIN","COMPANY_ADMIN","MUHASEBE","ACCOUNTANT"].includes(String(role||"").trim().toUpperCase().replace(/İ/g,"I"));
+ return ["ADMIN","SUPER_ADMIN","COMPANY_ADMIN","MUHASEBE","ACCOUNTING","ACCOUNTANT"].includes(String(role||"").trim().toUpperCase().replace(/İ/g,"I"));
 }

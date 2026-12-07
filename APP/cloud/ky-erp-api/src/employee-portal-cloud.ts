@@ -427,7 +427,8 @@ export function registerEmployeePortalRoutes(app:any) {
     if(!await ready(c))return null;
     const user=await getAuthenticatedUser(c);
     if(!user)return null;
-    const company=sharedDesenManagerScope(user,companyRequested);
+    // Use actual stored company membership, never the auth DTO default fallback.
+    const company=sharedDesenManagerScope({role:user.role,mainCompanySlug:text(user.security?.main_company_slug)},companyRequested);
     if(!company)return null;
     const linked=await c.env.DB.prepare("SELECT id FROM ky_employee_portal_accounts WHERE auth_user_id=? LIMIT 1").bind(user.id).first();
     if(linked)return null;
@@ -472,7 +473,8 @@ export function registerEmployeePortalRoutes(app:any) {
       }
     }catch{return err(c,409,"DESEN_SHARED_SAVE_CONFLICT","Hesap kaydı tamamlanmadı. Mevcut hesapları kontrol edin.");}
     const saved=await sharedRow(c,actor.company);
-    if(!saved||saved.auth_user_id!==uid)return err(c,409,"DESEN_SHARED_READBACK_FAILED","Hesap kaydı doğrulanamadı.");
+    const stored=await c.env.DB.prepare("SELECT id FROM auth_users WHERE id=? AND role='PERSONNEL' AND password_hash=? LIMIT 1").bind(uid,digest).first();
+    if(!stored||!saved||saved.auth_user_id!==uid)return err(c,409,"DESEN_SHARED_READBACK_FAILED","Hesap kaydı doğrulanamadı.");
     return ok(c,{configured:true,username:"desen"});
   });
   app.post("/api/employee-portal/admin/desen-shared/devices/:id/decision",async(c:any)=>{

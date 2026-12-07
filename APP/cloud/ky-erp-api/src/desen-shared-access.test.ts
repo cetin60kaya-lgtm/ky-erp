@@ -11,5 +11,6 @@ test("shared account marker never aliases a real employee",()=>{
 test("device approver scope never crosses companies, never includes personnel or audit",()=>{
  for(const role of ["COMPANY_ADMIN","MUHASEBE","VIEWER"]){assert.equal(sharedDesenManagerScope({role,mainCompanySlug:"a"},"a"),"a");assert.equal(sharedDesenManagerScope({role,mainCompanySlug:"a"},"b"),"");}
  for(const role of ["PERSONNEL","DENETIM","AUDIT",""])assert.equal(sharedDesenManagerScope({role,mainCompanySlug:"a"},"a"),"");
- assert.equal(canSetSharedDesenPassword("MUHASEBE"),true);assert.equal(canSetSharedDesenPassword("VIEWER"),false);
+ assert.equal(sharedDesenManagerScope({role:"MUHASEBE",mainCompanySlug:""},"a"),"");
+ assert.equal(canSetSharedDesenPassword("ACCOUNTING"),true);assert.equal(canSetSharedDesenPassword("MUHASEBE"),true);assert.equal(canSetSharedDesenPassword("VIEWER"),false);
 });
