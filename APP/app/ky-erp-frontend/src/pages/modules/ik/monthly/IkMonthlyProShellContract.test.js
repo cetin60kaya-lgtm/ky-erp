@@ -497,3 +497,13 @@ test("person card uses separate tab panels with shared draft and navigation-only
  assert.match(monthly,/sgkRosterTone/);
  assert.match(css,/\.ik-sgk-missing/);
 });
+
+ test("IK section picker retains all canonical routes and keyboard-accessible modal", () => {
+  assert.match(shell, /className="ik-section-picker"/);
+  assert.match(shell, /SECTION_ICONS/);
+  assert.match(monthly, /onKeyDown=\{onDialogKey\}/);
+  assert.match(monthly, /event\.key === "Escape"/);
+  assert.match(monthly, /className="card ik-pro-log-panel"/);
+  assert.match(monthly, /saved\.final\.total !== undefined/);
+  assert.match(monthly, /row\.saved\?\.paymentReviewRequired \|\| row\.sourceChangedSinceSave/);
+});

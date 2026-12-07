@@ -3019,3 +3019,19 @@
 .ik-monthly-pro tr.ik-sgk-missing>td:first-child{border-left:4px solid #c65d32;background:#fff2eb}
 .ik-monthly-pro tr.ik-sgk-unknown>td:first-child{border-left:4px solid #b58726;background:#fff7df}
 @media(max-width:580px){.modal-bg .personnel-card-dialog .ik-dialog-toolbar{padding:6px 8px 0}.modal-bg .personnel-card-dialog .ik-card-tabs .btn{flex:1 1 42%;min-height:32px;font-size:12px}.modal-bg .personnel-card-dialog .ik-card-single-panel .form{grid-template-columns:1fr}}
+
+/* IK Aylik PRO: unified section picker and compact audit panels. */
+.ik-monthly-pro .ik-pro-identity h1{display:flex;align-items:center;gap:9px}
+.ik-monthly-pro .ik-pro-identity h1 svg{flex:none;color:#315b82}
+.ik-monthly-pro .ik-section-picker{position:relative;margin-top:7px;max-width:100%;width:max-content;z-index:12}
+.ik-monthly-pro .ik-section-picker>summary{display:flex;align-items:center;gap:8px;cursor:pointer;list-style:none;color:#315b82;font-weight:700;font-size:12px;padding:5px 8px;border:1px solid #c9d5e0;border-radius:6px;background:#fff}
+.ik-monthly-pro .ik-section-picker>summary::-webkit-details-marker,.ik-monthly-pro .ik-pro-log-panel>summary::-webkit-details-marker{display:none}
+.ik-monthly-pro .ik-section-options{position:absolute;left:0;top:calc(100% + 5px);min-width:260px;max-width:calc(100vw - 36px);padding:5px;background:#fff;border:1px solid #c9d5e0;border-radius:8px;box-shadow:0 8px 24px #172f4926;display:grid;gap:2px}
+.ik-monthly-pro .ik-section-options>button{display:flex;align-items:center;gap:9px;border:0;border-radius:5px;padding:9px;background:transparent;color:#253d56;text-align:left;font:inherit;cursor:pointer;min-height:38px}
+.ik-monthly-pro .ik-section-options>button:hover,.ik-monthly-pro .ik-section-options>button[aria-current=page]{background:#eaf2fb;color:#184b7c}
+.ik-monthly-pro .ik-section-options>button span{margin-left:auto}
+.ik-monthly-pro .ik-launcher-icon{display:inline-flex;align-items:center;justify-content:center}
+.ik-monthly-pro .ik-pro-log-panel>summary{cursor:pointer;list-style:none;display:flex;justify-content:space-between;align-items:center}
+.ik-monthly-pro .ik-pro-log-panel[open]>summary>span:last-child{transform:rotate(180deg)}
+.ik-monthly-pro button:focus-visible,.ik-monthly-pro summary:focus-visible,.modal-bg .modal button:focus-visible{outline:2px solid #316a9b;outline-offset:2px}
+@media(max-width:640px){.ik-monthly-pro .ik-section-options{position:static;margin-top:5px;min-width:0;width:100%}.ik-monthly-pro .ik-section-picker{width:100%}.ik-monthly-pro .ik-pro-identity h1{font-size:18px}}

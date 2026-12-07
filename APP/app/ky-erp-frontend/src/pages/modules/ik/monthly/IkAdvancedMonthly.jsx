@@ -1001,7 +1001,9 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     bank: snapshot.bank, cash: snapshot.cash,
   };
   return {
-    ...system, ...final, ...calcRow(final), saved,
+    ...system, ...final, ...calcRow(final),
+    // The server's recorded net is authoritative, including historical snapshots.
+    ...(saved.final.total !== undefined ? { net: num(saved.final.total), total: num(saved.final.total), diff: round(final.bank + final.cash - num(saved.final.total)) } : {}), saved,
     sourceChangedSinceSave: Boolean(saved.sourceChangedSinceSave),
     paidLocked: Boolean(saved.frozen),
     monthOverride: ["OVERRIDE", "MANUAL_APPROVED"].includes(upper(saved.status)),
@@ -1039,8 +1041,9 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       if (payrollPaymentFilter === "BANK" && num(row.bank) <= 0) return false;
       if (payrollPaymentFilter === "CASH" && num(row.cash) <= 0) return false;
       if (payrollPaymentFilter === "MIXED" && !(num(row.bank) > 0 && num(row.cash) > 0)) return false;
-      if (payrollStatusFilter === "READY" && Math.abs(num(row.diff)) > 0.01) return false;
-      if (payrollStatusFilter === "CONTROL" && Math.abs(num(row.diff)) <= 0.01) return false;
+      const needsReview = Math.abs(num(row.diff)) > 0.01 || !payrollPresentation(row).reconciled || Boolean(row.saved?.paymentReviewRequired || row.sourceChangedSinceSave);
+      if (payrollStatusFilter === "READY" && needsReview) return false;
+      if (payrollStatusFilter === "CONTROL" && !needsReview) return false;
       return true;
     });
   }, [payrollRows, payrollEmploymentFilter, payrollPaymentFilter, payrollStatusFilter, period, search]);
@@ -1093,10 +1096,10 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
   ].filter(Boolean);
 
   const scopedLogs = useMemo(() => {
-    const rows = logs.map((log) => {
-      const text = financeKey(`${log.actionType || ""} ${log.sourceScreen || ""} ${log.reason || ""}`);
+    const rows = logs.filter(log => !log.period || log.period === period).map((log) => {
+      const text = financeKey(`${log.entityType || ""} ${log.action || ""} ${log.summary || ""} ${log.actionType || ""} ${log.sourceScreen || ""} ${log.reason || ""}`);
       const employee = employees.find((item) => item.id === log.employeeId);
-      return { ...log, text, personName: employee?.fullName || log.fullName || "-" };
+      return { ...log, text, actionType: log.actionType || log.action, sourceScreen: log.sourceScreen || log.entityType, reason: log.reason || log.summary, personName: employee?.fullName || log.fullName || "-" };
     });
     if (page === "personel") return rows.filter((log) => log.text.includes("PERSON") || log.text.includes("KART") || log.text.includes("SOZLESME") || log.text.includes("MAAS"));
     if (page === "hareket") return rows.filter((log) => log.text.includes("MESAI") || log.text.includes("AVANS") || log.text.includes("KESINT") || log.text.includes("EKSIK") || log.text.includes("EKSİK") || log.text.includes("DEVAMSIZ") || log.text.includes("GELMEDI") || log.text.includes("GELMEDİ"));
@@ -1104,7 +1107,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     if (page === "bordro") return rows.filter((log) => PAYROLL_LOG_WORDS.some((word) => log.text.includes(word)));
     if (page === "evrak") return rows.filter((log) => DOCUMENT_LOG_WORDS.some((word) => log.text.includes(word)));
     return rows;
-  }, [logs, employees, page]);
+  }, [logs, employees, page, period]);
 
   const go = (target) => {
     if (operationRef.current) return;
@@ -4358,6 +4361,20 @@ function EmployeePaymentExplanation({ row, periodName, movements = [], onExplain
 function Modal({ title, sub = "", size = "", children, onClose, scrollKey = "", footer = null, toolbar = null, resetKey = "" }) {
   const operationBusy = React.useContext(IkOperationContext);
   const bodyRef = useRef(null);
+  const dialogRef = useRef(null);
+  useEffect(() => {
+    const previous = document.activeElement;
+    dialogRef.current?.focus();
+    return () => { if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
+  }, []);
+  const onDialogKey = (event) => {
+    if (event.key === "Escape" && !operationBusy) { event.preventDefault(); onClose?.(); return; }
+    if (event.key !== "Tab") return;
+    const nodes = [...(dialogRef.current?.querySelectorAll("button:not([disabled]),input:not([disabled]):not([type=hidden]),select:not([disabled]),textarea:not([disabled]),a[href],[tabindex='0']") || [])].filter(node => node.getClientRects().length && !node.closest("[inert]"));
+    if (!nodes.length) { event.preventDefault(); return; }
+    if (event.shiftKey && (document.activeElement === nodes[0] || document.activeElement === dialogRef.current)) { event.preventDefault(); nodes.at(-1)?.focus(); }
+    else if (!event.shiftKey && document.activeElement === nodes.at(-1)) { event.preventDefault(); nodes[0]?.focus(); }
+  };
   useEffect(() => {
     if (!scrollKey || !bodyRef.current) return;
     try { bodyRef.current.scrollTop = Math.max(0, Number(window.sessionStorage.getItem(scrollKey)) || 0); }
@@ -4368,7 +4385,7 @@ function Modal({ title, sub = "", size = "", children, onClose, scrollKey = "", 
   }, [resetKey]);
   return createPortal(
     <div className="modal-bg show" onMouseDown={(event) => { if (!operationBusy && event.target === event.currentTarget) onClose?.(); }}>
-      <div className={`modal ${size}`} role="dialog" aria-modal="true" aria-label={title} aria-busy={operationBusy}>
+      <div ref={dialogRef} tabIndex={-1} onKeyDown={onDialogKey} className={`modal ${size}`} role="dialog" aria-modal="true" aria-label={title} aria-busy={operationBusy}>
         <div className="mh"><div><b>{title}</b>{sub ? <small>{sub}</small> : null}</div><button className="btn" disabled={operationBusy} onClick={onClose}>Kapat</button></div>
         {toolbar && <div className="ik-dialog-toolbar" inert={operationBusy}>{toolbar}</div>}
         <div className="mb" inert={operationBusy} ref={bodyRef} onScroll={(event) => {
@@ -4394,10 +4411,10 @@ function Field({ label, children, wide = false, half = false }) {
 
 function LogTable({ title, rows, onEdit }) {
   return (
-    <div className="card">
-      <div className="ch"><div><b>{title}</b><span>Denetim kayitlari silinmez; detay gorulur ve ilgili kaynak kayit duzeltilir.</span></div></div>
+    <details className="card ik-pro-log-panel">
+      <summary className="ch"><div><b>{title} · {rows.length}</b><span>İşlem geçmişi ve kaynak kayıt kontrolü</span></div><span aria-hidden="true">⌄</span></summary>
       <div className="tw"><table><thead><tr><th>Tarih</th><th>Personel</th><th>Islem</th><th>Aciklama</th><th>Kullanici</th><th>Islem</th></tr></thead><tbody>{rows.map((log, index) => <tr key={log.id || index}><td>{log.createdAt || log.date || "-"}</td><td>{log.personName || "-"}</td><td>{log.actionType || log.sourceScreen || "-"}</td><td>{log.reason || log.description || "-"}</td><td>{log.createdBy || log.userName || "Sistem"}</td><td><button className="btn" onClick={() => onEdit({ ...log, forceDetail: true })}>Detay</button> <button className="btn" onClick={() => onEdit(log)}>Kaydi Duzelt</button></td></tr>)}<EmptyRow show={!rows.length} colSpan={6} text="Log kaydi yok." /></tbody></table></div>
-    </div>
+    </details>
   );
 }
 

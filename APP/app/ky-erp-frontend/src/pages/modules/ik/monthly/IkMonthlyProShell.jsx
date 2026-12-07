@@ -1,4 +1,5 @@
 import React from "react";
+import { Users, WalletCards, Clock3, CalendarDays, ReceiptText, FileCheck2, ChevronDown, ChevronRight, LayoutDashboard } from "lucide-react";
 
 const NAV_ITEMS = [
   ["ozet", "İK Yönetim Merkezi"],
@@ -9,6 +10,9 @@ const NAV_ITEMS = [
   ["bordro", "Bordro ve Ödeme Merkezi"],
   ["evrak", "SGK, Evrak ve Dönem Kapanışı"],
 ];
+
+const SECTION_ICONS = { ozet: LayoutDashboard, personel: Users, ucret: WalletCards, hareket: Clock3, izin: CalendarDays, bordro: ReceiptText, evrak: FileCheck2 };
+function SectionIcon({ section }) { const Icon = SECTION_ICONS[section] || LayoutDashboard; return <Icon size={19} strokeWidth={1.8} aria-hidden="true" />; }
 
 export default function IkMonthlyProShell({
   page,
@@ -43,7 +47,8 @@ export default function IkMonthlyProShell({
       <header className="ik-pro-command">
         <div className="ik-pro-identity">
           <span className="ik-pro-kicker">{companyName || "KY ERP"}</span>
-          <h1>{page === "ozet" ? "İK Yönetim Merkezi" : NAV_ITEMS.find(([key]) => key === page)?.[1]}</h1>
+          <h1><SectionIcon section={page} />{page === "ozet" ? "İK Yönetim Merkezi" : NAV_ITEMS.find(([key]) => key === page)?.[1]}</h1>
+          {page !== "ozet" && <details className="ik-section-picker"><summary>İK Aylık bölümleri <ChevronDown size={15} aria-hidden="true" /></summary><div className="ik-section-options">{NAV_ITEMS.map(([key,label]) => <button type="button" key={key} aria-current={page === key ? "page" : undefined} onClick={(event)=>{event.currentTarget.closest("details").open=false;onNavigate(key);}}><SectionIcon section={key}/>{label}{page===key && <span aria-hidden="true">✓</span>}</button>)}</div></details>}
         </div>
         <div className="ik-pro-period-panel">
           <div className="ik-pro-period-fields">
@@ -60,7 +65,7 @@ export default function IkMonthlyProShell({
       {page === "ozet" && <nav className="ik-pro-nav ik-workspace-launcher" aria-label="İK aylık bölümleri">
         {NAV_ITEMS.filter(([key]) => key !== "ozet").map(([key, label]) => (
           <button type="button" key={key} className={page === key ? "active" : ""} aria-current={page === key ? "page" : undefined} onClick={() => onNavigate(key)}>
-            <span className="ik-launcher-title"><span className="ik-launcher-icon" aria-hidden="true">{{personel:"♙",ucret:"₺",hareket:"±",izin:"▦",bordro:"▤",evrak:"✓"}[key]}</span>{label}<span className="ik-launcher-arrow" aria-hidden="true">›</span></span><small>{{personel:"Özlük ve ana kayıt",ucret:"Kalıcı maaş ve ödeme planı",hareket:"Mesai, avans, kesinti",izin:"Hakediş ve izin sicili",bordro:"Aylık hesap ve çıktılar",evrak:"Evrak, SGK ve kapanış"}[key]}</small>
+            <span className="ik-launcher-title"><span className="ik-launcher-icon" aria-hidden="true"><SectionIcon section={key}/></span>{label}<span className="ik-launcher-arrow" aria-hidden="true"><ChevronRight size={16}/></span></span><small>{{personel:"Özlük ve ana kayıt",ucret:"Kalıcı maaş ve ödeme planı",hareket:"Mesai, avans, kesinti",izin:"Hakediş ve izin sicili",bordro:"Aylık hesap ve çıktılar",evrak:"Evrak, SGK ve kapanış"}[key]}</small>
           </button>
         ))}
       </nav>}
