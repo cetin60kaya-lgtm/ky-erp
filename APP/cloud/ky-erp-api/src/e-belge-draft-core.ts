@@ -51,16 +51,20 @@ export function normalizeDraft(value:unknown,kind:DraftKind) {
     return {...(sourceLineId?{sourceDocumentId,sourceLineId}:{}),catalogId,description,unit,quantity:decimal(quantity,3),price:decimal(price,4),vatRate:decimal(rate,2),discountRate:decimal(discount,2),freeKind,note:clean(raw.note,500),net:decimal(lineNet,2),vat:decimal(lineVat,2)};
   });
   const deliveryAddress=clean(x.deliveryAddress,500),driver=clean(x.driver,160),plate=clean(x.plate,32),carrier=clean(x.carrier,160),dispatchDate=invoice?"":date(x.dispatchDate),dispatchTime=invoice?"":clean(x.dispatchTime,5);
+  const transportMode=invoice?"":clean(x.transportMode,20)||"OWN",carrierTaxNo=invoice?"":clean(x.carrierTaxNo,20);
+  if(!invoice&&!["OWN","CARRIER"].includes(transportMode))throw Error("Sevk taşıma türü geçersiz.");
+  if(!invoice&&carrierTaxNo&&!/^\d{10}$/.test(carrierTaxNo))throw Error("Taşıyıcı firma VKN 10 haneli olmalıdır.");
   if(!invoice&&(!/^([01]\d|2[0-3]):[0-5]\d$/.test(dispatchTime)||!deliveryAddress))throw new Error("Sevk saati ve teslim adresi gerekli.");
   if(!invoice&&dispatchDate<issueDate)throw new Error("Fiili sevk tarihi belge tarihinden önce olamaz.");
   const warnings:string[]=[];
   if(invoice&&lines.some((l:typeof lines[number])=>l.freeKind))warnings.push("Bedelsiz kalemlerin vergi/istisna kabulü ayrı doğrulanmalıdır.");
   if(invoice&&lines.some((l:typeof lines[number])=>l.vatRate==="0.00"&&!l.freeKind))warnings.push("Sıfır KDV için yasal dayanak doğrulanmalıdır.");
-  if(!invoice&&(!driver||!plate))warnings.push("Sürücü/plaka veya uygun taşıma istisnası doğrulanmalıdır.");
+  if(!invoice&&transportMode==="OWN"&&(!driver||!plate))warnings.push("Kendi araçla sevkte sürücü ve plaka doğrulanmalıdır.");
+  if(!invoice&&transportMode==="CARRIER"&&(!carrier||!carrierTaxNo))warnings.push("Taşıyıcı firmanın unvanı ve 10 haneli VKN doğrulanmalıdır.");
   if(invoice&&currency!=="TRY")warnings.push("Döviz kuru ve yasal dönüşüm kontrolü tamamlanmalıdır.");
   // Internal CHECK is distinct from official reconciliation/send. Source
   // capacity and identity are checked atomically in the draft write guard.
   const blockingWarnings=[...warnings],sourceReconciliationRequired=sources.size>0;
   if(sourceReconciliationRequired)warnings.push(invoice?"Kaynak irsaliyelerin resmî fatura mutabakatı doğrulanmadan gönderim yapılamaz.":"Gelen kaynak irsaliyenin resmî sevk mutabakatı doğrulanmadan gönderim yapılamaz.");
-  return {blockingWarnings,sourceReconciliationRequired,issueDate,partyId,currency,scenario,note:clean(x.note,2000),lines,deliveryAddress,driver,plate,carrier,dispatchDate,dispatchTime,net:decimal(net,2),vat:decimal(vat,2),total:decimal(net+vat,2),warnings};
+  return {blockingWarnings,sourceReconciliationRequired,issueDate,partyId,currency,scenario,note:clean(x.note,2000),lines,deliveryAddress,driver,plate,carrier,transportMode,carrierTaxNo,dispatchDate,dispatchTime,net:decimal(net,2),vat:decimal(vat,2),total:decimal(net+vat,2),warnings};
 }

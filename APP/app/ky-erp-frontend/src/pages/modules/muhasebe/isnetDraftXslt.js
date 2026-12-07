@@ -116,8 +116,8 @@ export function prepareIsnetDraftVisual(raw,draft,source,refs=[],recipient=null)
  }else{
   const sh=a(o,"Shipment");c(sh,"ID","1");
   // The original İşNet dispatch XSLT reads this nested zero value even for unpriced shipments.
-  m(a(sh,"GoodsItem"),"ValueAmount","0.00");const st=a(sh,"ShipmentStage");if(p.plate)c(a(a(st,"TransportMeans"),"RoadTransport"),"LicensePlateID",p.plate);if(p.driver){const dr=a(st,"DriverPerson");const names=clean(p.driver).split(/\s+/);c(dr,"FirstName",names.length>1?names.slice(0,-1).join(" "):names[0]);c(dr,"FamilyName",names.length>1?names.at(-1):"")}
-  const dl=a(sh,"Delivery");if(p.deliveryAddress)c(a(dl,"DeliveryAddress"),"StreetName",p.deliveryAddress);if(p.carrier)c(a(a(dl,"CarrierParty"),"PartyName"),"Name",p.carrier);
+  m(a(sh,"GoodsItem"),"ValueAmount","0.00");if(p.transportMode!=="CARRIER"){const st=a(sh,"ShipmentStage");if(p.plate)c(a(a(st,"TransportMeans"),"RoadTransport"),"LicensePlateID",p.plate,{schemeID:"PLAKA"});if(p.driver){const dr=a(st,"DriverPerson");const names=clean(p.driver).split(/\s+/);c(dr,"FirstName",names.length>1?names.slice(0,-1).join(" "):names[0]);c(dr,"FamilyName",names.length>1?names.at(-1):"")}}
+  const dl=a(sh,"Delivery");if(p.deliveryAddress)c(a(dl,"DeliveryAddress"),"StreetName",p.deliveryAddress);if(p.carrier){const cp=a(dl,"CarrierParty");if(p.transportMode==="CARRIER"&&/^\d{10}$/.test(p.carrierTaxNo||""))c(a(cp,"PartyIdentification"),"ID",p.carrierTaxNo,{schemeID:"VKN"});c(a(cp,"PartyName"),"Name",p.carrier);}
   const de=a(dl,"Despatch");c(de,"ActualDespatchDate",p.dispatchDate);c(de,"ActualDespatchTime",clean(p.dispatchTime)+":00");if(p.deliveryAddress)c(o,"Note","Teslim adresi: "+p.deliveryAddress)
  }
  for(const [i,l] of (totals?.lines||p.lines).entries()){
