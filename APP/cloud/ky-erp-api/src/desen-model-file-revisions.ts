@@ -4,47 +4,8 @@ import { readDesenArchiveDriveProof, readVerifiedCloudDesignImage } from "./file
 import { isDesignCover } from "./desen-cover-policy";
 import { viewerPsdProof } from "./file-hub-psd-proof.ts";
 type Env={Bindings:Cloudflare.Env;Variables:{requestId:string}};
-type Row=Record<string,any>;
-const t=(v:unknown)=>String(v??"").trim();
-const obj=(v:unknown):Row=>{try{const x=typeof v==="string"?JSON.parse(v):v;return x&&typeof x==="object"&&!Array.isArray(x)?x as Row:{}}catch{return {}}};
-function fail(code:string,message:string,status=409):never{throw Object.assign(Error(message),{code,status})}
-export const DESIGN_REVISION_ROLES=["MODEL_IMAGE","REVISION_IMAGE","MODEL_SOURCE","SOURCE_PSD","SOURCE_AI","SOURCE_FILE","PLACEMENT","PLACEMENT_PDF","OUTGOING_DESIGN"];
-export const revisionRole=(role:string)=>["MODEL_IMAGE","REVISION_IMAGE"].includes(role)?"MODEL_IMAGE":["MODEL_SOURCE","SOURCE_PSD","SOURCE_AI","SOURCE_FILE"].includes(role)?"MODEL_SOURCE":["PLACEMENT","PLACEMENT_PDF"].includes(role)?"PLACEMENT":role;
-const hash=(v:unknown)=>/^[a-f0-9]{64}$/i.test(t(v))?t(v).toLowerCase():"";
-const assetOf=(f:Row)=>t(f.fileHubAssetId||f.id);
-const urlFor=(id:string)=>"/api/file-hub/files/"+encodeURIComponent(id)+"/preview";
-const validState=(x:unknown)=>["CANDIDATE","APPROVED","HISTORY","DETACHED"].includes(t(x));
-const REV_SCOPE="DESEN_WORKFLOW_MODEL";
-const selectedImage=(model:Row)=>t(model.image_url||obj(model.raw).imageUrl);
-const isSameCover=(model:Row,id:string)=>selectedImage(model)===urlFor(id);
-export function revisionInfo(row:Row,model:Row,workflow:Row={}){
- const meta=obj(row.relation_metadata??row.metadata),rev=obj(meta.designRevision),role=revisionRole(t(row.relation_type));
- const id=t(row.relation_id??row.id),asset=t(row.asset_id??row.file_asset_id);
- const groupId=t(rev.groupId)||(role==="MODEL_IMAGE"?"COVER":id);
- const op=(Array.isArray(workflow.operations)?workflow.operations:[]).find((o:Row)=>t(o.placementFileId)===asset);
- const state=validState(rev.state)?t(rev.state):role==="MODEL_IMAGE"&&isSameCover(model,asset)?"APPROVED":role==="PLACEMENT"&&op&&["READY","APPROVED"].includes(t(op.placementStatus))?"APPROVED":"CANDIDATE";
- return {groupId,state,role,managed:validState(rev.state),relationId:id,assetId:asset,approvedSha256:t(rev.sha256),changedAt:t(rev.changedAt),previousRelationId:t(rev.previousRelationId)};
-}
-export function projectRevisionFiles(model:Row,relations:Row[]){
- const managed=relations.filter(r=>validState(obj(obj(r.metadata).designRevision).state));
- if(!managed.length)return model;
- const byAsset=new Map(managed.map(r=>[t(r.file_asset_id),obj(obj(r.metadata).designRevision)]));
- const approvedByGroup=new Map(managed.filter(r=>obj(obj(r.metadata).designRevision).state==="APPROVED").map(r=>[revisionRole(t(r.relation_type))+"|"+t(obj(obj(r.metadata).designRevision).groupId),t(r.file_asset_id)]));
- const approvedCover=managed.find(r=>revisionRole(t(r.relation_type))==="MODEL_IMAGE"&&obj(obj(r.metadata).designRevision).state==="APPROVED");
- const coverTouched=Boolean(approvedCover)||managed.some(r=>revisionRole(t(r.relation_type))==="MODEL_IMAGE"&&obj(obj(r.metadata).designRevision).coverSelectionManaged===true);
- const originalFiles=Array.isArray(model.files)?[...model.files]:[];
- for(const relation of managed){const id=t(relation.file_asset_id),role=revisionRole(t(relation.relation_type));if(!originalFiles.some(f=>assetOf(f)===id)&&relation.file_name&&obj(obj(relation.metadata).designRevision).state!=="DETACHED")originalFiles.push({id,fileHubAssetId:id,fileName:relation.file_name,role:role==="PLACEMENT"?"PLACEMENT_PDF":role,contentType:relation.mime_type,previewUrl:urlFor(id),sourceRelativePath:relation.relative_path||"",createdAt:relation.created_at,sourceSha256:obj(obj(relation.metadata).designRevision).sha256,fileHubManaged:true});}
- const files=originalFiles.filter((f:Row)=>byAsset.get(assetOf(f))?.state!=="DETACHED").map((f:Row)=>{
-  const rev=byAsset.get(assetOf(f));return {...f,...(rev?{revisionState:rev.state,revisionGroupId:rev.groupId}:{}),...(coverTouched&&["MODEL_IMAGE","REVISION_IMAGE"].includes(f.role)?{role:assetOf(f)===t(approvedCover?.file_asset_id)?"MODEL_IMAGE":"REVISION_IMAGE"}:{})};
- });
- const operations=(Array.isArray(model.operations)?model.operations:[]).map((o:Row)=>{
-  const rev=byAsset.get(t(o.placementFileId));
-  if(!rev||(!["DETACHED","HISTORY"].includes(t(rev.state))&&!(rev.state==="CANDIDATE"&&rev.invalidatedReason==="SOURCE_CHANGED")))return o;
-  const replacement=rev.state==="CANDIDATE"?t(o.placementFileId):approvedByGroup.get("PLACEMENT|"+t(rev.groupId))||"";
-  return {...o,placementFileId:replacement,placementStatus:"WAITING",productionReady:false,manualPlacementConfirmed:false};
- });
- return {...model,files,operations,...(coverTouched?{mainImage:approvedCover?files.find((f:Row)=>assetOf(f)===t(approvedCover.file_asset_id))||null:null,metadata:{...obj(model.metadata),model360CoverManaged:true,model360ApprovedCoverId:t(approvedCover?.file_asset_id)}}:{})};
-}
+import {type Row,t,obj,fail,DESIGN_REVISION_ROLES,revisionRole,hash,assetOf,urlFor,REV_SCOPE,revisionInfo,projectRevisionFiles} from "./desen-model-file-revision-view.ts";
+export {DESIGN_REVISION_ROLES,revisionRole,revisionInfo,projectRevisionFiles} from "./desen-model-file-revision-view.ts";
 export async function readRevisionRelations(c:Context<Env>,slug:string,modelId?:string){
  const rows=await c.env.DB.prepare(`SELECT r.entity_id,r.file_asset_id,r.relation_type,r.metadata,a.file_name,a.mime_type,a.created_at,(SELECT l.relative_path FROM file_hub_locations l WHERE l.main_company_slug=r.main_company_slug AND l.file_asset_id=r.file_asset_id AND l.is_available=1 LIMIT 1) relative_path FROM file_hub_relations r JOIN file_hub_assets a ON a.id=r.file_asset_id AND a.main_company_slug=r.main_company_slug
  WHERE r.main_company_slug=? AND r.entity_type='MODEL' AND (?='' OR r.entity_id=?) AND json_valid(r.metadata) AND json_extract(r.metadata,'$.designRevision.state') IS NOT NULL`).bind(slug,modelId||"",modelId||"").all<Row>();
