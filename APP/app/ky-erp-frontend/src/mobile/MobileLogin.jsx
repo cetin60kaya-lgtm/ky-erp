@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { mobileApiPost, mobileApiGet } from "./mobileApi";
+import { mobileApiPost } from "./mobileApi";
+import {publicMobileRequest} from "./publicMobileLogin.js";
 import { API_BASE } from "../utils/api";
 import {saveStaffSession} from "./personnelSession";
 
@@ -7,48 +8,70 @@ export default function MobileLogin({ onLogin, personnelOnly = false, designMode
   const [username, setUsername] = useState("");
   const [personnelMode, setPersonnelMode] = useState(personnelOnly);
   const [companies, setCompanies] = useState([]);
+  const [companyLoad,setCompanyLoad]=useState("loading");
+  const [retryCompanies,setRetryCompanies]=useState(0);
   const [turnstileConfig,setTurnstileConfig] = useState(null);
   const [turnstileToken,setTurnstileToken] = useState("");
   const turnstileRef=useRef(null);
+  const turnstileWidget=useRef(null);
   const [company, setCompany] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
-  useEffect(() => {
-    mobileApiGet("auth/turnstile-config").then(res => setTurnstileConfig(res.data || null)).catch(() => setTurnstileConfig({required:true}));
-    mobileApiGet("employee-portal/companies").then(res => {
-      const items = res.data?.data || res.data;
-      if (Array.isArray(items)) setCompanies(items);
-    }).catch(() => {});
-  }, []);
+  useEffect(()=>{
+    const controller=new AbortController();
+    publicMobileRequest(API_BASE,"auth/turnstile-config",{signal:controller.signal}).then(res=>{
+      if(!controller.signal.aborted)setTurnstileConfig(res.ok?res.data?.data||res.data:{required:true});
+    });
+    return ()=>controller.abort();
+  },[retryCompanies]);
+  useEffect(()=>{
+    const controller=new AbortController();
+    async function load(){
+      let result=await publicMobileRequest(API_BASE,"employee-portal/companies",{signal:controller.signal});
+      if(!result.ok&&!controller.signal.aborted)result=await publicMobileRequest(API_BASE,"employee-portal/companies",{signal:controller.signal});
+      if(controller.signal.aborted)return;
+      const items=result.data?.data||result.data;
+      const valid=result.ok&&Array.isArray(items)?items.filter(x=>typeof x?.slug==="string"&&x.slug&&typeof x?.name==="string"&&x.name):[];
+      setCompanies(valid);
+      setCompany(old=>valid.some(x=>x.slug===old)?old:valid.length===1?valid[0].slug:"");
+      setCompanyLoad(!result.ok||!Array.isArray(items)?"error":valid.length?"ready":"empty");
+    }
+    void load();
+    return ()=>controller.abort();
+  },[retryCompanies]);
 
   useEffect(()=>{
     if(!turnstileConfig?.required || !turnstileConfig.siteKey || !turnstileRef.current)return;
+    const widgetNode=turnstileRef.current;
     let removed=false;
     const render=()=>{
       if(removed || !turnstileRef.current || !window.turnstile || turnstileRef.current.dataset.rendered)return;
       turnstileRef.current.dataset.rendered="1";
-      window.turnstile.render(turnstileRef.current,{sitekey:turnstileConfig.siteKey,callback:setTurnstileToken,"expired-callback":()=>setTurnstileToken(""),"error-callback":()=>setTurnstileToken("")});
+      turnstileWidget.current=window.turnstile.render(turnstileRef.current,{sitekey:turnstileConfig.siteKey,callback:setTurnstileToken,"expired-callback":()=>setTurnstileToken(""),"error-callback":()=>setTurnstileToken("")});
     };
     let script=document.querySelector('script[data-kyerp-mobile-turnstile]');
     if(!script){script=document.createElement("script");script.src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";script.async=true;script.defer=true;script.setAttribute("data-kyerp-mobile-turnstile","1");document.head.appendChild(script);}
     script.addEventListener("load",render);render();
-    return ()=>{removed=true;script.removeEventListener("load",render);};
+    return ()=>{removed=true;script.removeEventListener("load",render);if(turnstileWidget.current!==null){try{window.turnstile?.remove(turnstileWidget.current);}catch{/* widget already gone */}turnstileWidget.current=null;}if(widgetNode)delete widgetNode.dataset.rendered;};
   },[turnstileConfig]);
 
   async function handleLogin(e) {
     e.preventDefault();
+    if(personnelMode&&(companyLoad!=="ready"||!companies.some(item=>item.slug===company))){setError("Önce geçerli firmayı seçin.");return;}
     if (!username.trim() || !password.trim() || (personnelMode && !company)) {
       setError("Kullanıcı adı ve şifre zorunludur.");
       return;
     }
+    if(!turnstileConfig){setError("Güvenlik doğrulaması henüz yüklenmedi.");return;}
     if(turnstileConfig?.required && !turnstileToken){setError("Bot doğrulamasını tamamlayın.");return;}
     setLoading(true);
     setError("");
     try {
       const identity = personnelMode ? company + "--" + username.trim().toLowerCase() : username.trim();
-      const res = await mobileApiPost("auth/login", { username: identity, password, turnstileToken });
+      const loginBody={username:identity,password,turnstileToken};
+      const res=personnelMode?await publicMobileRequest(API_BASE,"auth/login",{body:loginBody}):await mobileApiPost("auth/login",loginBody);
       if (!res.ok) throw new Error(res.data?.error?.message || res.message || "Giris reddedildi.");
       
       const payload = res.data || res;
@@ -66,6 +89,7 @@ export default function MobileLogin({ onLogin, personnelOnly = false, designMode
       onLogin({personnel:personnelMode});
     } catch (err) {
       setError("Giriş başarısız: " + (err.message || String(err)));
+      if(turnstileConfig?.required){setTurnstileToken("");if(turnstileWidget.current!==null)window.turnstile?.reset(turnstileWidget.current);}
     } finally {
       setLoading(false);
     }
@@ -121,10 +145,11 @@ export default function MobileLogin({ onLogin, personnelOnly = false, designMode
         </div> : <p style={{fontSize:12,color:"#64748b",marginBottom:12}}>Bu personel girişi yöneticinin açık oturumunu değiştirmez.</p>}
         <form onSubmit={handleLogin} style={{ width: "100%", display: "flex", flexDirection: "column", gap: 14 }}>
           {personnelMode ? <label style={{fontSize:13,fontWeight:600,color:"#374151"}}>Firma
-            <select value={company} onChange={e=>setCompany(e.target.value)} required style={{display:"block",width:"100%",padding:13,border:"2px solid #e5e7eb",borderRadius:12,marginTop:6}}>
-              <option value="">Firma seçiniz</option>
+            <select value={company} onChange={e=>setCompany(e.target.value)} required disabled={companyLoad!=="ready"} style={{display:"block",width:"100%",padding:13,border:"2px solid #e5e7eb",borderRadius:12,marginTop:6}}>
+              <option value="">{companyLoad==="loading"?"Firmalar yükleniyor…":"Firma seçiniz"}</option>
               {companies.map(item=><option key={item.slug} value={item.slug}>{item.name}</option>)}
             </select>
+            {companyLoad==="error"||companyLoad==="empty"?<span role="alert" style={{display:"block",marginTop:8,color:"#b45309"}}>{companyLoad==="error"?"Firma listesi alınamadı.":"Aktif firma bulunamadı."} <button type="button" onClick={()=>{setCompanyLoad("loading");setTurnstileToken("");setRetryCompanies(n=>n+1);}}>Tekrar dene</button></span>:null}
           </label> : null}
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
             <label style={{ fontSize: 13, fontWeight: 600, color: "#374151" }}>Kullanıcı Adı</label>
@@ -171,7 +196,7 @@ export default function MobileLogin({ onLogin, personnelOnly = false, designMode
           {turnstileConfig?.required?<div ref={turnstileRef} style={{minHeight:68}} aria-label="Bot doğrulama"/>:null}
           <button
             type="submit"
-            disabled={loading}
+            disabled={loading||(personnelMode&&companyLoad!=="ready")||!turnstileConfig}
             style={{
               width: "100%", padding: "15px", marginTop: 8,
               background: loading ? "#93c5fd" : "linear-gradient(135deg, #1d4ed8, #7c3aed)",
