@@ -18,7 +18,7 @@ test("reference salary is printed in main payslip while detachable EK is paid on
   assert.match(monthly, /import \{ payrollPresentation \} from "\.\/ikPayrollPresentation"/);
   assert.match(presentation, /const mainNet = net - coupon/);
   assert.match(presentation, /const gross = salary \+ road \+ extra \+ overtime/);
-  assert.match(monthly, /GENEL NET ÖDEME \(EK DAHİL\)/);
+  assert.match(monthly, /<span>TOPLAM TUTAR<\/span><b>\$\{money\(slip\.mainNet\)\}/);
   assert.match(monthly, /money\(slip\.mainNet\)/);
   assert.match(monthly, /money\(slip\.extraCoupon\)/);
   assert.doesNotMatch(monthly, /\["EK", money\(row\.extra\)\]/);

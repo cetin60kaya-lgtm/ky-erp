@@ -61,13 +61,17 @@ test("IK bulk slips are compact ten-up A4 cards with strong cash and total field
   assert.match(page, /<span>AVANS<\/span>/);
   assert.match(page, /<span>KESİNTİ<\/span>/);
   assert.ok(page.includes("ELDEN"));
-  assert.ok(page.includes("GENEL NET · EK DAHİL"));
+  assert.ok(page.includes("TOPLAM TUTAR"));
   assert.ok(page.includes("Personel İmza"));
   assert.ok(page.includes("Ödeme Yapan"));
   assert.match(page, /<span>YOL<\/span>/);
-  assert.match(page, /<span>EK \(KUPON\)<\/span>/);
-  assert.match(page, /GENEL NET · EK DAHİL/);
-  assert.match(page, /GENEL NET ÖDEME \(EK DAHİL\)/);
+  const slips = page.slice(page.indexOf("const slipCardHtml ="),page.indexOf("const slipCss ="));
+  assert.doesNotMatch(slips, /slip\.(fullNet|gross|extra|bank|cash)\b/);
+  assert.equal((slips.match(/<span>TOPLAM TUTAR<\/span>/g)||[]).length,2);
+  assert.match(slips, /money\(slip\.mainGross\)/);
+  assert.match(slips, /money\(slip\.mainBank\)/);
+  assert.match(slips, /money\(slip\.mainCash\)/);
+  assert.match(slips, /money\(slip\.extraCoupon\)/);
   assert.match(page, /payrollPresentation\(row\)\.reconciled/);
   assert.match(page, /index \+= 10/);
   assert.match(page, /grid-template-rows:repeat\(5,1fr\)/);
@@ -120,7 +124,7 @@ test("payroll print HTML escapes employee-entered text and shows every payment c
   assert.match(page, /escapeHtml\(row\.employee\.code \|\| "-"\)/);
   assert.match(page, /escapeHtml\(row\.employee\.department \|\| "Bölüm yok"\)/);
 
-  for (const label of ["Maaş", "Yol", "EK", "Mesai", "Avans", "Kesinti", "İcra/Haciz", "BANKA", "ELDEN", "GENEL NET"]) {
+  for (const label of ["Maaş", "Yol", "EK", "Mesai", "Avans", "Kesinti", "İcra/Haciz", "BANKA", "ELDEN", "TOPLAM TUTAR"]) {
     assert.ok(page.includes(label), `Eksik fiş/rapor alanı: ${label}`);
   }
 });

@@ -38,6 +38,7 @@ export function payrollPresentation(row = {}) {
     deduction: amount(deduction),
     garnishment: amount(garnishment),
     gross: amount(gross),
+    mainGross: amount(gross - extra),
     totalDeductions: amount(totalDeductions),
     calculatedNet: amount(calculatedNet),
     fullNet: amount(net),
