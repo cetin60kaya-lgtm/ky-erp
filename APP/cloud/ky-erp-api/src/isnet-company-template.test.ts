@@ -21,3 +21,17 @@ test("company scope, concurrent revision check and explicit approval before acti
  assert.match(s,/b\.xmlHash!==p\.xmlHash/);assert.match(s,/await hash\(bytes\)!==p\.xmlHash/);
  assert.doesNotMatch(s,/SendInvoice|SendDespatchAdvice|autoSend:true/);
 });
+
+test("Drive-origin XML may be selected without falsely relabeling provider or weakening identity",()=>{
+ const s=readFileSync(new URL("./isnet-company-template.ts",import.meta.url),"utf8");
+ const query=s.slice(s.indexOf("async function archiveCandidates"),s.indexOf("async function profileBytes"));
+ assert.ok(query.includes("UPPER(d.provider_type)='MANUAL' AND d.source_type='FILE_HUB_XML'"));
+ assert.ok(query.includes("d.main_company_slug=? AND d.direction='OUTGOING'"));
+ assert.ok(query.includes("'$.supplierTaxNo')=?"));
+ assert.ok(query.includes("'$.ublVerified')=1"));
+ assert.ok(query.includes("x.main_company_slug=d.main_company_slug"));
+ assert.ok(query.includes("p.main_company_slug=d.main_company_slug"));
+ assert.ok(query.includes("d.xml_file_asset_id<>d.pdf_file_asset_id"));
+ assert.ok(s.includes("source.expected.documentNo!==identity.documentNo"));
+ assert.ok(s.includes("p.supplierTaxNo!==issuer"));
+});
