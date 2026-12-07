@@ -17,9 +17,10 @@ export function templateSettings(v:Row){
  if(logo&&(!/^data:image\/(?:png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(logo)||logo.length>180000))throw Error("Logo yalnız PNG/JPEG ve en fazla 130 KB olabilir.");
  if(logo){const raw=atob(logo.split(",")[1]);if(!(logo.startsWith("data:image/png")?raw.startsWith("\x89PNG\r\n\x1a\n"):raw.startsWith("\xff\xd8\xff")))throw Error("Logo dosya içeriği geçersiz.")}
  if(!Array.isArray(v.banks)||v.banks.length>8)throw Error("En fazla sekiz banka hesabı tanımlanabilir.");
- const banks=v.banks.map((x:Row)=>{const iban=clean(x.iban).replace(/\s/g,"").toUpperCase(),name=str(x.name,160),currency=clean(x.currency).toUpperCase();if(!name||!validIban(iban)||!/^[A-Z]{3}$/.test(currency))throw Error("Banka adı, geçerli TR IBAN ve para birimi gerekli.");return{iban,name,currency}});
+ const banks=v.banks.map((x:Row)=>{const iban=clean(x.iban).replace(/\s/g,"").toUpperCase(),name=str(x.name,160),currency=clean(x.currency).toUpperCase();if(!name||/[|]|\[BANKA\]/i.test(name)||!validIban(iban)||!/^[A-Z]{3}$/.test(currency))throw Error("Banka adı, geçerli TR IBAN ve para birimi gerekli.");return{iban,name,currency}});
  if(new Set(banks.map((x:Row)=>x.iban)).size!==banks.length)throw Error("Aynı IBAN birden fazla eklenemez.");
- return {logo,banks,footer:str(v.footer??"",500)};
+ const footer=str(v.footer??"",500);if(/\[BANKA\]/i.test(footer))throw Error("Banka bilgileri yalnız onaylı banka hesabı alanından girilir.");
+ return {logo,banks,footer};
 }
 async function permit(c:Context<Env>,method:string){
  const user=await getAuthenticatedUser(c),tenants=accountingTenantCandidates(c.req.query("mainCompanySlug")||"",c.req.header("X-KYERP-Tenant-Slug")||"",{});
