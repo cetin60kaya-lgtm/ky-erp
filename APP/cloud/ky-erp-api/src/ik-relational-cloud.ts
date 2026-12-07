@@ -5,7 +5,6 @@ import { sgkDetectLayout, sgkOfficialRowError, sgkStrictAmount } from "./ik-sgk-
 import { getAuthenticatedUser } from "./auth-cloud.ts";
 import { financePeriodGuard, financeSnapshotGuard, leaveRangeGuard, closeAuditGuard, isIkGuardConflict, financeMutationAuditId } from "./ik-monthly-write-guards.ts";
 import { readIkPersonnelStorageReadiness, readIkPersonnelBinding } from "./ik-monthly-file-hub.ts";
-import { archiveIkPrivateDocument, readIkPrivateDocument, verifyIkPrivateGoogleFolder } from "./file-hub-cloud-oauth.ts";
 import { IK_ARCHIVE_PREFIX, encodeIkArchiveLocator, decodeIkArchiveLocator } from "./ik-private-archive-core.ts";
 import { calculatePayrollAmounts as corePayrollAmounts, resolveReferencePay as coreReferencePay, splitPayment as coreSplitPayment } from "../../../shared/ik-payroll-core.mjs";
 
@@ -3351,7 +3350,7 @@ function mapPrivateDocument(row:Row){
 }
 async function verifyAdvancedDocumentStorage(c:Context<AppEnv>){
   const companyId=companyIdOf(c);
-  try{return okData(c,await verifyIkPrivateGoogleFolder(c,companyId))}
+  try{const {verifyIkPrivateGoogleFolder}=await import("./file-hub-cloud-oauth.ts");return okData(c,await verifyIkPrivateGoogleFolder(c,companyId))}
   catch{return error(c,409,"IK_ARCHIVE_FOLDER_UNVERIFIED","Özel File Hub klasörü doğrulanamadı. Atama, bulut oturumu ve klasör erişimini kontrol edin. Dosya yazılmadı.")}
 }
 async function uploadAdvancedDocument(c: Context<AppEnv>) {
@@ -3382,6 +3381,7 @@ async function uploadAdvancedDocument(c: Context<AppEnv>) {
   try {
     if(binding.state==="CONFIGURED_UNVERIFIED"){
       try{
+        const {archiveIkPrivateDocument}=await import("./file-hub-cloud-oauth.ts");
         const locator=await archiveIkPrivateDocument(c,companyId,employeeId,id,await file.arrayBuffer());
         path=encodeIkArchiveLocator(locator);storageType="FILE_HUB_PRIVATE";
       }catch{
@@ -3417,6 +3417,7 @@ async function downloadAdvancedDocument(c: Context<AppEnv>) {
   const fileHub=storageKey.startsWith(IK_ARCHIVE_PREFIX);
   if(fileHub&&c.req.query("source")!=="recovery"){
     try{
+      const {readIkPrivateDocument}=await import("./file-hub-cloud-oauth.ts");
       const bytes=await readIkPrivateDocument(c,companyId,employeeId,documentId,decodeIkArchiveLocator(storageKey));
       return new Response(bytes,{status:200,headers});
     }catch{return error(c,409,"IK_ARCHIVE_READ_UNVERIFIED","File Hub orijinali doğrulanamadı. Özel ERP yedeğini ayrı indirme işlemiyle kullanabilirsiniz.")}
