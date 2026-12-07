@@ -24,8 +24,12 @@ test("IK master people route is never shadowed by the PDKS card population", () 
   assert.match(personnel, /canonicalHrCompanyId/);
   assert.match(personnel, /adminRole\(user\.role\) \? "FULL"/);
   assert.match(personnel, /ORDER BY.*personnelCodeNumber|ORDER BY.*CAST/s);
-  assert.match(personnelUi, /useState\("ALL"\)/);
-  assert.match(personnelUi, /SGK'lı \+ SGK'sız tüm personel/);
+  assert.match(personnelUi, /import IkFinancePage from "\.\/IkFinancePage"/);
+  assert.doesNotMatch(personnelUi, /getIkControlPeople|useState\(/);
+  const canonicalUi = frontend("pages/modules/ik/monthly/IkAdvancedMonthly.jsx");
+  assert.match(canonicalUi, /const \[sgkFilter, setSgkFilter\] = useState\("ALL"\)/);
+  assert.match(canonicalUi, /const masterEmployees = useMemo\(\(\) => sortHknEmployees\(rawMasterEmployees\.filter\(isHknEmployee\)\)/);
+  assert.match(canonicalUi, /filteredMasterEmployees\.map/);
   assert.match(personnel, /nextPersonnelCode/);
 });
 
