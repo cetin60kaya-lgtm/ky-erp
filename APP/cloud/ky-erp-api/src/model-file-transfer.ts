@@ -10,6 +10,7 @@ import { archiveFileToCloudConnection, readFileHubAssetForMail } from "./file-hu
 import { syncFileHubDesignModel } from "./file-hub-design-sync";
 import { DESIGN_REVISION_ROLES, revisionInfo, revisionRole, mutateDesignRevision } from "./desen-model-file-revisions";
 import { technicalPreviewName } from "./desen-cover-policy";
+import { viewerPsdProof } from "./file-hub-psd-proof.ts";
 import { archiveDocumentIdentity } from "./e-belge-document-automation.ts";
 import { ingestIndexedFileHubEBelge } from "./e-belge-center-cloud.ts";
 
@@ -427,6 +428,15 @@ export function registerModelFileTransferRoutes(app:Hono<AppEnv>){
       const allowed=allowedFileRoles(user);
       if(!linked||parseRelationMetadata(linked.metadata).designRevision?.state==="DETACHED"||(allowed!==null&&!allowed.includes(upper(linked.relation_type))))
         throw Object.assign(new Error("Dosya bu modelde yetkinizle erişilebilir değil."),{code:"FILE_FORBIDDEN",status:404});
+      const asset=await c.env.DB.prepare("SELECT extension,file_name FROM file_hub_assets WHERE main_company_slug=? AND id=? AND status='AVAILABLE'").bind(slug,assetId).first();
+      if(!asset)throw Object.assign(Error("Dosya bulunamadı."),{status:404,code:"FILE_NOT_FOUND"});
+      if(["PSD","PSB"].includes(upper(asset.extension))){
+        const sources=(await c.env.DB.prepare("SELECT a.id asset_id,a.main_company_slug,a.extension,a.metadata asset_metadata,a.preview_status,a.preview_storage_key,l.provider_file_id,l.storage_connection_id,l.provider_modified_at,json_extract(CASE WHEN json_valid(a.metadata) THEN a.metadata ELSE '{}' END,'$.providerSha256') publication_sha256 FROM file_hub_assets a JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1 WHERE a.main_company_slug=? AND a.id=? AND a.status='AVAILABLE' LIMIT 2").bind(slug,assetId).all()).results||[];
+        const proof=sources.length===1?viewerPsdProof(sources[0]):null;
+        const preview=proof?await c.env.FILES.get(sources[0].preview_storage_key):null;
+        if(!proof||!preview||preview.size!==proof.bytes)throw Object.assign(Error("Doğrulanmış tam PNG önizlemesi hazır değil."),{code:"PSD_PREVIEW_REQUIRED",status:409});
+        return new Response(preview.body,{headers:{"Content-Type":"image/png","Content-Disposition":"attachment; filename*=UTF-8''"+encodeURIComponent(text(asset.file_name).replace(/\.[^.]+$/,"")+"_ONIZLEME.png"),"Cache-Control":"private,no-store","X-Content-Type-Options":"nosniff"}});
+      }
       const item=await readFileHubAssetForMail(c,slug,assetId,25*1024*1024);
       return new Response(item.bytes,{headers:{"Content-Type":item.mimeType,"Content-Disposition":"inline; filename*=UTF-8''"+encodeURIComponent(item.fileName),"Cache-Control":"private,no-store"}});
     }catch(e:any){return c.json(err(text(e.code)||"FILE_DOWNLOAD_FAILED",text(e.message)),Number(e.status)||409);}
