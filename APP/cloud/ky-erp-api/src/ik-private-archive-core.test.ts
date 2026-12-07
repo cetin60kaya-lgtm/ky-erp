@@ -38,7 +38,8 @@ test("provider readback strips bearer on cross-origin redirects and checks size"
  await assert.rejects(readIkArchiveBytes("file-id","synthetic",sealed.byteLength+1,async()=>new Response(sealed,{status:200})),/SIZE_MISMATCH/);
 });
 test("document access retains tenant join, physical verification and private recovery",()=>{
- const w=readFileSync(new URL("./ik-relational-cloud.ts",import.meta.url),"utf8");
+ const route=readFileSync(new URL("./ik-relational-cloud.ts",import.meta.url),"utf8");
+ const w=readFileSync(new URL("./ik-monthly-document-service.ts",import.meta.url),"utf8");
  const cloud=readFileSync(new URL("./file-hub-cloud-oauth.ts",import.meta.url),"utf8");
  assert.match(w,/WHERE d.id=\? AND e.main_company_id=\?/);
  assert.match(w,/path=encodeIkArchiveLocator\(locator\)/);
@@ -46,6 +47,8 @@ test("document access retains tenant join, physical verification and private rec
  assert.match(w,/await c.env.DB.batch\(\[\s*c.env.DB.prepare\(`INSERT INTO hr_employee_documents/);
  assert.match(cloud,/ikArchiveSha256\(readback\)!==sha256/);
  assert.match(cloud,/"ky-private-"\+documentId\+"\.kyenc"/);
- assert.match(w,/IK_LEGACY_WRITE_RETIRED/);
- assert.match(w,/"\/api\/ik\/monthly-adjustments",/);
+ assert.match(route,/IK_LEGACY_WRITE_RETIRED/);
+ assert.match(route,/"\/api\/ik\/monthly-adjustments",/);
+ assert.match(route,/protect\(uploadAdvancedDocument\)/);
+ assert.match(route,/protect\(downloadAdvancedDocument\)/);
 });

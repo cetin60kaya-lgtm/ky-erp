@@ -103,7 +103,10 @@ test("finance create update delete mutations are visible to live sync", () => {
   assert.match(relational, /action:\s*"FINANCE_UPDATE"/);
   assert.match(relational, /action:\s*"FINANCE_DELETE"/);
   assert.match(relational, /entityType:\s*"HAREKET"/);
-  assert.match(relational, /key:\s*"audit"/);
+  assert.match(relational, /readIkMonthlySyncState\(c\.env\.DB,companyIdOf\(c\)\)/);
+  const sync = api("ik-monthly-sync-service.ts");
+  assert.match(sync, /key:\s*"audit"/);
+  assert.match(sync, /FROM hr_monthly_audit_logs WHERE main_company_id=\?/);
 });
 
 test("payroll row opens fully editable final mode on canonical sources", () => {

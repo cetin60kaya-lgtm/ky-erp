@@ -4,8 +4,9 @@ import * as XLSX from "xlsx";
 import { sgkDetectLayout, sgkOfficialRowError, sgkStrictAmount } from "./ik-sgk-flexible-columns.ts";
 import { getAuthenticatedUser } from "./auth-cloud.ts";
 import { financePeriodGuard, financeSnapshotGuard, leaveRangeGuard, closeAuditGuard, isIkGuardConflict, financeMutationAuditId } from "./ik-monthly-write-guards.ts";
-import { readIkPersonnelStorageReadiness, readIkPersonnelBinding } from "./ik-monthly-file-hub.ts";
-import { IK_ARCHIVE_PREFIX, encodeIkArchiveLocator, decodeIkArchiveLocator } from "./ik-private-archive-core.ts";
+import { readIkPersonnelStorageReadiness } from "./ik-monthly-file-hub.ts";
+import { createIkMonthlyDocumentService } from "./ik-monthly-document-service.ts";
+import { readIkMonthlySyncState } from "./ik-monthly-sync-service.ts";
 import { calculatePayrollAmounts as corePayrollAmounts, resolveReferencePay as coreReferencePay, splitPayment as coreSplitPayment } from "../../../shared/ik-payroll-core.mjs";
 
 type Bindings = Cloudflare.Env;
@@ -1316,38 +1317,7 @@ export function applyHistoricalEmployeeValues(employee: Row, changeRows: Row[] =
   return result;
 }
 
-async function advancedSyncState(c: Context<AppEnv>) {
-  const companyId = companyIdOf(c);
-  const probes: Array<{ key: string; sql: string; values: unknown[] }> = [
-    { key: "employee", sql: "SELECT MAX(COALESCE(updated_at,created_at,'')) AS stamp,COUNT(*) AS count FROM hr_monthly_employees WHERE main_company_id=?", values: [companyId] },
-    { key: "card", sql: "SELECT MAX(COALESCE(updated_at,'')) AS stamp,COUNT(*) AS count FROM ik_person_card_settings WHERE main_company_id=?", values: [companyId] },
-    { key: "history", sql: "SELECT MAX(COALESCE(created_at,'')) AS stamp,COUNT(*) AS count FROM ik_employee_change_history WHERE main_company_id=?", values: [companyId] },
-    { key: "salary", sql: "SELECT MAX(COALESCE(s.created_at,s.effective_date,'')) AS stamp,COUNT(*) AS count FROM hr_salary_contracts s JOIN hr_monthly_employees e ON e.id=s.employee_id WHERE e.main_company_id=?", values: [companyId] },
-    { key: "adjustment", sql: "SELECT MAX(COALESCE(a.created_at,a.date,'')) AS stamp,COUNT(*) AS count FROM hr_monthly_adjustments_v2 a JOIN hr_monthly_employees e ON e.id=a.employee_id WHERE e.main_company_id=?", values: [companyId] },
-    { key: "leave", sql: "SELECT MAX(COALESCE(l.created_at,l.start_date,'')) AS stamp,COUNT(*) AS count FROM hr_leave_records_v2 l JOIN hr_monthly_employees e ON e.id=l.employee_id WHERE e.main_company_id=?", values: [companyId] },
-    { key: "leavePlan", sql: "SELECT MAX(COALESCE(updated_at,created_at,'')) AS stamp,COUNT(*) AS count FROM ik_leave_plans WHERE main_company_id=?", values: [companyId] },
-    { key: "payroll", sql: "SELECT MAX(COALESCE(updated_at,created_at,'')) AS stamp,COUNT(*) AS count FROM hr_payrolls_v2 WHERE main_company_id=?", values: [companyId] },
-    { key: "sgk", sql: "SELECT MAX(COALESCE(updated_at,'')) AS stamp,COUNT(*) AS count FROM ik_person_monthly_compliance WHERE main_company_id=?", values: [companyId] },
-    { key: "audit", sql: "SELECT MAX(COALESCE(created_at,'')) AS stamp,COUNT(*) AS count FROM hr_monthly_audit_logs WHERE main_company_id=?", values: [companyId] },
-    { key: "document", sql: "SELECT MAX(COALESCE(d.created_at,d.date,'')) AS stamp,COUNT(*) AS count FROM hr_employee_documents d JOIN hr_monthly_employees e ON e.id=d.employee_id WHERE e.main_company_id=?", values: [companyId] },
-    { key: "sgkImport", sql: "SELECT MAX(COALESCE(created_at,'')) AS stamp,COUNT(*) AS count FROM ik_sgk_imports WHERE main_company_id=?", values: [companyId] },
-    { key: "close", sql: "SELECT MAX(COALESCE(updated_at,created_at,'')) AS stamp,COUNT(*) AS count FROM ik_monthly_close WHERE main_company_id=?", values: [companyId] },
-  ];
-  const parts: string[] = [];
-  let updatedAt = "";
-  // One D1 read request; every probe must be valid.
-  const versionSql = probes.map(probe => `SELECT '${probe.key}' AS probe_key, p.* FROM (${probe.sql}) p`).join(" UNION ALL ");
-  const result = await all(c,versionSql,probes.flatMap(probe=>probe.values));
-  const byKey = new Map(result.map(row=>[text(row.probe_key),row]));
-  for (const probe of probes) {
-    const row = byKey.get(probe.key);
-    if (!row) throw new Error("IK_SYNC_PROBE_MISSING");
-    const stamp = text(row.stamp), count = number(row.count);
-    parts.push(`${probe.key}:${stamp}:${count}`);
-    if (stamp > updatedAt) updatedAt = stamp;
-  }
-  return okData(c, { mainCompanyId: companyId, version: parts.join("|"), updatedAt });
-}
+async function advancedSyncState(c:Context<AppEnv>){return okData(c,await readIkMonthlySyncState(c.env.DB,companyIdOf(c)));}
 
 const IK_MONTH_PREPARED_ENTITY = "IK_DONEM";
 const IK_MONTH_PREPARED_ACTION = "MONTH_PREPARED";
@@ -3338,97 +3308,7 @@ async function confirmAdvancedSgk(c: Context<AppEnv>) {
   return okData(c, { id: importId, importId, year, month, versionNo, fileName, matched: grouped.size, inputRows: rows.length, status: "CONFIRMED" }, 201);
 }
 
-function safeIkDocumentName(value: unknown) {
-  return text(value).replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "evrak.bin";
-}
-function privateDocumentStorageKey(companyId:string,employeeId:string,date:string,id:string,fileName:string){
-  return `ik/documents/${companyId}/${employeeId}/${date.slice(0,7)}/${id}-${safeIkDocumentName(fileName)}`;
-}
-function mapPrivateDocument(row:Row){
-  const isFileHub=text(row.file_path).startsWith(IK_ARCHIVE_PREFIX);
-  return {id:text(row.id),employeeId:text(row.employee_id),documentType:text(row.document_type),fileName:text(row.file_name),date:hrDateOnly(row.date),status:text(row.status),note:text(row.note),storageType:isFileHub?"FILE_HUB_PRIVATE":"R2_PRIVATE",storagePath:isFileHub?"Özel File Hub":"Özel ERP arşivi"};
-}
-async function verifyAdvancedDocumentStorage(c:Context<AppEnv>){
-  const companyId=companyIdOf(c);
-  try{const {verifyIkPrivateGoogleFolder}=await import("./file-hub-cloud-oauth.ts");return okData(c,await verifyIkPrivateGoogleFolder(c,companyId))}
-  catch{return error(c,409,"IK_ARCHIVE_FOLDER_UNVERIFIED","Özel File Hub klasörü doğrulanamadı. Atama, bulut oturumu ve klasör erişimini kontrol edin. Dosya yazılmadı.")}
-}
-async function uploadAdvancedDocument(c: Context<AppEnv>) {
-  const form = await c.req.formData();
-  const file = form.get("file");
-  if (!(file instanceof File)) return error(c, 400, "FILE_REQUIRED", "Yüklenecek evrak seçilmelidir.");
-  if (file.size <= 0) return error(c, 400, "FILE_EMPTY", "Seçilen evrak boş.");
-  if (file.size > 25 * 1024 * 1024) return error(c, 413, "FILE_TOO_LARGE", "İK evrakı en fazla 25 MB olabilir.");
-  const body: Row = {};
-  for (const [key, value] of form.entries()) if (!(value instanceof File)) body[key] = value;
-  const companyId = companyIdOf(c, body);
-  const employeeId = text(body.employeeId);
-  if (!(await employeeBelongsToCompany(c, employeeId, companyId))) return error(c,400,"INVALID_EMPLOYEE","Evrak için geçerli personel seçilmelidir.");
-  const binding=await readIkPersonnelBinding(c.env.DB,companyId);
-  if(binding.state!=="BINDING_MISSING"&&binding.state!=="CONFIGURED_UNVERIFIED")return error(c,409,"IK_ARCHIVE_BINDING_INVALID","Özel File Hub ataması eksik veya desteklenmiyor. Yanlış depolamaya kayıt yapılmadı.");
-  const id = crypto.randomUUID();
-  const documentDate = hrDateOnly(body.date) || hrTodayIstanbul();
-  const fileName = text(file.name) || "evrak.bin";
-  const storageKey = privateDocumentStorageKey(companyId,employeeId,documentDate,id,fileName);
-  const documentType=text(body.documentType || "Personel evrağı");
-  const status=text(body.status || "KAYITLI");
-  let path=storageKey,storageType="R2_PRIVATE";
-  // Preserve a private recovery original: provider/key outages must not destroy HR records.
-  await c.env.FILES.put(storageKey, file.stream(), {
-    httpMetadata: { contentType: file.type || "application/octet-stream" },
-    customMetadata: { originalName: fileName.slice(0,512), employeeId, companyId, documentType:documentType.slice(0,128) },
-  });
-  try {
-    if(binding.state==="CONFIGURED_UNVERIFIED"){
-      try{
-        const {archiveIkPrivateDocument}=await import("./file-hub-cloud-oauth.ts");
-        const locator=await archiveIkPrivateDocument(c,companyId,employeeId,id,await file.arrayBuffer());
-        path=encodeIkArchiveLocator(locator);storageType="FILE_HUB_PRIVATE";
-      }catch{
-        await c.env.FILES.delete(storageKey).catch(()=>undefined);
-        return error(c,409,"IK_ARCHIVE_WRITE_UNVERIFIED","File Hub yükleme ve okuma doğrulanamadı. Evrak kaydı oluşturulmadı. Sağlayıcıda belirsiz şifreli dosya kalmış olabilir; otomatik tekrar yapılmadı.");
-      }
-    }
-    await c.env.DB.batch([
-      c.env.DB.prepare(`INSERT INTO hr_employee_documents
-      (id,employee_id,document_type,file_name,file_path,date,status)
-      VALUES (?,?,?,?,?,?,?)`).bind(id,employeeId,documentType,fileName,path,documentDate,status),
-      ikAuditStatement(c,{mainCompanyId:companyId,period:documentDate.slice(0,7),employeeId,entityType:"EVRAK",action:"UPLOAD",summary:"İK evrakı kaydedildi.",details:{id,documentType,storageType,note:text(body.note),size:file.size,providerVerified:storageType==="FILE_HUB_PRIVATE"}}),
-    ]);
-  } catch(cause) {
-    await c.env.FILES.delete(storageKey).catch(()=>undefined);
-    throw cause;
-  }
-  return okData(c,{id,employeeId,documentType,fileName,storageType,date:documentDate,status},201);
-}
-
-async function downloadAdvancedDocument(c: Context<AppEnv>) {
-  const companyId = companyIdOf(c);
-  const documentId = text(c.req.param("documentId"));
-  const row = await first(c, `SELECT d.id,d.employee_id,d.file_name,d.file_path,d.document_type,d.date
-      FROM hr_employee_documents d
-      JOIN hr_monthly_employees e ON e.id=d.employee_id
-      WHERE d.id=? AND e.main_company_id=? LIMIT 1`, [documentId, companyId]);
-  if (!row) return error(c,404,"DOCUMENT_NOT_FOUND","Evrak bulunamadı.");
-  const storageKey=text(row.file_path);
-  if(!storageKey)return error(c,404,"DOCUMENT_FILE_MISSING","Evrak dosya bağlantısı bulunamadı.");
-  const headers=new Headers({"Cache-Control":"private, no-store","Content-Disposition":`attachment; filename*=UTF-8''${encodeURIComponent(text(row.file_name)||"evrak")}`,"X-Content-Type-Options":"nosniff","Content-Type":"application/octet-stream"});
-  const employeeId=text(row.employee_id);
-  const fileHub=storageKey.startsWith(IK_ARCHIVE_PREFIX);
-  if(fileHub&&c.req.query("source")!=="recovery"){
-    try{
-      const {readIkPrivateDocument}=await import("./file-hub-cloud-oauth.ts");
-      const bytes=await readIkPrivateDocument(c,companyId,employeeId,documentId,decodeIkArchiveLocator(storageKey));
-      return new Response(bytes,{status:200,headers});
-    }catch{return error(c,409,"IK_ARCHIVE_READ_UNVERIFIED","File Hub orijinali doğrulanamadı. Özel ERP yedeğini ayrı indirme işlemiyle kullanabilirsiniz.")}
-  }
-  const key=fileHub?privateDocumentStorageKey(companyId,employeeId,hrDateOnly(row.date),documentId,text(row.file_name)):storageKey;
-  // Never use a document row as an arbitrary R2 object reader.
-  if(!key.startsWith(`ik/documents/${companyId}/${employeeId}/`)||key.split("/").some(part=>part===".."||part==="."))return error(c,404,"DOCUMENT_FILE_MISSING","Evrak depolama kapsamı doğrulanamadı.");
-  const object=await c.env.FILES.get(key);
-  if(!object?.body)return error(c,404,"DOCUMENT_OBJECT_MISSING","Özel ERP evrak dosyası bulunamadı.");
-  return new Response(object.body,{status:200,headers});
-}
+const {mapPrivateDocument,verifyAdvancedDocumentStorage,uploadAdvancedDocument,downloadAdvancedDocument}=createIkMonthlyDocumentService({companyIdOf,hrDateOnly,hrTodayIstanbul,employeeBelongsToCompany,first,ikAuditStatement});
 
 async function runAdvancedCloseCheck(c: Context<AppEnv>) {
   const body = await bodyOf(c);
