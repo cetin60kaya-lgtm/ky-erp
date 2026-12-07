@@ -153,13 +153,15 @@ test("current monthly movement source recalculates period override, but paid and
   assert.match(page, /sourceChangedSinceSave: Boolean\(saved\.sourceChangedSinceSave\)/);
 });
 
-test("monthly employee and modal scroll selections restore without changing canonical employee data", () => {
+test("monthly employee selection persists, while editing dialogs start at the top without changing canonical data", () => {
   const page = frontend("pages/modules/ik/monthly/IkAdvancedMonthly.jsx");
   const css = frontend("pages/modules/ik/monthly/ik.monthly.pro.css");
   assert.match(page, /ikSelectedPersonKey/);
   assert.match(page, /readIkSelectedPerson\(companyId, period\)/);
-  assert.match(page, /ik\.payroll-scroll\.v1/);
-  assert.match(page, /ik\.person-scroll\.v1/);
+  assert.match(page, /main\.scrollTop = 0/);
+  assert.match(page, /scrollKey=""/);
+  assert.doesNotMatch(page, /ik\.person-scroll\.v1/);
+  assert.match(css, /\.ik-dialog-jump,\.modal-bg \.prepayroll-dialog \.person-modal-nav\{position:static/);
   assert.match(page, /size="wide personnel-card-dialog"/);
   assert.match(css, /\.modal-bg \.modal\.personnel-card-dialog/);
   assert.match(css, /\.ik-permanent-card-action/);
