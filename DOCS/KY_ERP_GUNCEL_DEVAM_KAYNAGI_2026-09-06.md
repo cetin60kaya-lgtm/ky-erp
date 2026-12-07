@@ -1,5 +1,8 @@
 # KY ERP — GÜNCEL DEVAM + YAPILAN İŞLER ANA KAYNAĞI
 
+## 07.12.2026 — İK tek kalıcı ücret planı
+Personel ve ücret ana görünümü aynı kaynak; seçili dönem bordrosu ayrı ve tarihsel. Kayıt makbuzu, atomik kart yazımı, ödeme kanalı tutarlılığı, referans EK, geçerlilik tarihi ve kompakt kart düzeni; test/CI/yayın kabulü PR üzerinden izlenir. Yardımcı izin/log okumaları ana kayıt yenilemesini bekletmez. Gerçek bordro ve personel verisi değiştirilmedi.
+
 ## 07.12.2026 — İK Aylık kurumsal çalışma düzeni
 
 Yedi mevcut rota korunarak İK Yönetim Merkezi, Personel Kartları, Ücret ve Yan Haklar, Mesai ve Mali Hareketler, İzin Yönetimi, Bordro ve Ödeme Merkezi, SGK/Evrak/Dönem Kapanışı adlandırması. Ücret kartına doğrudan giriş; ödeme tipi seçildiğinde tek kaynaklı plan ve otomatik elden kalan. Referans dışı sabit EK kart planına dahil; gönderilmeyen yasal kesinti alanları korunur. Ay kilidi için onay yetkisi; toplu çıktı seçimi açık satırlardan ve ortak doğrulamadan. Gerçek ödeme veya personel verisi değişmedi. Toplu ücret planı, atomik kayıt/refactor, tüm çıktılar ve canlı kabul ayrıca açık. Test/CI/yayın kanıtı henüz yok.

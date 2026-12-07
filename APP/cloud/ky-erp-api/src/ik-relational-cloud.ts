@@ -723,7 +723,7 @@ async function saveAdjustment(c: Context<AppEnv>) {
 
 // Referans maaşı veya sabit EK güncellendiğinde bağlı personelin gerçek
 // ücret tabanı bordrodan farklı kalmasın; eski hareket tutarlarını değiştirme.
-async function currentRealSalary(c: Context<AppEnv>, companyId: string, employeeId: string) {
+async function currentRealSalary(c: Context<AppEnv>, companyId: string, employeeId: string, movementDate = "") {
   const employee = await first(c, `SELECT salary,road_allowance,overtime_hourly_base
     FROM hr_monthly_employees WHERE id=? AND main_company_id=? LIMIT 1`, [employeeId, companyId]);
   if (!employee) return null;
@@ -733,11 +733,20 @@ async function currentRealSalary(c: Context<AppEnv>, companyId: string, employee
     ? await first(c, "SELECT salary FROM hr_monthly_employees WHERE id=? AND main_company_id=? LIMIT 1", [referenceId, companyId])
     : null;
   const real = resolveReferencePay(employee.salary, reference?.salary, card?.extra_payment_amount, Boolean(referenceId));
+  if (movementDate) {
+    const period = movementDate.slice(0,7);
+    const periodEnd = `${period}-${String(new Date(number(period.slice(0,4)),number(period.slice(5,7)),0).getDate()).padStart(2,"0")}`;
+    const [allEmployees, changes] = await Promise.all([monthlyRows(c,companyId), all(c,"SELECT employee_id,field_name,old_value,new_value,effective_date,created_at FROM ik_employee_change_history WHERE main_company_id=? AND effective_date>?",[companyId,periodEnd])]);
+    const calc = await personCardCalc(c,companyId,employeeId);
+    const projected = projectIkPermanentPlans(allEmployees.map(row=>applyHistoricalEmployeeValues(text(row.id)===employeeId ? {...row,deductionHourlyBase:calc.deductionHourlyBase} : row,changes,periodEnd)));
+    const dated = projected.find(row=>text(row.id)===employeeId);
+    if (dated) return { ...employee, realSalary: Boolean(dated.baseEmployeeId) ? number(dated.effectiveBaseSalary)+number(dated.effectiveExtra) : number(dated.salary), road_allowance:dated.roadAllowance, overtime_hourly_base:dated.overtimeHourlyBase, datedDeductionHourlyBase:dated.deductionHourlyBase };
+  }
   return { ...employee, realSalary: real.actualSalary };
 }
 
-async function overtimeAmountForEmployee(c: Context<AppEnv>, companyId: string, employeeId: string, hours: number, multiplierValue: unknown) {
-  const employee = await currentRealSalary(c, companyId, employeeId);
+async function overtimeAmountForEmployee(c: Context<AppEnv>, companyId: string, employeeId: string, hours: number, multiplierValue: unknown, movementDate = "") {
+  const employee = await currentRealSalary(c, companyId, employeeId, movementDate);
   if (!employee) return 0;
   const salary = number(employee.realSalary);
   const divisor = number(employee.overtime_hourly_base) || 225;
@@ -967,13 +976,13 @@ function personCardCalcStatement(c: Context<AppEnv>, companyId: string, employee
     .bind(id, IK_PERSON_CARD_CALC_SCOPE, null, fileName, data, timestamp, timestamp);
 }
 
-async function absenceDeductionForEmployee(c: Context<AppEnv>, companyId: string, employeeId: string, mode: "DAY" | "HOUR", hoursValue: unknown): Promise<AbsenceDeductionResult> {
-  const employee = await currentRealSalary(c, companyId, employeeId);
+async function absenceDeductionForEmployee(c: Context<AppEnv>, companyId: string, employeeId: string, mode: "DAY" | "HOUR", hoursValue: unknown, movementDate = ""): Promise<AbsenceDeductionResult> {
+  const employee = await currentRealSalary(c, companyId, employeeId, movementDate);
   if (!employee) return { hours: 0, deductionDivisor: 300, salaryHourly: 0, salaryCut: 0, roadDaily: 0, roadCut: 0, total: 0 };
   const salary = Math.max(0, number(employee.realSalary));
   const road = Math.max(0, number(employee.road_allowance));
   const calc = await personCardCalc(c, companyId, employeeId);
-  const deductionDivisor = number(calc.deductionHourlyBase) || 300;
+  const deductionDivisor = number(employee.datedDeductionHourlyBase ?? calc.deductionHourlyBase) || 300;
   const salaryDaily = Math.round((salary / 30) * 100) / 100;
   const roadDaily = Math.round((road / 30) * 100) / 100;
   if (mode === "DAY") {
@@ -1033,10 +1042,10 @@ async function saveAdvancedFinance(c: Context<AppEnv>) {
 
   for (const employeeId of employeeIds) {
     const absence: AbsenceDeductionResult | null = isAbsence
-      ? await absenceDeductionForEmployee(c, companyId, employeeId, absenceMode, hourOrDay)
+      ? await absenceDeductionForEmployee(c, companyId, employeeId, absenceMode, hourOrDay, date)
       : null;
     const rowAmount = isOvertime
-      ? await overtimeAmountForEmployee(c, companyId, employeeId, hourOrDay, multiplier)
+      ? await overtimeAmountForEmployee(c, companyId, employeeId, hourOrDay, multiplier, date)
       : isAbsence ? number(absence?.total) : amount;
     if (rowAmount <= 0) return error(c, 400, "AMOUNT_REQUIRED", "Hesaplanan tutar sıfırdan büyük olmalıdır.");
     const storedHourOrDay = isAbsence && absenceMode === "DAY" ? 1 : hourOrDay;
@@ -1098,10 +1107,10 @@ async function updateAdvancedFinance(c: Context<AppEnv>) {
   if (isOvertime && hourOrDay <= 0) return error(c, 400, "OVERTIME_HOURS_REQUIRED", "Mesai saati sıfırdan büyük olmalıdır.");
   if (isAbsence && absenceMode === "HOUR" && (hourOrDay <= 0 || hourOrDay > 10)) return error(c, 400, "ABSENCE_HOURS_INVALID", "Eksik saat 0 dan büyük ve en fazla 10 saat olmalıdır.");
   const absence: AbsenceDeductionResult | null = isAbsence
-    ? await absenceDeductionForEmployee(c, companyId, employeeId, absenceMode, hourOrDay)
+    ? await absenceDeductionForEmployee(c, companyId, employeeId, absenceMode, hourOrDay, targetDate)
     : null;
   const amount = isOvertime
-    ? await overtimeAmountForEmployee(c, companyId, employeeId, hourOrDay, multiplier)
+    ? await overtimeAmountForEmployee(c, companyId, employeeId, hourOrDay, multiplier, targetDate)
     : isAbsence ? number(absence?.total) : number(body.amount ?? current.amount);
   if (amount <= 0) return error(c, 400, "AMOUNT_REQUIRED", "Tutar sıfırdan büyük olmalıdır.");
 
@@ -1987,7 +1996,21 @@ async function savePersonCard(c: Context<AppEnv>) {
     if (effectiveLock) return effectiveLock;
   }
   // D1 batch is transactional: no partial card, settings, history or audit writes.
-  await c.env.DB.batch(statements);
+  const guard = c.env.DB.prepare(`UPDATE hr_monthly_employees SET full_name=CASE WHEN
+    COALESCE(updated_at,'')=? AND COALESCE((SELECT s.updated_at FROM ik_person_card_settings s
+      WHERE s.employee_id=hr_monthly_employees.id AND s.main_company_id=hr_monthly_employees.main_company_id),'')=?
+    THEN full_name ELSE NULL END WHERE id=? AND main_company_id=?`)
+    .bind(text(current.updated_at),text(currentCard?.updated_at),employeeId,companyId);
+  try {
+    await c.env.DB.batch([guard,...statements]);
+  } catch (writeError) {
+    const latest = await first(c,`SELECT e.updated_at,s.updated_at AS card_updated_at FROM hr_monthly_employees e
+      LEFT JOIN ik_person_card_settings s ON s.employee_id=e.id AND s.main_company_id=e.main_company_id
+      WHERE e.id=? AND e.main_company_id=?`,[employeeId,companyId]);
+    if (!latest || text(latest.updated_at)!==text(current.updated_at) || text(latest.card_updated_at)!==text(currentCard?.updated_at))
+      return error(c,409,"PERSONNEL_VERSION_CONFLICT","Kart başka bir oturumda değişti. Hiçbir kısmi yazım yapılmadı; kartı yenileyin.");
+    throw writeError;
+  }
   const freshVersionRow = await first(c, `SELECT e.*,s.extra_payment_amount,s.base_employee_id,s.legal_deduction_type,s.garnishment_active,s.garnishment_amount,s.garnishment_source,s.legal_start_period,s.legal_end_period,s.garnishment_note,s.updated_at AS card_updated_at
       FROM hr_monthly_employees e
       LEFT JOIN ik_person_card_settings s ON s.employee_id=e.id AND s.main_company_id=e.main_company_id

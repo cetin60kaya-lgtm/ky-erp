@@ -411,6 +411,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
   const [year, setYear] = useState(initial.year);
   const [month, setMonth] = useState(initial.month);
   const [data, setData] = useState({});
+  const [loadedScope, setLoadedScope] = useState("");
   const [payrollData, setPayrollData] = useState(null);
   // A prepared period is shared company data, never a browser/account preference.
   const [preparedPeriods, setPreparedPeriods] = useState([]);
@@ -421,7 +422,8 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
   const [refreshBlocked, setRefreshBlocked] = useState(false);
   const [saveFeedback, setSaveFeedback] = useState(null);
   const operationRef = useRef(false);
-  const busy = operationBusy || readBusy || refreshBlocked;
+  const scopeReady = loadedScope === `${companyId}|${year}|${month}`;
+  const busy = operationBusy || readBusy || refreshBlocked || !scopeReady;
   const beginOperation = () => {
     if (busy || operationRef.current) return false;
     operationRef.current = true;
@@ -511,6 +513,10 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     setRefreshBlocked(false);
     setSaveFeedback(null);
     confirmedCardRef.current = null;
+    setLoadedScope("");
+    setLogs([]);
+    setLeaveCenter({ policy:{}, plans:[], conflicts:[], employees:[], cashRequests:[] });
+    setModal(null);
     setData({});
     setPayrollData(null);
     setSelectedId(readIkSelectedPerson(companyId, `${stored.year}-${String(stored.month).padStart(2, "0")}`));
@@ -537,10 +543,11 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
   const masterDocuments = safeList(data.rawDocuments).length ? safeList(data.rawDocuments) : safeList(data.documents);
   const documents = safeList(data.documents).filter((item) => canonicalEmployeeIds.has(item.employeeId));
   const checks = safeList(data.checks);
-  const payrollReady = !refreshBlocked && periodPrepared
+  const payrollReady = periodPrepared && !refreshBlocked
     && Number(payrollData?.year) === year
     && Number(payrollData?.month) === month
-    && canonicalCompanySlug(payrollData?.mainCompanyId || companyId) === canonicalCompanySlug(companyId);
+    && canonicalCompanySlug(payrollData?.mainCompanyId || companyId) === canonicalCompanySlug(companyId)
+    && employees.every(employee => safeList(payrollData?.lines).some(line => line.employeeId === employee.id && line.final));
   const payrollLines = useMemo(() => payrollReady
     ? safeList(payrollData?.lines).filter((line) => canonicalEmployeeIds.has(line.employeeId || line.employee?.id))
     : [], [payrollReady, payrollData, canonicalEmployeeIds]);
@@ -575,20 +582,29 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
         const payrollRequest = readIkPayrollAfterPeriod(periodRequest,
           state => Boolean(state?.prepared) && (!state.mainCompanyId || canonicalCompanySlug(state.mainCompanyId) === canonicalCompanySlug(companyId)),
           () => getIkAdvancedPayroll(params({ mainCompanyId: companyId, year, month })));
-        const [resultState, auditState, centerState, periodState, payrollState] = await Promise.allSettled([
-          getIkAdvancedMonth(params({ mainCompanyId: companyId, year, month })),
+        const auxiliary = Promise.allSettled([
           getIkAdvancedAuditLogs(params({ mainCompanyId: companyId, period, limit: 180 })),
           getIkAdvancedLeaveCenter(params({ mainCompanyId: companyId, year, from: "2020-01-01", to: `${year + 1}-12-31` })),
-          periodRequest,
-          payrollRequest,
+        ]);
+        setLeaveCenterWarning("İzin bakiyesi güncelleniyor. Güncel sonuç gelene kadar izin kaydı kapalı.");
+        const [resultState, periodState, payrollState] = await Promise.allSettled([
+          getIkAdvancedMonth(params({ mainCompanyId: companyId, year, month })),
+          periodRequest, payrollRequest,
         ]);
         if (resultState.status !== "fulfilled") throw resultState.reason;
         const result = resultState.value;
         if (result?.mainCompanyId && canonicalCompanySlug(result.mainCompanyId) !== canonicalCompanySlug(companyId)) {
           throw new Error("İK şirket kimliği uyuşmuyor. Yanlış firmaya ait personel veya bordro gösterilmedi.");
         }
-        const audit = auditState.status === "fulfilled" ? auditState.value : [];
-        const center = centerState.status === "fulfilled" ? centerState.value : null;
+        // Optional queries finish separately; they cannot keep a confirmed card saving.
+        void auxiliary.then(([auditState, centerState]) => {
+          if (loadRequestRef.current.seq !== requestId || currentDataScopeRef.current !== requestKey) return;
+          const center = centerState.status === "fulfilled" ? centerState.value : null;
+          setLogs(auditState.status === "fulfilled" ? safeList(auditState.value) : []);
+          setLeaveCenter(center || { policy: {}, plans: [], conflicts: [], employees: [], cashRequests: [] });
+          setLeaveCenterWarning(center ? "" : "Yıllık İzin merkezi yüklenemedi. Bakiye doğrulanamadı; izin işlemleri geçici olarak durduruldu.");
+          if (center?.policy) setPolicyDraft(center.policy);
+        });
 
         // The D1 period-state endpoint is the single source of truth for every
         // authorized user. Never promote a period from localStorage during reads.
@@ -607,10 +623,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
           payrollFailed = true;
         }
 
-        const auxiliaryFailed = auditState.status === "rejected"
-          || centerState.status === "rejected"
-          || periodStateFailed
-          || payrollFailed;
+        const auxiliaryFailed = periodStateFailed || payrollFailed;
         if (loadRequestRef.current.seq !== requestId || currentDataScopeRef.current !== requestKey) return false;
 
         const nextEmployees = safeList(result?.employees).filter((item) => payrollVisibleEmployee(item, period));
@@ -648,8 +661,8 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
           confirmedCardRef.current = null;
         }
         setData(cleanResult);
+        setLoadedScope(requestKey);
         setPeriodCheckFailed(periodStateFailed);
-        setLogs(safeList(audit));
         setPayrollData(includePayroll ? cleanPayroll : null);
         setPreparedPeriods((old) => {
           const withoutCurrent = old.filter((value) => value !== period);
@@ -658,9 +671,6 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
             ? old
             : next;
         });
-        setLeaveCenter(center || { policy: {}, plans: [], conflicts: [], employees: [], cashRequests: [] });
-        setLeaveCenterWarning(centerState.status === "rejected" ? "Yıllık İzin merkezi yüklenemedi. Bakiye doğrulanamadı; izin işlemleri geçici olarak durduruldu." : "");
-        if (center?.policy) setPolicyDraft(center.policy);
         setSelectedId((old) => {
           const remembered = readIkSelectedPerson(companyId, period);
           return masterSelectionIds.has(old) ? old
@@ -785,6 +795,10 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     if (operationRef.current) return;
     setSaveFeedback(null);
     setRefreshBlocked(false);
+    setLoadedScope("");
+    setLogs([]);
+    setLeaveCenter({ policy:{}, plans:[], conflicts:[], employees:[], cashRequests:[] });
+    setModal(null);
     setYear(Number(nextYear));
     setMonth(Number(nextMonth));
     setPayrollData(null);
@@ -1086,6 +1100,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
   };
 
   const openPerson = (employee = selected) => {
+    employee = masterEmployees.find(item => item.id === employee?.id);
     if (!employee) return setNotice("Personel secilmeden kayit yapilamaz.");
     setSelectedId(employee.id);
     setModalDraft(draftPerson(employee, rawMasterEmployees));
@@ -1849,6 +1864,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     if (draft.adjustmentType !== "Toplu avans" && !draft.employeeId) return "Personel secilmeden kayit yapilamaz.";
     if (draft.adjustmentType === "Toplu avans" && !safeList(draft.employeeIds).length) return "En az 1 personel secilmelidir.";
     if (!draft.date) return "Tarih secilmeden kayit yapilamaz.";
+    if (!String(draft.date).startsWith(period)) return "Hareket tarihi seçili ay içinde olmalıdır. Önce ilgili ayı açın.";
     if (draft.adjustmentType === "Mesai" && num(draft.hourOrDay) <= 0) return "Mesai saati 0 dan buyuk olmalidir.";
     if (draft.adjustmentType === "Eksik gün" && num(draft.amount) <= 0) return "Eksik gun kesintisi hesaplanamadi.";
     if (draft.adjustmentType === "Eksik saat" && (num(draft.hourOrDay) <= 0 || num(draft.hourOrDay) > 10)) return "Eksik saat 0 dan buyuk ve en fazla 10 saat olmalidir.";
@@ -2880,24 +2896,25 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
         months={MONTHS}
         onPeriodChange={changePeriod}
         periodPrepared={periodPrepared}
-        isLocked={Boolean(data.close?.isLocked)}
+        isLocked={scopeReady && Boolean(data.close?.isLocked)}
         balanced={periodPrepared && balanced}
         issueCount={smartIssues.length}
-        employeeCount={employees.length}
-        sgkCount={employees.filter(isSgk).length}
-        payrollCount={payrollRows.length}
+        employeeCount={scopeReady ? employees.length : 0}
+        sgkCount={scopeReady ? employees.filter(isSgk).length : 0}
+        payrollCount={scopeReady ? payrollRows.length : 0}
         companyName={activeMainCompany?.name || activeMainCompany?.title || "KY ERP"}
       >
         {notice && <div className="note">{notice}<button className="btn" onClick={() => setNotice("")}>Kapat</button></div>}
-        {page === "ozet" && renderOzet()}
-        {page === "personel" && renderPersonel()}
-        {page === "ucret" && renderUcret()}
-        {page === "hareket" && renderHareket()}
-        {page === "izin" && renderIzin()}
-        {page === "bordro" && renderBordro()}
-        {page === "evrak" && renderEvrak()}
+        {!scopeReady && <div className="warnline warn" role="status">Firma ve dönem verileri doğrulanıyor. <button className="btn" disabled={readBusy} onClick={() => load({ force: true })}>Yenile</button></div>}
+        {scopeReady && page === "ozet" && renderOzet()}
+        {scopeReady && page === "personel" && renderPersonel()}
+        {scopeReady && page === "ucret" && renderUcret()}
+        {scopeReady && page === "hareket" && renderHareket()}
+        {scopeReady && page === "izin" && renderIzin()}
+        {scopeReady && page === "bordro" && renderBordro()}
+        {scopeReady && page === "evrak" && renderEvrak()}
       </IkMonthlyProShell>
-      <IkOperationContext.Provider value={operationBusy}>{renderModal()}</IkOperationContext.Provider>
+      <IkOperationContext.Provider value={operationBusy}>{scopeReady && renderModal()}</IkOperationContext.Provider>
       {(operationBusy || (saveFeedback && saveFeedback.scope === currentDataScopeRef.current)) && createPortal(
         <div className={`ik-operation-feedback ${saveFeedback?.phase || "pending"}`} role="status" aria-live="polite">
           <div><strong>{saveFeedback?.message || "İşlem sürüyor…"}</strong>

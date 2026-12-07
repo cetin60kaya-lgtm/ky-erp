@@ -7,8 +7,7 @@ export function mergeConfirmedMasterCard(snapshot, receipt, companyId, employeeI
       !Array.isArray(snapshot.masterEmployees)) return snapshot;
   const masterEmployees = snapshot.masterEmployees.map(employee => {
     if (employee.id !== employeeId || (employee.version && employee.version > card.version)) return employee;
-    const { sgkStatus, ...master } = card;
-    return { ...employee, ...master };
+    return { ...employee, ...card, sgkStatus: employee.sgkStatus };
   });
   return { ...snapshot, masterEmployees };
 }
