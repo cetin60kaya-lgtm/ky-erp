@@ -3,17 +3,18 @@
   "target": "production",
   "component": "worker",
   "sourceBranch": "codex/model-uretim-kontrol-merkezi-final",
-  "sourceCommit": "7e05d6a84d0e6f5af35ee4506e4c306fe9846f89",
-  "requestedAt": "2026-12-06",
-  "attempt": 80,
+  "sourceCommit": "baba363dac1570f815bc8ce58ebaaccabe021232",
+  "requestedAt": "2026-12-07",
+  "attempt": 81,
   "scope": [
-    "PR790_ISNET_INTAKE_FAIL_FAST",
+    "PR791_MODEL360_FILE_REVISIONS",
+    "PR793_MOBILE_READY_PNG",
     "NO_D1_MIGRATION_NO_FINANCIAL_POSTING"
   ],
-  "note": "PR #790 exact head CI 47680515453 passed; verified no overlap with intervening canonical changes; merged 7e05d6a. Production workflow re-tests combined Worker. Fail-fast, error receipt, auto replay pause; no migrations or financial posting. Live original intake acceptance outstanding.",
+  "note": "PR #791 exact head a32e43e CI 47751625011 frontend and Worker passed; merged baba363. Includes #793. Production workflow re-tests combined Worker. No migrations, business record changes or financial posting. Authorized production UI smoke and visual acceptance pending.",
   "applyMigrations": false,
   "migrationApprovedByUser": false,
   "applyPhysical0062": false,
   "approvedMigrationId": null,
-  "releaseDate": "2026-12-06"
+  "releaseDate": "2026-12-07"
 }
