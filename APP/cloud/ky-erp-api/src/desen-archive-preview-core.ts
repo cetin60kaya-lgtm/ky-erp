@@ -27,7 +27,7 @@ export function archiveRoleForPath(bindings: Row[], path: string, name: string):
   const classified=classifyDesignSourcePath(root as any,path);
   if(classified.isDtf || classified.purposeCode!==root.purpose_code) return null;
   if(root.purpose_code==="MODEL_SOURCE" && !classified.folderModelName) return null;
-  if(root.purpose_code==="PLACEMENT" && !/\.pdf$/i.test(name)) return null;
+  if(root.purpose_code==="PLACEMENT" && !/\.pdf$/i.test(name)) return null; // Historical operator review remains PDF-only; direct placement image upload is a distinct verified path.
   if(root.purpose_code==="OUTGOING_DESIGN" && !/\.psd$/i.test(name)) return null;
   return root.purpose_code;
 }

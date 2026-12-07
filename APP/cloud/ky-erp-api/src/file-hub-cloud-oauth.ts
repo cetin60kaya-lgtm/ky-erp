@@ -2106,7 +2106,7 @@ export async function archiveVerifiedIsnetGoogleOriginal(c:Context<AppEnv>,slug:
 
 
 // Historical archive proof: only Google reads, no upsert, no design sync, no cover or publication write.
-export async function readDesenArchiveDriveProof(c:Context<AppEnv>,slug:string,row:Row,role:string,verifyPlacementBytes=false,allowMissingIndexedHash=false){
+export async function readDesenArchiveDriveProof(c:Context<AppEnv>,slug:string,row:Row,role:string,verifyPlacementBytes=false,allowMissingIndexedHash=false,onVerifiedPlacementBytes?: (bytes:Uint8Array)=>void){
   const connectionId=text(row.storage_connection_id),fileId=text(row.provider_file_id);
   const {link,accessToken}=await connectionAccount(c,slug,connectionId);
   if(upper(link.provider_type)!=="GOOGLE_DRIVE"||Number(link.is_active)!==1||upper(link.sync_mode)!=="CLOUD_API")throw Error("ARCHIVE_CONNECTION_CHANGED");
@@ -2161,6 +2161,7 @@ export async function readDesenArchiveDriveProof(c:Context<AppEnv>,slug:string,r
     if(text(current.id)!==fileId||current.trashed!==false||text(current.version)!==version||text(current.headRevisionId)!==headRevisionId||
       text(current.modifiedTime)!==text(meta.modifiedTime)||text(current.sha256Checksum).toLowerCase()!==hash||!Array.isArray(current.parents)||
       current.parents.length!==1||text(current.parents[0])!==text(meta.parents[0]))throw Error("ARCHIVE_PROVIDER_REVISION_CHANGED");
+    onVerifiedPlacementBytes?.(bytes);
   }
   return {rootId,connectionRootSetting:root,oauthAccountId:text(link.oauth_account_id),roleRootId:boundFolder.id,bindingId:text(chosen.id),rootPath:text(chosen.root_path),providerFileId:fileId,providerVersion:version,providerRevision:headRevisionId,providerModifiedAt:text(meta.modifiedTime),sha256:hash,relativePath:path,sizeBytes:Number(meta.size)};
 }

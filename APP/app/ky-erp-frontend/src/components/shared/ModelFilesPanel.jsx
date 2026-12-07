@@ -8,12 +8,12 @@ import { folderSubpath, modelSourceFileType, modelFileCategory } from "./model-f
 const CATEGORY_ICONS={MODEL_IMAGE:ImagePlus,MODEL_SOURCE:FolderOpen,OUTGOING_DESIGN:Layers,PLACEMENT:Ruler};
 const REVISION_LABELS={APPROVED:"Onaylı",CANDIDATE:"Onay bekliyor",HISTORY:"Önceki sürüm",DETACHED:"Bağlantı kaldırıldı"};
 const categoryOf=f=>f.revision?.role||f.role;
-const acceptFor=role=>({MODEL_IMAGE:".jpg,.jpeg,.png,.webp",PLACEMENT:".pdf",MODEL_SOURCE:".psd,.psb,.ai,.svg,.eps,.zip,.pdf,.tif,.tiff,.jpg,.jpeg,.png,.webp",OUTGOING_DESIGN:".psd,.psb,.pdf"}[role]||"");
+const acceptFor=role=>({MODEL_IMAGE:".jpg,.jpeg,.png,.webp",PLACEMENT:".pdf,.jpg,.jpeg,.png,.webp",MODEL_SOURCE:".psd,.psb,.ai,.svg,.eps,.zip,.pdf,.tif,.tiff,.jpg,.jpeg,.png,.webp",OUTGOING_DESIGN:".psd,.psb,.pdf"}[role]||"");
 const CATEGORIES = [
   ["MODEL_IMAGE", "Model Görseli — JPG / PNG"],
   ["MODEL_SOURCE", "Gelen Model Dosyaları — AI / PDF / TIFF / PSD"],
   ["OUTGOING_DESIGN", "Giden Kalıplar"],
-  ["PLACEMENT", "Yerleşim / Kalıp"],
+  ["PLACEMENT", "Yerleşim — PDF / Görsel"],
 ];
 const PRINT_AREAS = [["", "Baskı bölgesi seçilmedi"], ["FRONT", "Ön"], ["BACK", "Arka"], ["ARM", "Kol"], ["NECK", "Yaka"], ["NECK_LABEL", "Yaka etiketi"], ["LEFT_SLEEVE", "Sol Kol"], ["RIGHT_SLEEVE", "Sağ Kol"], ["LEFT_LEG", "Sol Paça"], ["RIGHT_LEG", "Sağ Paça"], ["POCKET", "Cep"], ["COLLAR", "Yaka Parçası"], ["FRONT_HEM", "Ön Etek Ucu"], ["BACK_HEM", "Arka Etek Ucu"], ["HOOD", "Kapüşon"], ["SIDE_PANEL", "Yan Parça"], ["STRIP", "Şerit"], ["OTHER", "Diğer"]];
 async function filesFromDrop(dataTransfer) {
@@ -260,8 +260,8 @@ export default function ModelFilesPanel({ modelId, modelName = "", activeMainCom
   }
   async function previewBlob(file){
     const path="/file-hub/files/"+encodeURIComponent(file.id)+"/preview";
-    let blob;if(isPsdFile(file)){try{blob=await apiFetch(filePath(modelId,file.id),{params:query,responseType:"blob",timeoutMs:30000});}catch(e){if(Number(e?.status)!==409)throw e;const result=await apiFetch(path+"/request",{method:"POST",params:{...query,verified:"1"},timeoutMs:15000});if(result?.data?.status!=="READY")throw Error("Kalıp önizlemesi hazırlama sırasına alındı.");blob=await apiFetch(filePath(modelId,file.id),{params:query,responseType:"blob",timeoutMs:30000});}}
-    else if(extension(file)==="pdf")blob=await apiFetch(filePath(modelId,file.id),{params:query,responseType:"blob",timeoutMs:25000});else blob=await apiFetch(path,{params:query,responseType:"blob",timeoutMs:15000});
+    let blob;if(file.legacy&&isPsdFile(file))throw Error("Eski PSD kaynağının güvenli PNG önizlemesi bulunmuyor.");if(isPsdFile(file)){try{blob=await apiFetch(filePath(modelId,file.id),{params:query,responseType:"blob",timeoutMs:30000});}catch(e){if(Number(e?.status)!==409)throw e;const result=await apiFetch(path+"/request",{method:"POST",params:{...query,verified:"1"},timeoutMs:15000});if(result?.data?.status!=="READY")throw Error("Kalıp önizlemesi hazırlama sırasına alındı.");blob=await apiFetch(filePath(modelId,file.id),{params:query,responseType:"blob",timeoutMs:30000});}}
+    else if(file.legacy||extension(file)==="pdf"||categoryOf(file)==="PLACEMENT")blob=await apiFetch(filePath(modelId,file.id),{params:query,responseType:"blob",timeoutMs:25000});else blob=await apiFetch(path,{params:query,responseType:"blob",timeoutMs:15000});
     const mime=String(blob?.type||"").toLowerCase();if(!blob?.size||!(mime.startsWith("image/")||mime==="application/pdf")||(isPsdFile(file)&&!mime.startsWith("image/")))throw Error("Doğrulanmış önizleme henüz hazır değil.");return {url:URL.createObjectURL(blob),mime,name:file.fileName};
   }
   async function compareFiles(first,second){
@@ -424,7 +424,7 @@ export default function ModelFilesPanel({ modelId, modelName = "", activeMainCom
               const visual=["psd","psb","pdf","jpg","jpeg","png","webp"].includes(extension(f));
               const key=f.revision?.relationId||f.id;
               return <li key={key} data-state={state}>
-                <div className="ky-file-card-top"><button type="button" className="ky-file-thumb" disabled={!visual||detached||Boolean(previewBusy)} onClick={()=>openPreview(f)} aria-label={f.fileName+" önizle"}>{!detached&&f.previewReady&&["jpg","jpeg","png","webp","psd","psb"].includes(extension(f))?<DesenImage src={"/api/file-hub/files/"+encodeURIComponent(f.id)+"/preview"} alt={f.fileName}/>:<FileText size={26}/>}</button><div className="ky-file-title"><span className="ky-file-kind">{extension(f).toUpperCase()}</span>{state&&<span className={"ky-rev-status "+state.toLowerCase()}>{REVISION_LABELS[state]||state}</span>}<strong title={f.fileName}>{f.fileName}</strong><small>{f.createdAt?new Date(f.createdAt).toLocaleDateString("tr-TR"):""}{f.size?" · "+(f.size/1048576).toFixed(1)+" MB":""}</small>{(f.variants||[]).map((v,i)=><small key={i}>{v.boy||""}{v.printArea?" · "+v.printArea:""}</small>)}</div></div>
+                <div className="ky-file-card-top"><button type="button" className="ky-file-thumb" disabled={!visual||detached||Boolean(previewBusy)} onClick={()=>openPreview(f)} aria-label={f.fileName+" önizle"}>{!detached&&f.previewReady&&["jpg","jpeg","png","webp","psd","psb"].includes(extension(f))?<DesenImage src={"/api/file-hub/files/"+encodeURIComponent(f.id)+"/preview"} alt={f.fileName}/>:<FileText size={26}/>}</button><div className="ky-file-title"><span className="ky-file-kind">{extension(f).toUpperCase()}</span>{f.legacy&&<small>Eski R2 kaydı · salt okunur</small>}{state&&<span className={"ky-rev-status "+state.toLowerCase()}>{REVISION_LABELS[state]||state}</span>}<strong title={f.fileName}>{f.fileName}</strong><small>{f.createdAt?new Date(f.createdAt).toLocaleDateString("tr-TR"):""}{f.size?" · "+(f.size/1048576).toFixed(1)+" MB":""}</small>{(f.variants||[]).map((v,i)=><small key={i}>{v.boy||""}{v.printArea?" · "+v.printArea:""}</small>)}</div></div>
                 <div className="ky-file-card-actions">{visual&&!detached&&<button type="button" disabled={Boolean(previewBusy)} onClick={()=>openPreview(f)}><Eye size={14}/>{previewBusy===f.id?"Açılıyor…":"Önizle"}</button>}
                 {canManage&&["CANDIDATE","HISTORY"].includes(state)&&<button type="button" className="ky-file-approve" disabled={Boolean(revisionBusy)} onClick={()=>{setRevisionDialog({file:f,action:"APPROVE"});setComparisonTarget("");}}><CheckCircle2 size={14}/>Onayla</button>}
                 {canManage&&detached&&<button type="button" disabled={Boolean(revisionBusy)} onClick={()=>revisionAction(f,"RESTORE")}>Geri al</button>}

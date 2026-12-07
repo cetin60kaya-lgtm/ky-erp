@@ -8,7 +8,7 @@ type Env={Bindings:Cloudflare.Env;Variables:{requestId:string}};
 const text=(v:unknown)=>v==null?"":String(v).trim();
 const hashSql="CASE WHEN json_valid(a.metadata) THEN json_extract(a.metadata,'$.providerSha256') END";
 const eventType="DESEN_ARCHIVE_OPERATOR_REVIEW";
-async function exactEvidence(c:Context<Env>,slug:string,model:Row,companyId:string,assetId:string,locationId:string,manualSelected=false){
+async function exactEvidence(c:Context<Env>,slug:string,model:Row,companyId:string,assetId:string,locationId:string,manualSelected=false,onVerifiedPlacementBytes?: (bytes:Uint8Array)=>void){
  if(!archiveId(assetId)||!archiveId(locationId)||!archiveModelActive(model,companyId))throw Error("ARCHIVE_IDENTITY_UNVERIFIED");
  const active=await c.env.DB.prepare("SELECT id FROM companies WHERE main_company_slug=? AND id=? AND deleted_at IS NULL AND COALESCE(is_active,1)=1").bind(slug,companyId).first<Row>();
  if(!active)throw Error("ARCHIVE_COMPANY_UNVERIFIED");
@@ -27,6 +27,7 @@ async function exactEvidence(c:Context<Env>,slug:string,model:Row,companyId:stri
  const links=(await c.env.DB.prepare("SELECT id,entity_type,entity_id,relation_type,is_primary,metadata,updated_at FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? LIMIT 101").bind(slug,assetId).all<Row>()).results||[];
  if(links.length>100||links.some(l=>l.entity_type==="DOCUMENT"||["INVOICE","DELIVERY_NOTE"].includes(l.relation_type)))throw Error("ARCHIVE_RELATION_CONFLICT");
  const modelLinks=links.filter(l=>l.entity_type==="MODEL");
+ if(modelLinks.some(l=>text(l.entity_id)===text(model.id)&&/^(DETACHED|HISTORY)$/.test((()=>{try{return JSON.parse(l.metadata||"{}").designRevision?.state||""}catch{return ""}})())))throw Error("ARCHIVE_REVISION_NOT_ACTIVE");
  const names=(await c.env.DB.prepare("SELECT model_name,model_code FROM model_records WHERE main_company_slug=? AND deleted_at IS NULL LIMIT 10001").bind(slug).all<Row>()).results||[];
  if(names.length>10000)throw Error("ARCHIVE_MODEL_DICTIONARY_LIMIT");
  const otherImages=role==="MODEL_IMAGE"?(await c.env.DB.prepare(`SELECT l.relative_path,l.storage_connection_id,a.file_name,${hashSql} provider_sha256 FROM file_hub_assets a JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug WHERE a.main_company_slug=? AND lower(a.file_name)=lower(?) AND a.status='AVAILABLE' AND l.is_available=1 AND a.id<>? LIMIT 101`).bind(slug,row.file_name,assetId).all<Row>()).results||[]:[];
@@ -43,9 +44,18 @@ async function exactEvidence(c:Context<Env>,slug:string,model:Row,companyId:stri
     AND (lower(a.file_name)=lower(?) OR lower(${hashSql})=lower(?)) LIMIT 1`).bind(slug,text(model.id),assetId,row.file_name,row.provider_sha256).first<Row>();
    if(duplicate)throw Error("ARCHIVE_PLACEMENT_DISTINCT_ASSET_CONFLICT");
  }
- const live=await readDesenArchiveDriveProof(c,slug,row,role,!!correction);
+ if(onVerifiedPlacementBytes&&(role!=="PLACEMENT"||!/\.pdf$/i.test(text(row.file_name))))throw Error("ARCHIVE_COMPARE_PDF_REQUIRED");
+ const live=await readDesenArchiveDriveProof(c,slug,row,role,!!correction||Boolean(onVerifiedPlacementBytes),false,onVerifiedPlacementBytes);
  if(!live.oauthAccountId)throw Error("ARCHIVE_CONNECTION_CHANGED");
  return {alreadyLinked:state.status==="ALREADY_LINKED",proof:{modelId:text(model.id),companyId,assetId,locationId,connectionId:text(row.storage_connection_id),role,correction,...(manualSelected?{manualSelected:true}:{}),fileName:text(row.file_name),assetUpdatedAt:text(row.asset_updated_at),locationUpdatedAt:text(row.location_updated_at),...live}};
+}
+// Read-only content proof for the selected candidate. No review event, relation or publication.
+export async function readDesenArchiveComparison(c:Context<Env>,slug:string,model:Row,input:Row){
+ let content:Uint8Array|undefined;
+ const current=await exactEvidence(c,slug,model,text(input.companyId),text(input.assetId),text(input.locationId),true,bytes=>{content=bytes});
+ const p=current.proof;
+ if(!content||!archiveSha(input.sha256)||text(input.sha256).toLowerCase()!==p.sha256||text(input.providerFileId)!==p.providerFileId||text(input.providerModifiedAt)!==p.providerModifiedAt||text(input.relativePath)!==p.relativePath||input.role!=="PLACEMENT")throw Error("ARCHIVE_PREVIEW_CHANGED");
+ return new Response(new Uint8Array(content).buffer,{headers:{"Content-Type":"application/pdf","Cache-Control":"private,no-store","X-Content-Type-Options":"nosniff"}});
 }
 export async function reviewDesenArchiveFile(c:Context<Env>,slug:string,actor:string,model:Row,input:Row){
  if(!actor)throw Error("ARCHIVE_OPERATOR_REQUIRED");

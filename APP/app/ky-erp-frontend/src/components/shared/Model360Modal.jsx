@@ -10,6 +10,7 @@ import Model360Qr from "./Model360Qr";
 import Model360TechnicalSheet from "./Model360TechnicalSheet";
 import ModelFilesPanel from "./ModelFilesPanel";
 import DesenArchivePreview from "../../pages/desen/DesenArchivePreview";
+import DesenImage from "../../pages/desen/DesenImage";
 import ModelDocumentCenter from "./ModelDocumentCenter";
 import InvoiceMailWorkspace from "../../pages/modules/muhasebe/InvoiceMailWorkspace";
 import {MODEL360_TABS,model360Access,model360LinkedInvoices,model360DeliveryForInvoice,model360DeliveriesForInvoice,model360Warnings,model360ImageStatus,model360QuantityReview} from "./model360Rules";
@@ -217,7 +218,7 @@ export default function Model360Modal({modelId,initialTab="general",activeMainCo
       <div className="m360-scroll">
         <section className="m360-hero">
           <div className="m360-image">
-            {imageStatus==="IMAGE"?<img key={imageSource} src={imageSource} alt={name+" model görseli"} onError={()=>setImageIndex(v=>v===imageIndex?v+1:v)}/>:<div className="m360-image-missing" role={imageStatus==="FAILED"?"alert":"status"}>
+            {imageStatus==="IMAGE"?<DesenImage key={tenant+":"+modelId+":"+imageSource} src={imageSource} mainCompanySlug={tenant} alt={name+" model görseli"} onPreviewError={()=>setImageIndex(v=>v===imageIndex?v+1:v)}/>:<div className="m360-image-missing" role={imageStatus==="FAILED"?"alert":"status"}>
               {imageStatus==="FAILED"?<><AlertTriangle size={33}/><strong>Bağlı görsel açılamadı</strong></>:imageStatus==="LOADING"?<strong>Önizleme kontrol ediliyor…</strong>:imageStatus==="UNVERIFIED"?<strong>Önizleme durumu doğrulanamadı</strong>:<><ImageOff size={33}/><strong>Bağlı önizleme yok</strong></>}
             </div>}
           </div>
