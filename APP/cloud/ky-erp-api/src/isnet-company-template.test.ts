@@ -35,3 +35,17 @@ test("Drive-origin XML may be selected without falsely relabeling provider or we
  assert.ok(s.includes("source.expected.documentNo!==identity.documentNo"));
  assert.ok(s.includes("p.supplierTaxNo!==issuer"));
 });
+
+test("approved preview cache is private, digest checked and replaceable; approval uses original",()=>{
+ const s=readFileSync(new URL("./isnet-company-template.ts",import.meta.url),"utf8");
+ const cache=s.slice(s.indexOf("async function approvedPreviewBytes"),s.indexOf("export async function activeIsnetTemplate"));
+ assert.ok(cache.includes('encodeURIComponent(tenant)+"/"+kind+".xml"'));
+ assert.ok(cache.includes('cached.customMetadata?.xmlHash===p.xmlHash'));
+ assert.ok(cache.includes('await hash(bytes)===p.xmlHash'));
+ assert.ok(cache.includes('const bytes=await profileBytes(c,tenant,p)'));
+ assert.ok(cache.includes('await hash(bytes)!==p.xmlHash'));
+ assert.ok(cache.includes('cacheControl:"private, no-store"'));
+ const approval=s.split('app.post("/api/e-belge/visual-profiles/isnet/:kind/approve"')[1].split('app.get("/api/e-belge/visual-profiles/isnet/:kind/xml"')[0];
+ assert.ok(approval.includes("await profileBytes(c,a.tenant,p)"));
+ assert.ok(!approval.includes("approvedPreviewBytes"));
+});
