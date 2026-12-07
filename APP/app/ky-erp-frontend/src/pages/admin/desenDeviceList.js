@@ -4,7 +4,7 @@ export const deviceStatus=d=>d.revoked_at?"REVOKED":d.status;
 export function deviceLabelParts(d){
  const label=String(d.label||"").trim();
  const parts=label.split(/\s+[-–—]\s+/);
- const person=parts.length>1?parts.shift():label;
+ const person=parts.shift()||label;
  const device=parts.join(" – ")||(d.kind==="WORKPLACE"?"Bilgisayar":"Telefon");
  return {person:person||"İsimsiz cihaz",device,kind:d.kind==="WORKPLACE"?"Bilgisayar":"Telefon"};
 }
