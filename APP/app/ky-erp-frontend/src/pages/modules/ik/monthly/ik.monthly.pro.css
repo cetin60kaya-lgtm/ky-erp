@@ -2994,3 +2994,7 @@
 .modal-bg .personnel-card-dialog .ik-dialog-jump,.modal-bg .prepayroll-dialog .person-modal-nav{position:static;top:auto;z-index:auto;box-shadow:none}
 .modal-bg .personnel-card-dialog .mb,.modal-bg .prepayroll-dialog .payroll-final-main{scroll-padding-top:0}
 .modal-bg .prepayroll-dialog .payroll-person-rail-head small{font-size:12px;line-height:1.45;font-weight:500}
+
+/* A successful save is a short acknowledgement, not an overlay or banner. */
+.ik-operation-feedback.compact-success{top:70px;right:18px;left:auto;width:auto;max-width:calc(100vw - 36px);padding:8px 14px;gap:0;box-shadow:0 2px 8px #12263b15;border-radius:7px;pointer-events:none;font-size:13px}
+@media(max-width:600px){.ik-operation-feedback.compact-success{top:12px;right:12px;left:auto;max-width:calc(100vw - 24px)}}

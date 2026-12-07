@@ -443,7 +443,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     operationRef.current = false;
     setOperationBusy(false);
   };
-  const saveBusyLabel = saveFeedback?.phase === "refreshing" ? "Kaydedildi ✓ · Güncelleniyor"
+  const saveBusyLabel = saveFeedback?.phase === "refreshing" ? "Güncelleniyor"
     : refreshBlocked ? "Yenileme gerekli" : readBusy && !operationBusy ? "Yükleniyor" : "Kaydediliyor";
   const [notice, setNotice] = useState("");
   const [search, setSearch] = useState("");
@@ -728,6 +728,13 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     setSaveFeedback({ phase: refreshed ? "saved" : "refresh-error", message, scope });
     return refreshed;
   };
+
+  // Only dismiss ordinary confirmed success; uncertain/failed refresh and partial saves stay visible.
+  useEffect(() => {
+    if (saveFeedback?.phase !== "saved" || saveFeedback.message !== "Kaydedildi ✓") return;
+    const timer = window.setTimeout(() => setSaveFeedback(previous => previous === saveFeedback ? null : previous), 2200);
+    return () => window.clearTimeout(timer);
+  }, [saveFeedback]);
 
   useEffect(() => {
     load();
@@ -1500,12 +1507,10 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
           cashAmount: savedFinal?.cardCashPlan ?? old.cashAmount,
         } : {}),
         finalEditor: { ...old.finalEditor, ...desired, paymentType: nextPaymentType },
-        formMessage: updatePersonnelCard
-          ? "Kaydedildi ✓ Aylık bordro ve kalıcı personel kartı güncellendi."
-          : "Kaydedildi ✓ Yalnız seçili ayın bordrosu ve hareketleri güncellendi; kalıcı personel kartı değişmedi.",
+        formMessage: "",
       }));
-      setNotice("Bordro kontrolü kaydedildi ✓");
-      const refreshed = await refreshAfterWrite("Bordro kontrolü kaydedildi ✓");
+      setNotice("");
+      const refreshed = await refreshAfterWrite();
       if (!refreshed) return;
       if (continueSetup && !updatePersonnelCard && monthlySetup?.active) {
         const reviewed = [...new Set([...(monthlySetup.reviewed || []), modalDraft.id])];
@@ -1839,13 +1844,11 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
         paymentType: savedCard.masterCard?.paymentType || old.paymentType,
         bankAmount: savedCard.masterCard?.bankAmount ?? sourcePayment.bank,
         cashAmount: savedCard.masterCard?.cashAmount ?? sourcePayment.cash,
-        formMessage: successMessage,
+        formMessage: "",
         changeNote: "",
       }));
-      const scopedMessage = cardPayload.effectiveDate > `${period}-${String(totalDays).padStart(2,"0")}`
-        ? `${successMessage} Kalıcı kart güncellendi; açık bordroların ödeme kanalı karttan okunur. Tarihli ücret kalemleri ve kilitli/ödenmiş kayıtlar korunur.` : successMessage;
-      setNotice(scopedMessage);
-      await refreshAfterWrite(scopedMessage);
+      setNotice("");
+      await refreshAfterWrite(successMessage);
     } catch (error) { handleWriteFailure(error);
       const detail = error?.message || "Personel kartı kaydedilemedi.";
       const message = createdEmployeeId ? `Personel ana kaydı oluştu ancak kart ayrıntıları tamamlanamadı: ${detail}` : detail;
@@ -2941,16 +2944,16 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
         {scopeReady && page === "evrak" && renderEvrak()}
       </IkMonthlyProShell>
       <IkOperationContext.Provider value={operationBusy}>{scopeReady && renderModal()}</IkOperationContext.Provider>
-      {(operationBusy || (saveFeedback && saveFeedback.scope === currentDataScopeRef.current)) && createPortal(
-        <div className={`ik-operation-feedback ${saveFeedback?.phase || "pending"}`} role="status" aria-live="polite">
+      {((operationBusy && !["personel", "ucret"].includes(modal)) || (saveFeedback && saveFeedback.scope === currentDataScopeRef.current)) && createPortal(
+        <div className={`ik-operation-feedback ${saveFeedback?.phase || "pending"}${saveFeedback?.message === "Kaydedildi ✓" && ["saved", "refreshing"].includes(saveFeedback.phase) ? " compact-success" : ""}`} role="status" aria-live="polite">
           <div><strong>{saveFeedback?.message || "İşlem sürüyor…"}</strong>
-          <small>{saveFeedback?.phase === "refreshing" ? "Sunucu kaydı onayladı. Ekran verileri güncelleniyor."
+          {!(saveFeedback?.message === "Kaydedildi ✓" && ["saved", "refreshing"].includes(saveFeedback.phase)) && <small>{saveFeedback?.phase === "refreshing" ? "Sunucu kaydı onayladı. Ekran verileri güncelleniyor."
             : saveFeedback?.phase === "refresh-error" ? "Kayıt başarılı; güncel liste doğrulanamadı. Tekrar kaydetmeyin, yalnız yenileyin."
               : saveFeedback?.phase === "write-uncertain" ? "İşlem sunucuda tamamlanmış olabilir. Yalnız Yenile ile kontrol edin; otomatik tekrar yok."
                 : saveFeedback?.phase === "checked" ? "Liste yenilendi. Yeni kayıt göndermeden önce mevcut sonucu kontrol edin."
-                  : saveFeedback?.phase === "saved" ? "Güncel kayıtlar okundu." : "Sunucu yanıtı bekleniyor. Aynı işlemi tekrar göndermeyin."}</small></div>
+                  : saveFeedback?.phase === "saved" ? "Güncel kayıtlar okundu." : "Sunucu yanıtı bekleniyor. Aynı işlemi tekrar göndermeyin."}</small>}</div>
           {["refresh-error","write-uncertain"].includes(saveFeedback?.phase) ? <button type="button" disabled={readBusy || operationBusy} onClick={() => load({ force: true })}>Yenile</button>
-            : ["saved","checked"].includes(saveFeedback?.phase) && !operationBusy ? <button type="button" onClick={() => setSaveFeedback(null)}>Kapat</button> : null}
+            : ["saved","checked"].includes(saveFeedback?.phase) && !operationBusy && !(saveFeedback.phase === "saved" && saveFeedback.message === "Kaydedildi ✓") ? <button type="button" onClick={() => setSaveFeedback(null)}>Kapat</button> : null}
         </div>, document.body)}
       {modal && notice ? createPortal(
         <div className="ik-modal-notice" role="alert" aria-live="assertive">

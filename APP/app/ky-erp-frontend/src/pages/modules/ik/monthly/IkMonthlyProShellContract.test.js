@@ -230,7 +230,8 @@ test("final payroll save uses one backend mutation and keeps the modal open", ()
   const block = monthly.slice(start, end);
   assert.match(block, /const savedFinal = await saveIkAdvancedFinalPayrollControl/);
   assert.doesNotMatch(block, /saveIkAdvancedPersonCard/);
-  assert.match(block, /Kaydedildi ✓ Yalnız seçili ayın bordrosu/);
+  assert.match(block, /const refreshed = await refreshAfterWrite\(\)/);
+  assert.doesNotMatch(block, /setNotice\("Bordro kontrolü kaydedildi/);
   assert.match(block, /updatePersonnelCard/);
   assert.doesNotMatch(block, /setModal\(null\)/);
 });
@@ -398,7 +399,7 @@ test("fixed EK remains a permanent monthly personnel setting and can normalize a
   assert.match(monthly, /const sourceExtra = Math\.max\(round\(num\(modalDraft\.extraPaymentAmount\)\), 0\)/);
   assert.match(monthly, /const compensation = payrollCompensation\(employee, allEmployees\)/);
   assert.match(monthly, /draftPerson\(employee, rawMasterEmployees\)/);
-  assert.match(monthly, /Kaydedildi ✓ Yalnız seçili ayın bordrosu/);
+  assert.match(monthly, /const refreshed = await refreshAfterWrite\(\)/);
 });
 
 
@@ -469,3 +470,16 @@ test("single card channel and nonsticky modal navigation", () => {
    assert.ok(monthly.indexOf("const selectedMaster = masterEmployees.find") < monthly.indexOf("const bankBasis = num(editor.bank)"));
    assert.match(monthly,/if \(!manual\.valid\) return setModalDraft/);
  });
+
+test("person and final payroll successful writes use only one short auto-dismissed acknowledgement", () => {
+  const person = monthly.slice(monthly.indexOf("const savePerson = async"), monthly.indexOf("const overtimeAmountFor ="));
+  const payroll = monthly.slice(monthly.indexOf("const saveFinalPayrollControl = async"), monthly.indexOf("const openLeave ="));
+  assert.match(person, /savedCard\?\.saved !== true/);
+  assert.match(person, /formMessage: "",\s*changeNote: "",/);
+  assert.match(person, /setNotice\(""\);\s*await refreshAfterWrite\(successMessage\)/);
+  assert.match(payroll, /formMessage: "",\s*\}\)\);\s*setNotice\(""\);\s*const refreshed = await refreshAfterWrite\(\)/);
+  assert.match(monthly, /saveFeedback\?\.phase !== "saved" \|\| saveFeedback\.message !== "Kaydedildi ✓"/);
+  assert.match(monthly, /2200/);
+  assert.match(monthly, /\["refresh-error","write-uncertain"\]/);
+  assert.match(css, /\.ik-operation-feedback\.compact-success/);
+});
