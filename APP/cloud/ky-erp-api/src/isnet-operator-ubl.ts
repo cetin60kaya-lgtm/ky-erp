@@ -46,6 +46,10 @@ export function buildTestUblFromOperatorDraft(x:Input){
  if(x.environment!=="TEST"||!["INVOICE","DISPATCH"].includes(x.kind))throw Error("UBL_TEST_ONLY");
  if(!uuid.test(x.localEttn)||!number.test(x.localDocumentNo)||!time(x.issueTime))throw Error("UBL_LOCAL_IDENTITY");
  const d=normalizeDraft(x.draft,x.kind),inv=x.kind==="INVOICE";
+ // No source-linked document may silently lose provenance in a TEST XML.
+ // A future trusted source resolver must supply verified official references and
+ // line allocation evidence before this builder can accept sourced drafts.
+ if(d.sourceReconciliationRequired)throw Error("UBL_SOURCE_RECONCILIATION_REQUIRED");
  if(d.currency!=="TRY"||(inv?!["TEMELFATURA","TICARIFATURA"].includes(d.scenario):d.scenario!=="TEMELIRSALIYE"))throw Error("UBL_UNSUPPORTED_SCENARIO");
  if(!x.sender||!x.receiver||x.sender.taxNo===x.receiver.taxNo||d.partyId!==x.receiver.id)throw Error("UBL_PARTY_MISMATCH");
  const sender=party(x.sender),receiver=party(x.receiver);

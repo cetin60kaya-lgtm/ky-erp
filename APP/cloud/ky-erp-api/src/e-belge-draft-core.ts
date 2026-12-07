@@ -54,10 +54,13 @@ export function normalizeDraft(value:unknown,kind:DraftKind) {
   if(!invoice&&(!/^([01]\d|2[0-3]):[0-5]\d$/.test(dispatchTime)||!deliveryAddress))throw new Error("Sevk saati ve teslim adresi gerekli.");
   if(!invoice&&dispatchDate<issueDate)throw new Error("Fiili sevk tarihi belge tarihinden önce olamaz.");
   const warnings:string[]=[];
-  if(sources.size)warnings.push(invoice?"Kaynak irsaliyelerin resmî fatura mutabakatı doğrulanmadan kontrol/onay tamamlanamaz.":"Gelen kaynak irsaliyenin resmî sevk mutabakatı doğrulanmadan gönderim tamamlanamaz.");
   if(invoice&&lines.some((l:typeof lines[number])=>l.freeKind))warnings.push("Bedelsiz kalemlerin vergi/istisna kabulü ayrı doğrulanmalıdır.");
   if(invoice&&lines.some((l:typeof lines[number])=>l.vatRate==="0.00"&&!l.freeKind))warnings.push("Sıfır KDV için yasal dayanak doğrulanmalıdır.");
   if(!invoice&&(!driver||!plate))warnings.push("Sürücü/plaka veya uygun taşıma istisnası doğrulanmalıdır.");
   if(invoice&&currency!=="TRY")warnings.push("Döviz kuru ve yasal dönüşüm kontrolü tamamlanmalıdır.");
-  return {issueDate,partyId,currency,scenario,note:clean(x.note,2000),lines,deliveryAddress,driver,plate,carrier,dispatchDate,dispatchTime,net:decimal(net,2),vat:decimal(vat,2),total:decimal(net+vat,2),warnings};
+  // Internal CHECK is distinct from official reconciliation/send. Source
+  // capacity and identity are checked atomically in the draft write guard.
+  const blockingWarnings=[...warnings],sourceReconciliationRequired=sources.size>0;
+  if(sourceReconciliationRequired)warnings.push(invoice?"Kaynak irsaliyelerin resmî fatura mutabakatı doğrulanmadan gönderim yapılamaz.":"Gelen kaynak irsaliyenin resmî sevk mutabakatı doğrulanmadan gönderim yapılamaz.");
+  return {blockingWarnings,sourceReconciliationRequired,issueDate,partyId,currency,scenario,note:clean(x.note,2000),lines,deliveryAddress,driver,plate,carrier,dispatchDate,dispatchTime,net:decimal(net,2),vat:decimal(vat,2),total:decimal(net+vat,2),warnings};
 }
