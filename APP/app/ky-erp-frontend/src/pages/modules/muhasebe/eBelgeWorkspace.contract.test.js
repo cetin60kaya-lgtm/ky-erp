@@ -17,7 +17,7 @@ test("Belge Havuzu yüklemeyi canonical e-Belge API üzerinden yapar", () => {
   const page = read("./EBelgeCenterPage.jsx");
   const send = page.slice(page.indexOf("const send=async"), page.indexOf("return <section className=\"eb-upload-card\""));
   assert.match(send, /splitEBelgeUploadQueue\(files\)/);
-  assert.match(send, /uploadEBelge\(batch\)/);
+  assert.match(send, /uploadEBelge\(batch,\{mainCompanySlug\}\)/);
   assert.doesNotMatch(send, /reconcileAllEBelge/);
   assert.match(page, /getEBelgeDashboard/);
   assert.match(page, /initialView = "overview"/);
@@ -74,7 +74,7 @@ test("Son Onay Muhasebelestir tek tikla finans kaydi yazmaz; ozet ve checkbox ge
   assert.match(page, /finalInFlight\.current/);
   assert.match(page, /await finalizeEBelge\(id,\s*\{/);
   assert.match(page, /Onayla ve Muhasebeleştir/);
-  assert.match(page, /<DetailDrawer key=\{selectedId \|\| "empty-document"\}/);
+  assert.match(page, /<DetailDrawer key=\{mainCompanySlug\+":"\+\(selectedId \|\| "empty-document"\)\}/);
   assert.doesNotMatch(page, /onClick=\{\(\) => action\("final"/);
   assert.match(css, /\.eb-final-confirm-modal/);
 });
@@ -86,7 +86,10 @@ test("Toplu e-Belge eşleştirme otomatik POST yapmaz; kapsam ve açık onay ist
   assert.match(page, /matchingConfirmOpen/);
   assert.match(page, /matchingApproved/);
   assert.match(page, /matchingLock\.current = true/);
-  assert.match(page, /!matchingConfirmOpen \|\| !matchingApproved/);
+  assert.match(page, /!matchingConfirmOpen && matchingReceipt\?\.state!=="RUNNING"/);
+  assert.match(page, /!matchingApproved && matchingReceipt\?\.state!=="RUNNING"/);
+  assert.match(page, /matchingReceipt===undefined \|\| matchingReceiptError \|\| \["REVIEW_REQUIRED","IN_PROGRESS"\]\.includes/);
+  assert.match(page, /reconcileAllEBelge\(mainCompanySlug,\{observedJob:matchingReceipt/);
   assert.match(page, /Onayla ve Kontrol Et/);
   assert.match(page, /en fazla <strong>500 uygun belgeyi<\/strong>/);
   assert.match(page, /row\?\.status === "ERROR"/);
