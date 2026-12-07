@@ -317,7 +317,7 @@ function UploadPanel({ onUploaded,mainCompanySlug }) {
   </section>;
 }
 
-function DetailDrawer({ id, onClose, onChanged, mainCompanySlug, onOpenMailDrafts, onConvertDispatch, autoOpenPdf = false }) {
+function DetailDrawer({ id, onClose, onChanged, mainCompanySlug, onOpenMailDrafts, onConvertDispatch, onConvertIncomingDispatch, autoOpenPdf = false }) {
   const [detail, setDetail] = useState(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -530,6 +530,7 @@ function DetailDrawer({ id, onClose, onChanged, mainCompanySlug, onOpenMailDraft
            </button>}
           <button type="button" disabled={["FINALIZING","FINALIZE_RETRY","APPROVED","POSTED"].includes(detail.status)} onClick={() => setEditing(true)}><Pencil size={16} /> Belge Düzenle</button>
           {detail.direction==="OUTGOING"&&detail.document_type==="GIDEN_IRSALIYE"&&<button type="button" className="eb-primary" disabled={Boolean(busy)||!detail.party_company_id} onClick={()=>onConvertDispatch?.(detail)}>Faturaya Çevir</button>}
+          {detail.direction==="INCOMING"&&detail.document_type==="GELEN_IRSALIYE"&&<button type="button" className="eb-primary" disabled={Boolean(busy)||!detail.party_company_id} onClick={()=>onConvertIncomingDispatch?.(detail)}>Giden İrsaliye Oluştur</button>}
           {!detail.party_company_id && <button type="button" onClick={() => setCompanyOpen(true)}>Cari Eşleştir</button>}
           {!detail.party_company_id && detail.xml_file_asset_id && !["FINALIZING","FINALIZE_RETRY","APPROVED","POSTED"].includes(detail.status) && <button type="button" disabled={Boolean(busy)} title="Asıl UBL-TR XML içindeki VKN, belge no, tarih ve yön doğrulanır; eşleşme kesin değilse kayıt değiştirilmez." onClick={() => action("xmlCompany", () => recoverEBelgeCompanyFromXml(id))}>{busy === "xmlCompany" ? <LoaderCircle className="eb-spin" size={16} /> : <FileCheck2 size={16} />} XML’den Firma Oluştur / Eşleştir</button>}
           <button type="button" disabled={Boolean(busy) || ["FINALIZING","FINALIZE_RETRY","APPROVED","POSTED"].includes(detail.status)} onClick={() => action("match", () => reconcileEBelge(id))}>{busy === "match" ? <LoaderCircle className="eb-spin" size={16} /> : <Link2 size={16} />} Yeniden Kontrol</button>
@@ -1139,7 +1140,7 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
     {["INVOICE","DISPATCH"].includes(operationModal)&&<EBelgeDraftWorkspace key={mainCompanySlug+operationModal} activeMainCompany={activeMainCompany} kind={operationModal} family={operationModal==="INVOICE"?"EINVOICE":"ALL"} actionContext={draftRequest} onWorkspaceClose={()=>{setOperationModal("");void refreshCurrent()}}/>}
     </div></section></div>}
 
-    {view === "incoming-dispatches" && <IncomingDispatchBillingWorkspace key={mainCompanySlug}
+    {view === "incoming-dispatches" && <IncomingDispatchBillingWorkspace key={mainCompanySlug} onConvertIncomingDispatch={row=>openModule?.("e-belge",{tabKey:"irsaliye-taslaklari",actionContext:{createDraft:true,dispatchSource:{partyId:row.companyId,documentId:row.id}}})}
       activeMainCompany={activeMainCompany} actionContext={moduleActionContext}
       onOpenDocument={documentId => {setAutoPdfDocumentId(String(documentId));setSelectedId(String(documentId));}} />}
 
@@ -1264,6 +1265,7 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
     </div> : null}
     <DetailDrawer key={mainCompanySlug+":"+(selectedId || "empty-document")} id={selectedId} autoOpenPdf={Boolean(selectedId && autoPdfDocumentId === selectedId)}
       mainCompanySlug={mainCompanySlug}
+      onConvertIncomingDispatch={doc=>{closeArchiveDocument();openModule?.("e-belge",{tabKey:"irsaliye-taslaklari",actionContext:{createDraft:true,dispatchSource:{partyId:doc.party_company_id,documentId:doc.id}}})}}
       onConvertDispatch={doc=>{closeArchiveDocument();openModule?.("e-belge",{tabKey:"fatura-taslaklari",actionContext:{createDraft:true,fromDispatch:true,dispatchSource:{partyId:doc.party_company_id,documentId:doc.id}}})}}
       onOpenMailDrafts={(doc)=>{
         const no=String(doc.document_no||"").trim().toUpperCase();

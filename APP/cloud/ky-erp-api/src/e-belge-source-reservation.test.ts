@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
-import {sourceReservationGuard,sourceLookupSql,sourceBrowseSql} from "./e-belge-source-reservation.ts";
+import {sourceReservationGuard,sourceLookupSql,sourceBrowseSql,incomingSourceBrowseSql} from "./e-belge-source-reservation.ts";
 import {normalizeDraft} from "./e-belge-draft-core.ts";
 function fixture(){
  const db=new DatabaseSync(":memory:");
@@ -57,3 +57,20 @@ test("update uses same guard and excludes its own reservation",()=>{
 });
 
 test("source browse is tenant and customer scoped; direct ID resolves only that dispatch",()=>{const db=fixture();try{db.exec("ALTER TABLE accounting_documents ADD COLUMN issue_date TEXT");const q=db.prepare(sourceBrowseSql);assert.equal(q.all("a","p","","","","",101,0).length,2);assert.equal(q.all("b","p","","","","",101,0).length,1);assert.equal(q.all("a","other","","","","",101,0).length,0);assert.equal(q.all("a","p","","","d2","d2",201,0).length,1);assert.equal(q.all("a","p","","","foreign","foreign",201,0).length,0);}finally{db.close()}});
+
+test("incoming customer dispatch has independent atomic reservation and cancellation",()=>{const db=fixture();try{
+ db.exec(`ALTER TABLE accounting_documents ADD COLUMN issue_date TEXT;
+ CREATE TABLE companies(id TEXT,main_company_slug TEXT,deleted_at TEXT,is_active INTEGER,company_type TEXT,type TEXT);
+ INSERT INTO companies VALUES('p','a',NULL,1,'CUSTOMER','CUSTOMER');
+ INSERT INTO accounting_documents(id,main_company_slug,party_company_id,document_no,direction,document_type,record_scope,xml_file_asset_id,raw_metadata,status) VALUES('in','a','p','IN','INCOMING','GELEN_IRSALIYE','OFFICIAL','xml','{"ublVerified":true}','POSTED');
+ INSERT INTO accounting_document_lines VALUES('inl','a','in',1,'Print','C62',10);`);
+ const data=(qty:string,doc="in",lineId="inl")=>normalizeDraft({issueDate:"2026-12-07",partyId:"p",scenario:"TEMELIRSALIYE",dispatchDate:"2026-12-07",dispatchTime:"10:00",deliveryAddress:"Test address",driver:"Test driver",plate:"TEST",lines:[{...line(qty,doc,lineId)}]},"DISPATCH");
+ const save=(id:string,qty:string,doc="in",lineId="inl")=>{const j=JSON.stringify(data(qty,doc,lineId)),g=sourceReservationGuard("a",id,"p",j,"DISPATCH");return Number(db.prepare("INSERT INTO accounting_document_drafts SELECT ?,?,'DISPATCH','DRAFT',? WHERE 1=1"+g.sql).run(id,"a",j,...g.args).changes)};
+ assert.equal(save("one","6"),1);assert.equal(save("bad","5"),0);assert.equal(save("two","4"),1);
+ assert.equal(save("wrong","1","d1","l1"),0);
+ const q=db.prepare(incomingSourceBrowseSql);assert.equal(q.get("a","p","","","in","in",201,0)?.reservedMilli,10000);
+ db.exec("UPDATE accounting_document_drafts SET state='CANCELLED' WHERE id='one'");assert.equal(save("three","6"),1);
+ db.exec("UPDATE accounting_document_drafts SET state='CANCELLED' WHERE id='three'; UPDATE companies SET company_type='SUPPLIER'");assert.equal(save("supplier","1"),0);
+ db.exec("UPDATE companies SET company_type='CUSTOMER'; INSERT INTO accounting_document_relations VALUES('a','in','d1','DISPATCH_OF')");assert.equal(save("related","1"),0);assert.equal(q.all("a","p","","","in","in",201,0).length,0);
+ assert.equal(insert(db,"invoice",payload(line("1","in","inl"))),0);
+ }finally{db.close()}});
