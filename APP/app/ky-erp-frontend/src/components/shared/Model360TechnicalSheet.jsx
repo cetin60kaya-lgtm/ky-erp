@@ -1,6 +1,6 @@
 import {useEffect,useMemo,useRef,useState} from "react";
 import {apiFetch} from "../../utils/api";
-import {canonicalModelQr} from "./model360Qr";
+import {canonicalModelQr} from "./model360Qr.js";
 import {PREVIEW_ONLY,buildTechnicalSheet,makeSheetPdf,renderTechnicalSheet,setSheetJpegDensity,sheetAreas,sheetOriginalSource} from "./desenTechnicalSheet";
 
 async function readRgb(source,tenant,signal) {
