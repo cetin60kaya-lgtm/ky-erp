@@ -1,5 +1,8 @@
 # KY ERP — GÜNCEL DEVAM + YAPILAN İŞLER ANA KAYNAĞI
 
+## 07.12.2026 — KY DESEN telefon yönetim ekranı
+Kullanıcının onayladığı tasarım: ana sayfa özet kartında kompakt giriş, tam genişlik şerit kaldırıldı. Ortalanmış duyarlı cihaz yönetimi, gerçek firma cihaz listesi, arama/durum filtreleri, onay/red/kaldırma, son erişim, geçmiş (aktif kayıtlar öncelikli son 300 kayıt), ayrı ortak şifre ayarları. Cihaz etiketi mevcut kayıttan; doğrulanmamış iOS/Android model bilgisi uydurulmaz. Mevcut firma/cihaz güvenlik kuralları ve #804 kısa şifre düzeni korunur. Gerçek telefon kabulü ayrı.
+
 ## 07.12.2026 — KY DESEN ortak şifre kolaylığı
 Kullanıcı isteğiyle sadece DESEN_VIEWER ortak firma hesabının alt sınırı 8 karakter; basit tahmin edilebilir örnekler reddedilir. Firma yönetimi ekranında güvenli yerel rastgele şifre üretimi ve göster/gizle. Gerçek şifre kaynak kodda, GitHub'da veya sohbette saklanmaz. Normal ERP/personel şifre kuralları, ayrı cihaz onayı ve firma kapsamı değişmez. Canlı şifre kaydı ve telefon kabulü henüz yok.
 

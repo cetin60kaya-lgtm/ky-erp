@@ -52,12 +52,14 @@ export default function HomeDashboard({ modules = [], activeMainCompany, openMod
             <span className="ky-pro-home-date"><CalendarDays size={15} />{dateLabel}</span>
           </div>
         </div>
+        <div className="ky-pro-home-hero-actions">
+        <DesenSharedAccess key={activeMainCompany?.slug||"company"} companySlug={activeMainCompany?.slug}/>
         <div className="ky-pro-home-security">
           <ShieldCheck size={20} aria-hidden="true" />
           <div><strong>Yetkili çalışma alanı</strong><small>Yalnızca erişim izniniz olan bölümler gösterilir.</small></div>
         </div>
+        </div>
       </header>
-      <DesenSharedAccess key={activeMainCompany?.slug||"company"} companySlug={activeMainCompany?.slug}/>
 
       {shortcuts.length > 0 ? (
         <section className="ky-pro-home-section" aria-label="Sık kullanılan işlemler">

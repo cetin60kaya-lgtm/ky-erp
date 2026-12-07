@@ -445,7 +445,7 @@ export function registerEmployeePortalRoutes(app:any) {
     const actor=await sharedManager(c.req.query("companySlug"),c);
     if(!actor)return err(c,403,"DESEN_COMPANY_REQUIRED","Aktif firma oturumu gerekli.");
     let account;try{account=await sharedRow(c,actor.company);}catch{return err(c,409,"DESEN_SHARED_NAME_CONFLICT","desen adı mevcut başka bir hesapta. Yetkili incelemesi gerekli.");}
-    const devices=account?await c.env.DB.prepare("SELECT id,kind,label,status,created_at,approved_at,last_seen_at FROM ky_employee_portal_devices WHERE account_user_id=? AND main_company_slug=? AND status IN ('PENDING','APPROVED') AND revoked_at IS NULL ORDER BY created_at DESC").bind(account.auth_user_id,actor.company).all():{results:[]};
+    const devices=account?await c.env.DB.prepare("SELECT id,kind,label,status,created_at,approved_at,last_seen_at,revoked_at FROM ky_employee_portal_devices WHERE account_user_id=? AND main_company_slug=? ORDER BY CASE WHEN status IN ('PENDING','APPROVED') AND revoked_at IS NULL THEN 0 ELSE 1 END, created_at DESC LIMIT 300").bind(account.auth_user_id,actor.company).all():{results:[]};
     return ok(c,{companyName:actor.firm.name,username:"desen",configured:!!account,active:!!(account?.is_active&&account?.login_active&&account?.activated_at),canSetPassword:actor.canSetPassword,passwordMinLength:SHARED_DESEN_PASSWORD_MIN,devices:devices.results||[]});
   });
   app.post("/api/employee-portal/admin/desen-shared",async(c:any)=>{
