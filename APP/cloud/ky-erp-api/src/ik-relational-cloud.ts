@@ -3,7 +3,7 @@ import type { Context, Hono } from "hono";
 import * as XLSX from "xlsx";
 import { sgkDetectLayout, sgkOfficialRowError, sgkStrictAmount } from "./ik-sgk-flexible-columns.ts";
 import { getAuthenticatedUser } from "./auth-cloud.ts";
-import { financePeriodGuard, financeSnapshotGuard, isIkGuardConflict, financeMutationAuditId } from "./ik-monthly-write-guards.ts";
+import { financePeriodGuard, financeSnapshotGuard, leaveRangeGuard, closeAuditGuard, isIkGuardConflict, financeMutationAuditId } from "./ik-monthly-write-guards.ts";
 import { readIkPersonnelStorageReadiness } from "./ik-monthly-file-hub.ts";
 import { calculatePayrollAmounts as corePayrollAmounts, resolveReferencePay as coreReferencePay, splitPayment as coreSplitPayment } from "../../../shared/ik-payroll-core.mjs";
 
@@ -3438,7 +3438,8 @@ async function downloadAdvancedDocument(c: Context<AppEnv>) {
   const headers = new Headers();
   object.writeHttpMetadata(headers);
   headers.set("Cache-Control", "private, no-store");
-  headers.set("Content-Disposition", `inline; filename*=UTF-8''${encodeURIComponent(text(row.file_name) || "evrak")}`);
+  headers.set("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(text(row.file_name) || "evrak")}`);
+  headers.set("X-Content-Type-Options","nosniff");
   if (object.etag) headers.set("ETag", object.etag);
   return new Response(object.body, { status: 200, headers });
 }
@@ -3450,6 +3451,7 @@ async function runAdvancedCloseCheck(c: Context<AppEnv>) {
   const month = number(body.month) || new Date().getMonth() + 1;
   const period = `${year}-${String(month).padStart(2, "0")}`;
   const periodEnd = `${period}-${String(new Date(year, month, 0).getDate()).padStart(2, "0")}`;
+  const auditBaseline = body.lock === true ? number((await first(c,"SELECT COUNT(*) AS n FROM hr_monthly_audit_logs WHERE main_company_id=?",[companyId]))?.n) : 0;
   const [employees, cards, payroll] = await Promise.all([
     monthlyRows(c, companyId),
     all(c, "SELECT employee_id,payroll_included,active_passive,exit_date FROM ik_person_card_settings WHERE main_company_id=?", [companyId]),
@@ -3532,7 +3534,8 @@ async function runAdvancedCloseCheck(c: Context<AppEnv>) {
     }
     const timestamp = nowIso();
     const id = crypto.randomUUID();
-    await c.env.DB.batch([
+    try { await c.env.DB.batch([
+      closeAuditGuard(c.env.DB,companyId,auditBaseline+1),
       c.env.DB.prepare(`INSERT INTO ik_monthly_close
         (id,main_company_id,period_year,period_month,is_locked,locked_at,created_at,updated_at)
         VALUES (?,?,?,?,1,?,?,?)
@@ -3543,7 +3546,7 @@ async function runAdvancedCloseCheck(c: Context<AppEnv>) {
         (id,main_company_id,period_year,period_month,action,reason,old_json,new_json,user_name,created_at)
         VALUES (?,?,?,?,?,?,?,?,?,?)`)
         .bind(crypto.randomUUID(), companyId, year, month, "LOCK", text(body.reason || "Ay sonu kontrolleri tamamlandı."), JSON.stringify({ isLocked: flag(lockRow?.is_locked) }), JSON.stringify({ isLocked: true }), text(body.userName || "Sistem"), timestamp),
-    ]);
+    ]); } catch(cause) { if(isIkGuardConflict(cause))return error(c,409,"IK_CLOSE_SOURCE_CHANGED","Kontrol sırasında İK kaydı değişti. Ay kilitlenmedi; kontrolü yeniden çalıştırın."); throw cause; }
     await audit(c, { mainCompanyId: companyId, period, entityType: "AY_SONU", action: "LOCK", summary: "İK aylık dönem kullanıcı onayıyla kilitlendi.", details: { checks, blockingCount: blocking.length } });
     lockRow = await advancedPeriodLockRow(c, companyId, year, month);
   }
@@ -3864,8 +3867,12 @@ async function saveAdvancedLeaveRecordV2(c: Context<AppEnv>) {
     const diffDays = Math.max(1, Math.floor((new Date(`${endDate}T00:00:00Z`).getTime() - new Date(`${startDate}T00:00:00Z`).getTime()) / 86400000) + 1);
     const dayCount = number(body.dayCount || body.days) || dates.length || diffDays;
     const id = text(body.id) || crypto.randomUUID();
-    await c.env.DB.prepare(`INSERT INTO hr_leave_records_v2 (id,employee_id,record_type,effect_type,start_date,end_date,day_count,document_path,note,created_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?)`).bind(id, employeeId, recordType, text(body.effectType || body.wageEffect) || "Kayıt", startDate, endDate, dayCount, text(body.documentPath || body.documentId), text(body.note), nowIso()).run();
+    try { await c.env.DB.batch([
+      leaveRangeGuard(c.env.DB,companyId,startDate,endDate),
+      c.env.DB.prepare(`INSERT INTO hr_leave_records_v2 (id,employee_id,record_type,effect_type,start_date,end_date,day_count,document_path,note,created_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?)`).bind(id, employeeId, recordType, text(body.effectType || body.wageEffect) || "Kayıt", startDate, endDate, dayCount, text(body.documentPath || body.documentId), text(body.note), nowIso()),
+      ikAuditStatement(c,{mainCompanyId:companyId,period:startDate.slice(0,7),employeeId,entityType:"IZIN",action:"CREATE",summary:"İzin kaydı oluşturuldu.",details:{id,recordType,startDate,endDate,dayCount}}),
+    ]); } catch(cause) { if(isIkGuardConflict(cause))return error(c,409,"IK_PERIOD_LOCKED","İzin dönemi değişti; kayıt yapılmadı."); throw cause; }
     return okData(c, { id, employeeId, recordType, startDate, endDate, dayCount, status: "TAKEN" }, 201);
   }
 
@@ -3948,8 +3955,10 @@ async function saveAdvancedLeaveRecordV2(c: Context<AppEnv>) {
       (id,employee_id,record_type,effect_type,start_date,end_date,day_count,document_path,note,created_at)
       VALUES (?,?,?,?,?,?,?,?,?,?)`).bind(recordId, employeeId, recordType, effectType, text(preview.startDate), text(preview.lastLeaveDate), number(preview.countedDays), marker, note, nowIso()));
   }
-  await c.env.DB.batch(writeStatements);
-  await audit(c, { mainCompanyId: companyId, period: text(preview.startDate).slice(0, 7), employeeId, entityType: "IZIN", action: status === "PLANNED" ? "PLAN" : "APPROVE", summary: `${recordType}: ${number(preview.countedDays)} gün${excessDays > 0 ? ` · ${excessDays} gün avans/eksi bakiye` : ""}`, details: { planId, recordId, startDate: preview.startDate, lastLeaveDate: preview.lastLeaveDate, returnDate: preview.returnDate, countedDays: preview.countedDays, annualExcessDays: excessDays, advanceLeaveReason, salaryDeductionApplied: false } });
+  writeStatements.unshift(leaveRangeGuard(c.env.DB,companyId,annualStart,text(preview.lastLeaveDate)));
+  if(existingPlan) writeStatements.unshift(leaveRangeGuard(c.env.DB,companyId,text(existingPlan.start_date),text(existingPlan.end_date)));
+  writeStatements.push(ikAuditStatement(c, { mainCompanyId: companyId, period: text(preview.startDate).slice(0, 7), employeeId, entityType: "IZIN", action: status === "PLANNED" ? "PLAN" : "APPROVE", summary: `${recordType}: ${number(preview.countedDays)} gün${excessDays > 0 ? ` · ${excessDays} gün avans/eksi bakiye` : ""}`, details: { planId, recordId, startDate: preview.startDate, lastLeaveDate: preview.lastLeaveDate, returnDate: preview.returnDate, countedDays: preview.countedDays, annualExcessDays: excessDays, advanceLeaveReason, salaryDeductionApplied: false } }));
+  try { await c.env.DB.batch(writeStatements); } catch(cause) { if(isIkGuardConflict(cause))return error(c,409,"IK_PERIOD_LOCKED","İzin dönemi değişti; kayıt yapılmadı."); throw cause; }
   return okData(c, { ...preview, planId, recordId, status, message: status === "PLANNED" ? "Yıllık izin planı kaydedildi." : "Yıllık izin resmi kaydı oluşturuldu." }, 201);
 }
 
@@ -3967,11 +3976,12 @@ async function cancelAdvancedLeaveV2(c: Context<AppEnv>) {
   if (cancelLock) return cancelLock;
   const intervalLock = await rejectIkLockedRange(c, companyId, planStart, hrDateOnly(plan.end_date));
   if (intervalLock) return intervalLock;
-  await c.env.DB.batch([
+  try { await c.env.DB.batch([
+    leaveRangeGuard(c.env.DB,companyId,planStart,hrDateOnly(plan.end_date)),
     c.env.DB.prepare("UPDATE ik_leave_plans SET status='CANCELLED',note=?,updated_at=? WHERE id=?").bind(text(body.reason || plan.note || "İptal edildi"), nowIso(), id),
     c.env.DB.prepare("DELETE FROM hr_leave_records_v2 WHERE document_path=?").bind(`ik-leave-plan:${id}`),
-  ]);
-  await audit(c, { mainCompanyId: companyId, period: hrDateOnly(plan.start_date).slice(0, 7), employeeId: text(plan.employee_id), entityType: "IZIN", action: "CANCEL", summary: "Yıllık izin kaydı iptal edildi.", details: { id, reason: text(body.reason) } });
+    ikAuditStatement(c, { mainCompanyId: companyId, period: hrDateOnly(plan.start_date).slice(0, 7), employeeId: text(plan.employee_id), entityType: "IZIN", action: "CANCEL", summary: "Yıllık izin kaydı iptal edildi.", details: { id, reason: text(body.reason) } }),
+  ]); } catch(cause) { if(isIkGuardConflict(cause))return error(c,409,"IK_PERIOD_LOCKED","İzin dönemi değişti; iptal yapılmadı."); throw cause; }
   return okData(c, { id, cancelled: true, message: "İzin kaydı iptal edildi; izin bakiyesi etkisi geri alındı." });
 }
 
