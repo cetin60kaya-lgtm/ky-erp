@@ -47,6 +47,7 @@ export async function mutateDesignRevision(c:Context<Env>,slug:string,modelId:st
   if(target.status!=="AVAILABLE"||locations.length!==1)fail("REVISION_SOURCE_UNAVAILABLE","Tekil Drive kaynağı bulunamadı.");
   location=locations[0];const sha=hash(obj(target.asset_metadata).providerSha256);
   proof=await readDesenArchiveDriveProof(c,slug,{...location,file_name:target.file_name,size_bytes:target.size_bytes,provider_sha256:sha},info.role,false,true);
+  if(info.role==="PLACEMENT"&&["JPG","JPEG","PNG","WEBP"].includes(t(target.extension).toUpperCase())&&action==="APPROVE"&&!await readVerifiedCloudDesignImage(c,slug,target.asset_id))fail("REVISION_PLACEMENT_INVALID","Yerleşim görselinin kaynak içeriği doğrulanamadı.");
   if(info.role==="MODEL_IMAGE"&&action==="APPROVE"){
    const cover={id:target.asset_id,fileName:target.file_name,role:"MODEL_IMAGE",sourceRelativePath:location.relative_path,contentType:target.mime_type,previewUrl:urlFor(target.asset_id)};
    if(!isDesignCover(cover)||!await readVerifiedCloudDesignImage(c,slug,target.asset_id))fail("REVISION_COVER_INVALID","Ana görselin gerçek RGB kaynağı doğrulanamadı.");
@@ -70,10 +71,10 @@ export async function mutateDesignRevision(c:Context<Env>,slug:string,modelId:st
   change(target,"APPROVED",{...(info.role==="MODEL_IMAGE"?{coverSelectionManaged:true}:{}),sha256:proof!.sha256,providerVersion:proof!.providerVersion,providerRevision:proof!.providerRevision,providerModifiedAt:proof!.providerModifiedAt,invalidatedReason:""});
  }else if(action==="DETACH")change(target,"DETACHED",info.role==="MODEL_IMAGE"&&info.state==="APPROVED"?{coverSelectionManaged:true}:{});
  else change(target,"CANDIDATE",{sha256:proof!.sha256});
- const managedRows=rows.map(r=>({file_asset_id:r.asset_id,relation_type:r.relation_type,metadata:changes.has(r.relation_id)?JSON.stringify(changes.get(r.relation_id)):r.relation_metadata}));
+ const managedRows=rows.map(r=>({file_asset_id:r.asset_id,relation_type:r.relation_type,file_name:r.file_name,mime_type:r.mime_type,metadata:changes.has(r.relation_id)?JSON.stringify(changes.get(r.relation_id)):r.relation_metadata}));
  let next:Row={...workflow,files:Array.isArray(workflow.files)?[...workflow.files]:[]};
  if(action!=="DETACH"&&!next.files.some((f:Row)=>assetOf(f)===fileId)){
-  next.files.push({id:fileId,fileHubAssetId:fileId,fileName:target.file_name,role:info.role==="PLACEMENT"?"PLACEMENT_PDF":info.role,contentType:target.mime_type,size:target.size_bytes,sourceSha256:proof?.sha256,sourceRelativePath:location?.relative_path,previewUrl:urlFor(fileId),createdAt:stamp,firstLinkedAt:stamp,fileHubManaged:true});
+  next.files.push({id:fileId,fileHubAssetId:fileId,fileName:target.file_name,role:info.role==="PLACEMENT"?(/^image\/(jpeg|png|webp)$/i.test(t(target.mime_type))?"PLACEMENT_IMAGE":"PLACEMENT_PDF"):info.role,contentType:target.mime_type,size:target.size_bytes,sourceSha256:proof?.sha256,sourceRelativePath:location?.relative_path,previewUrl:urlFor(fileId),createdAt:stamp,firstLinkedAt:stamp,fileHubManaged:true});
  }
  // Only existing operation references of this revision group are moved; no technical approval is invented.
  if(info.role==="PLACEMENT"&&(action==="APPROVE"||action==="DETACH")){

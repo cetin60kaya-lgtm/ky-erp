@@ -10,6 +10,7 @@ import { archiveFileToCloudConnection, readFileHubAssetForMail,readReadyDesignDr
 import { syncFileHubDesignModel } from "./file-hub-design-sync";
 import { DESIGN_REVISION_ROLES, revisionInfo, revisionRole, mutateDesignRevision } from "./desen-model-file-revisions";
 import { technicalPreviewName } from "./desen-cover-policy";
+import { verifiedDesignImageSignature } from "./desen-source-health-core.ts";
 import { viewerPsdProof } from "./file-hub-psd-proof.ts";
 import { readyDrivePreview } from "./desen-drive-ready-preview.ts";
 import { archiveDocumentIdentity } from "./e-belge-document-automation.ts";
@@ -18,7 +19,7 @@ import { ingestIndexedFileHubEBelge } from "./e-belge-center-cloud.ts";
 type AppEnv={ Bindings:Cloudflare.Env; Variables:{requestId:string} };
 type Row=Record<string,any>;
 const text=(v:unknown)=>v==null?"":String(v).trim();
-const upper=(v:unknown)=>text(v).toLocaleUpperCase("tr-TR");
+const upper=(v:unknown)=>text(v).toUpperCase();
 const stamp=()=>new Date().toISOString();
 const err=(code:string,message:string)=>({ok:false,error:{code,message}});
 const LIMIT=24*1024*1024;
@@ -48,7 +49,7 @@ function chooseFile(fileName:string, requestedRole=""){
   const ext=upper(fileName.split(".").pop()),document=archiveDocumentIdentity(fileName);
   const role=upper(requestedRole);
   if(role && ROLE_TO_BINDING[role]){
-    const accepted:Record<string,string[]>={INVOICE:["PDF","XML"],DELIVERY_NOTE:["PDF","XML"],MODEL_IMAGE:["JPG","JPEG","PNG","WEBP"],MODEL_SOURCE:["PSD","PSB","AI","SVG","EPS","ZIP","PDF","TIF","TIFF","JPG","JPEG","PNG","WEBP"],OUTGOING_DESIGN:["PSD","PSB","PDF"],PLACEMENT:["PDF"]};
+    const accepted:Record<string,string[]>={INVOICE:["PDF","XML"],DELIVERY_NOTE:["PDF","XML"],MODEL_IMAGE:["JPG","JPEG","PNG","WEBP"],MODEL_SOURCE:["PSD","PSB","AI","SVG","EPS","ZIP","PDF","TIF","TIFF","JPG","JPEG","PNG","WEBP"],OUTGOING_DESIGN:["PSD","PSB","PDF"],PLACEMENT:["PDF","JPG","JPEG","PNG","WEBP"]};
     if(!accepted[role]?.includes(ext))throw Object.assign(new Error("Bu dosya bu kategoriye yüklenemez."),{code:"FILE_ROLE_MISMATCH",status:422});
     if((role==="INVOICE"||role==="DELIVERY_NOTE")&&document&&((role==="INVOICE"&&document.series!=="HKN")||(role==="DELIVERY_NOTE"&&document.series!=="DDM")))
       throw Object.assign(new Error("DDM/HKN numarası belge türüyle uyuşmuyor."),{code:"DOCUMENT_ROLE_CONFLICT",status:409});
@@ -91,7 +92,7 @@ function assignList(raw:unknown,primary:string){
   const seen=new Set<string>();
   return result.filter(x=>{const k=x.modelId+"|"+x.boy+"|"+x.printArea;if(seen.has(k))return false;seen.add(k);return true});
 }
-const DESEN_FILE_ROLES=["REVISION_IMAGE","MODEL_IMAGE","MODEL_SOURCE","OUTGOING_DESIGN","PLACEMENT","SOURCE_PSD","SOURCE_AI","SOURCE_FILE","PLACEMENT_PDF"];
+const DESEN_FILE_ROLES=["REVISION_IMAGE","MODEL_IMAGE","MODEL_SOURCE","OUTGOING_DESIGN","PLACEMENT","SOURCE_PSD","SOURCE_AI","SOURCE_FILE","PLACEMENT_PDF","PLACEMENT_IMAGE","PLACEMENT_FILE"];
 const ACCOUNTING_FILE_ROLES=["INVOICE","DELIVERY_NOTE"];
 function allowedFileRoles(user:Row):string[]|null {
   const role=upper(user.role);
@@ -122,8 +123,12 @@ async function relateAssetToModels(c:Context<AppEnv>,slug:string,assetId:string,
         const value={boy:text(item.boy),printArea:text(item.printArea)};
         unique.set(value.boy+"|"+value.printArea,value);
       }
-      await c.env.DB.prepare("UPDATE file_hub_relations SET metadata=?,updated_at=? WHERE id=? AND main_company_slug=?")
-        .bind(JSON.stringify({...existing,variants:[...unique.values()]}),time,row.id,slug).run();
+      const merged=[...unique.values()];
+      if(JSON.stringify(merged)===JSON.stringify(existing.variants||[]))continue;
+      if(existing.designRevision?.state==="APPROVED"||existing.designRevision?.state==="HISTORY")throw Object.assign(Error("Onaylı/geçmiş dosyanın BOY ve bölgesi değiştirilemez; ayrı revizyon ekleyin."),{code:"REVISION_VARIANT_CONFLICT",status:409});
+      const changed=await c.env.DB.prepare("UPDATE file_hub_relations SET metadata=?,updated_at=? WHERE id=? AND main_company_slug=? AND COALESCE(metadata,'')=?")
+        .bind(JSON.stringify({...existing,variants:merged}),time,row.id,slug,String(row.metadata??"")).run();
+      if(Number(changed.meta?.changes||0)!==1)throw Object.assign(Error("Dosya ilişkisi değişti. Yenileyin."),{code:"REVISION_STALE",status:409});
       continue;
     }
     await c.env.DB.prepare("INSERT INTO file_hub_relations (id,main_company_slug,file_asset_id,entity_type,entity_id,relation_type,is_primary,confidence,source,metadata,created_at,updated_at) VALUES (?,?,?,?,?,?,1,1,'MODEL_CARD_DROP',?,?,?)")
@@ -137,7 +142,7 @@ async function syncLinkedDesignModels(c:Context<AppEnv>,slug:string,assetId:stri
     await syncFileHubDesignModel(c,{slug,modelName:text(linked.model_name),fileAssetId:assetId,
       canonicalModelId:linkedModelId,companyId:text(linked.company_id||linked.customer_id),purposeCode:role,extension:text(details.extension),fileName:text(details.fileName),
       mimeType:text(details.mimeType),sizeBytes:Number(details.sizeBytes||0),
-      sha256:text(details.sha256),providerType:"GOOGLE_DRIVE",
+      sha256:text(details.sha256),sourceModifiedAt:text(details.sourceModifiedAt),createdAt:text(details.createdAt),providerType:"GOOGLE_DRIVE",
       storageConnectionId:text(details.storageConnectionId),relativePath:text(details.relativePath)});
   }
 }
@@ -170,19 +175,20 @@ async function upload(c:Context<AppEnv>,id:string){
   const m=await model(c,slug,id);
   if(upper(m.status)==="ARCHIVE")throw Object.assign(new Error("Arşiv modeline yeni dosya eklemek için önce kartı etkinleştirin."),{code:"ARCHIVED_MODEL",status:409});
   const assignments=assignList(form.get("assignments"),id);
+  if(!assignments.some(a=>a.modelId===id)||role!=="OUTGOING_DESIGN"&&assignments.some(a=>a.modelId!==id))throw Object.assign(Error("Dosya seçilen model kartına ait olmalıdır."),{code:"MODEL_ASSIGNMENT_SCOPE",status:422});
   const sourceSubfolder=role==="MODEL_SOURCE"?safeSubfolder(form.get("sourceSubfolder")):"";
   if(["INVOICE","DELIVERY_NOTE"].includes(role)&&assignments.some(x=>x.modelId!==id))
     throw Object.assign(new Error("Çok modelli fatura için belge kalemleri tek tek kontrol edilmelidir."),{code:"INVOICE_MULTIMODEL_REVIEW",status:409});
-  for(const item of assignments)await model(c,slug,item.modelId);
+  for(const item of assignments){const assigned=await model(c,slug,item.modelId);if(["ARCHIVE","ARCHIVED","CANCELLED","IPTAL"].includes(upper(assigned.status)))throw Object.assign(Error("Arşiv veya iptal modeline dosya eklenemez."),{code:"ARCHIVED_MODEL",status:409});}
   const target=await binding(c,slug,role);
   const modelName=safeName(m.model_name);
   if(!modelName)throw Object.assign(new Error("Model adı boş."),{code:"MODEL_NAME_REQUIRED",status:422});
   const buffer=await file.arrayBuffer(),sha=await digest(buffer);
   const bytes=new Uint8Array(buffer);
-  if(role==="MODEL_IMAGE"&&(technicalPreviewName(file.name)||!(picked.ext==="PNG"?bytes[0]===137&&bytes[1]===80&&bytes[2]===78&&bytes[3]===71:picked.ext==="WEBP"?new TextDecoder().decode(bytes.slice(0,4))==="RIFF"&&new TextDecoder().decode(bytes.slice(8,12))==="WEBP":bytes[0]===255&&bytes[1]===216&&bytes[2]===255)))throw Object.assign(Error("Gerçek model JPEG/PNG/WebP görseli gerekli."),{code:"MODEL_IMAGE_INVALID",status:422});
-  if(role==="PLACEMENT"&&new TextDecoder().decode(bytes.slice(0,5))!=="%PDF-")throw Object.assign(Error("Geçerli yerleşim PDF dosyası gerekli."),{code:"PLACEMENT_PDF_INVALID",status:422});
+  if(role==="MODEL_IMAGE"&&(technicalPreviewName(file.name)||file.size>8*1024*1024||!verifiedDesignImageSignature(bytes,mime(picked.ext))))throw Object.assign(Error("Gerçek model JPEG/PNG/WebP görseli (en fazla 8 MB) gerekli."),{code:"MODEL_IMAGE_INVALID",status:422});
+  if(role==="PLACEMENT"&&(picked.ext==="PDF"?new TextDecoder().decode(bytes.slice(0,5))!=="%PDF-":file.size>8*1024*1024||!verifiedDesignImageSignature(bytes,mime(picked.ext))))throw Object.assign(Error("Geçerli PDF veya JPEG/PNG/WebP yerleşim görseli (görsel en fazla 8 MB) gerekli."),{code:"PLACEMENT_FILE_INVALID",status:422});
   const revisionOf=text(form.get("revisionOf"));let revisionParent=null;
-  if(revisionOf){if(!DESIGN_REVISION_ROLES.includes(role)||assignments.some(a=>a.modelId!==id))throw Object.assign(Error("Revizyon tek model ve teknik dosya olmalıdır."),{code:"REVISION_SCOPE_CONFLICT",status:422});revisionParent=await c.env.DB.prepare("SELECT id,relation_type,metadata,updated_at FROM file_hub_relations WHERE main_company_slug=? AND entity_type='MODEL' AND entity_id=? AND id=?").bind(slug,id,revisionOf).first();if(!revisionParent||revisionRole(revisionParent.relation_type)!==role||parseRelationMetadata(revisionParent.metadata).designRevision?.state==="DETACHED"||text(form.get("revisionParentUpdatedAt"))!==text(revisionParent.updated_at))throw Object.assign(Error("Önceki dosya değişti. Yenileyin."),{code:"REVISION_STALE",status:409});}
+  if(revisionOf){const admin=["SUPER_ADMIN","COMPANY_ADMIN","ADMIN","OWNER","COMPANY_OWNER"].includes(upper(user.role));if(!admin&&!(Array.isArray(user.permissions)?user.permissions:[]).some(p=>upper(p.moduleKey||p.module_key)==="DESEN"&&(p.canUpdate===true||Number(p.can_update||0)===1)))throw Object.assign(Error("Desen düzenleme yetkisi gerekli."),{code:"DESEN_EDIT_FORBIDDEN",status:403});if(!DESIGN_REVISION_ROLES.includes(role)||assignments.some(a=>a.modelId!==id))throw Object.assign(Error("Revizyon tek model ve teknik dosya olmalıdır."),{code:"REVISION_SCOPE_CONFLICT",status:422});revisionParent=await c.env.DB.prepare("SELECT id,relation_type,metadata,updated_at FROM file_hub_relations WHERE main_company_slug=? AND entity_type='MODEL' AND entity_id=? AND id=?").bind(slug,id,revisionOf).first();if(!revisionParent||revisionRole(revisionParent.relation_type)!==role||parseRelationMetadata(revisionParent.metadata).designRevision?.state==="DETACHED"||text(form.get("revisionParentUpdatedAt"))!==text(revisionParent.updated_at))throw Object.assign(Error("Önceki dosya değişti. Yenileyin."),{code:"REVISION_STALE",status:409});}
   // Same physical source should be linked to additional model+BOY rows, not uploaded twice.
   // File name is part of the key so identical technical sheets with different names remain distinct.
   const finishRevision=async(assetId)=>{
@@ -228,13 +234,15 @@ async function upload(c:Context<AppEnv>,id:string){
   });
   const ts=stamp(),assetId=crypto.randomUUID();
   const verifiedDesign=DESIGN_REVISION_ROLES.includes(role)&&text(stored.sha256).toLowerCase()===sha&&Number(stored.size)===file.size&&!!text(stored.modifiedAt);
-  await c.env.DB.prepare("INSERT INTO file_hub_assets (id,main_company_slug,logical_key,file_name,extension,mime_type,size_bytes,status,source_type,preview_status,metadata,first_seen_at,last_seen_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'AVAILABLE','CLOUD_API','NONE',?,?,?,?,?)")
+  if(!text(stored.id))throw Object.assign(Error("Drive dosya kimliği doğrulanamadı."),{code:"ARCHIVE_SOURCE_UNVERIFIED",status:409});
+  if(DESIGN_REVISION_ROLES.includes(role)&&!verifiedDesign)throw Object.assign(Error("Drive dosyası yüklenmiş olabilir fakat SHA-256 ve kaynak sürümü doğrulanamadı. File Hub kaydını inceleyin; yeniden otomatik yüklenmedi."),{code:"ARCHIVE_SOURCE_UNVERIFIED",status:409});
+  await c.env.DB.batch([c.env.DB.prepare("INSERT INTO file_hub_assets (id,main_company_slug,logical_key,file_name,extension,mime_type,size_bytes,status,source_type,preview_status,metadata,first_seen_at,last_seen_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'AVAILABLE','CLOUD_API','NONE',?,?,?,?,?)")
     .bind(assetId,slug,"GOOGLE_DRIVE:"+text(target.storage_connection_id)+":"+text(stored.id),name,picked.ext,mime(picked.ext),file.size,
       JSON.stringify({provider:"GOOGLE_DRIVE",providerFileId:stored.id,sha256:sha,...(verifiedDesign?{providerSha256:sha,providerCreatedAt:stored.createdAt||null}:{}),originalName:file.name,
         modelId:id,modelName:text(m.model_name),sourceSubfolder,modelSelectedBy:text(user.id),createdFrom:"MODEL_CARD_DROP",webUrl:text(stored.webUrl)}),
-      ts,ts,ts,ts).run();
-  await c.env.DB.prepare("INSERT INTO file_hub_locations (id,main_company_slug,file_asset_id,storage_connection_id,provider_file_id,relative_path,location_role,is_available,provider_modified_at,last_seen_at,created_at,updated_at) VALUES (?,?,?,?,?,?,'PRIMARY',1,?,?,?,?)")
-    .bind(crypto.randomUUID(),slug,assetId,text(target.storage_connection_id),text(stored.id),relativePath,verifiedDesign?text(stored.modifiedAt):ts,ts,ts,ts).run();
+      ts,ts,ts,ts),
+  c.env.DB.prepare("INSERT INTO file_hub_locations (id,main_company_slug,file_asset_id,storage_connection_id,provider_file_id,relative_path,location_role,is_available,provider_modified_at,last_seen_at,created_at,updated_at) VALUES (?,?,?,?,?,?,'PRIMARY',1,?,?,?,?)")
+    .bind(crypto.randomUUID(),slug,assetId,text(target.storage_connection_id),text(stored.id),relativePath,verifiedDesign?text(stored.modifiedAt):ts,ts,ts,ts)]);
   await relateAssetToModels(c,slug,assetId,role,assignments,file.name,sha);
   let documentStatus="NOT_APPLICABLE",documentId="";
   if(role==="INVOICE"||role==="DELIVERY_NOTE"){
@@ -248,7 +256,7 @@ async function upload(c:Context<AppEnv>,id:string){
   }else{
     await syncLinkedDesignModels(c,slug,assetId,role,assignments,{
       extension:picked.ext,fileName:name,mimeType:mime(picked.ext),sizeBytes:file.size,
-      sha256:sha,storageConnectionId:text(target.storage_connection_id),relativePath});
+      sha256:sha,sourceModifiedAt:text(stored.modifiedAt),createdAt:text(stored.createdAt),storageConnectionId:text(target.storage_connection_id),relativePath});
   }
   return{assetId,...(!ACCOUNTING_FILE_ROLES.includes(role)?await finishRevision(assetId):{}),fileName:name,role,relativePath,documentId,documentStatus,linkedModels:[...new Set(assignments.map(x=>x.modelId))].length,archived:true,duplicate:false};
 }
@@ -261,10 +269,14 @@ async function list(c:Context<AppEnv>,id:string){
     "SELECT a.id,a.file_name,a.extension,a.size_bytes,a.created_at,a.status,a.preview_status,a.preview_storage_key,r.id relation_id,r.file_asset_id asset_id,r.updated_at relation_updated_at,r.relation_type,r.metadata relation_metadata,l.relative_path, d.id document_id,d.document_no,d.status document_status FROM file_hub_relations r JOIN file_hub_assets a ON a.id=r.file_asset_id AND a.main_company_slug=r.main_company_slug LEFT JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1 LEFT JOIN file_hub_relations dr ON dr.file_asset_id=a.id AND dr.main_company_slug=a.main_company_slug AND dr.entity_type='DOCUMENT' LEFT JOIN accounting_documents d ON d.id=dr.entity_id AND d.main_company_slug=dr.main_company_slug AND d.deleted_at IS NULL WHERE r.main_company_slug=? AND r.entity_type='MODEL' AND r.entity_id=? AND (a.status='AVAILABLE' OR json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.designRevision.state') IS NOT NULL) ORDER BY a.created_at DESC LIMIT 500"
   ).bind(slug,id).all<Row>();
   const canEdit=["SUPER_ADMIN","COMPANY_ADMIN","ADMIN","OWNER","COMPANY_OWNER"].includes(upper(user.role))||(Array.isArray(user.permissions)?user.permissions:[]).some(p=>upper(p.moduleKey||p.module_key)==="DESEN"&&(p.canUpdate===true||p.can_update===true||p.can_update===1));
-  return [...new Map((rows.results||[]).map(a=>[a.relation_id,a])).values()].filter((a:Row)=>(allowed===null||allowed.includes(upper(a.relation_type)))&&(canEdit||parseRelationMetadata(a.relation_metadata).designRevision?.state!=="DETACHED")).map((a:Row)=>({id:a.id,fileName:a.file_name,role:a.relation_type,
+  const indexed=[...new Map((rows.results||[]).map(a=>[a.relation_id,a])).values()].filter((a:Row)=>(allowed===null||allowed.includes(upper(a.relation_type)))&&(canEdit||parseRelationMetadata(a.relation_metadata).designRevision?.state!=="DETACHED")).map((a:Row)=>({id:a.id,fileName:a.file_name,role:a.relation_type,
     ...(DESIGN_REVISION_ROLES.includes(a.relation_type)?{revision:revisionInfo(a,modelRow,workflow),revisionEditable:canEdit,relationUpdatedAt:a.relation_updated_at}:{}),
     status:a.status,previewReady:a.preview_status==="READY"&&!!a.preview_storage_key,relativePath:a.relative_path||"",variants:(()=>{try{return JSON.parse(a.relation_metadata||"{}").variants||[]}catch{return[]}})(),size:Number(a.size_bytes||0),documentId:a.document_id||null,
     documentNo:a.document_no||null,documentStatus:a.document_status||null,createdAt:a.created_at}));
+  // Only explicitly model-scoped legacy R2 previews, not unknown keys or original PSDs.
+  const linkedIds=new Set((rows.results||[]).map(a=>String(a.id)));
+  const legacy=(allowed===null||allowed.includes("MODEL_IMAGE"))?(Array.isArray(workflow.files)?workflow.files:[]).filter(f=>!f.fileHubManaged&&!linkedIds.has(String(f.id))&&["MODEL_IMAGE","REVISION_IMAGE","PLACEMENT_IMAGE","PLACEMENT_PDF","PLACEMENT_FILE","MODEL_SOURCE","SOURCE_PSD","SOURCE_AI","SOURCE_FILE","OUTGOING_DESIGN"].includes(f.role)&&text(f.storageKey).startsWith("desen/models/"+slug+"/"+id+"/")&&/^[A-Za-z0-9_-]{8,160}$/.test(text(f.id))).map(f=>({id:f.id,fileName:f.fileName,role:revisionRole(f.role),legacy:true,revisionEditable:false,previewReady:false,status:"LEGACY_R2",size:Number(f.size||0),createdAt:f.createdAt||""})):[];
+  return [...indexed,...legacy];
 }
 /** Attach only explicitly selected indexed assets from this exact model folder. */
 async function linkExistingModelFolder(c:Context<AppEnv>,id:string,preview=false){
@@ -427,6 +439,16 @@ export function registerModelFileTransferRoutes(app:Hono<AppEnv>){
       const linked=await c.env.DB.prepare("SELECT relation_type,metadata FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='MODEL' AND entity_id=? LIMIT 1")
         .bind(slug,assetId,id).first<Row>();
       const allowed=allowedFileRoles(user);
+      if(!linked&&(allowed===null||allowed.includes("MODEL_IMAGE"))){
+        const record=await c.env.DB.prepare("SELECT data FROM json_store WHERE main_company_slug=? AND scope='DESEN_WORKFLOW_MODEL' AND file_name=? LIMIT 1").bind(slug,id).first();
+        const files=parseRelationMetadata(record?.data).files||[];
+        const legacy=Array.isArray(files)?files.find(f=>f.id===assetId&&!f.fileHubManaged&&["MODEL_IMAGE","REVISION_IMAGE","PLACEMENT_IMAGE","PLACEMENT_PDF","PLACEMENT_FILE","MODEL_SOURCE","SOURCE_PSD","SOURCE_AI","SOURCE_FILE","OUTGOING_DESIGN"].includes(f.role)&&text(f.storageKey).startsWith("desen/models/"+slug+"/"+id+"/")):null;
+        if(legacy){const ext=upper(text(legacy.fileName).split(".").pop());if(!["JPG","JPEG","PNG","WEBP","PDF"].includes(ext))throw Object.assign(Error("Eski kaynağın doğrulanmış önizlemesi yok; orijinal PSD gönderilmez."),{code:"LEGACY_PREVIEW_REQUIRED",status:409});
+          const object=await c.env.FILES.get(text(legacy.storageKey));if(!object||object.size>24*1024*1024)throw Object.assign(Error("Eski önizleme bulunamadı."),{code:"LEGACY_PREVIEW_MISSING",status:404});
+          const bytes=new Uint8Array(await object.arrayBuffer());const type=mime(ext);
+          if(ext==="PDF"?new TextDecoder().decode(bytes.slice(0,5))!=="%PDF-":!verifiedDesignImageSignature(bytes,type))throw Object.assign(Error("Eski önizleme biçimi doğrulanamadı."),{code:"LEGACY_PREVIEW_INVALID",status:409});
+          return new Response(bytes,{headers:{"Content-Type":type,"Cache-Control":"private,no-store","X-Content-Type-Options":"nosniff","Content-Disposition":"inline; filename*=UTF-8''"+encodeURIComponent(text(legacy.fileName))}});}
+      }
       if(!linked||parseRelationMetadata(linked.metadata).designRevision?.state==="DETACHED"||(allowed!==null&&!allowed.includes(upper(linked.relation_type))))
         throw Object.assign(new Error("Dosya bu modelde yetkinizle erişilebilir değil."),{code:"FILE_FORBIDDEN",status:404});
       const asset=await c.env.DB.prepare("SELECT extension,file_name FROM file_hub_assets WHERE main_company_slug=? AND id=? AND status='AVAILABLE'").bind(slug,assetId).first();

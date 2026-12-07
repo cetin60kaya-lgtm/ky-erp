@@ -164,7 +164,7 @@ async function saveModel(c: Context<AppEnv>, slug: string, model: Row, expected?
 function roleFor(purposeCode: string, extension: string, isDtf = false) {
   if(isDtf)return extension==="PDF" ? "RIP_PDF" : "DTF_SOURCE";
   if (purposeCode === "MODEL_IMAGE") return "MODEL_IMAGE";
-  if (purposeCode === "PLACEMENT") return extension === "PDF" ? "PLACEMENT_PDF" : "PLACEMENT_FILE";
+  if (purposeCode === "PLACEMENT") return extension === "PDF" ? "PLACEMENT_PDF" : ["JPG","JPEG","PNG","WEBP"].includes(extension)?"PLACEMENT_IMAGE":"PLACEMENT_FILE";
   if (purposeCode === "RIP_PDF") return "RIP_PDF";
   if (purposeCode === "OUTGOING_DESIGN") return "OUTGOING_DESIGN";
   if (purposeCode === "MODEL_SOURCE" && ["PSD","PSB"].includes(extension)) return "SOURCE_PSD";
@@ -283,7 +283,7 @@ export async function syncFileHubDesignModel(c: Context<AppEnv>, input: Row) {
     previewStatus:["SOURCE_PSD","DTF_SOURCE","OUTGOING_DESIGN"].includes(role) ? "NOT_GENERATED" : "PENDING",
     bridgeManaged:false,
     fileHubManaged:true,
-    previewUrl: ["MODEL_IMAGE","REVISION_IMAGE","PLACEMENT_PDF","RIP_PDF"].includes(role) || ["PSD","PSB","AI","PDF","TIF","TIFF"].includes(extension) ? previewUrl : "",
+    previewUrl: ["MODEL_IMAGE","REVISION_IMAGE","PLACEMENT_PDF","PLACEMENT_IMAGE","RIP_PDF"].includes(role) || ["PSD","PSB","AI","PDF","TIF","TIFF"].includes(extension) ? previewUrl : "",
     thumbnailUrl: ["MODEL_IMAGE","REVISION_IMAGE"].includes(role) ? previewUrl : "",
     createdAt:text(previous.createdAt||input.createdAt||now()),
     firstLinkedAt:text(previous.firstLinkedAt||previous.createdAt||now()),

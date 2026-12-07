@@ -27,6 +27,7 @@ async function exactEvidence(c:Context<Env>,slug:string,model:Row,companyId:stri
  const links=(await c.env.DB.prepare("SELECT id,entity_type,entity_id,relation_type,is_primary,metadata,updated_at FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? LIMIT 101").bind(slug,assetId).all<Row>()).results||[];
  if(links.length>100||links.some(l=>l.entity_type==="DOCUMENT"||["INVOICE","DELIVERY_NOTE"].includes(l.relation_type)))throw Error("ARCHIVE_RELATION_CONFLICT");
  const modelLinks=links.filter(l=>l.entity_type==="MODEL");
+ if(modelLinks.some(l=>text(l.entity_id)===text(model.id)&&/^(DETACHED|HISTORY)$/.test((()=>{try{return JSON.parse(l.metadata||"{}").designRevision?.state||""}catch{return ""}})())))throw Error("ARCHIVE_REVISION_NOT_ACTIVE");
  const names=(await c.env.DB.prepare("SELECT model_name,model_code FROM model_records WHERE main_company_slug=? AND deleted_at IS NULL LIMIT 10001").bind(slug).all<Row>()).results||[];
  if(names.length>10000)throw Error("ARCHIVE_MODEL_DICTIONARY_LIMIT");
  const otherImages=role==="MODEL_IMAGE"?(await c.env.DB.prepare(`SELECT l.relative_path,l.storage_connection_id,a.file_name,${hashSql} provider_sha256 FROM file_hub_assets a JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug WHERE a.main_company_slug=? AND lower(a.file_name)=lower(?) AND a.status='AVAILABLE' AND l.is_available=1 AND a.id<>? LIMIT 101`).bind(slug,row.file_name,assetId).all<Row>()).results||[]:[];

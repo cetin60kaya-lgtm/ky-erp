@@ -2,8 +2,8 @@ export type Row=Record<string,any>;
 export const t=(v:unknown)=>String(v??"").trim();
 export const obj=(v:unknown):Row=>{try{const x=typeof v==="string"?JSON.parse(v):v;return x&&typeof x==="object"&&!Array.isArray(x)?x as Row:{}}catch{return {}}};
 export function fail(code:string,message:string,status=409):never{throw Object.assign(Error(message),{code,status})}
-export const DESIGN_REVISION_ROLES=["MODEL_IMAGE","REVISION_IMAGE","MODEL_SOURCE","SOURCE_PSD","SOURCE_AI","SOURCE_FILE","PLACEMENT","PLACEMENT_PDF","OUTGOING_DESIGN"];
-export const revisionRole=(role:string)=>["MODEL_IMAGE","REVISION_IMAGE"].includes(role)?"MODEL_IMAGE":["MODEL_SOURCE","SOURCE_PSD","SOURCE_AI","SOURCE_FILE"].includes(role)?"MODEL_SOURCE":["PLACEMENT","PLACEMENT_PDF"].includes(role)?"PLACEMENT":role;
+export const DESIGN_REVISION_ROLES=["MODEL_IMAGE","REVISION_IMAGE","MODEL_SOURCE","SOURCE_PSD","SOURCE_AI","SOURCE_FILE","PLACEMENT","PLACEMENT_PDF","PLACEMENT_IMAGE","PLACEMENT_FILE","OUTGOING_DESIGN"];
+export const revisionRole=(role:string)=>["MODEL_IMAGE","REVISION_IMAGE"].includes(role)?"MODEL_IMAGE":["MODEL_SOURCE","SOURCE_PSD","SOURCE_AI","SOURCE_FILE"].includes(role)?"MODEL_SOURCE":["PLACEMENT","PLACEMENT_PDF","PLACEMENT_IMAGE","PLACEMENT_FILE"].includes(role)?"PLACEMENT":role;
 export const hash=(v:unknown)=>/^[a-f0-9]{64}$/i.test(t(v))?t(v).toLowerCase():"";
 export const assetOf=(f:Row)=>t(f.fileHubAssetId||f.id);
 export const urlFor=(id:string)=>"/api/file-hub/files/"+encodeURIComponent(id)+"/preview";
@@ -27,7 +27,7 @@ export function projectRevisionFiles(model:Row,relations:Row[]){
  const approvedCover=managed.find(r=>revisionRole(t(r.relation_type))==="MODEL_IMAGE"&&obj(obj(r.metadata).designRevision).state==="APPROVED");
  const coverTouched=Boolean(approvedCover)||managed.some(r=>revisionRole(t(r.relation_type))==="MODEL_IMAGE"&&obj(obj(r.metadata).designRevision).coverSelectionManaged===true);
  const originalFiles=Array.isArray(model.files)?[...model.files]:[];
- for(const relation of managed){const id=t(relation.file_asset_id),role=revisionRole(t(relation.relation_type));if(!originalFiles.some(f=>assetOf(f)===id)&&relation.file_name&&obj(obj(relation.metadata).designRevision).state!=="DETACHED")originalFiles.push({id,fileHubAssetId:id,fileName:relation.file_name,role:role==="PLACEMENT"?"PLACEMENT_PDF":role,contentType:relation.mime_type,previewUrl:urlFor(id),sourceRelativePath:relation.relative_path||"",createdAt:relation.created_at,sourceSha256:obj(obj(relation.metadata).designRevision).sha256,fileHubManaged:true});}
+ for(const relation of managed){const id=t(relation.file_asset_id),role=revisionRole(t(relation.relation_type));if(!originalFiles.some(f=>assetOf(f)===id)&&relation.file_name&&obj(obj(relation.metadata).designRevision).state!=="DETACHED")originalFiles.push({id,fileHubAssetId:id,fileName:relation.file_name,role:role==="PLACEMENT"?(/^image\/(jpeg|png|webp)$/i.test(t(relation.mime_type))?"PLACEMENT_IMAGE":"PLACEMENT_PDF"):role,contentType:relation.mime_type,previewUrl:urlFor(id),sourceRelativePath:relation.relative_path||"",createdAt:relation.created_at,sourceSha256:obj(obj(relation.metadata).designRevision).sha256,fileHubManaged:true});}
  const files=originalFiles.filter((f:Row)=>byAsset.get(assetOf(f))?.state!=="DETACHED").map((f:Row)=>{
   const rev=byAsset.get(assetOf(f));return {...f,...(rev?{revisionState:rev.state,revisionGroupId:rev.groupId}:{}),...(coverTouched&&["MODEL_IMAGE","REVISION_IMAGE"].includes(f.role)?{role:assetOf(f)===t(approvedCover?.file_asset_id)?"MODEL_IMAGE":"REVISION_IMAGE"}:{})};
  });
