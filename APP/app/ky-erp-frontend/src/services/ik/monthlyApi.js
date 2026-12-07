@@ -142,8 +142,11 @@ export async function uploadIkAdvancedDocument(file, params = {}) {
   } catch (error) { throw normalizeIkWriteError(error); }
 }
 
-export async function downloadIkAdvancedDocument(documentId, fileName = "ik-evrak") {
-  return downloadFile(`/ik/advanced/documents/${encodeURIComponent(documentId)}/content`, undefined, fileName);
+export async function verifyIkAdvancedDocumentStorage(params = {}) {
+  return unwrap(await apiGet("/ik/advanced/documents/storage-check", params, freshOptions({timeoutMs:45000})));
+}
+export async function downloadIkAdvancedDocument(documentId, fileName = "ik-evrak", source) {
+  return downloadFile(`/ik/advanced/documents/${encodeURIComponent(documentId)}/content`, source === "recovery" ? {source} : undefined, fileName);
 }
 
 export async function previewIkAdvancedSgk(file, params = {}) {

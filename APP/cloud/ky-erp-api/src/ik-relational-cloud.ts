@@ -4,7 +4,8 @@ import * as XLSX from "xlsx";
 import { sgkDetectLayout, sgkOfficialRowError, sgkStrictAmount } from "./ik-sgk-flexible-columns.ts";
 import { getAuthenticatedUser } from "./auth-cloud.ts";
 import { financePeriodGuard, financeSnapshotGuard, leaveRangeGuard, closeAuditGuard, isIkGuardConflict, financeMutationAuditId } from "./ik-monthly-write-guards.ts";
-import { readIkPersonnelStorageReadiness } from "./ik-monthly-file-hub.ts";
+import { readIkPersonnelStorageReadiness, readIkPersonnelBinding } from "./ik-monthly-file-hub.ts";
+import { IK_ARCHIVE_PREFIX, encodeIkArchiveLocator, decodeIkArchiveLocator } from "./ik-private-archive-core.ts";
 import { calculatePayrollAmounts as corePayrollAmounts, resolveReferencePay as coreReferencePay, splitPayment as coreSplitPayment } from "../../../shared/ik-payroll-core.mjs";
 
 type Bindings = Cloudflare.Env;
@@ -680,33 +681,8 @@ async function listAdjustments(c: Context<AppEnv>) { return okList(c, await adju
 async function listLeaves(c: Context<AppEnv>) { return okList(c, await leaveRows(c)); }
 async function listPayrolls(c: Context<AppEnv>) { return okList(c, await payrollRows(c)); }
 
-async function saveAdjustment(c: Context<AppEnv>) {
-  const body = await bodyOf(c);
-  const companyId = companyIdOf(c, body);
-  const employeeId = text(body.employeeId || body.personId);
-  if (!(await employeeBelongsToCompany(c, employeeId, companyId))) return error(c, 400, "INVALID_EMPLOYEE", "Personel bulunamadı.");
-  const id = c.req.param("id") || text(body.id) || crypto.randomUUID();
-  const current = c.req.param("id") ? await first(c, "SELECT * FROM hr_monthly_adjustments_v2 WHERE id=? AND employee_id=?", [id, employeeId]) : null;
-  if (c.req.param("id") && !current) return error(c, 404, "NOT_FOUND", "Mesai/avans/kesinti kaydı bulunamadı.");
-  const date = hrDateOnly(body.date ?? current?.date) || hrDateOnly(nowIso());
-  const adjustmentType = text(body.adjustmentType ?? body.type ?? current?.adjustment_type) || "Mesai";
-  const hourOrDay = number(body.hourOrDay ?? body.hours ?? current?.hour_or_day);
-  const isOvertime = financeKey(adjustmentType).includes("MESAI");
-  const multiplier = overtimeMultiplierValue(body.overtimeMultiplier || overtimeMetaFromNote(current?.note).multiplier);
-  const amount = isOvertime
-    ? await overtimeAmountForEmployee(c, companyId, employeeId, hourOrDay, multiplier)
-    : number(body.amount ?? current?.amount);
-  if (isOvertime && hourOrDay <= 0) return error(c, 400, "OVERTIME_HOURS_REQUIRED", "Mesai saati sıfırdan büyük olmalıdır.");
-  const paymentMethod = isOvertime ? "Bordro" : (text(body.paymentMethod ?? current?.payment_method) || "Elden");
-  const payrollEffect = isOvertime ? "Bordroya yansir" : (text(body.payrollEffect ?? current?.payroll_effect) || "Bordrodan düş");
-  const note = isOvertime
-    ? overtimeStoredNote(body.note ?? body.description ?? overtimeMetaFromNote(current?.note).note, multiplier)
-    : (text(body.note ?? body.description ?? overtimeMetaFromNote(current?.note).note) || null);
-  const status = text(body.status ?? current?.status) || "DRAFT";
-  if (current) await c.env.DB.prepare("UPDATE hr_monthly_adjustments_v2 SET date=?,adjustment_type=?,hour_or_day=?,amount=?,payment_method=?,payroll_effect=?,note=?,status=? WHERE id=?").bind(date, adjustmentType, hourOrDay, amount, paymentMethod, payrollEffect, note, status, id).run();
-  else await c.env.DB.prepare("INSERT INTO hr_monthly_adjustments_v2 (id,employee_id,date,adjustment_type,hour_or_day,amount,payment_method,payroll_effect,note,status,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)").bind(id, employeeId, date, adjustmentType, hourOrDay, amount, paymentMethod, payrollEffect, note, status, nowIso()).run();
-  const saved = await first(c, "SELECT * FROM hr_monthly_adjustments_v2 WHERE id=?", [id]);
-  return okData(c, mapAdjustment(saved || { id, employee_id: employeeId, date, adjustment_type: adjustmentType, hour_or_day: hourOrDay, amount, payment_method: paymentMethod, payroll_effect: payrollEffect, note, status }), current ? 200 : 201);
+async function saveAdjustment(c:Context<AppEnv>){
+  return error(c,410,"IK_LEGACY_WRITE_RETIRED","Mali hareket kaydı için güncel İK Aylık ekranını kullanın.");
 }
 
 // Referans maaşı veya sabit EK güncellendiğinde bağlı personelin gerçek
@@ -1189,13 +1165,8 @@ async function deleteAdvancedFinance(c: Context<AppEnv>) {
   return okData(c, { id, deleted: true });
 }
 
-async function deleteAdjustment(c: Context<AppEnv>) {
-  const id = c.req.param("id");
-  const companyId = companyIdOf(c);
-  const row = await first(c, "SELECT a.* FROM hr_monthly_adjustments_v2 a JOIN hr_monthly_employees e ON e.id=a.employee_id WHERE a.id=? AND e.main_company_id=?", [id, companyId]);
-  if (!row) return error(c, 404, "NOT_FOUND", "Mesai/avans/kesinti kaydı bulunamadı.");
-  await c.env.DB.prepare("DELETE FROM hr_monthly_adjustments_v2 WHERE id=?").bind(id).run();
-  return okData(c, { id, deleted: true });
+async function deleteAdjustment(c:Context<AppEnv>){
+  return error(c,410,"IK_LEGACY_WRITE_RETIRED","Mali hareket silmek için güncel İK Aylık ekranını kullanın.");
 }
 
 async function saveLeave(c: Context<AppEnv>) {
@@ -1697,13 +1668,13 @@ async function advancedMonth(c: Context<AppEnv>) {
     masterEmployees: masterEmployeesWithSgk,
     rawEmployees: allEmployees,
     rawLeaves: leaves,
-    rawDocuments: documents.map((row) => ({ id: text(row.id), employeeId: text(row.employee_id), documentType: text(row.document_type), fileName: text(row.file_name), filePath: text(row.file_path), storagePath: text(row.file_path), date: hrDateOnly(row.date), status: text(row.status), note: text(row.note) })),
+    rawDocuments: documents.map(mapPrivateDocument),
     adjustments: adjustments.filter((row) => visibleEmployeeIds.has(text(row.employeeId))),
     leaves: leaves.filter((row) => visibleEmployeeIds.has(text(row.employeeId))),
     payroll: payroll.filter((row) => visibleEmployeeIds.has(text(row.employeeId))),
     documents: documents
       .filter((row) => visibleEmployeeIds.has(text(row.employee_id)))
-      .map((row) => ({ id: text(row.id), employeeId: text(row.employee_id), documentType: text(row.document_type), fileName: text(row.file_name), filePath: text(row.file_path), storagePath: text(row.file_path), date: hrDateOnly(row.date), status: text(row.status), note: text(row.note) })),
+      .map(mapPrivateDocument),
     contracts: contracts
       .filter((row) => visibleEmployeeIds.has(text(row.employee_id)))
       .map((row) => ({ id: text(row.id), employeeId: text(row.employee_id), salary: number(row.salary), roadAllowance: number(row.road_allowance), bankAmount: number(row.bank_amount), cashAmount: number(row.cash_amount), paymentType: text(row.bank_payment_type), startDate: hrDateOnly(row.contract_start || row.effective_date), endDate: hrDateOnly(row.contract_end), note: text(row.note) })),
@@ -3370,78 +3341,93 @@ async function confirmAdvancedSgk(c: Context<AppEnv>) {
 function safeIkDocumentName(value: unknown) {
   return text(value).replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "evrak.bin";
 }
-
+function privateDocumentStorageKey(companyId:string,employeeId:string,date:string,id:string,fileName:string){
+  return `ik/documents/${companyId}/${employeeId}/${date.slice(0,7)}/${id}-${safeIkDocumentName(fileName)}`;
+}
+function mapPrivateDocument(row:Row){
+  const isFileHub=text(row.file_path).startsWith(IK_ARCHIVE_PREFIX);
+  return {id:text(row.id),employeeId:text(row.employee_id),documentType:text(row.document_type),fileName:text(row.file_name),date:hrDateOnly(row.date),status:text(row.status),note:text(row.note),storageType:isFileHub?"FILE_HUB_PRIVATE":"R2_PRIVATE",storagePath:isFileHub?"Özel File Hub":"Özel ERP arşivi"};
+}
+async function verifyAdvancedDocumentStorage(c:Context<AppEnv>){
+  const companyId=companyIdOf(c);
+  try{const {verifyIkPrivateGoogleFolder}=await import("./file-hub-cloud-oauth.ts");return okData(c,await verifyIkPrivateGoogleFolder(c,companyId))}
+  catch{return error(c,409,"IK_ARCHIVE_FOLDER_UNVERIFIED","Özel File Hub klasörü doğrulanamadı. Atama, bulut oturumu ve klasör erişimini kontrol edin. Dosya yazılmadı.")}
+}
 async function uploadAdvancedDocument(c: Context<AppEnv>) {
   const form = await c.req.formData();
   const file = form.get("file");
   if (!(file instanceof File)) return error(c, 400, "FILE_REQUIRED", "Yüklenecek evrak seçilmelidir.");
   if (file.size <= 0) return error(c, 400, "FILE_EMPTY", "Seçilen evrak boş.");
   if (file.size > 25 * 1024 * 1024) return error(c, 413, "FILE_TOO_LARGE", "İK evrakı en fazla 25 MB olabilir.");
-
   const body: Row = {};
   for (const [key, value] of form.entries()) if (!(value instanceof File)) body[key] = value;
   const companyId = companyIdOf(c, body);
   const employeeId = text(body.employeeId);
-  if (!(await employeeBelongsToCompany(c, employeeId, companyId))) {
-    return error(c, 400, "INVALID_EMPLOYEE", "Evrak için geçerli personel seçilmelidir.");
-  }
-
+  if (!(await employeeBelongsToCompany(c, employeeId, companyId))) return error(c,400,"INVALID_EMPLOYEE","Evrak için geçerli personel seçilmelidir.");
+  const binding=await readIkPersonnelBinding(c.env.DB,companyId);
+  if(binding.state!=="BINDING_MISSING"&&binding.state!=="CONFIGURED_UNVERIFIED")return error(c,409,"IK_ARCHIVE_BINDING_INVALID","Özel File Hub ataması eksik veya desteklenmiyor. Yanlış depolamaya kayıt yapılmadı.");
   const id = crypto.randomUUID();
   const documentDate = hrDateOnly(body.date) || hrTodayIstanbul();
   const fileName = text(file.name) || "evrak.bin";
-  const storageKey = `ik/documents/${companyId}/${employeeId}/${documentDate.slice(0, 7)}/${id}-${safeIkDocumentName(fileName)}`;
+  const storageKey = privateDocumentStorageKey(companyId,employeeId,documentDate,id,fileName);
+  const documentType=text(body.documentType || "Personel evrağı");
+  const status=text(body.status || "KAYITLI");
+  let path=storageKey,storageType="R2_PRIVATE";
+  // Preserve a private recovery original: provider/key outages must not destroy HR records.
   await c.env.FILES.put(storageKey, file.stream(), {
     httpMetadata: { contentType: file.type || "application/octet-stream" },
-    customMetadata: {
-      originalName: fileName.slice(0, 512),
-      employeeId,
-      companyId,
-      documentType: text(body.documentType || "Personel evrağı").slice(0, 128),
-    },
+    customMetadata: { originalName: fileName.slice(0,512), employeeId, companyId, documentType:documentType.slice(0,128) },
   });
-
   try {
-    await c.env.DB.prepare(`INSERT INTO hr_employee_documents
+    if(binding.state==="CONFIGURED_UNVERIFIED"){
+      try{
+        const {archiveIkPrivateDocument}=await import("./file-hub-cloud-oauth.ts");
+        const locator=await archiveIkPrivateDocument(c,companyId,employeeId,id,await file.arrayBuffer());
+        path=encodeIkArchiveLocator(locator);storageType="FILE_HUB_PRIVATE";
+      }catch{
+        await c.env.FILES.delete(storageKey).catch(()=>undefined);
+        return error(c,409,"IK_ARCHIVE_WRITE_UNVERIFIED","File Hub yükleme ve okuma doğrulanamadı. Evrak kaydı oluşturulmadı. Sağlayıcıda belirsiz şifreli dosya kalmış olabilir; otomatik tekrar yapılmadı.");
+      }
+    }
+    await c.env.DB.batch([
+      c.env.DB.prepare(`INSERT INTO hr_employee_documents
       (id,employee_id,document_type,file_name,file_path,date,status)
-      VALUES (?,?,?,?,?,?,?)`)
-      .bind(id, employeeId, text(body.documentType || "Personel evrağı"), fileName, storageKey, documentDate, text(body.status || "KAYITLI"))
-      .run();
-  } catch (cause) {
-    await c.env.FILES.delete(storageKey).catch(() => undefined);
+      VALUES (?,?,?,?,?,?,?)`).bind(id,employeeId,documentType,fileName,path,documentDate,status),
+      ikAuditStatement(c,{mainCompanyId:companyId,period:documentDate.slice(0,7),employeeId,entityType:"EVRAK",action:"UPLOAD",summary:"İK evrakı kaydedildi.",details:{id,documentType,storageType,note:text(body.note),size:file.size,providerVerified:storageType==="FILE_HUB_PRIVATE"}}),
+    ]);
+  } catch(cause) {
+    await c.env.FILES.delete(storageKey).catch(()=>undefined);
     throw cause;
   }
-
-  await audit(c, {
-    mainCompanyId: companyId,
-    period: documentDate.slice(0, 7),
-    employeeId,
-    entityType: "EVRAK",
-    action: "UPLOAD",
-    summary: `${fileName} İK evrakı yüklendi.`,
-    details: { id, documentType: text(body.documentType), storageKey, note: text(body.note), size: file.size },
-  });
-  return okData(c, { id, employeeId, documentType: text(body.documentType || "Personel evrağı"), fileName, storagePath: storageKey, date: documentDate, status: text(body.status || "KAYITLI") }, 201);
+  return okData(c,{id,employeeId,documentType,fileName,storageType,date:documentDate,status},201);
 }
 
 async function downloadAdvancedDocument(c: Context<AppEnv>) {
   const companyId = companyIdOf(c);
   const documentId = text(c.req.param("documentId"));
-  const row = await first(c, `SELECT d.id,d.file_name,d.file_path,d.document_type
+  const row = await first(c, `SELECT d.id,d.employee_id,d.file_name,d.file_path,d.document_type,d.date
       FROM hr_employee_documents d
       JOIN hr_monthly_employees e ON e.id=d.employee_id
       WHERE d.id=? AND e.main_company_id=? LIMIT 1`, [documentId, companyId]);
-  if (!row) return error(c, 404, "DOCUMENT_NOT_FOUND", "Evrak bulunamadı.");
-  const storageKey = text(row.file_path);
-  if (!storageKey) return error(c, 404, "DOCUMENT_FILE_MISSING", "Evrak dosya bağlantısı bulunamadı.");
-  const object = await c.env.FILES.get(storageKey);
-  if (!object?.body) return error(c, 404, "DOCUMENT_OBJECT_MISSING", "Evrak dosyası depolamada bulunamadı.");
-  const headers = new Headers();
-  object.writeHttpMetadata(headers);
-  headers.set("Cache-Control", "private, no-store");
-  headers.set("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(text(row.file_name) || "evrak")}`);
-  headers.set("X-Content-Type-Options","nosniff");
-  if (object.etag) headers.set("ETag", object.etag);
-  return new Response(object.body, { status: 200, headers });
+  if (!row) return error(c,404,"DOCUMENT_NOT_FOUND","Evrak bulunamadı.");
+  const storageKey=text(row.file_path);
+  if(!storageKey)return error(c,404,"DOCUMENT_FILE_MISSING","Evrak dosya bağlantısı bulunamadı.");
+  const headers=new Headers({"Cache-Control":"private, no-store","Content-Disposition":`attachment; filename*=UTF-8''${encodeURIComponent(text(row.file_name)||"evrak")}`,"X-Content-Type-Options":"nosniff","Content-Type":"application/octet-stream"});
+  const employeeId=text(row.employee_id);
+  const fileHub=storageKey.startsWith(IK_ARCHIVE_PREFIX);
+  if(fileHub&&c.req.query("source")!=="recovery"){
+    try{
+      const {readIkPrivateDocument}=await import("./file-hub-cloud-oauth.ts");
+      const bytes=await readIkPrivateDocument(c,companyId,employeeId,documentId,decodeIkArchiveLocator(storageKey));
+      return new Response(bytes,{status:200,headers});
+    }catch{return error(c,409,"IK_ARCHIVE_READ_UNVERIFIED","File Hub orijinali doğrulanamadı. Özel ERP yedeğini ayrı indirme işlemiyle kullanabilirsiniz.")}
+  }
+  const key=fileHub?privateDocumentStorageKey(companyId,employeeId,hrDateOnly(row.date),documentId,text(row.file_name)):storageKey;
+  // Never use a document row as an arbitrary R2 object reader.
+  if(!key.startsWith(`ik/documents/${companyId}/${employeeId}/`)||key.split("/").some(part=>part===".."||part==="."))return error(c,404,"DOCUMENT_FILE_MISSING","Evrak depolama kapsamı doğrulanamadı.");
+  const object=await c.env.FILES.get(key);
+  if(!object?.body)return error(c,404,"DOCUMENT_OBJECT_MISSING","Özel ERP evrak dosyası bulunamadı.");
+  return new Response(object.body,{status:200,headers});
 }
 
 async function runAdvancedCloseCheck(c: Context<AppEnv>) {
@@ -4284,6 +4270,7 @@ async function cancelAdvancedLeave(c: Context<AppEnv>) {
 
 const IK_RETIRED_WRITE_ROUTES = new Set([
   "/api/ik/monthly-employees/leave-balances",
+  "/api/ik/monthly-adjustments",
   "/api/ik/leaves",
   "/api/ik/advanced/payroll/override",
 ]);
@@ -4339,7 +4326,7 @@ async function ikRelationalAccess(c: Context<AppEnv>): Promise<Response | null> 
 
   if (!readOnly && (
     IK_RETIRED_WRITE_ROUTES.has(path) ||
-    /^\/api\/ik\/leaves\/[^/]+$/.test(path) ||
+    /^\/api\/ik\/(?:leaves|monthly-adjustments)\/[^/]+$/.test(path) ||
     path === "/api/ik/advanced/payroll/override"
   )) return error(c, 410, "IK_LEGACY_WRITE_RETIRED", "Eski İK yazma yolu kapatıldı. Güncel Personel / İzin / Bordro ekranını kullanın.");
 
@@ -4398,6 +4385,7 @@ export function registerIkRelationalCloudRoutes(app: Hono<AppEnv>) {
   app.post("/api/ik/advanced/settlement-draft", protect(saveAdvancedSettlementDraft));
   app.post("/api/ik/advanced/sgk/preview", protect(previewAdvancedSgk));
   app.post("/api/ik/advanced/sgk/confirm", protect(confirmAdvancedSgk));
+  app.get("/api/ik/advanced/documents/storage-check", protect(verifyAdvancedDocumentStorage));
   app.post("/api/ik/advanced/documents/upload", protect(uploadAdvancedDocument));
   app.get("/api/ik/advanced/documents/:documentId/content", protect(downloadAdvancedDocument));
   app.post("/api/ik/advanced/close-check", protect(runAdvancedCloseCheck));
