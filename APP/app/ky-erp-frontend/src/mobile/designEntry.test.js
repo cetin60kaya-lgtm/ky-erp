@@ -1,4 +1,5 @@
 import test from "node:test";
+import {setImmediate} from "node:timers";
 import assert from "node:assert/strict";
 import {designQrPath,designDeviceApproved,designRoleAllowed,createDesignImageGate} from "./designEntry.js";
 test("only official canonical model QR, no external redirects or token query",()=>{
