@@ -82,7 +82,7 @@ test("IK refresh uses canonical personnel and latest-wins request guard", () => 
 
   assert.match(page, /loadRequestRef = useRef/);
   assert.match(page, /if \(activeRequest\.promise\) \{/);
-  assert.match(page, /if \(!force && activeRequest\.key === requestKey\) return activeRequest\.promise/);
+  assert.match(page, /if \(!afterWrite && activeRequest\.key === requestKey\) return activeRequest\.promise/);
   assert.match(page, /loadRequestRef\.current\.seq !== requestId/);
   assert.match(page, /canonicalEmployeeIds/);
   assert.match(page, /currentIds\.has\(item\.employeeId\)/);
@@ -209,18 +209,20 @@ test("ordinary refresh serializes active reads; confirmed write refresh supersed
   const page = frontend("pages/modules/ik/monthly/IkAdvancedMonthly.jsx");
 
   assert.match(page, /const load = useCallback\(async \(\{ force = false, silent = false, afterWrite = false \} = \{\}\) =>/);
-  assert.match(page, /if \(!force && activeRequest\.key === requestKey\) return activeRequest\.promise/);
-  assert.match(page, /if \(!afterWrite && activeRequest\.key === requestKey\) \{\s*try \{ await activeRequest\.promise; \}/);
+  assert.match(page, /if \(!afterWrite && activeRequest\.key === requestKey\) return activeRequest\.promise/);
+  assert.match(page, /const requestId = activeRequest\.seq \+ 1/);
   assert.match(page, /load\(\{ force: true, silent: true, afterWrite: true \}\)/);
   assert.match(page, /loadRequestRef\.current\.seq !== requestId \|\| currentDataScopeRef\.current !== requestKey/);
   assert.match(page, /const go = \(target\) => \{[\s\S]*load\(\{ force: true \}\)/);
 });
 
 
-test("serialized refresh stays single-active across period changes", () => {
+test("same-scope reads coalesce; a new period invalidates obsolete responses without waiting", () => {
   const page = frontend("pages/modules/ik/monthly/IkAdvancedMonthly.jsx");
   assert.match(page, /if \(activeRequest\.promise\) \{/);
-  assert.match(page, /try \{ await activeRequest\.promise; \}/);
+  assert.match(page, /if \(!afterWrite && activeRequest\.key === requestKey\) return activeRequest\.promise/);
+  assert.match(page, /const requestId = activeRequest\.seq \+ 1/);
+  assert.match(page, /currentDataScopeRef\.current !== requestKey/);
   assert.match(page, /loadRequestRef\.current\.seq !== requestId/);
 });
 
@@ -280,7 +282,7 @@ test("IK overview is finance-focused and leaves live attendance operations to PD
   assert.doesNotMatch(page, /Bugün gelmeyen/);
   assert.doesNotMatch(page, /Eksik basım/);
   assert.doesNotMatch(page, /Bugün yıllık izinde/);
-  assert.match(page, /Akıllı İK Kontrol Merkezi/);
+  assert.match(page, /Kontrol ve yapılacak işler/);
   assert.match(page, /Hızlı Finans İşlemleri/);
   assert.match(page, /Giriş\/çıkış, puantaj, vardiya, terminal ve izin hareketleri PDKS bölümündedir/);
   assert.match(page, /Mesai Ekle/);

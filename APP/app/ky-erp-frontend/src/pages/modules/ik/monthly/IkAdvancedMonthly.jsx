@@ -582,21 +582,24 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
         const payrollRequest = readIkPayrollAfterPeriod(periodRequest,
           state => Boolean(state?.prepared) && (!state.mainCompanyId || canonicalCompanySlug(state.mainCompanyId) === canonicalCompanySlug(companyId)),
           () => getIkAdvancedPayroll(params({ mainCompanyId: companyId, year, month })));
-        const auxiliary = Promise.allSettled([
-          getIkAdvancedAuditLogs(params({ mainCompanyId: companyId, period, limit: 180 })),
-          getIkAdvancedLeaveCenter(params({ mainCompanyId: companyId, year, from: "2020-01-01", to: `${year + 1}-12-31` })),
-        ]);
+        const auditRequest = Promise.allSettled([getIkAdvancedAuditLogs(params({ mainCompanyId: companyId, period, limit: 180 }))]);
+        const leaveRequest = Promise.allSettled([getIkAdvancedLeaveCenter(params({ mainCompanyId: companyId, year, from: "2020-01-01", to: `${year + 1}-12-31` }))]);
         setLeaveCenterWarning("İzin bakiyesi güncelleniyor. Güncel sonuç gelene kadar izin kaydı kapalı.");
         const periodResults = Promise.allSettled([periodRequest, payrollRequest]);
-        const result = await getIkAdvancedMonth(params({ mainCompanyId: companyId, year, month }));
+        const [resultState] = await Promise.allSettled([getIkAdvancedMonth(params({ mainCompanyId: companyId, year, month }))]);
+        if (resultState.status !== "fulfilled") throw resultState.reason;
+        const result = resultState.value;
         if (result?.mainCompanyId && canonicalCompanySlug(result.mainCompanyId) !== canonicalCompanySlug(companyId)) {
           throw new Error("İK şirket kimliği uyuşmuyor. Yanlış firmaya ait personel veya bordro gösterilmedi.");
         }
         // Optional queries finish separately; they cannot keep a confirmed card saving.
-        void auxiliary.then(([auditState, centerState]) => {
+        void auditRequest.then(([auditState]) => {
+          if (loadRequestRef.current.seq !== requestId || currentDataScopeRef.current !== requestKey) return;
+          setLogs(auditState.status === "fulfilled" ? safeList(auditState.value) : []);
+        });
+        void leaveRequest.then(([centerState]) => {
           if (loadRequestRef.current.seq !== requestId || currentDataScopeRef.current !== requestKey) return;
           const center = centerState.status === "fulfilled" ? centerState.value : null;
-          setLogs(auditState.status === "fulfilled" ? safeList(auditState.value) : []);
           setLeaveCenter(center || { policy: {}, plans: [], conflicts: [], employees: [], cashRequests: [] });
           setLeaveCenterWarning(center ? "" : "Yıllık İzin merkezi yüklenemedi. Bakiye doğrulanamadı; izin işlemleri geçici olarak durduruldu.");
           if (center?.policy) setPolicyDraft(center.policy);
@@ -1100,7 +1103,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     }
     setPage(target);
     setNotice("");
-    load({ force: true });
+    if (!scopeReady) load({ force: true });
   };
 
   const openNewPerson = () => {
@@ -2996,7 +2999,7 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
           <div className="group"><span className={`badge ${periodPrepared ? "green" : "orange"}`}>{MONTHS[month - 1]} {year} · {payrollReadyText}</span><span className={`badge ${smartIssues.length ? "orange" : "green"}`}>{smartIssues.length ? `${smartIssues.length} kontrol` : "Kontroller temiz"}</span></div>
         </div>
         
-        <div className={`warnline ${periodPrepared ? "ok" : "warn"}`}>
+        <div className={`warnline ${periodPrepared && !periodLoading && payrollReady ? "ok" : "warn"}`}>
           <b>Ödeme dönemi: {MONTHS[month - 1]} {year}</b> · Ay bir kez hazırlandığında firma bazında sunucuya kaydedilir ve tekrar hazırlanmaz.
           {periodLoading ? <span> Dönem bilgisi doğrulanıyor.</span> : periodCheckFailed
             ? <><span> Dönem durumu sunucudan doğrulanamadı.</span> <button className="btn" onClick={() => load({ force: true })}>Yenile</button></>
@@ -3024,7 +3027,8 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
           <div className="ch"><div><b>Kontrol ve yapılacak işler</b><span>Bordro, ödeme ve evrak tarafında dikkat isteyen maddeler.</span></div></div>
           <table><tbody>
             {smartIssues.map((item, index) => <tr key={`${item.title}-${index}`}><td><span className={`badge ${item.tone}`}>!</span></td><td><b>{item.title}</b><br/><span>{item.detail}</span></td><td><button className="btn" onClick={item.action}>{item.actionLabel}</button></td></tr>)}
-            {!smartIssues.length && <tr><td><span className="badge green">OK</span></td><td><b>Kontroller temiz</b><br/><span>Bordro, ödeme ve evrak kontrollerinde açık görünmüyor.</span></td><td>-</td></tr>}
+            {periodLoading && <tr><td>…</td><td><b>Dönem kontrolleri yükleniyor</b></td><td>—</td></tr>}
+            {!periodLoading && !smartIssues.length && <tr><td><span className="badge green">OK</span></td><td><b>Kontroller temiz</b><br/><span>Bordro, ödeme ve evrak kontrollerinde açık görünmüyor.</span></td><td>-</td></tr>}
           </tbody></table>
         </div>
 
@@ -3096,9 +3100,10 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
               })}
               {!filteredMasterEmployees.length && <div className="ik-pro-empty">Filtreye uygun HKN personeli bulunamadı.</div>}
             </div>
+            {profile && <div className="ik-roster-footer"><span>{filteredMasterEmployees.length} / {masterEmployees.length} kayıt</span><button type="button" className="btn" onClick={() => document.getElementById("ik-person-profile")?.scrollIntoView({block:"start"})}>Seçili Kartı Göster</button></div>}
           </aside>
 
-          <div className="ik-pro-profile card" id="ik-person-profile">
+          <div className="ik-pro-profile card" id="ik-person-profile" tabIndex={-1}>
             {profile ? <>
               <div className="ik-pro-profile-head">
                 <span className="ik-pro-avatar large">{initials(profile)}</span>
@@ -3297,9 +3302,10 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
               })}
               {!leaveRoster.length && <div className="empty-panel">Filtreye uygun personel yok.</div>}
             </div>
+            {person && <div className="ik-roster-footer"><span>{leaveRoster.length} kayıt</span><button type="button" className="btn" onClick={() => document.getElementById("ik-leave-profile")?.scrollIntoView({block:"start"})}>Seçili İzin Dosyası</button></div>}
           </aside>
 
-          <main className="ik-leave-person-file" id="ik-leave-profile">
+          <main className="ik-leave-person-file" id="ik-leave-profile" tabIndex={-1}>
             {!person ? <div className="card empty-panel">İzin dosyasını açmak için soldan personel seçin.</div> : <>
               <div className="ik-leave-person-hero">
                 <div className="ik-leave-person-id">
