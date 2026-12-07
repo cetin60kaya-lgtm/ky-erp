@@ -1,5 +1,9 @@
 # KY ERP — GÜNCEL DEVAM + YAPILAN İŞLER ANA KAYNAĞI
 
+## 07.12.2026 — KY DESEN Android/iPhone tek sürüm dağıtım kararı
+
+Android native kabuk ve iPhone PWA aynı /mobile/desen arayüz, dört menü, API ve cihaz onayını kullanır. Ayrı web/DB, parola, PSD veya offline veri kopyası yok. Web sürümü açılışta güncel, açık uygulama release farkında Yenile bildirimi. Android kaynak projesi REV001 eklendi; gerçek DESEN preflight SDK/JDK/Gradle ve yayın anahtarı eksik. İmzalı APK, DAL, gerçek Android/iPhone kurulum ve iptal kabulü bekliyor; henüz dağıtım yok. Native kabuk değişiklikleri aynı imzalı APK gerektirir. Kullanıcı ekranıyla #796 canlı giriş ve Turnstile doğrulandı; personel girişi ve yetki iptali henüz doğrulanmadı.
+
 ## 07.12.2026 — Taslak iç kontrol / İşNet gönderim kabulü ayrımı
 
 #795 merge 3d8624f, CI 47757774342 ve Worker release 47758017010 SUCCESS, Pages SUCCESS. #794 ve #795 ana dalda. Kaynaklı taslak için iç alan/atomik rezervasyon kontrolü ile resmî mutabakat ayrılır; CHECKED resmî gönderim yetkisi değildir. Vergi, taşıma ve döviz kontrolleri korunur. TEST UBL üretici kaynak kimliğini yok sayarak XML hazırlayamaz; güvenilir resmî kaynak çözümleyici ve kalem tahsisi kanıtı olmadan UBL_SOURCE_RECONCILIATION_REQUIRED. #733, #734, #764 eski açık ve çakışmalı; otomatik merge edilmez. Gerçek canlı taslak ve İşNet nihai TEST 1300/üretim gönderim kabulü açık; kullanıcı verisi değiştirilmedi, gönderim açılmadı. Yeni CI/yayın kanıtı ayrı.
