@@ -1,3 +1,4 @@
+import {parseSoapXml} from "./isnet-soap-read.ts";
 import { packageWeightFromItem } from "./e-belge-document-automation.ts";
 
 type Row = Record<string, any>;
@@ -13,7 +14,6 @@ const normalize = (value: unknown) =>
     .replace(/[^A-Z0-9]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
-const cleanTax = (value: unknown) => text(value).replace(/\D/g, "");
 const directionOf = (value: unknown) => /OUT|GIDEN/i.test(upper(value)) ? "OUTGOING" : "INCOMING";
 
 function documentTypeOf(value: unknown, direction: string) {
@@ -158,8 +158,12 @@ export function parseCanonicalEBelgeUbl(xml: string, directionInput: string): Ro
       code: "UBL_TR_UNSAFE_XML",
     });
   }
-  const invoice = /<(?:[A-Za-z0-9_]+:)?Invoice\b/i.test(xml);
-  const dispatch = /<(?:[A-Za-z0-9_]+:)?DespatchAdvice\b/i.test(xml);
+  const root=parseSoapXml(xml);
+  const u="urn:oasis:names:specification:ubl:schema:xsd:",a=u+"CommonAggregateComponents-2",b=u+"CommonBasicComponents-2";
+  const invoice = root.local==="Invoice"&&(root.uri===u+"Invoice-2"||root.uri==="");
+  const dispatch = root.local==="DespatchAdvice"&&(root.uri===u+"DespatchAdvice-2"||root.uri==="");
+  const rootValue=(name:string)=>{const ns=root.children.filter((n:Row)=>n.uri===b&&n.local===name);return ns.length===1&&!ns[0].children.length?text(ns[0].text):""};
+  const taxIdentity=(name:string)=>{const ps=root.children.filter((n:Row)=>n.uri===a&&n.local===name).flatMap((n:Row)=>n.children.filter((p:Row)=>p.uri===a&&p.local==="Party"));if(ps.length!==1)return "";const ids=ps[0].children.filter((n:Row)=>n.uri===a&&n.local==="PartyIdentification").flatMap((n:Row)=>n.children.filter((v:Row)=>v.uri===b&&v.local==="ID"));const typed=ids.filter((v:Row)=>["VKN","TCKN"].includes(v.attrs.schemeID));const selected=typed.length?typed:ids.filter((v:Row)=>!v.attrs.schemeID);if(selected.length!==1||selected[0].children.length)return "";const id=text(selected[0].text),scheme=selected[0].attrs.schemeID;return (scheme==="TCKN"?/^\d{11}$/:scheme==="VKN"?/^\d{10}$/:/^\d{10,11}$/).test(id)?id:""};
   if (!invoice && !dispatch) {
     throw Object.assign(new Error("Dosya UBL-TR fatura/irsaliye olarak tanınmadı."), {
       code: "UBL_TR_NOT_RECOGNIZED",
@@ -180,11 +184,11 @@ export function parseCanonicalEBelgeUbl(xml: string, directionInput: string): Ro
   const customerDetails=partyDetails(customer);
   const counterpartyDetails=direction==="INCOMING"?supplierDetails:customerDetails;
   const supplierName = xmlTag(supplier, ["RegistrationName", "Name"]);
-  const supplierTaxNo = cleanTax(xmlTag(supplier, ["CompanyID", "ID"]));
+  const supplierTaxNo = taxIdentity(invoice?"AccountingSupplierParty":"DespatchSupplierParty");
   const customerName = xmlTag(customer, ["RegistrationName", "Name"]);
-  const customerTaxNo = cleanTax(xmlTag(customer, ["CompanyID", "ID"]));
-  const documentNo = xmlRootField(xml, "ID");
-  const issueDate = xmlRootField(xml, "IssueDate");
+  const customerTaxNo = taxIdentity(invoice?"AccountingCustomerParty":"DeliveryCustomerParty");
+  const documentNo = rootValue("ID");
+  const issueDate = rootValue("IssueDate");
   const legal = xmlBlocks(xml, "LegalMonetaryTotal")[0] || "";
   const taxTotalBlock = xmlBlocks(xml, "TaxTotal")[0] || "";
   const lineName = invoice ? "InvoiceLine" : "DespatchLine";
@@ -262,7 +266,7 @@ export function parseCanonicalEBelgeUbl(xml: string, directionInput: string): Ro
       ? (xmlTag(xml, ["InvoiceTypeCode"]) || xmlTag(xml, ["ProfileID"]) || "INVOICE")
       : "DISPATCH", direction),
     documentNo,
-    uuid: xmlTag(xml, ["UUID"]),
+    uuid: rootValue("UUID"),
     issueDate,
     dueDate: xmlTag(xml, ["DueDate"]),
     currency: xmlTag(xml, ["DocumentCurrencyCode"]) || "TRY",
