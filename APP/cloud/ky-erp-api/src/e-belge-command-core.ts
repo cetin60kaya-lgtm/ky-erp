@@ -57,3 +57,17 @@ export function resolveDirectFields(intent:DirectIntent,item:{partyId:string;des
  // An explicit price can form a working draft, never an automatically approved submission.
  return {missing,provenance,payload:{partyId:item.partyId,issueDate:date,scenario,currency,lines:[{catalogId:item.catalogId,description:item.description,unit,quantity:intent.quantity,price,vatRate,discountRate:"0",freeKind:"",note:""}],driver,plate,deliveryAddress,dispatchTime,dispatchDate,carrier:text(defaults.carrier),note:""}};
 }
+
+// Existing exact customer profile wins; otherwise use verified historical evidence.
+// A tenant-wide default must not silently replace a customer's own established scenario.
+export function existingInvoiceScenario(raw:unknown,partyId:string,history:{scenario:unknown;documentNo:unknown}|null){
+ const obj=raw&&typeof raw==="object"&&!Array.isArray(raw)?raw as Row:{};
+ const profiles=Array.isArray(obj.profiles)?obj.profiles.filter(p=>p&&typeof p==="object"&&text(p.companyId)===partyId):[];
+ const exact=storedWorkflowFields({...obj,profiles},partyId);
+ if(exact.conflict)return {status:"CONFLICT" as const,scenario:"",source:"",documentNo:""};
+ const configured=(exact.fields as Record<string,string>).scenario;
+ if(configured&&["TEMELFATURA","TICARIFATURA"].includes(configured))return {status:"FOUND" as const,scenario:configured,source:"CUSTOMER_PROFILE",documentNo:""};
+ const scenario=text(history?.scenario),documentNo=text(history?.documentNo);
+ if(documentNo&&["TEMELFATURA","TICARIFATURA","EARSIVFATURA"].includes(scenario))return {status:"FOUND" as const,scenario,source:"VERIFIED_HISTORY",documentNo};
+ return {status:"UNAVAILABLE" as const,scenario:"",source:"",documentNo:""};
+}
