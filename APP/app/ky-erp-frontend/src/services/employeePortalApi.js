@@ -1,6 +1,6 @@
 // KY ERP personel oz servis: firma-personel-cihaz anahtari IndexedDB'de tutulur.
 // Ozel anahtar disariya aktarilmaz; personel portal istegi sunucuda imza ve nonce ile dogrulanir.
-import { API_BASE } from "../utils/api";
+import { API_BASE, apiFetch } from "../utils/api";
 import {getStaffSession} from "../mobile/personnelSession";
 
 const API = String(API_BASE).replace(/\/+$/, "");
@@ -69,7 +69,12 @@ export async function registerPersonnelDevice(account,kind,label) {
   await storeKey(keyOf(account),{deviceId:registered.id,privateKey:pair.privateKey,kind,label});
   return registered;
 }
-export async function managerPersonnelRequest(path,{method="GET",body,companySlug=""}={}) {
-  const q=method==="GET"?"?companySlug="+encodeURIComponent(companySlug):"";
-  return personnelRequest("employee-portal/admin/"+path+q,{method,body:body===undefined&&method!=="GET"?{companySlug}:body});
+export async function managerPersonnelRequest(path,{method="GET",body,companySlug="",signal}={}) {
+  // Administration must use the canonical ERP manager session, never the
+  // independent personnel session stored in the same browser.
+  const payload=await apiFetch("/employee-portal/admin/"+path,{
+    method,signal,cache:"no-store",timeoutMs:15000,
+    ...(method==="GET"?{params:{companySlug}}:{body:body??{companySlug}}),
+  });
+  return payload?.data;
 }
