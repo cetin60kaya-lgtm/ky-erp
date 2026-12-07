@@ -2989,3 +2989,8 @@
 @media(max-width:440px){.modal-bg .personnel-card-dialog .ik-card-identity-grid .form{grid-template-columns:1fr}.modal-bg .prepayroll-dialog .ik-final-footer-actions{width:100%}.modal-bg .prepayroll-dialog .ik-final-footer-actions .primary{flex:1}.modal-bg .prepayroll-dialog .payroll-person-rail-list{grid-template-columns:1fr}}
 
 @media(max-width:580px){.modal-bg:has(.personnel-card-dialog),.modal-bg:has(.prepayroll-dialog){padding:8px}.modal-bg .prepayroll-dialog .ik-final-payment-hero b{font-size:16px}.modal-bg .prepayroll-dialog .ik-final-result-lines{grid-template-columns:repeat(2,minmax(0,1fr))}.modal-bg .prepayroll-dialog .ik-final-result-lines b{font-size:12px}.modal-bg .personnel-card-dialog .inline-action-field{flex-wrap:wrap}.modal-bg .personnel-card-dialog .inline-action-field .btn{max-width:100%}.modal-bg .personnel-card-dialog .ik-dialog-jump{position:static}.modal-bg .prepayroll-dialog .person-modal-nav{position:static}.modal-bg .prepayroll-dialog .payroll-final-main{scroll-padding-top:0}.modal-bg .personnel-card-dialog .mb{scroll-padding-top:0}}
+
+/* Interior navigation scrolls naturally; only save footer remains outside scrolling. */
+.modal-bg .personnel-card-dialog .ik-dialog-jump,.modal-bg .prepayroll-dialog .person-modal-nav{position:static;top:auto;z-index:auto;box-shadow:none}
+.modal-bg .personnel-card-dialog .mb,.modal-bg .prepayroll-dialog .payroll-final-main{scroll-padding-top:0}
+.modal-bg .prepayroll-dialog .payroll-person-rail-head small{font-size:12px;line-height:1.45;font-weight:500}

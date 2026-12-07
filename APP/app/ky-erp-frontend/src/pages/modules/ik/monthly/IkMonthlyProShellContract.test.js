@@ -457,3 +457,15 @@ test("personnel payment plan updates immediately and preserves one calculated re
   assert.match(css,/\.payroll-person-rail-list button b\{white-space:normal;overflow:visible;text-overflow:clip/);
   assert.match(css,/\.ik-dialog-fixed-footer\{flex:0 0 auto/);
 });
+
+test("single card channel and nonsticky modal navigation", () => {
+ assert.match(monthly,/Ödeme Tipi · Personel Kartı/);
+ assert.match(monthly,/!updatePersonnelCard && !paymentChannelConfirmed/);
+ assert.match(css,/\.ik-dialog-jump,\.modal-bg \.prepayroll-dialog \.person-modal-nav\{position:static/);
+});
+
+ test("mixed payment keeps invalid raw bank input and blocks save before normalization", () => {
+   assert.match(monthly,/next\.cash = manual\.valid \? manual\.cash : ""/);
+   assert.ok(monthly.indexOf("const selectedMaster = masterEmployees.find") < monthly.indexOf("const bankBasis = num(editor.bank)"));
+   assert.match(monthly,/if \(!manual\.valid\) return setModalDraft/);
+ });
