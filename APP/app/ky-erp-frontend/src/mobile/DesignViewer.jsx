@@ -255,6 +255,7 @@ export default function DesignViewer({modelId}){
           await reload();return;
         }
         setAccessBlocked(false);
+        setMessage(previous=>previous==="Bağlantı veya cihaz yetkisi doğrulanamadı. Tekrar kontrol ediliyor."?"":previous);
         const nextStatus=fresh.devices?.find(d=>d.id===local?.deviceId)?.status;
         if(fresh.accountApproved!==account.accountApproved||nextStatus!==deviceStatus||fresh.occupation!==account.occupation||fresh.mobileEnabled!==account.mobileEnabled||fresh.workplaceEnabled!==account.workplaceEnabled||fresh.employeeActive!==account.employeeActive){setAccount(fresh);setDevice(local);}
       }catch(error){

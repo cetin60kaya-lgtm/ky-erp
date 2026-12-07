@@ -18,3 +18,12 @@ test("DESEN production route has an isolated static entry and no lazy bootstrap"
  assert.ok(routeLines.indexOf("/mobile/desen /desen 200")>=0);
  assert.ok(routeLines.indexOf("/mobile/desen/* /desen 200")<routeLines.indexOf("/* /index.html 200"));
 });
+
+test("DESEN transport has bounded requests and preserves caller cancellation",()=>{
+ const api=read("../services/employeePortalApi.js");
+ assert.ok(api.includes("const controller=new AbortController();let timedOut=false"));
+ assert.ok(api.includes("clearTimeout(timer);signal?.removeEventListener"));
+ assert.ok(api.includes('code:"REQUEST_TIMEOUT"'));
+ assert.ok(api.includes('code:"NETWORK_ERROR"'));
+ assert.ok(api.includes('X-KYERP-Employee-Signature'));
+});

@@ -15,3 +15,14 @@ test("only the XML status GET shares auth within one request; parallel actors an
  const post=new Request(url,{method:"POST"});
  assert.equal(await memo(post,db,load),5);assert.equal(await memo(post,db,load),6);
 });
+
+test("DESEN list requests share auth only within one request; mutations and explicit tokens stay independent",async()=>{
+ const memo=archiveRequestAuthMemo<number>(),db={};let reads=0;const load=async()=>++reads;
+ for(const [path,method] of [["account","GET"],["admin/desen-shared","GET"],["design-viewer/catalog","POST"]]){
+  const req=new Request("https://api.kyerp.net/api/employee-portal/"+path,{method});const before=reads;
+  assert.equal(await memo(req,db,load),before+1);assert.equal(await memo(req,db,load),before+1);
+  assert.equal(await memo(req,db,load,true),before+2);assert.equal(await memo(new Request(req),db,load),before+3);
+ }
+ const mutation=new Request("https://api.kyerp.net/api/employee-portal/admin/desen-shared",{method:"POST"});const before=reads;
+ assert.equal(await memo(mutation,db,load),before+1);assert.equal(await memo(mutation,db,load),before+2);
+});
