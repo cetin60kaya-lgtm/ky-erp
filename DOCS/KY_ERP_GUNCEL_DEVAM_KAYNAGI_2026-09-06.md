@@ -1,5 +1,9 @@
 # KY ERP — GÜNCEL DEVAM + YAPILAN İŞLER ANA KAYNAĞI
 
+## 07.12.2026 — e-Belge İşlem Merkezi tek tuş belge güncelleme
+
+İşlem Merkezi üst araçlarında Belgeleri Güncelle, aktif firma için mevcut İşNet alım bileşenini doğrudan çalıştırır. Varsayılan son 7 gün ve beş tür, aynı tenant ve server kuyruk/kimlik/ortak hata kapıları. Hızlı görünüm Drive kapsam taramasını sorgulamaz, canlı işlem makbuzu ve hata nedenlerini gösterir; yeni terminal makbuzunda mevcut havuz yüklemesi çağrılır. Listeyi Yenile ayrı salt okunur, ayrıntılı aktarım ayarları ayrı, fatura/irsaliye oluşturma ve resmî/mali onay değişmez. Gerçek 117 belge aktarım kabulü açık; yeni UI CI/Pages kanıtı bekler.
+
 ## 07.12.2026 — KY DESEN personel: hazır PNG, kalıcı cihaz onayı ve bağımsız giriş
 
 Personel uygulaması yalnız yetkilendirilmiş hazır PNG/JPG/PDF gösterir; orijinal PSD/PSB personel erişimine açılmaz, PSD dönüşümü ve Windows ajanı zorunluluğu yoktur. Mevcut `Giden Desenler/PSD Önizleme` içinde aynı kaynak adıyla kayıtlı PNG, Model 360 / dosya panelinden kaynak revizyonuna doğrulanarak bağlanır; mevcut doğrulanmış hazır R2 görseller korunur. Firma personel hesabı ve cihaz onayı ayrı; aynı cihaz anahtarı tekrar kullanılır, firma yöneticisi tek cihazı iptal edebilir, açık uygulama 10 saniyelik denetim ve odak/bağlantı kontrolünde kilitlenir. #792 CI ve iki Cloudflare yayını başarılı; dış tarayıcıda mobil lazy başlangıç yükleme hatası görüldüğünden DESEN bağımsız HTML girişine ayrılıyor. Gerçek yetkili telefon, iptal ve hazır PNG kabulü henüz yapılmadı; tamamlandı sayılmaz. Mevcut çoklu model PSD bağımsız yayın koruması gevşetilmedi.
