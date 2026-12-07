@@ -67,7 +67,9 @@ function mime(ext:string) {
 }
 async function scope(c:Context<AppEnv>,moduleKeys:string[],write=false) {
   const user=await getAuthenticatedUser(c) as Row|null;
-  const slug=text(c.req.header("X-KYERP-Tenant-Slug")||c.req.query("mainCompanySlug"));
+  const header=text(c.req.header("X-KYERP-Tenant-Slug")),query=text(c.req.query("mainCompanySlug"));
+  if(header&&query&&header!==query)throw Object.assign(Error("Firma kapsamı uyuşmuyor."),{code:"TENANT_SCOPE_CONFLICT",status:403});
+  const slug=header||query;
   if(!user||!slug)throw Object.assign(new Error("Oturum ve ana firma gereklidir."),{code:"UNAUTHORIZED",status:401});
   const own=text(user.mainCompanySlug||user.main_company_slug),role=upper(user.role);
   if(role!=="SUPER_ADMIN"&&(!own||own!==slug))throw Object.assign(new Error("Başka firmanın kartına erişilemez."),{code:"TENANT_FORBIDDEN",status:403});
@@ -181,6 +183,17 @@ async function upload(c:Context<AppEnv>,id:string){
   if(revisionOf){if(!DESIGN_REVISION_ROLES.includes(role)||assignments.some(a=>a.modelId!==id))throw Object.assign(Error("Revizyon tek model ve teknik dosya olmalıdır."),{code:"REVISION_SCOPE_CONFLICT",status:422});revisionParent=await c.env.DB.prepare("SELECT id,relation_type,metadata,updated_at FROM file_hub_relations WHERE main_company_slug=? AND entity_type='MODEL' AND entity_id=? AND id=?").bind(slug,id,revisionOf).first();if(!revisionParent||revisionRole(revisionParent.relation_type)!==role||parseRelationMetadata(revisionParent.metadata).designRevision?.state==="DETACHED"||text(form.get("revisionParentUpdatedAt"))!==text(revisionParent.updated_at))throw Object.assign(Error("Önceki dosya değişti. Yenileyin."),{code:"REVISION_STALE",status:409});}
   // Same physical source should be linked to additional model+BOY rows, not uploaded twice.
   // File name is part of the key so identical technical sheets with different names remain distinct.
+  const finishRevision=async(assetId)=>{
+    const relation=await c.env.DB.prepare("SELECT id,updated_at,metadata FROM file_hub_relations WHERE main_company_slug=? AND entity_type='MODEL' AND entity_id=? AND file_asset_id=? AND relation_type=? LIMIT 1").bind(slug,id,assetId,role).first();
+    if(!relation)return{relationId:null,revisionLinked:false,revisionError:"Dosya bağlantısı doğrulanamadı."};
+    const result={relationId:relation.id,relationUpdatedAt:relation.updated_at,revisionOf:revisionParent?.id||null};
+    if(!revisionParent)return result;
+    if(relation.id===revisionParent.id)return{...result,revisionLinked:true,unchanged:true};
+    const rev=parseRelationMetadata(relation.metadata).designRevision,parentGroup=parseRelationMetadata(revisionParent.metadata).designRevision?.groupId||(role==="MODEL_IMAGE"?"COVER":revisionParent.id);
+    if(rev?.groupId===parentGroup&&rev?.state!=="DETACHED")return{...result,revisionLinked:true};
+    try{await mutateDesignRevision(c,slug,id,text(user.id),{action:"GROUP",relationId:relation.id,parentRelationId:revisionParent.id,expectedUpdatedAt:relation.updated_at,parentUpdatedAt:revisionParent.updated_at});return{...result,revisionLinked:true};}
+    catch(e){return{...result,revisionLinked:false,revisionError:text(e.code)?text(e.message):"Dosya kaydedildi; revizyon grubuna bağlantı için listeyi yenileyin."};}
+  };
   const duplicate=await c.env.DB.prepare(
     `SELECT a.id,a.file_name,a.extension,a.mime_type,a.size_bytes,l.relative_path,l.storage_connection_id
        FROM file_hub_assets a JOIN file_hub_relations r ON r.file_asset_id=a.id AND r.main_company_slug=a.main_company_slug
@@ -195,7 +208,7 @@ async function upload(c:Context<AppEnv>,id:string){
       extension:duplicate.extension,fileName:duplicate.file_name,mimeType:duplicate.mime_type,
       sizeBytes:duplicate.size_bytes,sha256:sha,storageConnectionId:duplicate.storage_connection_id,
       relativePath:duplicate.relative_path});
-    return{assetId:text(duplicate.id),fileName:text(duplicate.file_name),role,
+    return{assetId:text(duplicate.id),...(!ACCOUNTING_FILE_ROLES.includes(role)?await finishRevision(text(duplicate.id)):{}),fileName:text(duplicate.file_name),role,
       linkedModels:[...new Set(assignments.map(x=>x.modelId))].length,duplicate:true,archived:true};
   }
   const stem=picked.document?picked.document.documentNo:
@@ -235,8 +248,7 @@ async function upload(c:Context<AppEnv>,id:string){
       extension:picked.ext,fileName:name,mimeType:mime(picked.ext),sizeBytes:file.size,
       sha256:sha,storageConnectionId:text(target.storage_connection_id),relativePath});
   }
-  const relation=await c.env.DB.prepare("SELECT id,updated_at FROM file_hub_relations WHERE main_company_slug=? AND entity_type='MODEL' AND entity_id=? AND file_asset_id=? AND relation_type=? LIMIT 1").bind(slug,id,assetId,role).first();
-  return{assetId,relationId:relation?.id,relationUpdatedAt:relation?.updated_at,revisionOf:revisionParent?.id||null,fileName:name,role,relativePath,documentId,documentStatus,linkedModels:[...new Set(assignments.map(x=>x.modelId))].length,archived:true,duplicate:false};
+  return{assetId,...(!ACCOUNTING_FILE_ROLES.includes(role)?await finishRevision(assetId):{}),fileName:name,role,relativePath,documentId,documentStatus,linkedModels:[...new Set(assignments.map(x=>x.modelId))].length,archived:true,duplicate:false};
 }
 async function list(c:Context<AppEnv>,id:string){
   const {slug,user}=await scope(c,["DESEN","IMALAT","BOYAHANE","MUHASEBE","E_BELGE"],false);const modelRow=await c.env.DB.prepare("SELECT id,image_url,raw FROM model_records WHERE main_company_slug=? AND id=? AND deleted_at IS NULL").bind(slug,id).first();if(!modelRow)throw Object.assign(Error("Model bulunamadı."),{status:404});
@@ -244,12 +256,12 @@ async function list(c:Context<AppEnv>,id:string){
   const workflow=parseRelationMetadata(workflowRow?.data);
   const allowed=allowedFileRoles(user);
   const rows=await c.env.DB.prepare(
-    "SELECT a.id,a.file_name,a.extension,a.size_bytes,a.created_at,a.status,r.id relation_id,r.file_asset_id asset_id,r.updated_at relation_updated_at,r.relation_type,r.metadata relation_metadata,l.relative_path, d.id document_id,d.document_no,d.status document_status FROM file_hub_relations r JOIN file_hub_assets a ON a.id=r.file_asset_id AND a.main_company_slug=r.main_company_slug LEFT JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1 LEFT JOIN file_hub_relations dr ON dr.file_asset_id=a.id AND dr.main_company_slug=a.main_company_slug AND dr.entity_type='DOCUMENT' LEFT JOIN accounting_documents d ON d.id=dr.entity_id AND d.main_company_slug=dr.main_company_slug AND d.deleted_at IS NULL WHERE r.main_company_slug=? AND r.entity_type='MODEL' AND r.entity_id=? AND a.status='AVAILABLE' ORDER BY a.created_at DESC LIMIT 250"
+    "SELECT a.id,a.file_name,a.extension,a.size_bytes,a.created_at,a.status,a.preview_status,a.preview_storage_key,r.id relation_id,r.file_asset_id asset_id,r.updated_at relation_updated_at,r.relation_type,r.metadata relation_metadata,l.relative_path, d.id document_id,d.document_no,d.status document_status FROM file_hub_relations r JOIN file_hub_assets a ON a.id=r.file_asset_id AND a.main_company_slug=r.main_company_slug LEFT JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1 LEFT JOIN file_hub_relations dr ON dr.file_asset_id=a.id AND dr.main_company_slug=a.main_company_slug AND dr.entity_type='DOCUMENT' LEFT JOIN accounting_documents d ON d.id=dr.entity_id AND d.main_company_slug=dr.main_company_slug AND d.deleted_at IS NULL WHERE r.main_company_slug=? AND r.entity_type='MODEL' AND r.entity_id=? AND (a.status='AVAILABLE' OR json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.designRevision.state') IS NOT NULL) ORDER BY a.created_at DESC LIMIT 500"
   ).bind(slug,id).all<Row>();
   const canEdit=["SUPER_ADMIN","COMPANY_ADMIN","ADMIN","OWNER","COMPANY_OWNER"].includes(upper(user.role))||(Array.isArray(user.permissions)?user.permissions:[]).some(p=>upper(p.moduleKey||p.module_key)==="DESEN"&&(p.canUpdate===true||p.can_update===true||p.can_update===1));
   return [...new Map((rows.results||[]).map(a=>[a.relation_id,a])).values()].filter((a:Row)=>(allowed===null||allowed.includes(upper(a.relation_type)))&&(canEdit||parseRelationMetadata(a.relation_metadata).designRevision?.state!=="DETACHED")).map((a:Row)=>({id:a.id,fileName:a.file_name,role:a.relation_type,
     ...(DESIGN_REVISION_ROLES.includes(a.relation_type)?{revision:revisionInfo(a,modelRow,workflow),revisionEditable:canEdit,relationUpdatedAt:a.relation_updated_at}:{}),
-    relativePath:a.relative_path||"",variants:(()=>{try{return JSON.parse(a.relation_metadata||"{}").variants||[]}catch{return[]}})(),size:Number(a.size_bytes||0),documentId:a.document_id||null,
+    status:a.status,previewReady:a.preview_status==="READY"&&!!a.preview_storage_key,relativePath:a.relative_path||"",variants:(()=>{try{return JSON.parse(a.relation_metadata||"{}").variants||[]}catch{return[]}})(),size:Number(a.size_bytes||0),documentId:a.document_id||null,
     documentNo:a.document_no||null,documentStatus:a.document_status||null,createdAt:a.created_at}));
 }
 /** Attach only explicitly selected indexed assets from this exact model folder. */
