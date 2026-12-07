@@ -471,6 +471,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
   const [leaveCalendarMonth, setLeaveCalendarMonth] = useState(`${initial.year}-${String(initial.month).padStart(2, "0")}`);
   const [leaveRangeStep, setLeaveRangeStep] = useState(0);
   const leaveAutoPreviewSeq = useRef(0);
+  const confirmedCardRef = useRef(null);
   const loadRequestRef = useRef({ key: "", seq: 0, promise: null });
   const currentDataScopeRef = useRef("");
   const liveVersionRef = useRef("");
@@ -509,6 +510,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     setPeriodCheckFailed(false);
     setRefreshBlocked(false);
     setSaveFeedback(null);
+    confirmedCardRef.current = null;
     setData({});
     setPayrollData(null);
     setSelectedId(readIkSelectedPerson(companyId, `${stored.year}-${String(stored.month).padStart(2, "0")}`));
@@ -545,7 +547,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
   const totalDays = daysInMonth(year, month);
   // Personel Kartları always read the permanent master; monthly tabs read
   // the period-specific employee projection. Neither depends on user role.
-  const selected = page === "personel"
+  const selected = ["personel", "ucret"].includes(page)
     ? (masterEmployees.find((item) => item.id === selectedId) || masterEmployees[0] || null)
     : (employees.find((item) => item.id === selectedId) || employees[0] || null);
 
@@ -621,7 +623,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
           ...safeList(result?.rawEmployees).map((item) => item.id),
           ...nextEmployees.map((item) => item.id),
         ].filter(Boolean));
-        const cleanResult = result ? {
+        let cleanResult = result ? {
           ...result,
           adjustments: safeList(result.adjustments).filter((item) => currentIds.has(item.employeeId)),
           leaves: safeList(result.leaves).filter((item) => currentIds.has(item.employeeId)),
@@ -634,6 +636,17 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
           lines: safeList(payroll.lines).filter((line) => currentIds.has(line.employeeId || line.employee?.id)),
         } : null;
 
+        const confirmed = confirmedCardRef.current;
+        if (confirmed?.mainCompanyId === companyId) {
+          const returned = safeList(cleanResult.masterEmployees).find(item=>item.id===confirmed.employeeId);
+          if (!returned?.version || returned.version < confirmed.version) {
+            cleanResult = mergeConfirmedMasterCard(cleanResult, confirmed, companyId, confirmed.employeeId);
+            setData(cleanResult);
+            setPayrollData(null);
+            return false;
+          }
+          confirmedCardRef.current = null;
+        }
         setData(cleanResult);
         setPeriodCheckFailed(periodStateFailed);
         setLogs(safeList(audit));
@@ -1564,7 +1577,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
   };
 
   const openBulkCompensation = () => {
-    const initialIds = selected?.id ? [selected.id] : filteredEmployees.map((employee) => employee.id);
+    const initialIds = selected?.id ? [selected.id] : filteredMasterEmployees.map((employee) => employee.id);
     setModalDraft({
       employeeIds: initialIds,
       action: "SALARY_PERCENT",
@@ -1777,6 +1790,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
         ? `Kaydedildi ✓ ${MONTHS[month - 1]} ${year} dönemi kapalı olduğu için dönemsel SGK alanlarına dokunulmadı.`
         : "Kaydedildi ✓";
       if (currentDataScopeRef.current !== `${companyId}|${year}|${month}`) return;
+      if (savedCard.masterCard) confirmedCardRef.current = savedCard;
       setData(old => mergeConfirmedMasterCard(old, savedCard, companyId, employeeId));
       setSelectedId(employeeId);
       setModalDraft((old) => ({
@@ -1808,7 +1822,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
   const overtimeAmountFor = (employeeId, hours, multiplier) => {
     const employee = rawEmployees.find((item) => item.id === employeeId);
     if (!employee) return 0;
-    const baseSalary = num(employee.salary);
+    const baseSalary = payrollCompensation(employee, rawEmployees).actualSalary;
     const divisor = num(employee.overtimeHourlyBase || employee.overtimeBaseHours) || 225;
     if (baseSalary <= 0 || divisor <= 0 || num(hours) <= 0) return 0;
     return round((baseSalary / divisor) * num(hours) * normalizeOvertimeMultiplier(multiplier));
@@ -1816,7 +1830,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
 
   const absenceDeductionFor = (employeeId, mode, hoursValue) => {
     const employee = rawEmployees.find((item) => item.id === employeeId);
-    const salary = num(employee?.salary);
+    const salary = payrollCompensation(employee || {}, rawEmployees).actualSalary;
     const road = num(employee?.roadAllowance);
     const deductionDivisor = num(employee?.deductionHourlyBase) || 300;
     const salaryDaily = salary > 0 ? round(salary / 30) : 0;
@@ -3590,7 +3604,7 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
             {modalDraft.sgkFollow==="SGKLI" && modalDraft.sgkDays!=="" && num(modalDraft.sgkDays)!==num(modalDraft.pdksCardDays) ? <div className="wide warnline warn">Kontrol farkı: SGK günü {num(modalDraft.sgkDays)}, PDKS kartlı gün {num(modalDraft.pdksCardDays)}. PDKS kartlı gün yalnız kontrol verisidir; izin/hafta tatili ve diğer yasal nedenlerle SGK günüyle bire bir aynı olmak zorunda değildir.</div> : null}
             {modalDraft.personnelStatus==="RETIRED" ? <div className="wide warnline">Emekli personel aktif çalışan olarak devam edebilir. Emekli statüsü SGK durumundan bağımsızdır.</div> : null}
           </div></div>
-          <div className="modal-section ik-card-payment-section"><h3>Ücret ve Ödeme Planı · Kalıcı Kart</h3><div className="ik-card-payment-totals"><span>Sabit hakediş <b>{money(cardPlan.bank + cardPlan.cash)}</b></span><span>Banka <b>{money(cardPlan.bank)}</b></span><span>Elden <b>{money(cardPlan.cash)}</b></span></div><div className="form"><Field label={modalDraft.baseEmployeeId ? "Gerçek Maaş (Referans + EK)" : "Ana Maaş (EK hariç)"}><input type="number" min="0" step="0.01" value={modalDraft.salary ?? ""} onChange={(event)=>setModalDraft((old)=>{ const ref = rawMasterEmployees.find((item)=>item.id===old.baseEmployeeId); return {...old,salary:event.target.value,...(ref?{extraPaymentAmount:Math.max(0,round(num(event.target.value)-num(ref.salary)))}:{})}; })}/></Field><Field label="Referans Personel"><select value={modalDraft.baseEmployeeId||""} onChange={(event)=>setModalDraft((old)=>{ const nextId=event.target.value; const ref=rawMasterEmployees.find((item)=>item.id===nextId); const prevRef=rawMasterEmployees.find((item)=>item.id===old.baseEmployeeId); const beforeTotal=prevRef?num(old.salary):(num(old.salary)+num(old.extraPaymentAmount)); const extra=ref?(prevRef?num(old.extraPaymentAmount):Math.max(0,round(beforeTotal-num(ref.salary)))):num(old.extraPaymentAmount); return {...old,baseEmployeeId:nextId,salary:ref?round(num(ref.salary)+extra):(prevRef?round(beforeTotal-extra):old.salary),extraPaymentAmount:extra}; })}><option value="">Referans yok</option>{rawMasterEmployees.filter((item)=>item.id!==modalDraft.id).map((item)=><option key={item.id} value={item.id}>{item.fullName} - {money(item.salary)}{upper(item.status).includes("PAS") ? " · Pasif referans" : ""}</option>)}</select></Field><Field label="Referans Maaş"><input value={modalDraft.baseEmployeeId?money(rawMasterEmployees.find((item)=>item.id===modalDraft.baseEmployeeId)?.salary):"-"} readOnly/></Field><Field label="Sabit EK Ödeme (her ay)"><input type="number" min="0" step="0.01" value={modalDraft.extraPaymentAmount ?? ""} onChange={(event)=>setModalDraft((old)=>{ const ref=rawMasterEmployees.find((item)=>item.id===old.baseEmployeeId); return {...old,extraPaymentAmount:event.target.value,...(ref?{salary:round(num(ref.salary)+num(event.target.value))}:{})}; })}/></Field><Field label="Hedef Sabit Hakediş (Maaş + Yol + EK)" wide><div className="inline-action-field"><input type="number" min="0" step="0.01" placeholder="Örn. 50000 · mesai ve kesinti hariç" value={modalDraft.targetFixedPayment ?? ""} onChange={(event)=>setModalDraft((old)=>({...old,targetFixedPayment:event.target.value}))}/><button type="button" className="btn" onClick={()=>setModalDraft((old)=>{ const ref=rawMasterEmployees.find((item)=>item.id===old.baseEmployeeId); const base=ref?num(ref.salary):num(old.salary); const target=round(num(old.targetFixedPayment)); const fixedBase=round(base+num(old.roadAllowance)); if (old.targetFixedPayment==="" || target < fixedBase) return {...old,formMessage:`Hedef sabit tutar, Maaş + Yol (${money(fixedBase)}) değerinden düşük olamaz.`}; const extra=round(target-fixedBase); return {...old,extraPaymentAmount:extra,salary:ref?round(base+extra):old.salary,formMessage:`Sabit EK ${money(extra)} olarak hesaplandı. Kalıcı olması için Personel Kartını Kaydet'e basın.`}; })}>EK ile Düzle</button></div></Field><div className="wide warnline ok">Sabit EK personel kartında kalır ve her yeni ayın hakedişine otomatik eklenir. Referans varsa Gerçek Maaş = Referans + EK; yoksa Ana Maaş + EK. Yalnız o aya özel fark için Son Bordro Kontrolü kullanılır.</div><Field label="Yol Yardımı"><input type="number" value={modalDraft.roadAllowance||""} onChange={(event)=>setModalDraft((old)=>({...old,roadAllowance:event.target.value}))}/></Field><Field label="Mesai Saat Böleni"><input type="number" min="1" step="1" value={modalDraft.overtimeHourlyBase||225} onChange={(event)=>setModalDraft((old)=>({...old,overtimeHourlyBase:event.target.value}))}/></Field><Field label="Kesinti Saat Böleni"><input type="number" min="1" step="1" value={modalDraft.deductionHourlyBase||300} onChange={(event)=>setModalDraft((old)=>({...old,deductionHourlyBase:event.target.value}))}/></Field><Field label="Ödeme Tipi"><select value={cardPlan.mode === "ELDEN" ? "Elden" : cardPlan.mode === "BANKA" ? "Banka" : "BANKA_ELDEN"} onChange={(event)=>{ const paymentType=event.target.value; setModalDraft((old)=>{const next={...old,paymentType}; const plan=personCardPaymentPlan(next); return {...next,bankAmount:plan.bank,cashAmount:plan.cash};}); }}><option value="BANKA_ELDEN">Banka + Elden</option><option value="Banka">Sadece Banka</option><option value="Elden">Sadece Elden</option></select></Field><Field label="Banka Planı"><input type="number" min="0" step="0.01" value={cardPlan.mode === "BANKA_ELDEN" && modalDraft.bankAmount === "" ? "" : cardPlan.bank} readOnly={cardPlan.mode !== "BANKA_ELDEN"} onChange={(event)=>setModalDraft((old)=>({...old,bankAmount:event.target.value}))}/></Field><Field label="Elden Planı (otomatik)"><input type="number" value={cardPlan.cash} readOnly/></Field><Field label="Resmi Bordro Net"><input value={money(rawMasterEmployees.find(item => item.id === modalDraft.id)?.sgkNet)} readOnly/></Field><Field label="Geçerlilik Tarihi"><input type="date" value={modalDraft.effectiveDate||""} onChange={(event)=>setModalDraft((old)=>({...old,effectiveDate:event.target.value}))}/></Field><Field label="Değişiklik Açıklaması" wide><input value={modalDraft.changeNote||""} onChange={(event)=>setModalDraft((old)=>({...old,changeNote:event.target.value}))} placeholder="Örn. Ekim 2026 maaş/yol revizyonu"/></Field><Field label="Not" wide><textarea value={modalDraft.note||""} onChange={(event)=>setModalDraft((old)=>({...old,note:event.target.value}))}/></Field></div></div>
+          <div className="modal-section ik-card-payment-section"><h3>Ücret ve Ödeme Planı · Kalıcı Kart</h3><div className="ik-card-payment-totals"><span>Sabit hakediş <b>{money(cardPlan.bank + cardPlan.cash)}</b></span><span>Banka <b>{money(cardPlan.bank)}</b></span><span>Elden <b>{money(cardPlan.cash)}</b></span></div><div className="form"><Field label={modalDraft.baseEmployeeId ? "Gerçek Maaş (Referans + EK)" : "Ana Maaş (EK hariç)"}><input type="number" min="0" step="0.01" value={modalDraft.salary ?? ""} onChange={(event)=>setModalDraft((old)=>{ const ref = rawMasterEmployees.find((item)=>item.id===old.baseEmployeeId); return {...old,salary:event.target.value,...(ref?{extraPaymentAmount:Math.max(0,round(num(event.target.value)-num(ref.salary)))}:{})}; })}/></Field><Field label="Referans Personel"><select value={modalDraft.baseEmployeeId||""} onChange={(event)=>setModalDraft((old)=>{ const nextId=event.target.value; const ref=rawMasterEmployees.find((item)=>item.id===nextId); const prevRef=rawMasterEmployees.find((item)=>item.id===old.baseEmployeeId); const beforeTotal=prevRef?num(old.salary):(num(old.salary)+num(old.extraPaymentAmount)); const extra=ref?(prevRef?num(old.extraPaymentAmount):Math.max(0,round(beforeTotal-num(ref.salary)))):num(old.extraPaymentAmount); return {...old,baseEmployeeId:nextId,salary:ref?round(num(ref.salary)+extra):(prevRef?round(beforeTotal-extra):old.salary),extraPaymentAmount:extra}; })}><option value="">Referans yok</option>{rawMasterEmployees.filter((item)=>item.id!==modalDraft.id).map((item)=><option key={item.id} value={item.id}>{item.fullName} - {money(item.salary)}{upper(item.status).includes("PAS") ? " · Pasif referans" : ""}</option>)}</select></Field><Field label="Referans Maaş"><input value={modalDraft.baseEmployeeId?money(rawMasterEmployees.find((item)=>item.id===modalDraft.baseEmployeeId)?.salary):"-"} readOnly/></Field><Field label="Sabit EK Ödeme (her ay)"><input type="number" min="0" step="0.01" value={modalDraft.extraPaymentAmount ?? ""} onChange={(event)=>setModalDraft((old)=>{ const ref=rawMasterEmployees.find((item)=>item.id===old.baseEmployeeId); return {...old,extraPaymentAmount:event.target.value,...(ref?{salary:round(num(ref.salary)+num(event.target.value))}:{})}; })}/></Field><Field label="Hedef Sabit Hakediş (Maaş + Yol + EK)" wide><div className="inline-action-field"><input type="number" min="0" step="0.01" placeholder="Örn. 50000 · mesai ve kesinti hariç" value={modalDraft.targetFixedPayment ?? ""} onChange={(event)=>setModalDraft((old)=>({...old,targetFixedPayment:event.target.value}))}/><button type="button" className="btn" onClick={()=>setModalDraft((old)=>{ const ref=rawMasterEmployees.find((item)=>item.id===old.baseEmployeeId); const base=ref?num(ref.salary):num(old.salary); const target=round(num(old.targetFixedPayment)); const fixedBase=round(base+num(old.roadAllowance)); if (old.targetFixedPayment==="" || target < fixedBase) return {...old,formMessage:`Hedef sabit tutar, Maaş + Yol (${money(fixedBase)}) değerinden düşük olamaz.`}; const extra=round(target-fixedBase); return {...old,extraPaymentAmount:extra,salary:ref?round(base+extra):old.salary,formMessage:`Sabit EK ${money(extra)} olarak hesaplandı. Kalıcı olması için Personel Kartını Kaydet'e basın.`}; })}>EK ile Düzle</button></div></Field><div className="wide warnline ok">Sabit EK personel kartında kalır ve her yeni ayın hakedişine otomatik eklenir. Referans varsa Gerçek Maaş = Referans + EK; yoksa Ana Maaş + EK. Yalnız o aya özel fark için Son Bordro Kontrolü kullanılır.</div><Field label="Yol Yardımı"><input type="number" value={modalDraft.roadAllowance||""} onChange={(event)=>setModalDraft((old)=>({...old,roadAllowance:event.target.value}))}/></Field><Field label="Mesai Saat Böleni"><input type="number" min="1" step="1" value={modalDraft.overtimeHourlyBase||225} onChange={(event)=>setModalDraft((old)=>({...old,overtimeHourlyBase:event.target.value}))}/></Field><Field label="Kesinti Saat Böleni"><input type="number" min="1" step="1" value={modalDraft.deductionHourlyBase||300} onChange={(event)=>setModalDraft((old)=>({...old,deductionHourlyBase:event.target.value}))}/></Field><Field label="Ödeme Tipi"><select value={cardPlan.mode === "ELDEN" ? "Elden" : cardPlan.mode === "BANKA" ? "Banka" : "BANKA_ELDEN"} onChange={(event)=>{ const paymentType=event.target.value; setModalDraft((old)=>{const next={...old,paymentType}; const plan=personCardPaymentPlan(next); return {...next,bankAmount:plan.bank,cashAmount:plan.cash};}); }}><option value="BANKA_ELDEN">Banka + Elden</option><option value="Banka">Sadece Banka</option><option value="Elden">Sadece Elden</option></select></Field><Field label="Banka Planı"><input type="number" min="0" step="0.01" value={cardPlan.mode === "BANKA_ELDEN" && modalDraft.bankAmount === "" ? "" : cardPlan.bank} readOnly={cardPlan.mode !== "BANKA_ELDEN"} onChange={(event)=>setModalDraft((old)=>({...old,bankAmount:event.target.value}))}/></Field><Field label="Elden Planı (otomatik)"><input type="number" value={cardPlan.cash} readOnly/></Field><Field label="Resmi Bordro Net"><input value={money(rawMasterEmployees.find(item => item.id === modalDraft.id)?.sgkNet)} readOnly/></Field><Field label="Geçerlilik Tarihi"><input type="date" value={modalDraft.effectiveDate||""} onChange={(event)=>setModalDraft((old)=>({...old,effectiveDate:event.target.value}))}/><small>{modalDraft.effectiveDate > `${period}-${String(totalDays).padStart(2,"0")}` ? "Seçili geçmiş aya uygulanmaz." : "Bu tarihten itibaren geçerli."}</small>{!data.close?.isLocked && <button type="button" className="btn" onClick={()=>setModalDraft(old=>({...old,effectiveDate:`${period}-01`}))}>Seçili ayın başı</button>}</Field><Field label="Değişiklik Açıklaması" wide><input value={modalDraft.changeNote||""} onChange={(event)=>setModalDraft((old)=>({...old,changeNote:event.target.value}))} placeholder="Örn. Ekim 2026 maaş/yol revizyonu"/></Field><Field label="Not" wide><textarea value={modalDraft.note||""} onChange={(event)=>setModalDraft((old)=>({...old,note:event.target.value}))}/></Field></div></div>
           {modalDraft.id && canAdminMaintainPersonnel ? <div className="admin-personnel-box">
             <div className="admin-personnel-head"><div><b>Yönetici İşlemleri</b><span>Yanlış veya mükerrer kayıtları doğrudan düzeltin. Yazılı onay kodu yok; butona basınca tek onay sorulur ve işlem loglanır.</span></div><span className="badge red">Yönetici</span></div>
             <div className="admin-personnel-grid">
@@ -3947,10 +3961,10 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
 
     if (modal === "topluUcret") {
       const bulkIds = safeList(modalDraft.employeeIds);
-      const bulkPeople = filteredEmployees.filter((employee) => bulkIds.includes(employee.id));
+      const bulkPeople = filteredMasterEmployees.filter((employee) => bulkIds.includes(employee.id));
       const action = modalDraft.action || "SALARY_PERCENT";
       const previewValue = (employee) => {
-        if (action === "SALARY_PERCENT") return round(num(employee.salary) * (1 + num(modalDraft.percent) / 100));
+        if (action === "SALARY_PERCENT") return round(payrollCompensation(employee, rawMasterEmployees).actualSalary * (1 + num(modalDraft.percent) / 100));
         if (action === "ROAD_PERCENT") return round(num(employee.roadAllowance) * (1 + num(modalDraft.percent) / 100));
         return round(num(modalDraft.value));
       };
@@ -3960,12 +3974,12 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
             <div>
               <div className="modal-section"><h3>1. Personel Seçimi</h3>
                 <div className="group">
-                  <button type="button" className="btn" onClick={() => setModalDraft((old) => ({ ...old, employeeIds: filteredEmployees.map((item) => item.id) }))}>Görünenlerin Tümü</button>
-                  <button type="button" className="btn" onClick={() => setModalDraft((old) => ({ ...old, employeeIds: groupEmployeeIds("sgk") }))}>SGK'lılar</button>
-                  <button type="button" className="btn" onClick={() => setModalDraft((old) => ({ ...old, employeeIds: groupEmployeeIds("nonsgk") }))}>SGK'sızlar</button>
+                  <button type="button" className="btn" onClick={() => setModalDraft((old) => ({ ...old, employeeIds: filteredMasterEmployees.map((item) => item.id) }))}>Görünenlerin Tümü</button>
+                  <button type="button" className="btn" onClick={() => setModalDraft((old) => ({ ...old, employeeIds: filteredMasterEmployees.filter(item=>item.sgkFollow===true).map(item=>item.id) }))}>SGK'lılar</button>
+                  <button type="button" className="btn" onClick={() => setModalDraft((old) => ({ ...old, employeeIds: filteredMasterEmployees.filter(item=>item.sgkFollow===false).map(item=>item.id) }))}>SGK'sızlar</button>
                   <button type="button" className="btn" onClick={() => setModalDraft((old) => ({ ...old, employeeIds: [] }))}>Seçimi Temizle</button>
                 </div>
-                <div className="selectlist bulk-comp-list">{filteredEmployees.map((employee) => <label className="selrow" key={employee.id}><input type="checkbox" checked={bulkIds.includes(employee.id)} onChange={(event) => setModalDraft((old) => ({ ...old, employeeIds: event.target.checked ? [...new Set([...safeList(old.employeeIds), employee.id])] : safeList(old.employeeIds).filter((id) => id !== employee.id) }))}/><b>{employee.fullName}<span className="code">{employee.code || "-"}</span></b><span>{money(employee.salary)}</span><span>Yol {money(employee.roadAllowance)}</span></label>)}</div>
+                <div className="selectlist bulk-comp-list">{filteredMasterEmployees.map((employee) => <label className="selrow" key={employee.id}><input type="checkbox" checked={bulkIds.includes(employee.id)} onChange={(event) => setModalDraft((old) => ({ ...old, employeeIds: event.target.checked ? [...new Set([...safeList(old.employeeIds), employee.id])] : safeList(old.employeeIds).filter((id) => id !== employee.id) }))}/><b>{employee.fullName}<span className="code">{employee.code || "-"}</span></b><span>{money(payrollCompensation(employee, rawMasterEmployees).actualSalary)}</span><span>Yol {money(employee.roadAllowance)}</span></label>)}</div>
               </div>
             </div>
             <div>
@@ -3977,7 +3991,7 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
               </div></div>
               <div className="modal-section"><h3>3. Önizleme</h3>
                 <div className="import-summary"><div><span>Seçili</span><b>{bulkPeople.length}</b></div><div><span>İşlem</span><b>{action === "SALARY_PERCENT" ? "%" + num(modalDraft.percent) + " maaş" : action === "ROAD_SET" ? money(modalDraft.value) + " yol" : "%" + num(modalDraft.percent) + " yol"}</b></div><div><span>Geçerlilik</span><b>{modalDraft.effectiveDate || "-"}</b></div></div>
-                <div className="tw bulk-comp-preview"><table><thead><tr><th>Personel</th><th>Önce</th><th>Sonra</th><th>Fark</th></tr></thead><tbody>{bulkPeople.slice(0, 30).map((employee) => { const before = action === "SALARY_PERCENT" ? num(employee.salary) : num(employee.roadAllowance); const after = previewValue(employee); return <tr key={employee.id}><td>{employee.fullName}<span className="code">{employee.code || "-"}</span></td><td className="money">{money(before)}</td><td className="money">{money(after)}</td><td className="money">{money(after-before)}</td></tr>; })}<EmptyRow show={!bulkPeople.length} colSpan={4} text="Personel seçilmedi."/></tbody></table></div>
+                <div className="tw bulk-comp-preview"><table><thead><tr><th>Personel</th><th>Önce</th><th>Sonra</th><th>Fark</th></tr></thead><tbody>{bulkPeople.slice(0, 30).map((employee) => { const before = action === "SALARY_PERCENT" ? payrollCompensation(employee, rawMasterEmployees).actualSalary : num(employee.roadAllowance); const after = previewValue(employee); return <tr key={employee.id}><td>{employee.fullName}<span className="code">{employee.code || "-"}</span></td><td className="money">{money(before)}</td><td className="money">{money(after)}</td><td className="money">{money(after-before)}</td></tr>; })}<EmptyRow show={!bulkPeople.length} colSpan={4} text="Personel seçilmedi."/></tbody></table></div>
                 <div className="warnline ok">Değişiklik geçerlilik tarihiyle saklanır. Eski ay bordroları eski maaş/yol değerini kullanmaya devam eder. Banka/elden nihai dağılımı bordroda Net tutara göre dengelenir.</div>
               </div>
             </div>
@@ -4233,8 +4247,8 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
     if (group === "all") return employees.map((item) => item.id);
     if (group === "sgk") return employees.filter((item) => item.sgkFollow === true).map((item) => item.id);
     if (group === "nonsgk") return employees.filter((item) => item.sgkFollow === false).map((item) => item.id);
-    if (group === "cash") return employees.filter((item) => paymentLabel(item) === "Elden").map((item) => item.id);
-    if (group === "bank") return employees.filter((item) => paymentLabel(item) === "Banka").map((item) => item.id);
+    if (group === "cash") return employees.filter((item) => num(item.cashAmount) > 0).map((item) => item.id);
+    if (group === "bank") return employees.filter((item) => num(item.bankAmount) > 0).map((item) => item.id);
     return selected?.id ? [selected.id] : [];
   }
 }

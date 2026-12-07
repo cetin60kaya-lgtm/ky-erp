@@ -1,5 +1,8 @@
 # KY ERP — PROJE KONTROL MERKEZİ
 
+## 07.12.2026 — İK kalıcı ücret kaynağı ve tarihsel dönem ayrımı
+Personel Kartı ve Ücret/Yan Haklar aynı kalıcı planı okur. Bordro/Mesailer seçili dönem projeksiyonunu okur; açık ayda geçerli değişiklik yansır, ödenmiş/kilitli kayıt korunur. Ödeme tipi tek ana alan, banka/elden hesaplanan plan; referans+EK bir kez hesaplanır. Personel kartı yazımları tek D1 batch; sunucu makbuzu ile kalıcı özet hemen yenilenir, eski yanıt yeni kartı ezmez. Geçerlilik tarihi açık görünür, kapalı döneme ücret değişikliği engellenir. Canlı kayıt performansı ve kullanıcı ekran kabulü ayrıca doğrulanır.
+
 ## 07.12.2026 — İK Aylık kurumsal çalışma düzeni
 
 Yedi mevcut rota korunarak İK Yönetim Merkezi, Personel Kartları, Ücret ve Yan Haklar, Mesai ve Mali Hareketler, İzin Yönetimi, Bordro ve Ödeme Merkezi, SGK/Evrak/Dönem Kapanışı adlandırması. Ücret kartına doğrudan giriş; ödeme tipi seçildiğinde tek kaynaklı plan ve otomatik elden kalan. Referans dışı sabit EK kart planına dahil; gönderilmeyen yasal kesinti alanları korunur. Ay kilidi için onay yetkisi; toplu çıktı seçimi açık satırlardan ve ortak doğrulamadan. Gerçek ödeme veya personel verisi değişmedi. Toplu ücret planı, atomik kayıt/refactor, tüm çıktılar ve canlı kabul ayrıca açık. Test/CI/yayın kanıtı henüz yok.
