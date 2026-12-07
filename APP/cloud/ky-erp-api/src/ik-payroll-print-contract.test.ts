@@ -153,7 +153,8 @@ test("payment list PDF is a compact single-row list and prints one totals row on
   assert.match(page, /const exportPayroll = async \(\) =>/);
   assert.match(page, /excelRows\.push\(\{/);
   assert.match(page, /personel: "TOPLAM"/);
-  assert.match(block, /const rows = payrollRows\.filter/);
+  assert.match(block, /const rows = Array\.isArray\(explicitRows\) \? explicitRows : payrollRows\.filter/);
+  assert.match(page, /await printPayrollReport\(groupRows\)/);
   assert.match(block, /<h1>İK Ödeme Listesi<\/h1>/);
   assert.match(block, /Personel \/ HKN/);
   for (const label of ["Maaş","Yol","EK","Mesai","Avans","Kesinti","İcra/Haciz","Banka","Elden","Net"]) {
@@ -246,7 +247,10 @@ test("SGK status no longer forces bank payment or legacy fixed bank amount", () 
 
   assert.doesNotMatch(cloud, /enteredBank \|\| 28075\.5/);
   assert.doesNotMatch(cloud, /sgk === "YOK" \|\| cashOnly/);
-  assert.match(cloud, /const bank = cashOnly \? 0 : bankOnly \? total : Math\.min\(total, enteredBank\)/);
+  assert.match(cloud, /const plan = calculatePermanentPaymentPlan\(salary, road, body\.extraPaymentAmount, Boolean\(text\(body\.baseEmployeeId\)\), requestedPayment, enteredBank\)/);
+  assert.match(cloud, /const split = paymentSplitByTypeAndSource\(paymentType, total, bankPlan\)/);
+  assert.match(cloud, /if \(onlyCash\) return \{ bank: 0, cash: net, mode: "ELDEN" \}/);
+  assert.match(cloud, /if \(onlyBank\) return \{ bank: net, cash: 0, mode: "BANKA" \}/);
 });
 
 
