@@ -56,7 +56,7 @@ test("İşNet seçili firma ve son testi yeniden okumada korur; portal ile API d
  assert.match(isnetUi,/Firma kayıtlı · portal bağlantısı/);
  assert.match(isnetUi,/Kayıtlı yetkili firma/);
  assert.match(isnetUi,/lastTest/);
- assert.match(isnetUi,/getIsnetSettings\(\)/);
+ assert.match(isnetUi,/getIsnetSettings\(tenant\)/);
  assert.match(isnetClient,/forceFresh:true/);
 });
 test("Tüm entegratörlerde ortak belge test ve kodsuz profil düzenleme sekmeleri bulunur",()=>{
@@ -90,7 +90,7 @@ test("Firma profili yalnız güvenli kurallarla düzenlenir ve şifre içermez",
 test("Ortak belge testinde onaylı firma + tür şablonu otomatik seçilir",()=>{
  assert.match(sharedTest,/getEBelgeVisualProfiles/);
  assert.match(sharedTest,/p\.approved===true/);
- assert.match(sharedTest,/p\.issuerTaxNo===parsed\?\.supplier\.tax/);
+ assert.match(sharedTest,/p\.issuerTaxNo===parsed\?\.supplier\?\.tax/);
  assert.match(sharedTest,/p\.kind===parsed\?\.kind/);
  assert.match(sharedTest,/renderUblOutput\(rawXml,approved\?\.layout\|\|\{\},"PDF"\)/);
  assert.match(ui,/gorsel-sablonlar/);

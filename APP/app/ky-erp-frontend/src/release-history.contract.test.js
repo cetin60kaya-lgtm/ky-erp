@@ -35,12 +35,15 @@ test("module classification and real owner menu present",()=>{
   const hub=readFileSync("src/pages/admin/AdminPlatformHub.jsx","utf8");
   const screen=readFileSync("src/pages/admin/AdminReleaseHistory.jsx","utf8");
   const registry=readFileSync("src/app/moduleRegistryBase.js","utf8");
-  assert.match(hub,/Güncelleme Geçmişi/);
+  const navigation=readFileSync("src/app/adminNavigation.js","utf8");
+  assert.match(navigation,/route:"guncelleme-gecmisi",label:"Güncelleme Geçmişi"/);
+  assert.match(hub,/case "guncelleme-gecmisi":return <AdminReleaseHistory/);
   assert.match(hub,/AdminReleaseHistory/);
   assert.match(screen,/GitHub'dan Yenile/);
   assert.match(screen,/\/actions\/runs/);
   assert.match(screen,/\/commits\?sha=/);
-  assert.match(registry,/guncelleme-gecmisi/);
+  assert.match(registry,/hiddenTabs: getAdminHiddenTabs\(\)/);
+  assert.match(navigation,/getAdminHiddenTabs/);
 });
 
 test("common Turkish words do not falsely turn platform release into accounting",()=>{
@@ -110,7 +113,8 @@ test("accounting access-denied is not retried as a production fault for read-onl
   const screen=readFileSync("src/pages/modules/muhasebe/ManagementOverviewWorkspace.jsx","utf8");
   const parent=readFileSync("src/pages/modules/MuhasebePage.jsx","utf8");
   assert.match(screen,/Bu hesabın finansal yönetim özetine erişim yetkisi bulunmuyor/);
-  assert.match(screen,/!state.denied && <button/);
+  assert.match(screen,/!state\.denied \? <button[^>]*onClick=\{\(\) => void load\(\)\}>Tekrar dene/);
+  assert.match(screen,/disabled=\{state.loading \|\| state.denied\}/);
   assert.match(parent,/auth_error: restrictedUser \? "Kısıtlı erişim"/);
   assert.match(parent,/!restrictedUser && <div className="accounting-quick-wrap"/);
 });

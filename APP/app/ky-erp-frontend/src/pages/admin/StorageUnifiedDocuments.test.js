@@ -6,7 +6,7 @@ const page=readFileSync(new URL("./AdminStorageCenter.jsx",import.meta.url),"utf
 const css=readFileSync(new URL("./StorageOperationsPolish.css",import.meta.url),"utf8");
 
 test("tek merkez bütün KY ERP belgelerinin bölüm ve belge türlerini tanımlar",()=>{
- for(const module of ["DESEN","DTF","IMALAT","BOYAHANE","MUHASEBE","EBELGE","CARI","KASA","IK","PDKS","DENETIM","STOK","FIRMA","GENEL"]){
+ for(const module of ["DESEN","DTF","IMALAT","BOYAHANE","MUHASEBE","E_BELGE","CARI","KASA","IK","PDKS","DENETIM","STOK","FIRMA","GENEL"]){
   assert.ok(STORAGE_MODULES.includes(module),module);
   assert.ok(STORAGE_PURPOSES_BY_MODULE[module]?.length,module);
  }

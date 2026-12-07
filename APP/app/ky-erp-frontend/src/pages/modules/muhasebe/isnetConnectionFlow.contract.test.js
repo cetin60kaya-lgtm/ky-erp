@@ -14,7 +14,7 @@ test("İşNet: firma kaydı parolayı ikinci kez göndermez",()=>{
   assert.match(segment,/saveIsnetSettings\(\{/);
   assert.doesNotMatch(segment,/password:\s*connection\.password/);
   assert.match(segment,/if \(busy \|\| !connectionTest/);
-  assert.match(source,/companies: \[\],\s*companyId: ""/);
+  assert.match(source,/companyId: "",\s*companies: \[\]/);
 });
 test("İşNet: Chrome portal girişi kullanıcı tarayıcısında, API ayrı tutulur",()=>{
   assert.match(source,/Chrome · NetteFatura sitesinde giriş/);

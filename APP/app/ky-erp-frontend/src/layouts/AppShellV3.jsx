@@ -23,7 +23,7 @@ import "../styles/shell-device-pc.css";
 import "../styles/shell-device-tablet.css";
 import "../styles/shell-device-phone.css";
 
-const OWNER_ONLY_ADMIN_TABS = new Set(["uygulama-sahibi", "firma-ucretlendirme", "eslestirmeler", "surum-merkezi"]);
+const OWNER_ONLY_ADMIN_TABS = new Set(["uygulama-sahibi", "firma-ucretlendirme", "eslestirmeler", "surum-merkezi", "guncelleme-gecmisi"]);
 
 function isOwnerUser(user) {
   return ["SUPER_ADMIN", "ADMIN"].includes(String(user?.role || "").toUpperCase().replace(/İ/g, "I"));

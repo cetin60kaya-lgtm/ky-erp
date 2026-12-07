@@ -16,7 +16,9 @@ test("login approval center exposes approve and deny actions", () => {
 });
 
 test("admin navigation and route expose login approvals", () => {
-  assert.match(registrySource, /"giris-onaylari": "admin-yonetim-ozeti"/);
+  const hub = readFileSync(new URL("./AdminPlatformHub.jsx", import.meta.url), "utf8");
+  assert.match(registrySource, /"giris-onaylari": "admin-guvenlik"/);
+  assert.match(hub, /case "admin-guvenlik":return <SecurityCenterPanel/);
   assert.match(adminPageSource, /activeTab === "giris-onaylari"/);
   assert.match(adminPageSource, /<AdminSystemOverview/);
 });

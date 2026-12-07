@@ -37,8 +37,10 @@ test("PDF görüntüleme kendiliğinden çıktı alındı sayılmaz",()=>{
 });
 test("Firma+fatura şablonu yoksa başka bir PDF uydurulmaz",()=>{
  assert.match(page,/parseUblForVisualOutput\(xml\)/);
- assert.match(page,/String\(detail\.document_no\)!==document\.number/);
- assert.match(page,/p\.issuerTaxNo===document\.supplier\.tax/);
- assert.match(page,/p\.kind==="INVOICE"&&p\.approved===true/);
- assert.match(page,/renderUblOutput\(xml,profile\.layout,"PDF"\)/);
+ assert.match(page,/document\.kind\s*!==\s*"INVOICE"\s*\|\|\s*String\(detail\.document_no\)\s*!==\s*document\.number/);
+ assert.match(page,/p\.issuerTaxNo\s*===\s*document\.supplier\?\.tax/);
+ assert.match(page,/p\.kind\s*===\s*"INVOICE"\s*&&\s*p\.approved\s*===\s*true/);
+ assert.match(page,/renderUblOutput\(xml,\s*profile\?\.layout\s*\|\|\s*\{\},\s*"PDF"\)/);
+ assert.match(page,/showPdfInPlace\(output\.blob,\s*`\$\{detail\.document_no\}-KONTROL\.pdf`\)/);
+ assert.match(page,/showPdfInPlace\(await getEBelgeFilePreview\(pdfFile\.id\), pdfFile\.file_name\)/);
 });

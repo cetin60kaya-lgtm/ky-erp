@@ -1479,7 +1479,7 @@ export function ModelDetailModal({
   onFilesUpdated,
   onInvoiceMail,
 }) {
-  const [tab, setTab] = useState("general");
+  const [tab, setTab] = useState("files");
   const logRows = safeModelLogRows(model?.logs);
   const tabs = [
     ["general", "Genel"],

@@ -1,5 +1,9 @@
 # KY ERP — GÜNCEL DEVAM + YAPILAN İŞLER ANA KAYNAĞI
 
+## 07.12.2026 — İK Aylık kurumsal çalışma düzeni
+
+Yedi mevcut rota korunarak İK Yönetim Merkezi, Personel Kartları, Ücret ve Yan Haklar, Mesai ve Mali Hareketler, İzin Yönetimi, Bordro ve Ödeme Merkezi, SGK/Evrak/Dönem Kapanışı adlandırması. Ücret kartına doğrudan giriş; ödeme tipi seçildiğinde tek kaynaklı plan ve otomatik elden kalan. Referans dışı sabit EK kart planına dahil; gönderilmeyen yasal kesinti alanları korunur. Ay kilidi için onay yetkisi; toplu çıktı seçimi açık satırlardan ve ortak doğrulamadan. Gerçek ödeme veya personel verisi değişmedi. Toplu ücret planı, atomik kayıt/refactor, tüm çıktılar ve canlı kabul ayrıca açık. Test/CI/yayın kanıtı henüz yok.
+
 ## 07.12.2026 — KY DESEN telefon yönetim ekranı
 Kullanıcının onayladığı tasarım: ana sayfa özet kartında kompakt giriş, tam genişlik şerit kaldırıldı. Ortalanmış duyarlı cihaz yönetimi, gerçek firma cihaz listesi, arama/durum filtreleri, onay/red/kaldırma, son erişim, geçmiş (aktif kayıtlar öncelikli son 300 kayıt), ayrı ortak şifre ayarları. Cihaz etiketi mevcut kayıttan; doğrulanmamış iOS/Android model bilgisi uydurulmaz. Mevcut firma/cihaz güvenlik kuralları ve #804 kısa şifre düzeni korunur. Gerçek telefon kabulü ayrı.
 

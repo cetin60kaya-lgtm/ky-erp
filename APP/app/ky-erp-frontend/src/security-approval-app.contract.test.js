@@ -26,7 +26,8 @@ test("KY ERP Security is a separate installable phone tablet PWA",()=>{
 test("security app uses one consolidated notification and opens app for decision",()=>{
   assert.match(sw,/const TAG="kyerp-security-approval"/);
   assert.match(sw,/tag:TAG/);
-  assert.match(sw,/renotify:false/);
+  assert.match(sw,/renotify:true/);
+  assert.match(sw,/await closeApprovalNotifications\(\)/);
   assert.match(sw,/notificationclick/);
   assert.doesNotMatch(sw,/action:"approve"/);
   assert.doesNotMatch(sw,/action:"deny"/);
@@ -71,7 +72,8 @@ test("push delivery always shows one wake notification without depending on an A
   assert.match(sw,/self\.addEventListener\("push"/);
   assert.match(sw,/showWakeNotification/);
   assert.match(sw,/tag:TAG/);
-  assert.match(sw,/renotify:false/);
+  assert.match(sw,/renotify:true/);
+  assert.match(sw,/await self\.registration\.showNotification/);
   assert.doesNotMatch(sw,/deviceFetch|fetchFailed|KY ERP · Bağlantı Kontrolü/);
 });
 
@@ -169,9 +171,10 @@ test("security app shows the verified bound ERP account identity and access scop
 });
 
 test("security app exposes one visible canonical version and persists it on the device record",()=>{
-  assert.match(html,/id="appVersionBadge">v4\.2\.0/);
-  assert.match(html,/id="accountVersion">v4\.2\.0/);
-  assert.match(app,/APP_DISPLAY_VERSION="v4\.2\.0"/);
+  const version=app.match(/const APP_DISPLAY_VERSION="(v\d+\.\d+\.\d+)"/)?.[1];
+  assert.ok(version);
+  assert.ok(html.includes('id="appVersionBadge">'+version));
+  assert.ok(html.includes('id="accountVersion">'+version));
   assert.match(app,/X-KYERP-Security-App-Version/);
   assert.match(app,/lastKnownServerVersion/);
   assert.match(app,/versionCheckedAt/);

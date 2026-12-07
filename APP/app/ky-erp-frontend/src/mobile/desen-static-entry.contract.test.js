@@ -14,7 +14,7 @@ test("DESEN production route has an isolated static entry and no lazy bootstrap"
  assert.ok(!routes.includes("/desen.html 200"));
  assert.ok(entry.includes('modelId={route.modelId}'));
  assert.ok(vite.includes('new URL("./desen.html",import.meta.url)'));
- const routeLines=routes.trim().split("\n");
+ const routeLines=routes.trim().split(/\r?\n/);
  assert.ok(routeLines.indexOf("/mobile/desen /desen 200")>=0);
  assert.ok(routeLines.indexOf("/mobile/desen/* /desen 200")<routeLines.indexOf("/* /index.html 200"));
 });

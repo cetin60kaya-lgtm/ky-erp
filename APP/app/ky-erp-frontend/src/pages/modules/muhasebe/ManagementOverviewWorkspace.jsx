@@ -62,8 +62,8 @@ export default function ManagementOverviewWorkspace({ activeMainCompany, refresh
   return (
     <div className="management-overview">
       <div className="management-overview-period">
-        <label>Dönem <input type="month" aria-label="Yönetim özeti dönemi" value={period} onChange={(event) => setPeriod(event.target.value)} /></label>
-        <button type="button" disabled={state.loading} onClick={() => void load()}>Yenile</button>
+        <label>Dönem <input type="month" disabled={state.denied} aria-label="Yönetim özeti dönemi" value={period} onChange={(event) => setPeriod(event.target.value)} /></label>
+        <button type="button" disabled={state.loading || state.denied} onClick={() => void load()}>Yenile</button>
         {state.data?.generatedAt ? <small>Son veri: {new Date(state.data.generatedAt).toLocaleString("tr-TR")}</small> : null}
       </div>
       {state.error ? (

@@ -7,12 +7,14 @@ const read = (path) => readFile(new URL(path, root), "utf8");
 
 test("Security Center exposes scoped operational tabs", async () => {
   const source = await read("pages/admin/SecurityCenterPanel.jsx");
-  for (const label of ["Onaylar", "Oturumlar", "Güvenlik Akışı", "Bildirimler", "Firma Yetkilileri", "Sadece Ben Kalayım"]) {
+  for (const label of ["Onaylar", "Oturumlar", "Güvenlik Akışı", "Bildirimler", "Firma Yetkilileri", "Standart Kullanıcı Oturumlarını Kapat"]) {
     assert.match(source, new RegExp(label));
   }
   assert.match(source, /scopeType/);
   assert.match(source, /runPhoneApprovedSecurityAction/);
   assert.match(source, /SESSION_TRUST_APPROVE/);
+  assert.match(source, /scopeType === "SYSTEM" && <button[^>]*>/);
+  assert.match(source, /critical\(\{ operation: "ONLY_ME" \}/);
   assert.match(source, /SECURITY_CAPABILITY_SET/);
   assert.match(source, /grantableUsers/);
   assert.match(source, /SUPER_ADMIN/);
@@ -29,7 +31,7 @@ test("owner and company owner receive Security Center without a new left-menu se
   const admin = await read("pages/modules/AdminPage.jsx");
   const registry = await read("app/moduleRegistryBase.js");
   assert.match(admin, /AdminOwnerSecurity \/><SecurityCenterPanel/);
-  assert.match(admin, /AdminCompanyUsersPanel[^\n]+SecurityCenterPanel/);
+  assert.match(admin, /companyAdmin \? <SecurityCenterPanel \/> : <AdminCompanyOverview/);
   assert.doesNotMatch(registry, /\["guvenlik-merkezi"/);
 });
 

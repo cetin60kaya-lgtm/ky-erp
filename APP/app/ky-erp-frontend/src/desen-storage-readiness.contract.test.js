@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { analyzeDesenStorageTargets } from "./pages/desen/desenStorageReadiness.js";
 
 const bar = readFileSync(new URL("./pages/desen/DesenFolderSettingsBar.jsx", import.meta.url), "utf8");
 
@@ -8,8 +9,13 @@ test("Desen storage status does not call an AGENT registration a direct cloud co
   assert.match(bar, /syncMode === "CLOUD_API"/);
   assert.match(bar, /connectionStatus === "CONNECTED"/);
   assert.match(bar, /remoteRootId/);
-  assert.match(bar, /Doğrudan bulut bağlantısı tamamlanmadı/);
-  assert.match(bar, /Bulut kaydı Agent modunda/);
+  assert.match(bar, /Doğrudan bulut kaynağı hazır değil/);
+  assert.match(bar, /Agent bağlantısı henüz doğrulanmadı/);
+  const agent = {ok:true,exact:true,readEnabled:true,syncEnabled:true,provider:"GOOGLE_DRIVE",syncMode:"AGENT",connectionStatus:"CONNECTED",remoteRootId:"root"};
+  assert.equal(analyzeDesenStorageTargets([agent]).directReady,false);
+  assert.equal(analyzeDesenStorageTargets([{...agent,syncMode:"CLOUD_API"}]).directReady,true);
+  assert.equal(analyzeDesenStorageTargets([{...agent,syncMode:"CLOUD_API",connectionStatus:"ERROR"}]).directReady,false);
+  assert.equal(analyzeDesenStorageTargets([{...agent,syncMode:"CLOUD_API",remoteRootId:""}]).directReady,false);
   assert.doesNotMatch(bar, />Google Drive aktif</);
 });
 

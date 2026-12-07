@@ -12,9 +12,11 @@ const control=readFileSync(resolve(root,"public/guvenlik/security-control-center
 const actions=readFileSync(resolve(root,"public/guvenlik/security-actions.js"),"utf8");
 const sw=readFileSync(resolve(root,"public/guvenlik/sw.js"),"utf8");
 test("KY Security shows its canonical version and stores version state",()=>{
-  assert.match(html,/id="appVersionBadge">v3\.0/);
-  assert.match(html,/id="accountVersion">v3\.0/);
-  assert.match(app,/CLIENT_VERSION="security-v3\.0"/);
+  const version=app.match(/const APP_DISPLAY_VERSION="(v\d+\.\d+\.\d+)"/)?.[1];
+  assert.ok(version);
+  assert.ok(html.includes('id="appVersionBadge">'+version));
+  assert.ok(html.includes('id="accountVersion">'+version));
+  assert.match(app,/CLIENT_VERSION="security-v4\.0"/);
   assert.match(app,/lastKnownServerVersion/);
   assert.match(app,/versionCheckedAt/);
   assert.match(app,/X-KYERP-Security-App-Version/);
@@ -29,7 +31,11 @@ test("system manager mobile center exposes sessions computers logs and company f
   assert.match(html,/UYGULAMA YÖNETİMİ/);
   assert.match(app,/super-admin-security/);
   assert.match(app,/scopeType==="SYSTEM"/);
-  assert.match(html,/data-system-only/);
+  assert.match(html,/data-control-only/);
+  assert.match(app,/data\?\.scopeType==="SYSTEM"&&data\?\.ownerControlAuthorized===true/);
+  assert.match(app,/data\?\.scopeType==="COMPANY"&&data\?\.companyApprover!==false/);
+  assert.match(app,/controlScope=ownerControl\|\|companyApprover/);
+  assert.match(control,/select\.disabled=data\.scopeType!=="SYSTEM"/);
   assert.match(control,/auth\/push\/device\/control-center/);
   assert.match(control,/companySlug=/);
 });

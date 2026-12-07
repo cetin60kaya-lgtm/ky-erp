@@ -28,7 +28,7 @@ test("Chrome'dan indirilen XML/PDF belge test merkezinde yerel incelenir, API so
  assert.match(center,/remoteAllowed=available&&!chromeMode/);
  assert.match(center,/\{key==="ISNET"&&chromeMode&&<div className="itc-chrome"/);
  assert.match(center,/\{key==="ISNET"&&!chromeMode&&<div className="itc-remote"/);
- assert.match(center,/Yerel XML \/ PDF Dosyası/);
+ assert.match(center,/Dosya Kontrolü · XML veya PDF Seç/);assert.match(center,/first\.startsWith\("%PDF-"\)/);assert.match(center,/Kaynak dosya sunucuya yüklenmedi/);
  assert.match(center,/if\(data\.kind!==\(t\.kind==="invoice"\?"INVOICE":"DISPATCH"\)\)/);
  assert.match(center,/parseUblForVisualOutput/);
  assert.match(center,/getEBelgeVisualProfiles/);

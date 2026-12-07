@@ -6,7 +6,7 @@ import {createProductionCenterEntry,getProductionCenterModel} from "../../servic
 import {getDesignModel} from "../../services/desenWorkflowApi";
 import {listBoyahaneJobs,patchBoyahaneJob} from "../../services/boyahaneWorkflowApi";
 import {productionImagePath} from "../../pages/imalat/productionModelImage";
-import Model360Qr from "./Model360Qr";
+import Model360Qr from "./Model360Qr.jsx";
 import Model360TechnicalSheet from "./Model360TechnicalSheet";
 import ModelFilesPanel from "./ModelFilesPanel";
 import DesenArchivePreview from "../../pages/desen/DesenArchivePreview";

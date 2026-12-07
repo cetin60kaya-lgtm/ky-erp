@@ -47,17 +47,21 @@ test("async e-Belge file preview survives Android popup blocking", () => {
 
   assert.match(api, /reserveEBelgePreviewTab/);
   assert.match(api, /preview\.opener = null/);
-  assert.match(api, /window\.location\.assign\(url\)/);
-  assert.match(center, /const reservedWindow = reserveEBelgePreviewTab\(\)/);
-  assert.match(center, /openEBelgeBlob\(await getEBelgeFilePreview\(file\.id\), reservedWindow\)/);
+  assert.match(api, /reservedWindow\.location\.replace\(url\)/);
+  assert.doesNotMatch(api, /window\.location\.assign\(url\)/);
+  assert.match(api, /!reservedWindow \|\| reservedWindow\.closed/);
+  assert.match(center, /const reservedWindow = isPdf \? null : reserveEBelgePreviewTab\(\)/);
+  assert.match(center, /const blob = await getEBelgeFilePreview\(file\.id\)/);
+  assert.match(center, /if \(isPdf\) await showPdfInPlace\(blob,/);
+  assert.match(center, /else openEBelgeBlob\(blob, reservedWindow\)/);
 });
 
 test("desktop shortcuts keep an explicit single-tap path on touch screens", () => {
   const desen = read("./pages/desen/DesenModeller.jsx");
   const reports = read("./pages/modules/muhasebe/AccountingReportsListWorkspace.jsx");
 
-  assert.match(desen, /runTouchRowAction/);
-  assert.match(desen, /onClick=\{\(event\) => runTouchRowAction/);
+  assert.match(desen, /className="dsg-model-name-action" onClick=\{\(\)=>onDetail\(model\)\}/);
+  assert.match(desen, /onClick=\{event=>\{if\(!event\.target\?\.closest\?\.\("button,a,input,select,textarea,\[role=button\]"\)\)onDetail\(model\);\}\}/);
   assert.match(reports, /<button type="button" onClick=\{\(\) => loadReport\(definition\)\}/);
   assert.doesNotMatch(reports, /onDoubleClick=/);
 });

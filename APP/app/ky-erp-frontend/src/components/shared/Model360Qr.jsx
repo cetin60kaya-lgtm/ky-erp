@@ -1,5 +1,5 @@
 import {useEffect,useRef,useState} from "react";
-import {canonicalModelQr,renderLocalModelQr} from "./model360Qr";
+import {canonicalModelQr,renderLocalModelQr} from "./model360Qr.js";
 
 export default function Model360Qr({identity,modelId}) {
   const url = canonicalModelQr(identity, modelId);

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  calculatePermanentPaymentPlan,
   canonicalHrCompanyId,
   hrDateOnly,
   hrTodayIstanbul,
@@ -294,4 +295,13 @@ test("half-day public holiday deducts only half a leave day when the weekday is 
   assert.equal(result.dayDetails[0]?.status, "PARTIAL");
   assert.equal(result.dayDetails[1]?.counted, 0);
   assert.equal(result.dayDetails[1]?.status, "EXCLUDED");
+});
+
+
+test("permanent payroll plan includes EK exactly once and uses a single payment split", () => {
+  assert.deepEqual(calculatePermanentPaymentPlan(36000, 1000, 500, false, "Elden", 30000), { bank: 0, cash: 37500, paymentType: "Elden" });
+  assert.deepEqual(calculatePermanentPaymentPlan(36000, 1000, 500, false, "Banka", 30000), { bank: 37500, cash: 0, paymentType: "Banka" });
+  assert.deepEqual(calculatePermanentPaymentPlan(36000, 1000, 500, false, "BANKA_ELDEN", 30000), { bank: 30000, cash: 7500, paymentType: "Banka + Elden" });
+  assert.deepEqual(calculatePermanentPaymentPlan(36500, 1000, 500, true, "Elden", 30000), { bank: 0, cash: 37500, paymentType: "Elden" });
+  assert.deepEqual(calculatePermanentPaymentPlan(100, 0, 0, false, "BANKA_ELDEN", 200), { bank: 100, cash: 0, paymentType: "Banka + Elden" });
 });

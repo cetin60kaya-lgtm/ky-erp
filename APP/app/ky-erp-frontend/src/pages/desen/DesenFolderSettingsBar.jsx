@@ -90,7 +90,7 @@ function CompanyDesenFolderSettingsBar({ companyKey }) {
     setTargets(next);
 
     const imageTarget = next.find((row) => row.purposeCode === "MODEL_IMAGE");
-    if (imageTarget?.ok && imageTarget.exact && imageTarget.readEnabled && imageTarget.syncEnabled && imageTarget.provider === "GOOGLE_DRIVE" && imageTarget.syncMode === "CLOUD_API" && imageTarget.connectionId) {
+    if (imageTarget?.ok && imageTarget.exact && imageTarget.readEnabled && imageTarget.syncEnabled && imageTarget.provider === "GOOGLE_DRIVE" && imageTarget.syncMode === "CLOUD_API" && imageTarget.connectionStatus === "CONNECTED" && imageTarget.remoteRootId && imageTarget.connectionId) {
       try {
         const state = await apiGet(`/file-hub/cloud/connections/${encodeURIComponent(imageTarget.connectionId)}/status`, {mainCompanySlug:companyKey}, { forceFresh: true });
         if(!current())return [];
@@ -120,7 +120,7 @@ function CompanyDesenFolderSettingsBar({ companyKey }) {
 
   const syncModelImages = async () => {
     const target = targets.find((row) => row.purposeCode === "MODEL_IMAGE");
-    if (!target?.connectionId || !target.exact || !target.readEnabled || !target.syncEnabled || target.connectionStatus!=="CONNECTED" || target.provider !== "GOOGLE_DRIVE" || target.syncMode !== "CLOUD_API" || busy || syncingImages) return;
+    if (!target?.connectionId || !target.exact || !target.readEnabled || !target.syncEnabled || target.connectionStatus!=="CONNECTED" || !target.remoteRootId || target.provider !== "GOOGLE_DRIVE" || target.syncMode !== "CLOUD_API" || busy || syncingImages) return;
     setSyncingImages(true);
     setMessage("");
     try {
@@ -201,7 +201,7 @@ function CompanyDesenFolderSettingsBar({ companyKey }) {
   const offerPlacementBinding = canOfferPlacementBinding(targets);
   const offerOutgoingCloudBinding = canOfferOutgoingCloudBinding(targets);
   const imageTarget = targets.find((row) => row.purposeCode === "MODEL_IMAGE");
-  const imageCloudReady = imageTarget?.ok && imageTarget.exact && imageTarget.readEnabled && imageTarget.syncEnabled && imageTarget.connectionStatus === "CONNECTED" && imageTarget.provider === "GOOGLE_DRIVE" && imageTarget.syncMode === "CLOUD_API" && imageTarget.connectionId;
+  const imageCloudReady = imageTarget?.ok && imageTarget.exact && imageTarget.readEnabled && imageTarget.syncEnabled && imageTarget.connectionStatus === "CONNECTED" && imageTarget.provider === "GOOGLE_DRIVE" && imageTarget.syncMode === "CLOUD_API" && imageTarget.remoteRootId && imageTarget.connectionId;
   const imageProgress = imageSyncStatus?.modelImageSync || null;
 
   return (

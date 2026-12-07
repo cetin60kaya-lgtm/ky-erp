@@ -11,7 +11,9 @@ const admin=read("src/pages/admin/AdminCompanyUsersPanel.jsx");
 const panel=read("src/pages/admin/AdminCompanyPersonnelPanel.jsx");
 
 test("mobile staff never renders manager navigation",()=>{
-  assert.match(mobile,/if \(personnel\) return <MobilePersonnel \/>/);
+  assert.match(mobile,/if \(page === "personnel"\) \{\s*return personnel \? <MobilePersonnel \/> : <MobileLogin[^>]*personnelOnly/);
+  assert.match(mobile,/if \(personnel && page !== "login"\) return <MobilePersonnel \/>/);
+  assert.ok(mobile.indexOf('if (personnel && page !== "login")') < mobile.indexOf("const renderContent"));
   assert.match(mobile,/isPersonnelSession/);
   assert.match(login,/personnelMode/);
   assert.match(login,/turnstileToken/);
