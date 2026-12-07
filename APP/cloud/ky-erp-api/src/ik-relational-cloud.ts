@@ -3,6 +3,7 @@ import type { Context, Hono } from "hono";
 import * as XLSX from "xlsx";
 import { sgkDetectLayout, sgkOfficialRowError, sgkStrictAmount } from "./ik-sgk-flexible-columns.ts";
 import { getAuthenticatedUser } from "./auth-cloud.ts";
+import { calculatePayrollAmounts as corePayrollAmounts, resolveReferencePay as coreReferencePay, splitPayment as coreSplitPayment } from "../../../shared/ik-payroll-core.mjs";
 
 type Bindings = Cloudflare.Env;
 type Variables = { requestId: string };
@@ -216,28 +217,9 @@ export function calculateOvertimeAmount(baseSalaryValue: unknown, hoursValue: un
 }
 
 export function calculatePayrollAmounts(input: {
-  salary?: unknown;
-  road?: unknown;
-  extra?: unknown;
-  overtime?: unknown;
-  advance?: unknown;
-  deduction?: unknown;
-  garnishment?: unknown;
-}) {
-  const earnings = Math.round((
-    number(input.salary) +
-    number(input.road) +
-    number(input.extra) +
-    number(input.overtime)
-  ) * 100) / 100;
-  const net = Math.max(Math.round((
-    earnings -
-    number(input.advance) -
-    number(input.deduction) -
-    number(input.garnishment)
-  ) * 100) / 100, 0);
-  return { earnings, net };
-}
+  salary?: unknown; road?: unknown; extra?: unknown; overtime?: unknown;
+  advance?: unknown; deduction?: unknown; garnishment?: unknown;
+}) { return corePayrollAmounts(input); }
 
 // Canonical real salary stays in hr_monthly_employees.salary. With a linked
 // KALICI EK: Referanslı personelde kartın EK tutarı önceliklidir.
@@ -245,17 +227,7 @@ export function calculatePayrollAmounts(input: {
 // yalnız geriye uyumluluk için kullanılır; yeni kart kaydında fark sabit EK'ye yazılır.
 // Referanssız personelde maaş ve sabit EK birbirinden bağımsız hakedişlerdir.
 export function resolveReferencePay(actualInput: unknown, referenceInput: unknown, storedExtraInput: unknown, hasReference = false) {
-  const real = Math.max(Math.round(number(actualInput) * 100) / 100, 0);
-  const storedExtra = Math.max(Math.round(number(storedExtraInput) * 100) / 100, 0);
-  if (!hasReference) return { actualSalary: real, salary: real, extra: storedExtra };
-  if (referenceInput === undefined || referenceInput === null) {
-    const extra = storedExtra > 0 ? storedExtra : 0;
-    return { actualSalary: real, salary: Math.max(0, Math.round((real - extra) * 100) / 100), extra, missingReference: true };
-  }
-  const salary = Math.max(Math.round(number(referenceInput) * 100) / 100, 0);
-  const legacyDifference = Math.max(0, Math.round((real - salary) * 100) / 100);
-  const extra = storedExtra > 0 ? storedExtra : legacyDifference;
-  return { actualSalary: Math.round((salary + extra) * 100) / 100, salary, extra, legacyFallback: storedExtra <= 0 && legacyDifference > 0 };
+  return coreReferencePay(actualInput, referenceInput, storedExtraInput, hasReference);
 }
 
 // Her açık ayda sabit EK vardır. Eski hatalı aylık 0 kaydı onu gizleyemez;
@@ -268,16 +240,7 @@ export function resolveMonthlyExtra(permanentValue: unknown, monthValue: unknown
 }
 
 function paymentSplitByTypeAndSource(paymentTypeValue: unknown, netValue: unknown, bankPlanValue: unknown, bankDeductionsValue: unknown = 0) {
-  const net = Math.max(Math.round(number(netValue) * 100) / 100, 0);
-  const type = upper(paymentTypeValue);
-  const onlyCash = type.includes("ELDEN") && !type.includes("BANKA");
-  const onlyBank = type.includes("BANKA") && !type.includes("ELDEN");
-  if (onlyCash) return { bank: 0, cash: net, mode: "ELDEN" };
-  if (onlyBank) return { bank: net, cash: 0, mode: "BANKA" };
-  const bankPlan = Math.max(Math.round(number(bankPlanValue) * 100) / 100, 0);
-  const bankDeductions = Math.max(Math.round(number(bankDeductionsValue) * 100) / 100, 0);
-  const bank = Math.min(net, Math.max(Math.round((bankPlan - bankDeductions) * 100) / 100, 0));
-  return { bank, cash: Math.max(Math.round((net - bank) * 100) / 100, 0), mode: "BANKA_ELDEN" };
+  return coreSplitPayment(paymentTypeValue, netValue, bankPlanValue, bankDeductionsValue);
 }
 
 // A legacy final-control log is not proof that a different payment channel

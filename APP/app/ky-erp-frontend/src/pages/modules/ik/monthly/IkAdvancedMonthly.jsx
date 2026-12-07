@@ -34,6 +34,7 @@ import { exportRowsToExcelFile } from "../../../../utils/excelExport";
 import { canonicalCompanySlug } from "../../../../utils/companyIdentity";
 import { useAuth } from "../../../../context/AuthContext";
 import IkMonthlyProShell from "./IkMonthlyProShell";
+import { calculatePayrollAmounts as corePayrollAmounts, resolveReferencePay as coreReferencePay, splitPayment as coreSplitPayment } from "../../../../../../../shared/ik-payroll-core.mjs";
 import IkMonthlyOverviewView from "./views/IkMonthlyOverviewView.jsx";
 import IkMonthlyPersonnelView from "./views/IkMonthlyPersonnelView.jsx";
 import IkMonthlyCompensationView from "./views/IkMonthlyCompensationView.jsx";
@@ -317,38 +318,20 @@ function paymentLabel(employee = {}) {
 }
 
 function calcRow({ salary = 0, road = 0, overtime = 0, extra = 0, advance = 0, deduction = 0, garnishment = 0, bank = 0, cash = 0 }) {
-  const hakedis = round(num(salary) + num(road) + num(overtime) + num(extra));
-  const net = Math.max(round(hakedis - num(advance) - num(deduction) - num(garnishment)), 0);
+  const { earnings: hakedis, net } = corePayrollAmounts({ salary, road, overtime, extra, advance, deduction, garnishment });
   const paymentTotal = round(num(bank) + num(cash));
   return { hakedis, net, total: net, paymentTotal, diff: round(paymentTotal - net) };
 }
 
-// Tek sabit EK kuralı: referanslı kartta EK, referans maaşına eklenir.
-// Geçmiş kayıtta EK sıfır ve gerçek maaş yüksekse önceki fark gösterilir;
-// kart yeniden kaydedildiğinde tutar kalıcı EK alanına yazılır.
+// Canonical reference pay: a fixed EK is included exactly once.
 function payrollCompensation(employee = {}, employees = []) {
-  const real = Math.max(round(num(employee.salary)), 0);
-  const storedExtra = Math.max(round(num(employee.extraPaymentAmount)), 0);
-  if (!employee.baseEmployeeId) return { actualSalary: real, salary: real, extra: storedExtra };
-  const reference = employees.find((item) => item.id === employee.baseEmployeeId);
-  if (!reference) return { actualSalary: real, salary: Math.max(0, round(real - storedExtra)), extra: storedExtra, missingReference: true };
-  const salary = Math.max(round(num(reference.salary)), 0);
-  const legacyDifference = Math.max(0, round(real - salary));
-  const extra = storedExtra > 0 ? storedExtra : legacyDifference;
-  return { actualSalary: round(salary + extra), salary, extra, reference, legacyFallback: storedExtra <= 0 && legacyDifference > 0 };
+  const reference = employee.baseEmployeeId ? employees.find(item => item.id === employee.baseEmployeeId) : undefined;
+  const plan = coreReferencePay(employee.salary, reference?.salary, employee.extraPaymentAmount, Boolean(employee.baseEmployeeId));
+  return reference ? { ...plan, reference } : plan;
 }
 
 function paymentSplitByType(paymentType, netValue, bankValue = 0, bankDeductionsValue = 0) {
-  const net = Math.max(round(netValue), 0);
-  const type = upper(paymentType);
-  const onlyCash = type.includes("ELDEN") && !type.includes("BANKA");
-  const onlyBank = type.includes("BANKA") && !type.includes("ELDEN");
-  if (onlyCash) return { bank: 0, cash: net, mode: "ELDEN" };
-  if (onlyBank) return { bank: net, cash: 0, mode: "BANKA" };
-  const bankPlan = Math.max(round(bankValue), 0);
-  const bankDeductions = Math.max(round(bankDeductionsValue), 0);
-  const bank = Math.min(Math.max(round(bankPlan - bankDeductions), 0), net);
-  return { bank, cash: round(net - bank), mode: "BANKA_ELDEN" };
+  return coreSplitPayment(paymentType, netValue, bankValue, bankDeductionsValue);
 }
 
 // Kalıcı ücret planı: referanslı kartın gerçek maaşı EK'yi zaten içerir.

@@ -1,4 +1,5 @@
 import React from "react";
+import { IK_MONTHLY_REVISION } from "../../../../pro/revision.js";
 import { Users, WalletCards, Clock3, CalendarDays, ReceiptText, FileCheck2, ChevronDown, ChevronRight, LayoutDashboard } from "lucide-react";
 
 const NAV_ITEMS = [
@@ -46,9 +47,9 @@ export default function IkMonthlyProShell({
     <div className={`ik-pro-shell ${page === "ozet" ? "ik-home-shell" : "ik-inner-shell"}`}>
       <header className="ik-pro-command">
         <div className="ik-pro-identity">
-          <span className="ik-pro-kicker">{companyName || "KY ERP"} · İK R02</span>
+          <span className="ik-pro-kicker">{companyName || "KY ERP"} · İK {IK_MONTHLY_REVISION}</span>
           <h1><SectionIcon section={page} />{page === "ozet" ? "İK Yönetim Merkezi" : NAV_ITEMS.find(([key]) => key === page)?.[1]}</h1>
-          {page !== "ozet" && <details className="ik-section-picker"><summary>İK Aylık bölümleri <ChevronDown size={15} aria-hidden="true" /></summary><div className="ik-section-options">{NAV_ITEMS.map(([key,label]) => <button type="button" key={key} aria-current={page === key ? "page" : undefined} onClick={(event)=>{event.currentTarget.closest("details").open=false;onNavigate(key);}}><SectionIcon section={key}/>{label}{page===key && <span aria-hidden="true">✓</span>}</button>)}</div></details>}
+          {page !== "ozet" && <details className="ik-section-picker"><summary>İK Aylık bölümleri <ChevronDown size={15} aria-hidden="true" /></summary><div className="ik-section-options" aria-label="İK bölümleri">{NAV_ITEMS.map(([key,label]) => <button type="button" key={key} aria-current={page === key ? "page" : undefined} onClick={(event)=>{event.currentTarget.closest("details").open=false;onNavigate(key);}}><SectionIcon section={key}/>{label}{page===key && <span aria-hidden="true">✓</span>}</button>)}</div></details>}
         </div>
         <div className="ik-pro-period-panel">
           <div className="ik-pro-period-fields">
