@@ -13,3 +13,12 @@ export function sharedDesenManagerScope(user:{role?:unknown,mainCompanySlug?:unk
 export function canSetSharedDesenPassword(role:unknown){
  return ["ADMIN","SUPER_ADMIN","COMPANY_ADMIN","MUHASEBE","ACCOUNTING","ACCOUNTANT"].includes(String(role||"").trim().toUpperCase().replace(/İ/g,"I"));
 }
+
+export const SHARED_DESEN_PASSWORD_MIN=8;
+// Only for the shared, device-approved DESEN viewer, never normal ERP accounts.
+export function validSharedDesenPassword(password:unknown){
+ if(typeof password!=="string"||Array.from(password).length<SHARED_DESEN_PASSWORD_MIN||new TextEncoder().encode(password).length>72||password!==password.trim())return false;
+ const lower=password.toLocaleLowerCase("tr-TR");
+ if(/^([a-z0-9])\1+$/i.test(password)||["12345678","87654321","password","qwertyui","desen123","desen1234","123456789","1234567890"].includes(lower))return false;
+ return true;
+}

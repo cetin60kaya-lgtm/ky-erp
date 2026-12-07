@@ -7,6 +7,7 @@ export default function DesenSharedAccess({companySlug}){
  const scope=["ADMIN","SUPER_ADMIN"].includes(role)?companySlug||user?.mainCompanySlug:user?.mainCompanySlug;
  const allowed=Boolean(scope&&role&&!["PERSONNEL","DENETIM","AUDIT","AUDITOR"].includes(role));
  const dialog=useRef(null);
+ const [showPassword,setShowPassword]=useState(false);
  const [open,setOpen]=useState(false),[data,setData]=useState(null),[password,setPassword]=useState(""),[busy,setBusy]=useState(false),[message,setMessage]=useState("");
  const refresh=useCallback(async(signal)=>{
   if(!scope)return;
@@ -19,12 +20,18 @@ export default function DesenSharedAccess({companySlug}){
   const id=setInterval(()=>{if(!document.hidden)void refresh(controller.signal);},10000);
   return()=>{controller.abort();clearInterval(id);};
  },[open,refresh]);
- function show(){setData(null);setMessage("");setPassword("");setOpen(true);dialog.current?.showModal();}
- function close(){setOpen(false);setPassword("");setData(null);}
+ const minimum=data?.passwordMinLength||12;
+ function generate(){
+  const alphabet="ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const random=crypto.getRandomValues(new Uint8Array(Math.max(minimum,8)));
+  setPassword(Array.from(random,n=>alphabet[n%alphabet.length]).join(""));setShowPassword(true);
+ }
+ function show(){setShowPassword(false);setData(null);setMessage("");setPassword("");setOpen(true);dialog.current?.showModal();}
+ function close(){setOpen(false);setShowPassword(false);setPassword("");setData(null);}
  async function save(e){
-  e.preventDefault();if(!data?.canSetPassword||busy||password.length<12)return;
+  e.preventDefault();if(!data?.canSetPassword||busy||Array.from(password).length<minimum)return;
   setBusy(true);setMessage("");
-  try{await managerPersonnelRequest("desen-shared",{method:"POST",body:{companySlug:scope,password}});setMessage("Ortak giriş kaydedildi. Telefonlar ayrı onaylanır.");setPassword("");await refresh();}
+  try{await managerPersonnelRequest("desen-shared",{method:"POST",body:{companySlug:scope,password}});setMessage("Ortak giriş kaydedildi. Telefonlar ayrı onaylanır.");setPassword("");setShowPassword(false);await refresh();}
   catch(e){setMessage(e.message);}finally{setBusy(false);}
  }
  async function decide(id,decision){
@@ -42,7 +49,7 @@ export default function DesenSharedAccess({companySlug}){
  {!data?<p>Firma bilgisi yükleniyor veya erişim doğrulanamadı.</p>:<>
  <p><strong>{data.companyName}</strong> · Kullanıcı adı: <strong>desen</strong> · {data.configured?(data.active?"Aktif":"Kapalı"):"Henüz tanımlanmadı"}</p>
  <p>Ortak şifre yalnız DESEN içindir. Her telefon ayrı onaylanır. Firma çalışanı kendi ERP oturumundan cihazları yönetebilir.</p>
- {data.canSetPassword?<form onSubmit={save} style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"end"}}><label style={{flex:1}}> {data.configured?"Yeni ortak şifre":"Ortak şifre belirle"}<input type="password" autoComplete="new-password" minLength={12} required value={password} onChange={e=>setPassword(e.target.value)} style={{display:"block",width:"100%",padding:10}}/></label><button type="submit" disabled={busy||password.length<12}>{data.configured?"Şifreyi değiştir":"Ortak hesabı oluştur"}</button></form>:<p>Şifreyi firma sahibi veya muhasebe yetkilisi belirler.</p>}
+ {data.canSetPassword?<form onSubmit={save} style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"end"}}><label style={{flex:1}}> {data.configured?"Yeni ortak şifre":"Ortak şifre belirle"}<input type={showPassword?"text":"password"} autoComplete="new-password" minLength={minimum} required value={password} onChange={e=>setPassword(e.target.value)} style={{display:"block",width:"100%",padding:10}}/><small>En az {minimum} karakter.</small></label><button type="button" disabled={busy} onClick={generate}>Şifre üret</button><button type="button" onClick={()=>setShowPassword(v=>!v)}>{showPassword?"Gizle":"Göster"}</button><button type="submit" disabled={busy||Array.from(password).length<minimum}>{data.configured?"Şifreyi değiştir":"Ortak hesabı oluştur"}</button></form>:<p>Şifreyi firma sahibi veya muhasebe yetkilisi belirler.</p>}
  <p><a href="/mobile/desen" target="_blank" rel="noopener noreferrer">KY DESEN uygulamasını aç</a></p>
  <h3>Bekleyen ve bağlı cihazlar</h3>
  {!data.devices?.length?<p>Cihaz kaydı yok.</p>:data.devices.map(d=><div key={d.id} style={{borderTop:"1px solid #e2e8f0",padding:"12px 0",display:"flex",flexWrap:"wrap",alignItems:"center",justifyContent:"space-between",gap:10}}><div><strong>{d.label}</strong><div>{d.kind==="MOBILE"?"Telefon":"Bilgisayar"} · {d.status==="PENDING"?"Onay bekliyor":"Onaylı"}</div></div><div style={{display:"flex",gap:8}}>{d.status==="PENDING"?<><button type="button" disabled={busy} onClick={()=>decide(d.id,"APPROVE")}>Onayla</button><button type="button" disabled={busy} onClick={()=>decide(d.id,"DENY")}>Reddet</button></>:<button type="button" disabled={busy} onClick={()=>decide(d.id,"REVOKE")}>Bağlantıyı kaldır</button>}</div></div>)}

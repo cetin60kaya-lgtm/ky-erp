@@ -10,7 +10,7 @@ import { streamPublishedDesignViewerFile,readReadyDesignDrivePng } from "./file-
 import {readyDrivePreview} from "./desen-drive-ready-preview.ts";
 import {viewerPsdProof,fullCanvasKey,pngCanvasInfo,psdSha256} from "./file-hub-psd-proof.ts";
 import { designPhotoSearchTerms } from "./desen-ai";
-import {SHARED_DESEN_ROLE,sharedDesenEmployeeId,isSharedDesenAccount,sharedDesenManagerScope,canSetSharedDesenPassword} from "./desen-shared-access.ts";
+import {SHARED_DESEN_ROLE,sharedDesenEmployeeId,isSharedDesenAccount,sharedDesenManagerScope,canSetSharedDesenPassword,validSharedDesenPassword,SHARED_DESEN_PASSWORD_MIN} from "./desen-shared-access.ts";
 
 const text = (value: unknown) => value === null || value === undefined ? "" : String(value).trim();
 const roleOf = (value: unknown) => text(value).toUpperCase().replace(/İ/g, "I");
@@ -446,13 +446,13 @@ export function registerEmployeePortalRoutes(app:any) {
     if(!actor)return err(c,403,"DESEN_COMPANY_REQUIRED","Aktif firma oturumu gerekli.");
     let account;try{account=await sharedRow(c,actor.company);}catch{return err(c,409,"DESEN_SHARED_NAME_CONFLICT","desen adı mevcut başka bir hesapta. Yetkili incelemesi gerekli.");}
     const devices=account?await c.env.DB.prepare("SELECT id,kind,label,status,created_at,approved_at,last_seen_at FROM ky_employee_portal_devices WHERE account_user_id=? AND main_company_slug=? AND status IN ('PENDING','APPROVED') AND revoked_at IS NULL ORDER BY created_at DESC").bind(account.auth_user_id,actor.company).all():{results:[]};
-    return ok(c,{companyName:actor.firm.name,username:"desen",configured:!!account,active:!!(account?.is_active&&account?.login_active&&account?.activated_at),canSetPassword:actor.canSetPassword,devices:devices.results||[]});
+    return ok(c,{companyName:actor.firm.name,username:"desen",configured:!!account,active:!!(account?.is_active&&account?.login_active&&account?.activated_at),canSetPassword:actor.canSetPassword,passwordMinLength:SHARED_DESEN_PASSWORD_MIN,devices:devices.results||[]});
   });
   app.post("/api/employee-portal/admin/desen-shared",async(c:any)=>{
     const body=await bodyOf(c),actor=await sharedManager(body.companySlug,c);
     if(!actor||!actor.canSetPassword)return err(c,403,"DESEN_PASSWORD_MANAGER_REQUIRED","Firma sahibi veya muhasebe yetkilisi gerekli.");
     const password=typeof body.password==="string"?body.password:"";
-    if(password.length<12||new TextEncoder().encode(password).length>72||!password.trim())return err(c,400,"DESEN_PASSWORD_INVALID","En az 12 karakter ve en çok 72 UTF-8 bayt parola gerekli.");
+    if(!validSharedDesenPassword(password))return err(c,400,"DESEN_PASSWORD_INVALID","En az 8 karakter, en çok 72 UTF-8 bayt ve kolay tahmin edilemeyen bir şifre gerekli.");
     let current;try{current=await sharedRow(c,actor.company);}catch{return err(c,409,"DESEN_SHARED_NAME_CONFLICT","desen adı başka bir hesapta kullanılıyor.");}
     const uid=current?.auth_user_id||crypto.randomUUID(),timestamp=nowIso(),digest=await hash(password,12);
     try{
