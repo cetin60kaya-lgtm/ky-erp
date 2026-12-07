@@ -23,5 +23,5 @@ export default function DesignReleaseNotice(){
   return()=>{stopped=true;active?.abort();clearInterval(interval);document.removeEventListener("visibilitychange",check);window.removeEventListener("online",check);window.removeEventListener("focus",check);};
  },[]);
  if(!available)return null;
- return <aside role="status" style={{position:"sticky",top:0,zIndex:10000,display:"flex",alignItems:"center",justifyContent:"space-between",gap:10,padding:"12px 16px",background:"#16243A",color:"white",fontFamily:"system-ui",fontSize:14}}><span>KY DESEN güncellemesi hazır.</span><button type="button" style={{minHeight:44,border:0,borderRadius:8,padding:"8px 14px",background:"white",color:"#174FAE",fontWeight:700}} onClick={()=>window.location.reload()}>Yenile</button></aside>;
+ return <aside className="kd-release-notice" role="status" style={{position:"sticky",top:0,zIndex:10000,display:"flex",alignItems:"center",justifyContent:"space-between",gap:10,padding:"12px 16px",background:"#16243A",color:"white",fontFamily:"system-ui",fontSize:14}}><span>KY DESEN güncellemesi hazır.</span><button type="button" style={{minHeight:44,border:0,borderRadius:8,padding:"8px 14px",background:"white",color:"#174FAE",fontWeight:700}} onClick={()=>window.location.reload()}>Yenile</button></aside>;
 }

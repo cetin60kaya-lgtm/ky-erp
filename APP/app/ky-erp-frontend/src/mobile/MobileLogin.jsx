@@ -45,17 +45,18 @@ export default function MobileLogin({ onLogin, personnelOnly = false, designMode
   useEffect(()=>{
     if(!turnstileConfig?.required || !turnstileConfig.siteKey || !turnstileRef.current)return;
     const widgetNode=turnstileRef.current;
+    const widgetSize=designMode?(window.matchMedia("(max-width: 390px)").matches?"compact":"flexible"):"normal";
     let removed=false;
     const render=()=>{
       if(removed || !turnstileRef.current || !window.turnstile || turnstileRef.current.dataset.rendered)return;
       turnstileRef.current.dataset.rendered="1";
-      turnstileWidget.current=window.turnstile.render(turnstileRef.current,{sitekey:turnstileConfig.siteKey,callback:setTurnstileToken,"expired-callback":()=>setTurnstileToken(""),"error-callback":()=>setTurnstileToken("")});
+      turnstileWidget.current=window.turnstile.render(turnstileRef.current,{sitekey:turnstileConfig.siteKey,size:widgetSize,callback:setTurnstileToken,"expired-callback":()=>setTurnstileToken(""),"error-callback":()=>setTurnstileToken("")});
     };
     let script=document.querySelector('script[data-kyerp-mobile-turnstile]');
     if(!script){script=document.createElement("script");script.src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";script.async=true;script.defer=true;script.setAttribute("data-kyerp-mobile-turnstile","1");document.head.appendChild(script);}
     script.addEventListener("load",render);render();
     return ()=>{removed=true;script.removeEventListener("load",render);if(turnstileWidget.current!==null){try{window.turnstile?.remove(turnstileWidget.current);}catch{/* widget already gone */}turnstileWidget.current=null;}if(widgetNode)delete widgetNode.dataset.rendered;};
-  },[turnstileConfig]);
+  },[turnstileConfig,designMode]);
 
   async function handleLogin(e) {
     e.preventDefault();
@@ -96,13 +97,13 @@ export default function MobileLogin({ onLogin, personnelOnly = false, designMode
   }
 
   return (
-    <div style={{
+    <div className={designMode?"kd-login":undefined} style={{
       display: "flex", flexDirection: "column", minHeight: "100dvh",
       background: "linear-gradient(135deg, #0f172a 0%, #1e3a5f 100%)",
       padding: 24, justifyContent: "center", alignItems: "center",
       fontFamily: "'Inter', sans-serif"
     }}>
-      <div style={{
+      <div className={designMode?"kd-login-card":undefined} style={{
         background: "#fff", width: "100%", maxWidth: 380, borderRadius: 24,
         padding: "36px 28px", boxShadow: "0 24px 60px rgba(0,0,0,0.3)",
         display: "flex", flexDirection: "column", alignItems: "center"
@@ -193,7 +194,7 @@ export default function MobileLogin({ onLogin, personnelOnly = false, designMode
             />
           </div>
 
-          {turnstileConfig?.required?<div ref={turnstileRef} style={{minHeight:68}} aria-label="Bot doğrulama"/>:null}
+          {turnstileConfig?.required?<div ref={turnstileRef} className={designMode?"kd-turnstile":undefined} style={{minHeight:68}} aria-label="Bot doğrulama"/>:null}
           <button
             type="submit"
             disabled={loading||(personnelMode&&companyLoad!=="ready")||!turnstileConfig}

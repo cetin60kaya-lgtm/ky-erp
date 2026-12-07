@@ -8,3 +8,25 @@
 .kdd-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.kdd-search{display:flex;align-items:center;gap:8px;flex:1 1 220px;min-width:0;padding:8px 10px;border:1px solid #d4dfed;border-radius:8px;color:#61748d;background:#f8fafc}.kdd-search input{min-width:0;width:100%;border:0;background:transparent;color:#16243a;font:inherit;padding:4px}.kdd-filters{display:flex;align-items:center;gap:5px;flex-wrap:wrap}.kdd-filter{font-size:11px;padding:7px 9px}.kdd-filter span{background:#eaf0f7;border-radius:8px;padding:2px 5px;font-variant-numeric:tabular-nums}.kdd-filter.selected{border-color:#2563eb;background:#edf4ff;color:#174fae}
 .kdd-table-wrap{overflow-x:auto;border:1px solid #e2e9f2;border-radius:10px}.kdd-table{width:100%;border-collapse:collapse;text-align:left;font-size:12px}.kdd-table th{background:#f3f6fa;color:#445973;font-size:11px;padding:12px 10px;white-space:nowrap}.kdd-table td{border-top:1px solid #e4eaf2;padding:12px 10px;vertical-align:middle}.kdd-person,.kdd-kind{display:flex;align-items:center;gap:8px}.kdd-avatar{display:grid;place-items:center;flex:0 0 32px;height:32px;border-radius:50%;background:#e8f0ff;color:#174fae;font-weight:750}.kdd-status{display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:650;padding:5px 8px;border-radius:20px;white-space:nowrap;background:#f1f4f8;color:#51647b}.kdd-status.approved{background:#e7f6eb;color:#176a39}.kdd-status.pending{background:#fff1d8;color:#925d07}.kdd-status.denied,.kdd-status.revoked{background:#fcecef;color:#a82136}.kdd-time{color:#65788f;font-size:11px}.kdd-empty{padding:32px 16px;display:grid;justify-items:center;gap:8px;color:#62758e;text-align:center}.kdd-empty strong{color:#263b56}.kdd-message,.kdd-confirm{padding:12px;border:1px solid #cbded2;background:#f2faf4;border-radius:8px;margin:0}.kdd-error,.kdd-confirm{border-color:#efc6cc;background:#fff5f5;color:#a82136}.kdd-confirm{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.kdd-confirm>div{flex:1}.kdd-confirm p{margin:3px 0}.kdd-password{display:flex;gap:8px;align-items:end;flex-wrap:wrap;padding:12px;border:1px solid #dbe5f2;border-radius:10px}.kdd-password label{flex:1 1 200px;display:grid;gap:5px;font-weight:650}.kdd-password input{box-sizing:border-box;width:100%;min-height:38px;padding:8px;border:1px solid #d4dfed;border-radius:8px;font:inherit}.kdd-password small{flex-basis:100%;color:#65788f}
 @media(max-width:600px){.kdd-dialog{width:calc(100vw - 16px);max-height:calc(100dvh - 16px)}.kdd-head,.kdd-footer,.kdd-body{padding:12px}.kdd-head h2{font-size:16px}.kdd-table{min-width:0}.kdd-table thead{display:none}.kdd-table,.kdd-table tbody,.kdd-table tr,.kdd-table td{display:block}.kdd-table tr{padding:8px 12px;border-top:1px solid #e4eaf2}.kdd-table td{border:0;padding:5px 0;overflow-wrap:anywhere}.kdd-table td:nth-child(2)::before{content:"Cihaz: ";color:#65788f}.kdd-table td:nth-child(5)::before{content:"Son erişim: ";color:#65788f}.kdd-button,.kdd-icon-button,.kdd-filter{min-height:44px}.kdd-footer{align-items:flex-end}}
+
+/* Phone management: same records and actions, no horizontal table scrolling. */
+@media(max-width:600px){
+ .kdd-dialog{width:100%;max-width:100%;max-height:100dvh;height:100dvh;margin:0;border:0;border-radius:0;overscroll-behavior:contain}
+ .kdd-head{padding-top:max(12px,env(safe-area-inset-top,0px))}
+ .kdd-footer{padding-bottom:max(12px,env(safe-area-inset-bottom,0px))}
+ .kdd-head,.kdd-body,.kdd-footer{padding-left:max(12px,env(safe-area-inset-left,0px));padding-right:max(12px,env(safe-area-inset-right,0px))}
+ .kdd-company>div:first-child,.kdd-confirm>div{min-width:0;overflow-wrap:anywhere}
+ .kdd-company .kdd-actions{width:100%}
+ .kdd-company .kdd-actions>*{flex:1 1 auto;white-space:normal;text-align:center}
+ .kdd-search input,.kdd-password input{font-size:16px;min-height:44px}
+ .kdd-search{flex-basis:100%}
+ .kdd-filters{flex:1 1 100%;gap:6px}
+ .kdd-filter{flex:1 1 auto}
+ .kdd-table-wrap{overflow-x:visible}
+ .kdd-table td:nth-child(6) .kdd-actions{width:100%}
+ .kdd-table td:nth-child(6) button{flex:1 1 auto;white-space:normal}
+ .kdd-password label{flex-basis:100%}
+ .kdd-password .kdd-primary{flex:1 1 100%}
+ .kdd-footer>div{gap:6px;min-width:0}
+ .kdd-footer>button{flex:none}
+}

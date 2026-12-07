@@ -48,3 +48,10 @@ export function designEntryRoute(pathname){
   const route=path.match(/^\/mobile\/desen(?:\/([A-Za-z0-9_-]{8,80}))?\/?$/i);
   return route?{modelId:route[1]||"",canonicalPath:"/mobile/desen"+(route[1]?"/"+route[1]:"")}:null;
 }
+
+// iPadOS may present a desktop Macintosh user agent; touch capability
+// distinguishes it from a Mac without treating Windows touch PCs as phones.
+export function designDeviceKind({userAgent="",platform="",maxTouchPoints=0}={}){
+ return /Android|iPhone|iPad|iPod|Mobile/i.test(userAgent)||
+  (/Mac/i.test(platform||userAgent)&&Number(maxTouchPoints)>1)?"MOBILE":"WORKPLACE";
+}
