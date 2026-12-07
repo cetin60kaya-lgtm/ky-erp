@@ -232,7 +232,7 @@ function withOperationalGroups(module) {
       {label:"e-Arşiv",tabs:[["earchive-out","Giden e-Arşiv","dosya"],["earchive-drafts","e-Arşiv Taslakları","dosya"]]},
       {label:"Belge Aktarımı",tabs:[["belgeleri-al","Belge Aktarımı","upload"]]},
       {label:"Arşiv ve Raporlar",tabs:[["arsiv-cikti","Belge Arşivi ve Çıktılar","dosya"],["reports","Raporlar","raporlar"]]},
-      {label:"Diğer İşlemler",tabs:[["is-akislari","Sevk ve Faturalandırma","file-check"],["entegrasyonlar","Entegrasyon Yönetimi","ayarlar"]]},
+      {label:"Diğer İşlemler",tabs:[["is-akislari","Sevk ve Faturalandırma","file-check"],["entegrasyonlar","Entegrasyon Yönetimi","ayarlar"],["gorsel-sablonlar","Belge Şablonları","dosya"]]},
     ];
     const visible=new Set(groups.flatMap(g=>g.tabs.map(t=>t[0])));
     return {...module,label:"e-Belge Merkezi",groups,hiddenTabs:legacyGroups.flatMap(g=>g.tabs).filter(t=>!visible.has(t[0]))};
