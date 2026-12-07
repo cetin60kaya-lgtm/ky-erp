@@ -1,4 +1,5 @@
 import { apiGet, apiPost, apiUpload, downloadFile } from "../../utils/api";
+import { requireIkWriteReceipt, normalizeIkWriteError } from "../../pages/modules/ik/monthly/ikSaveReceipt.js";
 
 function unwrap(payload) {
   return payload &&
@@ -10,7 +11,7 @@ function unwrap(payload) {
 }
 
 const IK_MUTATION_CHANNEL = "kyerp.ik.monthly.live.v1";
-const freshOptions = (options = {}) => ({ ...options, forceFresh: options.forceFresh !== false });
+const freshOptions = (options = {}) => ({ timeoutMs: 12000, ...options, forceFresh: options.forceFresh !== false });
 
 function publishIkMutation(type = "mutation") {
   if (typeof window === "undefined" || typeof window.BroadcastChannel !== "function") return;
@@ -24,9 +25,13 @@ function publishIkMutation(type = "mutation") {
 }
 
 async function postAndPublish(path, payload, type) {
-  const result = unwrap(await apiPost(path, payload));
-  publishIkMutation(type);
-  return result;
+  try {
+    const result = requireIkWriteReceipt(await apiPost(path, payload));
+    publishIkMutation(type);
+    return result;
+  } catch (error) {
+    throw normalizeIkWriteError(error);
+  }
 }
 
 export async function getIkAdvancedSyncState(params = {}, options = {}) {
@@ -130,9 +135,11 @@ export async function uploadIkAdvancedDocument(file, params = {}) {
   Object.entries(params).forEach(([key, value]) => {
     if (value !== undefined && value !== null && value !== "") form.append(key, value);
   });
-  const result = unwrap(await apiUpload("/ik/advanced/documents/upload", form));
-  publishIkMutation("document-upload");
-  return result;
+  try {
+    const result = requireIkWriteReceipt(await apiUpload("/ik/advanced/documents/upload", form));
+    publishIkMutation("document-upload");
+    return result;
+  } catch (error) { throw normalizeIkWriteError(error); }
 }
 
 export async function downloadIkAdvancedDocument(documentId, fileName = "ik-evrak") {
@@ -149,7 +156,7 @@ export async function previewIkAdvancedSgk(file, params = {}) {
 }
 
 export async function confirmIkAdvancedSgk(payload = {}) {
-  return unwrap(await apiPost("/ik/advanced/sgk/confirm", payload));
+  return postAndPublish("/ik/advanced/sgk/confirm", payload, "sgk-confirm");
 }
 
 

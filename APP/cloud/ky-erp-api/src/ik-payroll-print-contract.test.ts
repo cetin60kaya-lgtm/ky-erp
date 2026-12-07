@@ -205,13 +205,14 @@ test("bordro Excel exports the same core amounts shown on screen", () => {
 });
 
 
-test("forced refresh waits for an active read before starting the canonical reread", () => {
+test("ordinary refresh serializes active reads; confirmed write refresh supersedes the obsolete snapshot", () => {
   const page = frontend("pages/modules/ik/monthly/IkAdvancedMonthly.jsx");
 
-  assert.match(page, /const load = useCallback\(async \(\{ force = false, silent = false \} = \{\}\) =>/);
+  assert.match(page, /const load = useCallback\(async \(\{ force = false, silent = false, afterWrite = false \} = \{\}\) =>/);
   assert.match(page, /if \(!force && activeRequest\.key === requestKey\) return activeRequest\.promise/);
-  assert.match(page, /await activeRequest\.promise/);
-  assert.match(page, /await load\(\{ force: true \}\)/);
+  assert.match(page, /if \(!afterWrite && activeRequest\.key === requestKey\) \{\s*try \{ await activeRequest\.promise; \}/);
+  assert.match(page, /load\(\{ force: true, silent: true, afterWrite: true \}\)/);
+  assert.match(page, /loadRequestRef\.current\.seq !== requestId \|\| currentDataScopeRef\.current !== requestKey/);
   assert.match(page, /const go = \(target\) => \{[\s\S]*load\(\{ force: true \}\)/);
 });
 

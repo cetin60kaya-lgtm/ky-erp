@@ -1754,9 +1754,11 @@ async function savePersonCard(c: Context<AppEnv>) {
   const body = await bodyOf(c);
   const companyId = companyIdOf(c, body);
   const employeeId = text(c.req.param("employeeId"));
-  const current = await first(c, "SELECT * FROM hr_monthly_employees WHERE id=? AND main_company_id=?", [employeeId, companyId]);
+  const [current, currentCard] = await Promise.all([
+    first(c, "SELECT * FROM hr_monthly_employees WHERE id=? AND main_company_id=?", [employeeId, companyId]),
+    first(c, "SELECT * FROM ik_person_card_settings WHERE employee_id=? AND main_company_id=? LIMIT 1", [employeeId, companyId]),
+  ]);
   if (!current) return error(c, 404, "NOT_FOUND", "Personel bulunamadı.");
-  const currentCard = await first(c, "SELECT * FROM ik_person_card_settings WHERE employee_id=? AND main_company_id=? LIMIT 1", [employeeId, companyId]);
   const currentVersion = [text(current.updated_at), text(currentCard?.updated_at)].filter(Boolean).sort().at(-1) || text(current.updated_at || current.created_at);
   const expectedVersion = text(body.expectedVersion);
   if (expectedVersion && expectedVersion !== currentVersion) {
@@ -1895,8 +1897,10 @@ async function savePersonCard(c: Context<AppEnv>) {
   await c.env.DB.batch(profileStatements);
   await updateMonthlyEmployeeFromCard(c, employeeId, companyId, { ...body, baseEmployeeId, extraPaymentAmount }, current);
 
-  const updatedEmployee = await first(c, "SELECT * FROM hr_monthly_employees WHERE id=? AND main_company_id=? LIMIT 1", [employeeId, companyId]);
-  const updatedCard = await first(c, "SELECT * FROM ik_person_card_settings WHERE employee_id=? AND main_company_id=? LIMIT 1", [employeeId, companyId]);
+  const [updatedEmployee, updatedCard] = await Promise.all([
+    first(c, "SELECT * FROM hr_monthly_employees WHERE id=? AND main_company_id=? LIMIT 1", [employeeId, companyId]),
+    first(c, "SELECT * FROM ik_person_card_settings WHERE employee_id=? AND main_company_id=? LIMIT 1", [employeeId, companyId]),
+  ]);
   const trackedChanges = [
     ["salary", number(current.salary), number(updatedEmployee?.salary)],
     ["roadAllowance", number(current.road_allowance), number(updatedEmployee?.road_allowance)],
@@ -3962,10 +3966,10 @@ async function saveAdvancedLeaveCashRequestV2(c: Context<AppEnv>) {
 
 async function leaveCenterV2(c: Context<AppEnv>) {
   const companyId = companyIdOf(c);
-  const policy = await leavePolicyV2(c, companyId);
-  const employees = await monthlyRows(c, companyId);
-  const profiles = await leaveProfileMap(c, companyId);
-  const cashRequests = await leaveCashRequests(c, companyId);
+  const [policy, employees, profiles, cashRequests] = await Promise.all([
+    leavePolicyV2(c, companyId), monthlyRows(c, companyId),
+    leaveProfileMap(c, companyId), leaveCashRequests(c, companyId),
+  ]);
   const today = hrTodayIstanbul();
   const requestedYear = text(c.req.query("year"));
   const currentYear = /^20\d{2}$/.test(requestedYear) ? requestedYear : today.slice(0, 4);
