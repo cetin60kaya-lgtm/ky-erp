@@ -71,3 +71,14 @@ test("yeni açık üretim tarihsel sınıfa alınmaz, gerçek eksik adet göster
   assert.equal(data.audit.rows[0].durum, "Eksik Operasyon");
   assert.equal(data.report.summary.tamamlananModelAdedi, 0);
 });
+
+
+test("aynı isimli farklı firma modellerinin makine eksikleri birleşmez", () => {
+  const rows = [
+    {id:"a",modelName:"AYNI",companyName:"A",incomingQty:100,printRegions:[{regionName:"Ön"}],productionEntries:[{id:"a1",printArea:"Ön",grossQty:80,machineId:"1"}]},
+    {id:"b",modelName:"AYNI",companyName:"B",incomingQty:100,printRegions:[{regionName:"Ön"}],productionEntries:[{id:"b1",printArea:"Ön",grossQty:50,machineId:"2"}]},
+  ];
+  const result=buildProductionCanonicalReport({rows},{});
+  assert.equal(result.report.machineRows.find(row=>row.makineNo==="1").eksik,20);
+  assert.equal(result.report.machineRows.find(row=>row.makineNo==="2").eksik,50);
+});

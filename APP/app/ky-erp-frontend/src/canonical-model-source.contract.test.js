@@ -52,8 +52,13 @@ test("Desenden İmalata geçiş yeni model kimliği üretmez", () => {
   const production = read("APP/cloud/ky-erp-api/src/production-center.ts");
   const frontend = read("APP/app/ky-erp-frontend/src/pages/imalat/ProductionControlCenterPageV2.jsx");
   assert.match(frontend, /designModelId: design\.id/);
-  assert.match(production, /const id = text\(first\(body\.designModelId, body\.modelId, body\.id\)\) \|\| crypto\.randomUUID\(\)/);
-  assert.match(production, /designModelId: text\(body\.designModelId \|\| id\)/);
+  const identity = read("APP/cloud/ky-erp-api/src/canonical-model-identity.ts");
+  assert.match(production, /await ensureCanonicalModel\(c, slug,/);
+  assert.match(production, /requestedId: text\(first\(body\.designModelId, body\.modelId, body\.id\)\)/);
+  assert.match(production, /return \{ \.\.\.\(existing \|\| \{\}\), id: model\.id, modelId: model\.id/);
+  assert.match(identity, /MODEL_ID_CONFLICT/);
+  assert.match(identity, /if \(existing\) return \{ id: text\(existing\.id\)/);
+  assert.match(identity, /INSERT OR IGNORE INTO model_records/);
 });
 test("Gelen desen aynı firma ve model için üçüncü bir model kartı üretmez", () => {
   const workflow = read("APP/cloud/ky-erp-api/src/desen-workflow.ts");
@@ -69,5 +74,8 @@ test("Desen girişinde müşteri listesi önceliği varsayılan firmayı tek tı
   const editor = read("APP/app/ky-erp-frontend/src/pages/desen/DesenWorkflowShared.jsx");
   assert.match(service, /const aTaha = \/\^TAHA\\b\//);
   assert.match(inbox, /if \(!companyId && companies\.length\) setCompanyId\(String\(companies\[0\]\.id \|\| ""\)\)/);
-  assert.match(editor, /companyId: model\?\.companyId \|\| companies\?\.\[0\]\?\.id \|\| ""/);
+  // Model düzenleyici başka müşteriyi kendiliğinden atamaz.
+  assert.match(editor, /companyId: model\?\.companyId \|\| ""/);
+  assert.match(editor, /\["Firma seçildi", Boolean\(draft\.companyId\)\]/);
+  assert.match(editor, /companyId: draft\.companyId/);
 });

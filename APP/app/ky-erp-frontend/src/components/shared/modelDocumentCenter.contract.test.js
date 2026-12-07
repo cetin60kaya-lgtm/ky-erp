@@ -8,9 +8,9 @@ const css=readFileSync(new URL("./modelDocumentCenter.css",import.meta.url),"utf
 test("Model kartı açıldığında bütün dosyalar ilk sekmede görünür",()=>{
  assert.match(modal,/const \[tab, setTab\] = useState\("files"\)/);
  assert.match(modal,/\["files", "Tüm Dosyalar"\]/);
- assert.match(modal,/<ModelDocumentCenter modelId=\{model\.id\}/);
+ assert.match(modal,/<ModelDocumentCenter\s+key=\{[^\n]+\}\s+modelId=\{model\.id\}/);
  assert.match(modal,/<ModelFilesPanel modelId=\{model\.id\}/);
- assert.match(files,/<details className="ky-model-files-list" defaultOpen>/);
+ assert.match(files,/<div className="ky-model-files-list" aria-label="Model arşiv kaynakları">/);
 });
 test("Gelen giden dört belge ayrı filtre ve tek model kartında XML PDF indirme sunar",()=>{
  assert.match(panel,/Gelen İrsaliye/);
