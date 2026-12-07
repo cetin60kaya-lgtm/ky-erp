@@ -158,7 +158,7 @@ export function parseCanonicalEBelgeUbl(xml: string, directionInput: string): Ro
       code: "UBL_TR_UNSAFE_XML",
     });
   }
-  const root=parseSoapXml(xml);
+  const root:Row=parseSoapXml(xml);
   const u="urn:oasis:names:specification:ubl:schema:xsd:",a=u+"CommonAggregateComponents-2",b=u+"CommonBasicComponents-2";
   const invoice = root.local==="Invoice"&&(root.uri===u+"Invoice-2"||root.uri==="");
   const dispatch = root.local==="DespatchAdvice"&&(root.uri===u+"DespatchAdvice-2"||root.uri==="");
