@@ -4,6 +4,7 @@ import { ADMIN_SECTIONS, findAdminPanel } from "../../app/adminNavigation";
 import AdminSystemOverview from "./AdminSystemOverview";
 import AdminCompanyOverview from "./AdminCompanyOverview";
 import AdminUsersPanel from "./AdminUsersPanel";
+import DesenSharedAccess from "./DesenSharedAccess";
 import AdminCompanySettings from "./AdminCompanySettings";
 import AdminCompanyAuthority from "./AdminCompanyAuthority";
 import AdminCompanyBilling from "./AdminCompanyBilling";
@@ -23,7 +24,7 @@ function PanelContent({route,company,owner,openModule}){
   if(!owner)return <AdminCompanyOverview activeMainCompany={company}/>;
   switch(route){
     case "admin-yonetim-ozeti":return <AdminSystemOverview activeMainCompany={company}/>;
-    case "kullanicilar":return <AdminUsersPanel activeMainCompany={company}/>;
+    case "kullanicilar":return <><DesenSharedAccess companySlug={company?.slug}/><AdminUsersPanel activeMainCompany={company}/></>;
     case "ana-firma-ayarlar":return <AdminCompanySettings activeMainCompany={company}/>;
     case "firma-yetkilileri":return <AdminCompanyAuthority activeMainCompany={company}/>;
     case "firma-ucretlendirme":return <AdminCompanyBilling activeMainCompany={company}/>;

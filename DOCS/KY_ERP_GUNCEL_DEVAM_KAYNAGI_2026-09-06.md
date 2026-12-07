@@ -1,5 +1,8 @@
 # KY ERP — GÜNCEL DEVAM + YAPILAN İŞLER ANA KAYNAĞI
 
+## 07.12.2026 — KY DESEN firma ortak hesabı
+Firma başına tek `desen` kullanıcı adı; şifre yalnız firma sahibi/muhasebe yetkilisinin canlı KYERP ekranından belirlenir, kaynak koda veya sohbete taşınmaz. Aynı firmanın aktif ERP kullanıcıları (personel ve denetim hesapları hariç) yalnız ortak DESEN cihazlarını onaylayabilir veya iptal edebilir. Platform sahibi seçili firmayı yönetebilir. Ayrı İK kartı oluşturulmaz; mevcut PERSONNEL hesabı altyapısında ayrılmış DESEN_VIEWER işaretli, firma kapsamlı hizmet kimliği kullanılır. Mevcut kişisel personel ve İK/üretim erişimi korunur; ortak hesap bunlara kapalıdır. Cihaz anahtarı ve mevcut ayrı onay düzeni korunur. En çok 100 aktif/bekleyen ortak cihaz; eski kişisel hesap limiti 5. Ortak parola değişirse oturumlar kapanır, cihaz onayları kalır. Ana sayfa ve firma kullanıcıları ekranında KY DESEN Telefon Onayları. Yeni D1 migration yok. Gerçek firma şifresi, cihaz kabulü ve yetkili PNG/PDF testi henüz yapılmadı. APK imza ve fiziksel cihaz kabulü ayrıca bekliyor.
+
 ## 07.12.2026 — KY DESEN Android/iPhone tek sürüm dağıtım kararı
 
 Android native kabuk ve iPhone PWA aynı /mobile/desen arayüz, dört menü, API ve cihaz onayını kullanır. Ayrı web/DB, parola, PSD veya offline veri kopyası yok. Web sürümü açılışta güncel, açık uygulama release farkında Yenile bildirimi. Android kaynak projesi REV001 eklendi; gerçek DESEN preflight SDK/JDK/Gradle ve yayın anahtarı eksik. İmzalı APK, DAL, gerçek Android/iPhone kurulum ve iptal kabulü bekliyor; henüz dağıtım yok. Native kabuk değişiklikleri aynı imzalı APK gerektirir. Kullanıcı ekranıyla #796 canlı giriş ve Turnstile doğrulandı; personel girişi ve yetki iptali henüz doğrulanmadı.

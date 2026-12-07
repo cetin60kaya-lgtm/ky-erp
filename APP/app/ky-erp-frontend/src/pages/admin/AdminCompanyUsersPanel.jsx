@@ -12,6 +12,7 @@ import {
 } from "../../services/adminApi";
 import AdminApprovalCenter from "./AdminApprovalCenter";
 import AdminCompanyPersonnelPanel from "./AdminCompanyPersonnelPanel";
+import DesenSharedAccess from "./DesenSharedAccess";
 import "./AdminManagement.css";
 
 const ROLES = [
@@ -210,6 +211,7 @@ export default function AdminCompanyUsersPanel({ activeMainCompany }) {
           {!users.length ? <tr><td colSpan="7">Firma kullanıcısı bulunamadı.</td></tr> : null}
         </tbody></table></div>
       </section>
+      <DesenSharedAccess key={companySlug} companySlug={companySlug}/>
       <AdminCompanyPersonnelPanel companySlug={companySlug} />
     </div>
   );

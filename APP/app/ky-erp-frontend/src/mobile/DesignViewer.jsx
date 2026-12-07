@@ -208,6 +208,7 @@ export default function DesignViewer({modelId}){
   },[session,reload]);
   async function register(){
     if(!account||loading||!designRoleAllowed(account.occupation))return;
+    if(account.sharedDesen&&deviceLabel.trim().length<3){setMessage("Adınızı ve telefon adınızı yazın.");return;}
     setLoading(true);setMessage("");
     try{
       const kind=/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent)?"MOBILE":"WORKPLACE";
@@ -272,7 +273,7 @@ export default function DesignViewer({modelId}){
   return <main className="ky-design-viewer">
     <header className="kd-brand"><span className="kd-monogram" aria-hidden="true">KY</span><div><strong>KY DESEN</strong><small>Personel çalışma merkezi</small></div>{modelId?<a href={catalogPath+"?view=models"}>Modeller</a>:<a aria-label="Hesabım" href={catalogPath+"?view=account"}><DesignIcon path={designTabs[3][2]}/></a>}</header>
     {approved&&!modelId&&tab==="qr"?<DesignQr/>:null}
-    {account&&!modelId&&tab==="account"&&!loading?<section className="kd-card"><h1>Hesabım</h1><p>Firma: {account.companyName||account.companySlug}</p><p>Görev: {account.occupation||"Belirtilmemiş"}</p><p>Hesap: {account.accountApproved?"Onaylı":"Onay bekliyor"}</p><p>Telefon adı: {account.devices?.find(d=>d.id===device?.deviceId)?.label||"Tanımlanmadı"}</p><p>Cihaz: {deviceStatus==="APPROVED"?"Onaylı":deviceStatus==="PENDING"?"Onay bekliyor":"Onaylı değil"}</p><button type="button" onClick={reload}>Durumu yenile</button><button type="button" onClick={logout}>Çıkış yap</button></section>:null}
+    {account&&!modelId&&tab==="account"&&!loading?<section className="kd-card"><h1>Hesabım</h1><p>Firma: {account.companyName||account.companySlug}</p><p>Görev: {account.occupation||"Belirtilmemiş"}</p><p>Hesap: {account.accountApproved?"Onaylı":"Onay bekliyor"}</p><p>Telefon adı: {account.devices?.find(d=>d.id===device?.deviceId)?.label||device?.label||"Tanımlanmadı"}</p><p>Cihaz: {deviceStatus==="APPROVED"?"Onaylı":deviceStatus==="PENDING"?"Onay bekliyor":"Onaylı değil"}</p><button type="button" onClick={reload}>Durumu yenile</button><button type="button" onClick={logout}>Çıkış yap</button></section>:null}
     {message?<div className="kd-notice" role="alert">{message}<button type="button" onClick={reload} disabled={loading}>Tekrar dene</button></div>:null}
     {loading||authorized&&accessBlocked?<p role="status">{authorized&&accessBlocked?"Cihaz erişimi yeniden doğrulanıyor…":modelId?"Model yükleniyor…":"Cihaz doğrulanıyor…"}</p>:null}
     {showCatalog?<DesignCatalog device={device} tab={tab}/>:null}
@@ -282,7 +283,7 @@ export default function DesignViewer({modelId}){
       <button type="button" onClick={reload} disabled={loading}>Durumu yenile</button>
       {account.employeeActive===false?<p>Aktif personel kaydı gerekli. Firma yöneticinize başvurun.</p>:null}
       {!eligible?<p>Bu görev veya cihaz türü için DESEN erişimi açık değil.</p>:null}
-      {eligible&&account.employeeActive!==false&&account.accountApproved&&(!device||!deviceStatus||["REVOKED","DENIED"].includes(deviceStatus))?<><label className="kd-search-label">Telefon adı<input maxLength={100} value={deviceLabel} onChange={e=>setDeviceLabel(e.target.value)} placeholder="Örn. Kendi adım - Samsung"/></label><button type="button" onClick={register}>Cihaz onayı iste</button></>:null}
+      {eligible&&account.employeeActive!==false&&account.accountApproved&&(!device||!deviceStatus||["REVOKED","DENIED"].includes(deviceStatus))?<><label className="kd-search-label">Adınız ve cihaz adınız<input maxLength={100} value={deviceLabel} onChange={e=>setDeviceLabel(e.target.value)} placeholder="Örn. Ad Soyad - Samsung"/></label><button type="button" onClick={register}>Cihaz onayı iste</button></>:null}
     </section>:null}
     {!authorized&&!loading?<button type="button" className="kd-secondary" onClick={logout}>Yeniden giriş yap</button>:null}
     {model&&approved?<><h1>{model.modelName}</h1><p className="kd-sub">{[model.companyName,model.modelCode].filter(Boolean).join(" · ")}</p>

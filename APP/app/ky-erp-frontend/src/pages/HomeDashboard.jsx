@@ -1,5 +1,6 @@
 import { ArrowRight, CalendarDays, ClipboardList, Factory, FileText, LayoutDashboard, ShieldCheck, UsersRound, Wallet } from "lucide-react";
 import "../styles/ky-pro-home.css";
+import DesenSharedAccess from "./admin/DesenSharedAccess";
 
 const SHORTCUTS = [
   { key: "muhasebe", title: "Muhasebe", detail: "Cari ve finans işlemleri" },
@@ -56,6 +57,7 @@ export default function HomeDashboard({ modules = [], activeMainCompany, openMod
           <div><strong>Yetkili çalışma alanı</strong><small>Yalnızca erişim izniniz olan bölümler gösterilir.</small></div>
         </div>
       </header>
+      <DesenSharedAccess key={activeMainCompany?.slug||"company"} companySlug={activeMainCompany?.slug}/>
 
       {shortcuts.length > 0 ? (
         <section className="ky-pro-home-section" aria-label="Sık kullanılan işlemler">

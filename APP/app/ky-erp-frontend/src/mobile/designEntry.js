@@ -1,4 +1,4 @@
-export const designOccupations=new Set(["MAKINACI","NUMUNECI","BOYACI"]);
+export const designOccupations=new Set(["MAKINACI","NUMUNECI","BOYACI","DESEN_VIEWER"]);
 export function designRoleAllowed(occupation){return designOccupations.has(String(occupation||"").trim().toUpperCase().replace(/İ/g,"I"));}
 export function designQrPath(value){
   try{
