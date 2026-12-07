@@ -3312,7 +3312,7 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
                 </div>
               </div>
 
-              <div className="ik-leave-kpi-grid">
+              {leaveCenterWarning ? <div className="warnline warn">İzin hakedişi ve bakiye doğrulanana kadar sayısal özet gösterilmez.</div> : <><div className="ik-leave-kpi-grid">
                 <div><span>Hakediş / Kanuni Hak</span><b>{num(person.effectiveEntitlement)} / {num(person.statutoryEntitlement)} gün</b><small>{person.leaveEligible ? "Kayıtlı hak ve kıdeme/yaşa göre asgari" : "1 yıl dolmadı"}</small></div>
                 <div><span>Devreden</span><b>{num(person.annualCarryover)} gün</b><small>Önceki dönem</small></div>
                 <div><span>Kullanılan / Onaylı</span><b>{num(person.usedDays)} gün</b><small>{person.entitlementYear || year} yılı · Tüm geçmiş: {num(person.usedDaysAllTime)}</small></div>
@@ -3328,6 +3328,7 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
                 <div><b>PDKS kartlı gün</b><span>{year}: {num(person.pdksWorkedDaysYear)} · toplam kayıt: {num(person.pdksWorkedDaysTotal)}</span><small>PDKS günü bilgi amaçlıdır; kanuni kıdem hesabının yerine geçmez.</small></div>
               </div>
 
+              </>}
               <nav className="ik-leave-tabs">
                 {[
                   ["overview", "Özet & Hızlı İzin"],
@@ -3747,6 +3748,15 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
         }));
       };
 
+      const applyPeriodPaymentPlan = () => {
+        const employee = employees.find((item) => item.id === modalDraft.id);
+        if (!employee) return;
+        const bankDeductions = (upper(finalEditor.advanceSource).includes("BANKA") ? num(finalEditor.advance) : 0) + (upper(finalEditor.deductionSource).includes("BANKA") ? num(finalEditor.deduction) : 0) + (upper(finalEditor.garnishmentSource).includes("BANKA") ? num(finalEditor.garnishment) : 0);
+        const plan = paymentSplitByType(employee.paymentType, finalTotals.net, employee.bankAmount, bankDeductions);
+        const paymentType = plan.mode === "ELDEN" ? "Elden" : plan.mode === "BANKA" ? "Banka" : "BANKA_ELDEN";
+        setModalDraft(old => ({ ...old, finalEditor: { ...old.finalEditor, bank: plan.bank, cash: plan.cash, paymentType }, formMessage: "Dönemsel personel ödeme planı uygulandı. Henüz kaydedilmedi; kontrol edip yalnız bu aya kaydedin." }));
+      };
+
       const applyOfficialBankSuggestion = () => {
         const employee = employees.find((item) => item.id === modalDraft.id);
         if (!employee) return;
@@ -3822,6 +3832,7 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
                     <h3>{monthlySetup?.active ? "Bu Ayın Maaşlarını Hazırla" : finalMode ? "Son Kontrol" : "Bordro Öncesi Giriş Kontrolü"} · Düzenlenebilir</h3>
                     {monthlySetup?.active && <div className="warnline ok"><b>Sıralı kontrol: {(monthlySetup.reviewed || []).length} / {monthlySetup.total} personel kaydedildi.</b> Bu kişi için maaş, sabit EK, yol, mesai, avans, özel kesinti ve icra/haczi kontrol edin. Banka + Elden = Net eşleşince <b>Kaydet ve Sonraki</b> ile ilerleyin. Ödeme yapılmış sayılmaz.</div>}
                     <div className="form">
+                      <div className="wide"><button type="button" className="btn" disabled={busy} onClick={applyPeriodPaymentPlan}>Dönemsel Personel Ödeme Planını Kullan</button></div>
                       {monthlySetup?.active && <>
                         <Field label="Bu Ayın Banka Tutarı · Elle Gir"><input type="number" min="0" step="0.01" value={finalEditor.bank ?? ""} onChange={(event) => setFinalValue("bank", event.target.value)} /></Field>
                         <Field label="Elden Kalan · Otomatik"><input value={manualBankState.valid ? money(manualBankState.cash) : "Önce bankayı düzeltin"} readOnly /></Field>
