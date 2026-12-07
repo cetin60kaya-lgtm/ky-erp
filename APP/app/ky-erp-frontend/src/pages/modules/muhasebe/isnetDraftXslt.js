@@ -114,7 +114,9 @@ export function prepareIsnetDraftVisual(raw,draft,source,refs=[],recipient=null)
   tax(o,totals.groups);const t=a(o,"LegalMonetaryTotal");
   for(const [key,v] of [["LineExtensionAmount",totals.gross],["TaxExclusiveAmount",totals.net],["TaxInclusiveAmount",totals.net+totals.vat],["AllowanceTotalAmount",totals.gross-totals.net],["PayableAmount",totals.net+totals.vat]])m(t,key,cents(v))
  }else{
-  const sh=a(o,"Shipment");c(sh,"ID","1");const st=a(sh,"ShipmentStage");if(p.plate)c(a(a(st,"TransportMeans"),"RoadTransport"),"LicensePlateID",p.plate);if(p.driver){const dr=a(st,"DriverPerson");const names=clean(p.driver).split(/\s+/);c(dr,"FirstName",names.length>1?names.slice(0,-1).join(" "):names[0]);c(dr,"FamilyName",names.length>1?names.at(-1):"")}
+  const sh=a(o,"Shipment");c(sh,"ID","1");
+  // The original İşNet dispatch XSLT reads this nested zero value even for unpriced shipments.
+  m(a(sh,"GoodsItem"),"ValueAmount","0.00");const st=a(sh,"ShipmentStage");if(p.plate)c(a(a(st,"TransportMeans"),"RoadTransport"),"LicensePlateID",p.plate);if(p.driver){const dr=a(st,"DriverPerson");const names=clean(p.driver).split(/\s+/);c(dr,"FirstName",names.length>1?names.slice(0,-1).join(" "):names[0]);c(dr,"FamilyName",names.length>1?names.at(-1):"")}
   const dl=a(sh,"Delivery");if(p.deliveryAddress)c(a(dl,"DeliveryAddress"),"StreetName",p.deliveryAddress);if(p.carrier)c(a(a(dl,"CarrierParty"),"PartyName"),"Name",p.carrier);
   const de=a(dl,"Despatch");c(de,"ActualDespatchDate",p.dispatchDate);c(de,"ActualDespatchTime",clean(p.dispatchTime)+":00");if(p.deliveryAddress)c(o,"Note","Teslim adresi: "+p.deliveryAddress)
  }
@@ -123,7 +125,13 @@ export function prepareIsnetDraftVisual(raw,draft,source,refs=[],recipient=null)
   c(n,inv?"InvoicedQuantity":"DeliveredQuantity",l.quantity,{unitCode:l.unit});
   if(inv){m(n,"LineExtensionAmount",l.net);if(l.gross>l.netCents){const ac=a(n,"AllowanceCharge");c(ac,"ChargeIndicator","false");c(ac,"MultiplierFactorNumeric",Number(l.discount)/100);m(ac,"Amount",cents(l.gross-l.netCents));m(ac,"BaseAmount",cents(l.gross))}tax(n,[{rate:l.rate,net:l.netCents,vat:l.vatCents}])}
   else{c(n,"OutstandingQuantity","0",{unitCode:l.unit});c(n,"OversupplyQuantity","0",{unitCode:l.unit});c(a(n,"OrderLineReference"),"LineID",i+1)}
-  c(a(n,"Item"),"Name",l.description);if(inv)m(a(n,"Price"),"PriceAmount",l.price)
+  c(a(n,"Item"),"Name",l.description);if(inv)m(a(n,"Price"),"PriceAmount",l.price);
+  else {
+   // This is an unsigned visual document only. The current dispatch editor has no prices.
+   // Match the original archived unpriced dispatch: never copy a historical invoice price.
+   const sh=a(n,"Shipment");c(sh,"ID",i+1);const goods=a(sh,"GoodsItem");m(goods,"ValueAmount","0.00");
+   const line=a(goods,"InvoiceLine");c(line,"ID",i+1);m(line,"LineExtensionAmount","0.00");m(a(line,"Price"),"PriceAmount","0.00");
+  }
  }
  return {document:d,stylesheet}
 }
@@ -142,6 +150,7 @@ export async function renderIsnetDraftVisual(raw,draft,source,refs=[],recipient=
   }
   if(n.localName==="style"&&badStyle.test(n.textContent||""))n.remove();
  }
+ assert(!Array.from(out.querySelectorAll("td,th")).some(n=>/^(?:NaN|[-+]?Infinity)(?:\s|$)/i.test(n.textContent.trim())),"Özgün şablonda geçersiz sayısal alan oluştu; kabul edilemez.");
  assert(out.body?.textContent.includes("TASLAK")&&out.body.textContent.includes("RESMİ BELGE DEĞİLDİR"),"Şablon taslak işaretini oluşturmadı.");
  assert(!out.body.textContent.includes(source.documentNo)&&!out.body.textContent.toLowerCase().includes(clean(source.ettn).toLowerCase()),"Eski belge kimliği çıktıdan ayrılamadı.");
  const meta=out.createElement("meta");meta.httpEquiv="Content-Security-Policy";meta.content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none';";out.head.prepend(meta);

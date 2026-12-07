@@ -19,3 +19,13 @@ test("original template preview stays isolated and cannot send",()=>{
  assert.match(s,/default-src 'none'/);assert.match(s,/source\.documentNo/);
  assert.match(ui,/sandbox="allow-same-origin allow-modals"/);assert.doesNotMatch(ui,/allow-scripts|apiPost|apiPut|apiPatch/);
 });
+
+test("unpriced dispatch preview supplies original İşNet nested monetary paths; invalid cells fail closed",()=>{
+ const s=readFileSync(new URL("./isnetDraftXslt.js",import.meta.url),"utf8"),studio=readFileSync(new URL("./IsnetCompanyTemplateStudio.jsx",import.meta.url),"utf8");
+ assert.match(s,/m\(a\(sh,"GoodsItem"\),"ValueAmount","0\.00"\)/);
+ assert.match(s,/const sh=a\(n,"Shipment"\);c\(sh,"ID",i\+1\);const goods=a\(sh,"GoodsItem"\);m\(goods,"ValueAmount","0\.00"\)/);
+ assert.match(s,/a\(goods,"InvoiceLine"\);c\(line,"ID",i\+1\);m\(line,"LineExtensionAmount","0\.00"\);m\(a\(line,"Price"\),"PriceAmount","0\.00"\)/);
+ assert.ok(s.includes('querySelectorAll("td,th")')&&s.includes("NaN|[-+]?Infinity"));
+ assert.ok(studio.includes('price:kind==="INVOICE"?"14.0000":"0.0000"'));
+ assert.ok(studio.includes('total:kind==="INVOICE"?"1680.00":"0.00"'));
+});
