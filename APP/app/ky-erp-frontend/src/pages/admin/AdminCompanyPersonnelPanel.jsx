@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { listUsers } from "../../services/adminApi";
 import { managerPersonnelRequest } from "../../services/employeePortalApi";
 const ROLES=[["PERSONEL","Personel"],["MAKINACI","Makinacı"],["NUMUNECI","Numuneci"],["BOYACI","Boyacı"]];
@@ -19,6 +19,7 @@ export default function AdminCompanyPersonnelPanel({companySlug}) {
   const [machines,setMachines]=useState([]);
   const [busy,setBusy]=useState(false);
   const [message,setMessage]=useState("");
+  const scopeRef=useRef(companySlug);scopeRef.current=companySlug;
   const refresh=useCallback(async()=>{
     if(!companySlug)return;
     setBusy(true);
@@ -29,14 +30,15 @@ export default function AdminCompanyPersonnelPanel({companySlug}) {
         managerPersonnelRequest("approvers",{companySlug}),
         managerPersonnelRequest("machines",{companySlug}),
       ]);
+      if(scopeRef.current!==companySlug)return;
       setApprovers(Array.isArray(approvedList)?approvedList:[]);
       setMachines(Array.isArray(machineList)?machineList:[]);
       setEmployees(result.employees||[]);
       setPending(result.pendingDevices||[]);
       setApprovedDevices(result.approvedDevices||[]);
       setUsers(rows(allUsers).filter(u=>String(u.mainCompanySlug)===String(companySlug)&&u.isActive!==false&&u.role!=="PERSONNEL"));
-    }catch(e){setMessage("Hata: "+e.message);}
-    finally{setBusy(false);}
+    }catch(e){if(scopeRef.current===companySlug)setMessage("Hata: "+e.message);}
+    finally{if(scopeRef.current===companySlug)setBusy(false);}
   },[companySlug]);
   useEffect(()=>{setPending([]);setEmployees([]);setApprovedDevices([]);refresh();},[refresh]);
   useEffect(()=>{

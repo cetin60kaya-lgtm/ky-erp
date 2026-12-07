@@ -1,4 +1,5 @@
 // @ts-nocheck
+import {isDesignPreviewPath} from "./desen-drive-ready-preview.ts";
 import type { Context, Hono } from "hono";
 import { syncFileHubDesignModel } from "./file-hub-design-sync";
 import { verifyFileHubAgentCredential } from "./file-hub-agent-auth";
@@ -36,6 +37,7 @@ async function insertRelation(c:Context<AppEnv>,slug:string,fileAssetId:string,e
   await c.env.DB.prepare(`INSERT OR IGNORE INTO file_hub_relations(id,main_company_slug,file_asset_id,entity_type,entity_id,relation_type,is_primary,confidence,source,metadata,created_at,updated_at) VALUES(?,?,?,?,?,?,0,?,?,?, ?,?)`).bind(crypto.randomUUID(),slug,fileAssetId,entityType,entityId,relationType,1,source,JSON.stringify(metadata),ts,ts).run();
 }
 async function autoLink(c:Context<AppEnv>,slug:string,connectionId:string,fileAssetId:string,relativePath:string,b:Row){
+  if(isDesignPreviewPath(relativePath))return null;
   const result=await c.env.DB.prepare(`SELECT module_code,purpose_code,root_path FROM file_hub_bindings WHERE main_company_slug=? AND storage_connection_id=? AND sync_enabled=1 ORDER BY LENGTH(root_path) DESC`).bind(slug,connectionId).all<Row>();
   const binding=(result.results||[]).find(row=>bindingMatches(text(row.root_path),relativePath));
   if(!binding)return null;

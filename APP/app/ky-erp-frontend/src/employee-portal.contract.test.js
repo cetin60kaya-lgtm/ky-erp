@@ -80,3 +80,12 @@ test("manager decisions use the canonical ERP session and staff approval polling
  assert.match(viewer,/document.addEventListener\("visibilitychange",focus\)/);
  assert.match(panel,/managerPersonnelRequest\("pending"/);
 });
+
+test("DESEN device key survives retry and permission loss closes cached views",()=>{
+ const viewer=read("src/mobile/DesignViewer.jsx");
+ assert.match(api,/await storeKey\(keyOf\(account\),pending\)/);
+ assert.match(api,/publicKeyJwk:pending.publicKeyJwk/);
+ assert.match(viewer,/authorized&&!accessBlocked/);
+ assert.match(viewer,/addEventListener\("offline",focus\)/);
+ assert.match(panel,/Bağlantıyı Kaldır/);
+});

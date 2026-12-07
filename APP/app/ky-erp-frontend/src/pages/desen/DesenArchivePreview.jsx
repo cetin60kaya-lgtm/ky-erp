@@ -45,9 +45,9 @@ export default function DesenArchivePreview({activeMainCompany,models,onClose,in
     if(busy||!selected.length||selected.some(id=>!linked.includes(id)||published.includes(id)))return;
     setBusy(true);setError("");
     try{
-      const payload=await apiPost("/desen/bridge/archive-publish",companyParams(activeMainCompany,{companyId:model.companyId,modelId,reviewIds:selected.map(id=>reviewed[id])}));
+      const payload=await apiPost("/desen/bridge/archive-publish",companyParams(activeMainCompany,{companyId:model.companyId,modelId,reviewIds:selected.map(id=>reviewed[id]),confirmReadyPng:window.confirm("Varsa aynı adlı kayıtlı PNG’ler güncel PSD’nin tam tuvali olarak doğrulandı mı? Hayır seçerseniz yalnız kaynak yayınlanır.")}));
       if(!payload?.ok)throw Error("Mobil yayın doğrulanamadı.");
-      setPublished(prev=>[...new Set([...prev,...selected])]);setSelected([]);setNotice(payload.data.published+" dosyanın personel yayın yetkisi doğrulandı. PSD için Model 360 > Dosyalar > Hazır PNG bağla ile kayıtlı görseli eşleştirin. Dönüşüm başlatılmadı.");
+      setPublished(prev=>[...new Set([...prev,...selected])]);setSelected([]);setNotice(payload.data.published+" dosyanın yayın yetkisi doğrulandı. "+(payload.data.previewReady||0)+" hazır PNG bağlandı; "+(payload.data.previewPending||0)+" PNG bekliyor. Eksikler Model 360 > Dosyalar > Hazır PNG bağla ile tamamlanır. Dönüşüm başlatılmadı.");
     }catch(e){setError(e?.message||"Mobil yayın reddedildi.");}finally{setBusy(false);}
   }
   async function scan(offset=0){

@@ -112,7 +112,14 @@ export async function publishDesenArchiveReviewed(c:Context<Env>,slug:string,act
    if(!r)throw Error("ARCHIVE_PUBLICATION_READBACK_FAILED");
  }
  // Never start an agent or conversion when publishing a model.
- return {published:approved.length,previewPending:approved.filter(p=>/\.(psd|psb)$/i.test(text(p.fileName))).length};
+ let previewReady=0,previewPending=0;
+ for(const p of approved.filter(p=>p.role==="OUTGOING_DESIGN"&&/\.(psd|psb)$/i.test(text(p.fileName)))){
+   if(input.confirmReadyPng===true){
+     try{await bindReadyDesignPng(c,slug,actor,model,p.assetId);previewReady++;continue;}catch{/* keep source publication; no conversion */}
+   }
+   previewPending++;
+ }
+ return {published:approved.length,previewReady,previewPending};
 }
 
 export async function bindReadyDesignPng(c:Context<Env>,slug:string,actor:string,model:Row,assetId:string){

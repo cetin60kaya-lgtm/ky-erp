@@ -22,7 +22,7 @@ export function viewerFileView(row:Row,canonicalImageUrl:unknown){
   const extension=upper(row.extension);
   // Source JPG duplicate is kept in Drive, not shown twice in the staff view.
   if(group==="DESIGN"&&/^MODEL\.(?:JPE?G|PNG|WEBP)$/i.test(text(row.file_name)))return null;
-  const psd=["PSD","PSB"].includes(extension),drive=psd&&row.relation_type==="OUTGOING_DESIGN"?readyDrivePreview(row):null,proof=psd?viewerPsdProof(row):null;
+  const psd=["PSD","PSB"].includes(extension),drive=psd&&row.relation_type==="OUTGOING_DESIGN"?readyDrivePreview(row):null,proof=psd&&!psdMetadata(row.relation_metadata).viewerReadyPng?viewerPsdProof(row):null;
   const ready=drive||proof;
   const previewable=Boolean(ready)||["PDF","JPG","JPEG","PNG","WEBP"].includes(extension);
   // Existing manually assigned variants are usable only for the same source

@@ -313,10 +313,13 @@ function registerDesignViewerRoutes(app:any){
           const {bytes}=await readReadyDesignDrivePng(c,scope.slug,row,ready);
           const latest=await publishedViewerRows(c,scope,id);
           const current=latest.length===1?readyDrivePreview(latest[0].row):null;
-          if(!current||JSON.stringify(current)!==JSON.stringify(ready)||!await viewerDeviceStillAllowed(c,scope.ctx))throw Error("VIEWER_ACCESS_CHANGED");
+          if(!current||JSON.stringify(current)!==JSON.stringify(ready))throw Error("VIEWER_ACCESS_CHANGED");
+          if(!await viewerDeviceStillAllowed(c,scope.ctx))return err(c,403,"PERSONNEL_DEVICE_REQUIRED","Cihaz erişimi kaldırıldı.");
           return new Response(bytes,{headers:{"Content-Type":"image/png","Content-Disposition":"attachment; filename*=UTF-8''"+encodeURIComponent(ready.name),"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
         }catch{return err(c,409,"VIEWER_READY_PNG_CHANGED","Hazır PNG değişmiş veya okunamıyor. DESEN biriminden güncel önizlemeyi isteyin.");}
       }
+      // A previously linked Drive PNG may not silently fall back to an older render.
+      if(row.relation_type==="OUTGOING_DESIGN"&&safeJson(row.relation_metadata).viewerReadyPng)return err(c,409,"VIEWER_READY_PNG_CHANGED","Hazır PNG ilişkisi güncel değil.");
       const proof=viewerPsdProof(row);
       if(!proof)return err(c,409,"VIEWER_PSD_PREVIEW_REQUIRED","Bu kalıbın doğrulanmış PNG önizlemesi henüz yayımlanmadı.");
       try{
@@ -364,12 +367,24 @@ export function registerEmployeePortalRoutes(app:any) {
     if(!DEVICE_KINDS.has(kind)||!label||!key||key.kty!=="EC"||key.crv!=="P-256"||!text(key.x)||!text(key.y))return err(c,400,"DEVICE_FIELDS_INVALID","Cihaz adi, turu ve P-256 acik anahtari gerekli.");
     if((kind==="MOBILE"&&!ctx.account.mobile_enabled)||(kind==="WORKPLACE"&&!ctx.account.workplace_enabled))return err(c,403,"DEVICE_KIND_NOT_ALLOWED","Bu hesap icin cihaz turu acik degil.");
     try{await crypto.subtle.importKey("jwk",key,{name:"ECDSA",namedCurve:"P-256"},false,["verify"]);}catch{return err(c,400,"DEVICE_KEY_INVALID","Cihaz acik anahtari gecersiz.");}
-    const count=await c.env.DB.prepare("SELECT COUNT(*) AS total FROM ky_employee_portal_devices WHERE account_user_id=? AND status IN ('PENDING','APPROVED')").bind(ctx.user.id).first();
-    if(Number(count?.total||0)>=5)return err(c,429,"DEVICE_LIMIT","En fazla bes aktif veya bekleyen cihaz kaydi olabilir.");
+    // Stable public key retries are idempotent; a revoked key is never re-approved.
+    const canonicalKey=JSON.stringify({kty:"EC",crv:"P-256",x:key.x,y:key.y,ext:true});
+    const lookup=()=>c.env.DB.prepare("SELECT id,status,kind,label FROM ky_employee_portal_devices WHERE account_user_id=? AND main_company_slug=? AND public_key_jwk=? ORDER BY created_at DESC LIMIT 1").bind(ctx.user.id,ctx.account.main_company_slug,canonicalKey).first();
+    const prior=await lookup();
+    if(prior){
+      if(!["PENDING","APPROVED"].includes(prior.status)||prior.kind!==kind)return err(c,409,"DEVICE_KEY_REVOKED","Eski cihaz anahtarı iptal edilmiş; yeni cihaz talebi gerekir.");
+      return ok(c,{...prior,accountApproved:Boolean(ctx.account.activated_at)});
+    }
     const id=crypto.randomUUID(),timestamp=nowIso();
-    await c.env.DB.prepare("INSERT INTO ky_employee_portal_devices(id,main_company_slug,account_user_id,kind,label,public_key_jwk,status,created_at,updated_at) VALUES (?,?,?,?,?,?,'PENDING',?,?)").bind(id,ctx.account.main_company_slug,ctx.user.id,kind,label,JSON.stringify({kty:"EC",crv:"P-256",x:key.x,y:key.y,ext:true}),timestamp,timestamp).run();
-    await audit(c,ctx.user.id,ctx.user.id,ctx.account.main_company_slug,"PERSONNEL_DEVICE_REQUESTED",{id,kind,label});
-    return ok(c,{id,status:"PENDING",kind,label,accountApproved:Boolean(ctx.account.activated_at)});
+    const inserted=await c.env.DB.prepare(`INSERT INTO ky_employee_portal_devices(id,main_company_slug,account_user_id,kind,label,public_key_jwk,status,created_at,updated_at)
+      SELECT ?,?,?,?,?,?,'PENDING',?,?
+      WHERE NOT EXISTS(SELECT 1 FROM ky_employee_portal_devices WHERE account_user_id=? AND main_company_slug=? AND public_key_jwk=?)
+      AND (SELECT COUNT(*) FROM ky_employee_portal_devices WHERE account_user_id=? AND main_company_slug=? AND status IN ('PENDING','APPROVED'))<5`).bind(id,ctx.account.main_company_slug,ctx.user.id,kind,label,canonicalKey,timestamp,timestamp,ctx.user.id,ctx.account.main_company_slug,canonicalKey,ctx.user.id,ctx.account.main_company_slug).run();
+    const actual=await lookup();
+    if(!actual)return err(c,429,"DEVICE_LIMIT","En fazla beş aktif veya bekleyen cihaz kaydı olabilir.");
+    if(!["PENDING","APPROVED"].includes(actual.status)||actual.kind!==kind)return err(c,409,"DEVICE_KEY_REVOKED","Bu cihaz anahtarı artık geçerli değil.");
+    if(Number(inserted?.meta?.changes||0)===1)await audit(c,ctx.user.id,ctx.user.id,ctx.account.main_company_slug,"PERSONNEL_DEVICE_REQUESTED",{id,kind,label});
+    return ok(c,{...actual,accountApproved:Boolean(ctx.account.activated_at)});
   });
   app.get("/api/employee-portal/me",async(c:any)=>{
     const ctx=await prove(c);if(ctx.response)return ctx.response;
