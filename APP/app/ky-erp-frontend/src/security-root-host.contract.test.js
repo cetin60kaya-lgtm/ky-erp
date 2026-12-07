@@ -16,7 +16,7 @@ test("security host serves only the fresh /guvenlik PWA",()=>{
 });
 
 test("old security URLs are retired",()=>{
-  assert.match(host,/LEGACY_PREFIXES=\["\/security","\/ky-guvenlik","\/ky-guvenlik-recover"\]/);
+  for (const prefix of ["/security","/ky-guvenlik","/ky-guvenlik-recover","/ky-sistem","/owner-security"]) assert.ok(host.match(/const LEGACY_PREFIXES=\[([^\]]+)\]/)?.[1]?.includes(JSON.stringify(prefix)),prefix);
   assert.match(host,/RETIRE_SW/);
   assert.match(host,/self\.registration\.unregister/);
   assert.match(host,/return new Response\("Gone",\{status:410/);
