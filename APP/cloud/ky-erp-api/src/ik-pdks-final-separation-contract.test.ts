@@ -12,12 +12,13 @@ test("IK visible navigation is personnel and finance only; PDKS attendance dupli
   const registry = frontend("app/moduleRegistryBase.js");
 
   for (const label of [
-    "İK Özet",
+    "İK Yönetim Merkezi",
     "Personel Kartları",
-    "Maaş / Yol / Banka / Elden",
-    "Mesai / Avans / Kesinti",
-    "Bordro & Ödeme",
-    "SGK / Evrak / Ay Sonu",
+    "Ücret ve Yan Haklar",
+    "Mesai ve Mali Hareketler",
+    "İzin Yönetimi",
+    "Bordro ve Ödeme Merkezi",
+    "SGK, Evrak ve Dönem Kapanışı",
   ]) assert.ok(registry.includes(label), `Eksik İK menüsü: ${label}`);
 
   assert.doesNotMatch(registry, /\["puantaj-izin",\s*"Yıllık İzin \/ Günlük Durum"/);
