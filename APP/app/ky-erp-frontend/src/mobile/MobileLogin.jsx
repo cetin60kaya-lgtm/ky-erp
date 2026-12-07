@@ -5,7 +5,7 @@ import { API_BASE } from "../utils/api";
 import {saveStaffSession} from "./personnelSession";
 
 export default function MobileLogin({ onLogin, personnelOnly = false, designMode = false }) {
-  const [username, setUsername] = useState("");
+  const [username, setUsername] = useState(designMode?"desen":"");
   const [personnelMode, setPersonnelMode] = useState(personnelOnly);
   const [companies, setCompanies] = useState([]);
   const [companyLoad,setCompanyLoad]=useState("loading");
@@ -157,7 +157,7 @@ export default function MobileLogin({ onLogin, personnelOnly = false, designMode
               type="text"
               value={username}
               onChange={e => setUsername(e.target.value)}
-              placeholder={designMode?"Personel kullanıcı adı":"admin"}
+              placeholder={designMode?"desen":"admin"}
               autoCapitalize="none"
               autoCorrect="off"
               autoComplete="username"
