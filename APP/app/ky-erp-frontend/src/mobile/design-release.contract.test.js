@@ -9,6 +9,6 @@ test("DESEN tek canlı giriş ve merkezi sürüm bildirimi",()=>{
  assert.match(read("../../desen.html"),/apple-touch-icon/);
  assert.match(read("design-main.jsx"),/<DesignReleaseNotice\/>/);
  assert.match(read("DesignReleaseNotice.jsx"),/ky-desen-release\.json/);
- assert.match(read("../../public/_headers"),/\/ky-desen-release\.json\n  Cache-Control: no-store/);
+ assert.match(read("../../public/_headers"),/\/ky-desen-release\.json\n {2}Cache-Control: no-store/);
  assert.match(read("../../vite.config.js"),/fileName:"ky-desen-release.json"/);
 });
