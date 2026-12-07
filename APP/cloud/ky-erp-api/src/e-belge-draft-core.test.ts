@@ -19,3 +19,11 @@ test("source-linked draft can finish internal checks without certifying official
  assert.ok(normalizeDraft({...base,lines:[{...sourced,vatRate:"0"}]},"INVOICE").blockingWarnings.length);
  assert.equal(normalizeDraft(base,"INVOICE").sourceReconciliationRequired,false);
 });
+
+test("carrier company dispatch has separate required VKN; own vehicle remains protected",()=>{
+ const ds={...base,scenario:"TEMELIRSALIYE",dispatchDate:"2026-11-26",dispatchTime:"10:30",deliveryAddress:"Fixture",driver:"",plate:"",transportMode:"CARRIER",carrier:"SENTETIK TASIMACI",carrierTaxNo:"0000000000"};
+ const valid=normalizeDraft(ds,"DISPATCH");assert.equal(valid.transportMode,"CARRIER");assert.equal(valid.carrierTaxNo,"0000000000");assert.equal(valid.blockingWarnings.length,0);
+ assert.ok(normalizeDraft({...ds,carrierTaxNo:""},"DISPATCH").blockingWarnings.length);
+ assert.ok(normalizeDraft({...ds,transportMode:"OWN"},"DISPATCH").blockingWarnings.length);
+ assert.throws(()=>normalizeDraft({...ds,carrierTaxNo:"00000000000"},"DISPATCH"),/10 haneli/);
+});

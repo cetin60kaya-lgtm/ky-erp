@@ -66,3 +66,13 @@ test("unsigned TCKN party uses explicit person names and identity scheme for inv
   assert.throws(()=>buildTestUblFromOperatorDraft({...input,environment:"PROD" as "TEST",sender:person}),/UBL_TEST_ONLY/);
  }
 });
+
+test("carrier company dispatch preserves exact saved carrier identity, no fabricated driver",()=>{
+ const input={...dispatch,draft:{...dispatch.draft,driver:"",plate:"",transportMode:"CARRIER",carrier:"SENTETIK TASIMACI",carrierTaxNo:"0000000000"},shipment:{value:"0",currency:"TRY" as const,deliveryAddress:address,carrier:{name:"SENTETIK TASIMACI",taxNo:"0000000000"}}};
+ const r=buildTestUblFromOperatorDraft(input);
+ assert.match(r.xml,/<cac:CarrierParty><cac:PartyIdentification><cbc:ID schemeID="VKN">0000000000/);
+ assert.doesNotMatch(r.xml,/<cac:DriverPerson>|<cbc:LicensePlateID/);
+ assert.equal(r.sendAllowed,false);
+ assert.doesNotThrow(()=>requireProviderUnsignedStructure(new TextEncoder().encode(r.xml),"E_IRSALIYE"));
+ assert.throws(()=>buildTestUblFromOperatorDraft({...input,shipment:{...input.shipment,carrier:{name:"OTHER",taxNo:"0000000000"}}}),/UBL_CARRIER_MISMATCH/);
+});

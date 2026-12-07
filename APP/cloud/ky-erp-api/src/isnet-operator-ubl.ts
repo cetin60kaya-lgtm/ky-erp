@@ -15,7 +15,7 @@ type Address={street:string;buildingNumber:string;district:string;city:string;po
 type Party={id:string;taxNo:string;name:string;taxOffice:string;address:Address;firstName?:string;familyName?:string};
 type Exemption={lineIndex:number;code:string;reason:string;approved:true;approvalRef:string};
 type SourceRef={documentNo:string;issueDate:string;ettn?:string};
-type Shipment={value:string;currency:"TRY";driverFirstName:string;driverLastName:string;driverNationalityId:string;deliveryAddress:Address;plate:string};
+type Shipment={value:string;currency:"TRY";driverFirstName?:string;driverLastName?:string;driverNationalityId?:string;deliveryAddress:Address;plate?:string;carrier?:{name:string;taxNo:string}};
 type Input={environment:"TEST";kind:DraftKind;draft:unknown;sender:Party;receiver:Party;localEttn:string;localDocumentNo:string;issueTime:string;exemptions?:readonly Exemption[];shipment?:Shipment;sourceDespatches?:readonly SourceRef[]};
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const number=/^[A-Z0-9]{3}[0-9]{13}$/;
@@ -93,12 +93,20 @@ export function buildTestUblFromOperatorDraft(x:Input){
   body+=tax([...grouped.values()])+a("LegalMonetaryTotal",money("LineExtensionAmount",d.net)+money("TaxExclusiveAmount",d.net)+money("TaxInclusiveAmount",d.total)+money("PayableAmount",d.total));
  }else{
   const sh=x.shipment;
-  if(!sh||sh.currency!=="TRY"||!/^\d{1,15}(?:\.\d{1,2})?$/.test(sh.value)||!/^\d{11}$/.test(sh.driverNationalityId)||!sh.plate||sh.plate!==d.plate)throw Error("UBL_SHIPMENT_REQUIRED");
-  const first=clean(sh.driverFirstName,100,"driverFirstName"),last=clean(sh.driverLastName,100,"driverLastName");
-  if(d.driver.trim()!==first+" "+last)throw Error("UBL_DRIVER_MISMATCH");
+  if(!sh||sh.currency!=="TRY"||!/^\d{1,15}(?:\.\d{1,2})?$/.test(sh.value))throw Error("UBL_SHIPMENT_REQUIRED");
   if(!d.dispatchDate||!d.dispatchTime||d.dispatchDate===d.issueDate&&d.dispatchTime+":00"<x.issueTime)throw Error("UBL_DISPATCH_TIME");
-  const stage=a("ShipmentStage",a("TransportMeans",a("RoadTransport",c("LicensePlateID",clean(sh.plate,32,"plate"),' schemeID="PLAKA"')))+a("DriverPerson",c("FirstName",first)+c("FamilyName",last)+c("NationalityID",sh.driverNationalityId)));
-  body+=a("Shipment",c("ID","1")+a("GoodsItem",money("ValueAmount",sh.value))+stage+a("Delivery",a("DeliveryAddress",address(sh.deliveryAddress))+a("Despatch",c("ActualDespatchDate",d.dispatchDate)+c("ActualDespatchTime",d.dispatchTime+":00"))));
+  let stage="",carrier="";
+  if(d.transportMode==="CARRIER"){
+   const p=sh.carrier;
+   if(!p||!/^\d{10}$/.test(p.taxNo)||p.taxNo!==d.carrierTaxNo||p.name.trim()!==d.carrier||sh.plate||sh.driverNationalityId||sh.driverFirstName||sh.driverLastName)throw Error("UBL_CARRIER_MISMATCH");
+   carrier=a("CarrierParty",a("PartyIdentification",c("ID",p.taxNo,' schemeID="VKN"'))+a("PartyName",c("Name",clean(p.name,160,"carrierName"))));
+  }else{
+   if(sh.carrier||!/^\d{11}$/.test(sh.driverNationalityId||"")||!sh.plate||sh.plate!==d.plate)throw Error("UBL_SHIPMENT_REQUIRED");
+   const first=clean(sh.driverFirstName,100,"driverFirstName"),last=clean(sh.driverLastName,100,"driverLastName");
+   if(d.driver.trim()!==first+" "+last)throw Error("UBL_DRIVER_MISMATCH");
+   stage=a("ShipmentStage",a("TransportMeans",a("RoadTransport",c("LicensePlateID",clean(sh.plate,32,"plate"),' schemeID="PLAKA"')))+a("DriverPerson",c("FirstName",first)+c("FamilyName",last)+c("NationalityID",sh.driverNationalityId!)));
+  }
+  body+=a("Shipment",c("ID","1")+a("GoodsItem",money("ValueAmount",sh.value))+stage+a("Delivery",a("DeliveryAddress",address(sh.deliveryAddress))+carrier+a("Despatch",c("ActualDespatchDate",d.dispatchDate)+c("ActualDespatchTime",d.dispatchTime+":00"))));
  }
  for(let i=0;i<d.lines.length;i++){
   const l=d.lines[i];if(!/^[A-Z0-9]{2,3}$/.test(l.unit))throw Error("UBL_UNIT_CODE");
