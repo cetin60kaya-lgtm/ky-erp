@@ -295,10 +295,10 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
     }
     let data;try{data=await verifiedDraft(c,a.tenant,body.action==="CHECK"?old.payload:body.payload,old.kind)}catch(e){return c.json(err("INVALID_DRAFT",(e as Error).message),400)}
     const company=await party(c,a.tenant,data.partyId);if(!company)return c.json(err("INVALID_PARTY","Cari kaydı artık geçerli değil."),400);
-    if(body.action==="CHECK"&&data.warnings.length)return c.json(err("CONTROL_REQUIRED",data.warnings.join(" ")),409);
+    if(body.action==="CHECK"&&data.blockingWarnings.length)return c.json(err("CONTROL_REQUIRED",data.blockingWarnings.join(" ")),409);
     let aiControl:Row|null=null;
     if(body.action==="CHECK"){
-      // CHECKED is an internal deterministic validation; no official approval/send.
+      // CHECKED is internal only, including the atomic source reservation guard below. It does not certify external quantity, UBL or official send.
       const user=await getAuthenticatedUser(c);
       if(!user||!accountingAccess(user,"POST","/api/e-belge/operator-drafts/approve"))return c.json(err("FORBIDDEN","Taslak kontrolü için onay yetkisi gerekli."),403);
       let policy:Awaited<ReturnType<typeof aiPolicy>>|null=null;

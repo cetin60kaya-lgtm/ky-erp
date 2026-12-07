@@ -1,5 +1,9 @@
 # KY ERP — PROJE KONTROL MERKEZİ
 
+## 07.12.2026 — Taslak iç kontrol / İşNet gönderim kabulü ayrımı
+
+#795 merge 3d8624f, CI 47757774342 ve Worker release 47758017010 SUCCESS, Pages SUCCESS. #794 ve #795 ana dalda. Kaynaklı taslak için iç alan/atomik rezervasyon kontrolü ile resmî mutabakat ayrılır; CHECKED resmî gönderim yetkisi değildir. Vergi, taşıma ve döviz kontrolleri korunur. TEST UBL üretici kaynak kimliğini yok sayarak XML hazırlayamaz; güvenilir resmî kaynak çözümleyici ve kalem tahsisi kanıtı olmadan UBL_SOURCE_RECONCILIATION_REQUIRED. #733, #734, #764 eski açık ve çakışmalı; otomatik merge edilmez. Gerçek canlı taslak ve İşNet nihai TEST 1300/üretim gönderim kabulü açık; kullanıcı verisi değiştirilmedi, gönderim açılmadı. Yeni CI/yayın kanıtı ayrı.
+
 ## 07.12.2026 — Gelen müşteri irsaliyesinden çıkış taslağı
 
 Mevcut operator draft motoru, kaynak türünü hedef INVOICE/DISPATCH ile ayırır. Gelen müşteri irsaliyesinden giden taslakta tenant/cari, doğrulanmış XML, satır kimliği, miktar ve atomik iç rezervasyon; taslak iptali kapasiteyi serbest bırakır. Resmî sevk/fatura bağı olan kaynaklar kalem tahsisi mutabakatı yapılmadan otomatik kullanılamaz. Gelen belge detayı ve faturalandırma takibinden ortak editör açılır. Giden irsaliyeden faturaya mevcut yol korunur. Önizleme ile gerçek taslak ayrılır; gönderim, gerçek kalan miktar ve İşNet TEST kabulü ayrı açık. CI/yayın ve canlı kabul bekleniyor; gerçek işletme verisi değiştirilmedi.

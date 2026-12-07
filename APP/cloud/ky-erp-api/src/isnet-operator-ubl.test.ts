@@ -47,3 +47,9 @@ test("tag lookup pinned address WSDL; exact party, namespace and operation, no a
  }
  let calls=0;await assert.rejects(()=>queryTestTags("E_FATURA","0000000000",async()=>{calls++;return new Response(tagFixture())}),/TEST_COMPANY_NOT_ALLOWED/);assert.equal(calls,0);
 });
+
+test("source-linked draft never becomes an unsigned send candidate by dropping source provenance",()=>{
+ const link={sourceDocumentId:"source-doc",sourceLineId:"source-line"};
+ assert.throws(()=>buildTestUblFromOperatorDraft({...invoice,draft:{...invoice.draft,lines:[{...invoice.draft.lines[0],...link},...invoice.draft.lines.slice(1)]}}),/UBL_SOURCE_RECONCILIATION_REQUIRED/);
+ assert.throws(()=>buildTestUblFromOperatorDraft({...dispatch,draft:{...dispatch.draft,lines:[{...dispatch.draft.lines[0],...link}]}}),/UBL_SOURCE_RECONCILIATION_REQUIRED/);
+});
