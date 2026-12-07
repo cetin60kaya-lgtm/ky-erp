@@ -2099,7 +2099,7 @@ export async function archiveVerifiedIsnetGoogleOriginal(c:Context<AppEnv>,slug:
 
 
 // Historical archive proof: only Google reads, no upsert, no design sync, no cover or publication write.
-export async function readDesenArchiveDriveProof(c:Context<AppEnv>,slug:string,row:Row,role:string,verifyPlacementBytes=false){
+export async function readDesenArchiveDriveProof(c:Context<AppEnv>,slug:string,row:Row,role:string,verifyPlacementBytes=false,allowMissingIndexedHash=false){
   const connectionId=text(row.storage_connection_id),fileId=text(row.provider_file_id);
   const {link,accessToken}=await connectionAccount(c,slug,connectionId);
   if(upper(link.provider_type)!=="GOOGLE_DRIVE"||Number(link.is_active)!==1||upper(link.sync_mode)!=="CLOUD_API")throw Error("ARCHIVE_CONNECTION_CHANGED");
@@ -2108,7 +2108,7 @@ export async function readDesenArchiveDriveProof(c:Context<AppEnv>,slug:string,r
   const meta=await providerJson("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(fileId)+"?fields=id,name,parents,trashed,modifiedTime,sha256Checksum,version,headRevisionId,size&supportsAllDrives=true",accessToken);
   const hash=text(meta.sha256Checksum).toLowerCase(),version=text(meta.version),headRevisionId=text(meta.headRevisionId);
   if(!rootId||text(meta.id)!==fileId||meta.trashed!==false||text(meta.name)!==text(row.file_name)||text(meta.modifiedTime)!==text(row.provider_modified_at)||
-     !/^[a-f0-9]{64}$/.test(hash)||hash!==text(row.provider_sha256).toLowerCase()||!/^\d+$/.test(version)||!headRevisionId||
+     !/^[a-f0-9]{64}$/.test(hash)||((!allowMissingIndexedHash||text(row.provider_sha256))&&hash!==text(row.provider_sha256).toLowerCase())||!/^\d+$/.test(version)||!headRevisionId||
      !Number.isSafeInteger(Number(meta.size))||Number(meta.size)<=0||Number(meta.size)!==Number(row.size_bytes)||!Array.isArray(meta.parents)||meta.parents.length!==1)
     throw Error("ARCHIVE_PROVIDER_REVISION_CHANGED");
   let parent=text(meta.parents[0]);const ancestors:{id:string;name:string}[]=[],visited=new Set<string>();
