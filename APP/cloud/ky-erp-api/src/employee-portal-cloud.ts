@@ -10,6 +10,7 @@ import { streamPublishedDesignViewerFile,readReadyDesignDrivePng } from "./file-
 import {readyDrivePreview} from "./desen-drive-ready-preview.ts";
 import {viewerPsdProof,fullCanvasKey,pngCanvasInfo,psdSha256} from "./file-hub-psd-proof.ts";
 import { designPhotoSearchTerms } from "./desen-ai";
+import {SHARED_DESEN_ROLE,sharedDesenEmployeeId,isSharedDesenAccount,sharedDesenManagerScope,canSetSharedDesenPassword} from "./desen-shared-access.ts";
 
 const text = (value: unknown) => value === null || value === undefined ? "" : String(value).trim();
 const roleOf = (value: unknown) => text(value).toUpperCase().replace(/İ/g, "I");
@@ -32,6 +33,7 @@ async function ownAccount(c:any) {
   if(!user) return null;
   const account=await c.env.DB.prepare("SELECT a.*,u.is_active AS login_active FROM ky_employee_portal_accounts a JOIN auth_users u ON u.id=a.auth_user_id WHERE a.auth_user_id=? AND a.is_active=1 AND u.is_active=1 LIMIT 1").bind(user.id).first();
   if(!account || text(account.main_company_slug)!==text(user.mainCompanySlug)) return null;
+  if((roleOf(account.occupation)===SHARED_DESEN_ROLE||text(account.employee_id).startsWith("KY-DESEN-SHARED:"))&&(!isSharedDesenAccount(account)||roleOf(user.role)!=="PERSONNEL"))return null;
   return {user,account};
 }
 function localCompany(user:any, requested:unknown) {
@@ -99,10 +101,11 @@ async function authorizedDevice(c:any,context:any) {
     return device;
   }catch(e){return null;}
 }
-async function prove(c:any) {
+async function prove(c:any,allowSharedDesen=false) {
   if(!(await ready(c)))return {response:err(c,503,"PERSONNEL_SCHEMA_NOT_READY","0060 personel erisim veritabani gecisi gereklidir.")};
   const ctx=await ownAccount(c);
   if(!ctx)return {response:err(c,403,"PERSONNEL_ACCOUNT_REQUIRED","Firma personel erisim hesabi bulunamadi.")};
+  if(isSharedDesenAccount(ctx.account)&&!allowSharedDesen)return {response:err(c,403,"DESEN_VIEW_ONLY","Ortak desen hesabı yalnız desen görüntüleyebilir.")};
   if(!text(ctx.account.activated_at))return {response:err(c,403,"PERSONNEL_NOT_APPROVED","Personel hesabi onayi bekleniyor.")};
   const device=await authorizedDevice(c,ctx);
   if(!device)return {response:err(c,403,"PERSONNEL_DEVICE_REQUIRED","Bu cihaz onayli degil veya cihaz imzasi dogrulanamadi.")};
@@ -155,23 +158,23 @@ async function ownInfo(c:any,ctx:any) {
 // All staff viewer routes reuse the existing account and device proof.
 // Never return generic File Hub search, provider IDs, folders, or accounting data.
 async function viewerAccount(c:any){
-  const ctx=await prove(c);
+  const ctx=await prove(c,true);
   if(ctx.response)return ctx;
-  if(!viewerOccupations.has(roleOf(ctx.account.occupation)))return {response:err(c,403,"DESIGN_VIEW_FORBIDDEN","Desen görüntüleme yetkiniz yok.")};
+  if(!isSharedDesenAccount(ctx.account)&&!viewerOccupations.has(roleOf(ctx.account.occupation)))return {response:err(c,403,"DESIGN_VIEW_FORBIDDEN","Desen görüntüleme yetkiniz yok.")};
   const person=await c.env.DB.prepare("SELECT status FROM hr_monthly_employees WHERE id=? AND main_company_id=? LIMIT 1").bind(ctx.account.employee_id,ctx.account.main_company_slug).first();
-  if(!person||["PASIF","PASSIVE","INACTIVE","TERMINATED","AYRILDI"].includes(roleOf(person.status)))return {response:err(c,403,"PERSONNEL_INACTIVE","Aktif personel kaydı gerekli.")};
+  if(!isSharedDesenAccount(ctx.account)&&(!person||["PASIF","PASSIVE","INACTIVE","TERMINATED","AYRILDI"].includes(roleOf(person.status))))return {response:err(c,403,"PERSONNEL_INACTIVE","Aktif personel kaydı gerekli.")};
   if(!await viewerDeviceStillAllowed(c,ctx))return {response:err(c,403,"PERSONNEL_DEVICE_REQUIRED","Cihaz veya firma erişimi kapalı.")};
   return {ctx,slug:text(ctx.account.main_company_slug)};
 }
 // Fresh authorization before returning data after a slow provider read.
 async function viewerDeviceStillAllowed(c:any,ctx:any){
- const row=await c.env.DB.prepare(`SELECT a.occupation,a.activated_at,a.mobile_enabled,a.workplace_enabled,d.kind,e.status employee_status FROM ky_employee_portal_accounts a
+ const row=await c.env.DB.prepare(`SELECT a.occupation,a.username_local,a.employee_id,a.main_company_slug,a.activated_at,a.mobile_enabled,a.workplace_enabled,d.kind,e.id employee_exists,e.status employee_status,u.role login_role FROM ky_employee_portal_accounts a
  JOIN auth_users u ON u.id=a.auth_user_id AND u.is_active=1
  JOIN main_companies m ON m.slug=a.main_company_slug AND COALESCE(m.is_active,1)<>0
- JOIN hr_monthly_employees e ON e.id=a.employee_id AND e.main_company_id=a.main_company_slug
+ LEFT JOIN hr_monthly_employees e ON e.id=a.employee_id AND e.main_company_id=a.main_company_slug
  JOIN ky_employee_portal_devices d ON d.account_user_id=a.auth_user_id AND d.main_company_slug=a.main_company_slug
  WHERE a.auth_user_id=? AND a.main_company_slug=? AND a.is_active=1 AND d.id=? AND d.status='APPROVED' AND d.revoked_at IS NULL LIMIT 1`).bind(ctx.user.id,ctx.account.main_company_slug,ctx.device.id).first();
- return Boolean(row&&row.activated_at&&viewerOccupations.has(roleOf(row.occupation))&&!["PASIF","PASSIVE","INACTIVE","TERMINATED","AYRILDI"].includes(roleOf(row.employee_status))&&(row.kind==="MOBILE"?Number(row.mobile_enabled):row.kind==="WORKPLACE"&&Number(row.workplace_enabled)));
+ return Boolean(row&&row.activated_at&&((isSharedDesenAccount(row)&&row.login_role==="PERSONNEL")||(viewerOccupations.has(roleOf(row.occupation))&&row.employee_exists&&!["PASIF","PASSIVE","INACTIVE","TERMINATED","AYRILDI"].includes(roleOf(row.employee_status))))&&(row.kind==="MOBILE"?Number(row.mobile_enabled):row.kind==="WORKPLACE"&&Number(row.workplace_enabled)));
 }
 async function viewerContext(c:any){
   const base=await viewerAccount(c);if(base.response)return base;
@@ -351,18 +354,21 @@ export function registerEmployeePortalRoutes(app:any) {
   app.get("/api/employee-portal/account",async(c:any)=>{
     if(!(await ready(c)))return err(c,503,"PERSONNEL_SCHEMA_NOT_READY","0060 personel erisim semasi gerekli.");
     const ctx=await ownAccount(c);if(!ctx)return err(c,403,"PERSONNEL_ACCOUNT_REQUIRED","Personel hesabi bulunamadi.");
-    const devices=await c.env.DB.prepare("SELECT id,kind,label,status,created_at,approved_at,revoked_at FROM ky_employee_portal_devices WHERE account_user_id=? AND main_company_slug=? ORDER BY created_at DESC").bind(ctx.user.id,ctx.account.main_company_slug).all();
+    const shared=isSharedDesenAccount(ctx.account);
+    const devices=shared?await c.env.DB.prepare("SELECT id,kind,status,approved_at,revoked_at FROM ky_employee_portal_devices WHERE account_user_id=? AND main_company_slug=? AND id=? LIMIT 1").bind(ctx.user.id,ctx.account.main_company_slug,text(c.req.query("deviceId"))).all():await c.env.DB.prepare("SELECT id,kind,label,status,created_at,approved_at,revoked_at FROM ky_employee_portal_devices WHERE account_user_id=? AND main_company_slug=? ORDER BY created_at DESC").bind(ctx.user.id,ctx.account.main_company_slug).all();
     const [company,person]=await Promise.all([
       c.env.DB.prepare("SELECT name FROM main_companies WHERE slug=? AND COALESCE(is_active,1)<>0 LIMIT 1").bind(ctx.account.main_company_slug).first(),
       c.env.DB.prepare("SELECT status FROM hr_monthly_employees WHERE id=? AND main_company_id=? LIMIT 1").bind(ctx.account.employee_id,ctx.account.main_company_slug).first(),
     ]);
     if(!company)return err(c,403,"COMPANY_INACTIVE","Firma erişimi kapalı.");
-    return ok(c,{userId:ctx.user.id,companySlug:ctx.account.main_company_slug,companyName:text(company.name),employeeActive:Boolean(person&&!["PASIF","PASSIVE","INACTIVE","TERMINATED","AYRILDI"].includes(roleOf(person.status))),occupation:ctx.account.occupation,accountApproved:Boolean(ctx.account.activated_at),mobileEnabled:Boolean(ctx.account.mobile_enabled),workplaceEnabled:Boolean(ctx.account.workplace_enabled),devices:devices.results||[]});
+    return ok(c,{userId:ctx.user.id,companySlug:ctx.account.main_company_slug,companyName:text(company.name),sharedDesen:shared,employeeActive:shared||Boolean(person&&!["PASIF","PASSIVE","INACTIVE","TERMINATED","AYRILDI"].includes(roleOf(person.status))),occupation:ctx.account.occupation,accountApproved:Boolean(ctx.account.activated_at),mobileEnabled:Boolean(ctx.account.mobile_enabled),workplaceEnabled:Boolean(ctx.account.workplace_enabled),devices:devices.results||[]});
   });
   app.post("/api/employee-portal/devices/register",async(c:any)=>{
     if(!(await ready(c)))return err(c,503,"PERSONNEL_SCHEMA_NOT_READY","0060 personel erisim semasi gerekli.");
     const ctx=await ownAccount(c);if(!ctx)return err(c,403,"PERSONNEL_ACCOUNT_REQUIRED","Personel hesabi bulunamadi.");
     const body=await bodyOf(c),kind=roleOf(body.kind),label=limitLabel(body.label);
+    const shared=isSharedDesenAccount(ctx.account);
+    if(shared&&(!ctx.account.activated_at||label.length<3))return err(c,400,"DESEN_DEVICE_LABEL_REQUIRED","Adınızı ve cihaz adınızı yazın.");
     const key=body.publicKeyJwk;
     if(!DEVICE_KINDS.has(kind)||!label||!key||key.kty!=="EC"||key.crv!=="P-256"||!text(key.x)||!text(key.y))return err(c,400,"DEVICE_FIELDS_INVALID","Cihaz adi, turu ve P-256 acik anahtari gerekli.");
     if((kind==="MOBILE"&&!ctx.account.mobile_enabled)||(kind==="WORKPLACE"&&!ctx.account.workplace_enabled))return err(c,403,"DEVICE_KIND_NOT_ALLOWED","Bu hesap icin cihaz turu acik degil.");
@@ -379,9 +385,9 @@ export function registerEmployeePortalRoutes(app:any) {
     const inserted=await c.env.DB.prepare(`INSERT INTO ky_employee_portal_devices(id,main_company_slug,account_user_id,kind,label,public_key_jwk,status,created_at,updated_at)
       SELECT ?,?,?,?,?,?,'PENDING',?,?
       WHERE NOT EXISTS(SELECT 1 FROM ky_employee_portal_devices WHERE account_user_id=? AND main_company_slug=? AND public_key_jwk=?)
-      AND (SELECT COUNT(*) FROM ky_employee_portal_devices WHERE account_user_id=? AND main_company_slug=? AND status IN ('PENDING','APPROVED'))<5`).bind(id,ctx.account.main_company_slug,ctx.user.id,kind,label,canonicalKey,timestamp,timestamp,ctx.user.id,ctx.account.main_company_slug,canonicalKey,ctx.user.id,ctx.account.main_company_slug).run();
+      AND (SELECT COUNT(*) FROM ky_employee_portal_devices WHERE account_user_id=? AND main_company_slug=? AND status IN ('PENDING','APPROVED'))<?`).bind(id,ctx.account.main_company_slug,ctx.user.id,kind,label,canonicalKey,timestamp,timestamp,ctx.user.id,ctx.account.main_company_slug,canonicalKey,ctx.user.id,ctx.account.main_company_slug,shared?100:5).run();
     const actual=await lookup();
-    if(!actual)return err(c,429,"DEVICE_LIMIT","En fazla beş aktif veya bekleyen cihaz kaydı olabilir.");
+    if(!actual)return err(c,429,"DEVICE_LIMIT",shared?"Firma cihaz sınırı dolu. Yönetimden eski cihazları kontrol edin.":"En fazla beş aktif veya bekleyen cihaz kaydı olabilir.");
     if(!["PENDING","APPROVED"].includes(actual.status)||actual.kind!==kind)return err(c,409,"DEVICE_KEY_REVOKED","Bu cihaz anahtarı artık geçerli değil.");
     if(Number(inserted?.meta?.changes||0)===1)await audit(c,ctx.user.id,ctx.user.id,ctx.account.main_company_slug,"PERSONNEL_DEVICE_REQUESTED",{id,kind,label});
     return ok(c,{...actual,accountApproved:Boolean(ctx.account.activated_at)});
@@ -414,6 +420,77 @@ export function registerEmployeePortalRoutes(app:any) {
       return ok(c,row);
     }catch(error){return err(c,409,"PRODUCTION_NOT_SAVED",error instanceof Error?error.message:"Uretim kaydi tamamlanamadi.");}
   });
+
+  // Same canonical users/sessions/device keys; a reserved non-HR service
+  // principal, never a synthetic employee record or a privileged ERP user.
+  async function sharedManager(companyRequested:any,c:any){
+    if(!await ready(c))return null;
+    const user=await getAuthenticatedUser(c);
+    if(!user)return null;
+    const company=sharedDesenManagerScope(user,companyRequested);
+    if(!company)return null;
+    const linked=await c.env.DB.prepare("SELECT id FROM ky_employee_portal_accounts WHERE auth_user_id=? LIMIT 1").bind(user.id).first();
+    if(linked)return null;
+    const firm=await c.env.DB.prepare("SELECT slug,name FROM main_companies WHERE slug=? AND COALESCE(is_active,1)<>0 LIMIT 1").bind(company).first();
+    if(!firm)return null;
+    return {user,company,firm,canSetPassword:canSetSharedDesenPassword(user.role)};
+  }
+  async function sharedRow(c:any,company:string){
+    const row=await c.env.DB.prepare("SELECT a.*,u.is_active login_active,u.role login_role FROM ky_employee_portal_accounts a JOIN auth_users u ON u.id=a.auth_user_id WHERE a.main_company_slug=? AND a.username_local='desen' LIMIT 1").bind(company).first();
+    if(row&&(!isSharedDesenAccount(row)||row.login_role!=="PERSONNEL"))throw Error("DESEN_SHARED_NAME_CONFLICT");
+    return row;
+  }
+  app.get("/api/employee-portal/admin/desen-shared",async(c:any)=>{
+    const actor=await sharedManager(c.req.query("companySlug"),c);
+    if(!actor)return err(c,403,"DESEN_COMPANY_REQUIRED","Aktif firma oturumu gerekli.");
+    let account;try{account=await sharedRow(c,actor.company);}catch{return err(c,409,"DESEN_SHARED_NAME_CONFLICT","desen adı mevcut başka bir hesapta. Yetkili incelemesi gerekli.");}
+    const devices=account?await c.env.DB.prepare("SELECT id,kind,label,status,created_at,approved_at,last_seen_at FROM ky_employee_portal_devices WHERE account_user_id=? AND main_company_slug=? AND status IN ('PENDING','APPROVED') AND revoked_at IS NULL ORDER BY created_at DESC").bind(account.auth_user_id,actor.company).all():{results:[]};
+    return ok(c,{companyName:actor.firm.name,username:"desen",configured:!!account,active:!!(account?.is_active&&account?.login_active&&account?.activated_at),canSetPassword:actor.canSetPassword,devices:devices.results||[]});
+  });
+  app.post("/api/employee-portal/admin/desen-shared",async(c:any)=>{
+    const body=await bodyOf(c),actor=await sharedManager(body.companySlug,c);
+    if(!actor||!actor.canSetPassword)return err(c,403,"DESEN_PASSWORD_MANAGER_REQUIRED","Firma sahibi veya muhasebe yetkilisi gerekli.");
+    const password=typeof body.password==="string"?body.password:"";
+    if(password.length<12||new TextEncoder().encode(password).length>72||!password.trim())return err(c,400,"DESEN_PASSWORD_INVALID","En az 12 karakter ve en çok 72 UTF-8 bayt parola gerekli.");
+    let current;try{current=await sharedRow(c,actor.company);}catch{return err(c,409,"DESEN_SHARED_NAME_CONFLICT","desen adı başka bir hesapta kullanılıyor.");}
+    const uid=current?.auth_user_id||crypto.randomUUID(),timestamp=nowIso(),digest=await hash(password,12);
+    try{
+      if(!current){
+        await c.env.DB.batch([
+          c.env.DB.prepare("INSERT INTO auth_users(id,username,password_hash,full_name,role,is_active,must_change_password,created_at,updated_at) VALUES (?,?,?,?, 'PERSONNEL',1,0,?,?)").bind(uid,actor.company+"--desen",digest,"KY DESEN Ortak",timestamp,timestamp),
+          c.env.DB.prepare("INSERT INTO auth_user_security(user_id,email,main_company_slug,role_override,mfa_enabled,email_verified,approval_required,google_mfa_enabled,microsoft_mfa_enabled,login_policy,session_seconds,created_at,updated_at) VALUES (?,NULL,?,NULL,0,0,0,0,0,'PASSWORD_ONLY',28800,?,?)").bind(uid,actor.company,timestamp,timestamp),
+          c.env.DB.prepare("INSERT INTO ky_employee_portal_accounts(id,main_company_slug,employee_id,auth_user_id,username_local,occupation,machine_id,mobile_enabled,workplace_enabled,activated_at,approved_by_user_id,created_by_user_id,created_at,updated_at) VALUES (?,?,?,?, 'desen',?,'',1,1,?,?,?, ?,?)").bind(crypto.randomUUID(),actor.company,sharedDesenEmployeeId(actor.company),uid,SHARED_DESEN_ROLE,timestamp,actor.user.id,actor.user.id,timestamp,timestamp),
+          auditStatement(c,actor.user.id,uid,actor.company,"DESEN_SHARED_CREATED"),
+        ]);
+      }else{
+        // Password rotation revokes sessions, not approved physical devices.
+        await c.env.DB.batch([
+          c.env.DB.prepare("UPDATE auth_users SET password_hash=?,must_change_password=0,updated_at=? WHERE id=? AND role='PERSONNEL'").bind(digest,timestamp,uid),
+          c.env.DB.prepare("UPDATE auth_sessions SET revoked_at=?,revoked_by=? WHERE user_id=? AND revoked_at IS NULL").bind(timestamp,actor.user.id,uid),
+          auditStatement(c,actor.user.id,uid,actor.company,"DESEN_SHARED_PASSWORD_CHANGED"),
+        ]);
+      }
+    }catch{return err(c,409,"DESEN_SHARED_SAVE_CONFLICT","Hesap kaydı tamamlanmadı. Mevcut hesapları kontrol edin.");}
+    const saved=await sharedRow(c,actor.company);
+    if(!saved||saved.auth_user_id!==uid)return err(c,409,"DESEN_SHARED_READBACK_FAILED","Hesap kaydı doğrulanamadı.");
+    return ok(c,{configured:true,username:"desen"});
+  });
+  app.post("/api/employee-portal/admin/desen-shared/devices/:id/decision",async(c:any)=>{
+    const body=await bodyOf(c),actor=await sharedManager(body.companySlug,c);
+    if(!actor)return err(c,403,"DESEN_COMPANY_REQUIRED","Aktif firma oturumu gerekli.");
+    let account;try{account=await sharedRow(c,actor.company);}catch{return err(c,409,"DESEN_SHARED_NAME_CONFLICT","Ortak hesap doğrulanamadı.");}
+    if(!account)return err(c,404,"DESEN_SHARED_NOT_FOUND","Ortak hesap bulunamadı.");
+    const decision=roleOf(body.decision);
+    if(!["APPROVE","DENY","REVOKE"].includes(decision))return err(c,400,"DEVICE_DECISION_INVALID","Geçersiz karar.");
+    const id=text(c.req.param("id")),expected=decision==="REVOKE"?"APPROVED":"PENDING",wanted=decision==="APPROVE"?"APPROVED":decision==="DENY"?"DENIED":"REVOKED",stamp=nowIso();
+    const row=await c.env.DB.prepare("SELECT id,kind FROM ky_employee_portal_devices WHERE id=? AND main_company_slug=? AND account_user_id=? AND status=? AND revoked_at IS NULL").bind(id,actor.company,account.auth_user_id,expected).first();
+    if(!row)return err(c,409,"DEVICE_STATE_CHANGED","Cihaz bulunamadı veya karar değişti.");
+    if(decision==="APPROVE"&&(!account.is_active||!account.login_active||!account.activated_at||(row.kind==="MOBILE"?!account.mobile_enabled:!account.workplace_enabled)))return err(c,409,"DESEN_SHARED_INACTIVE","Ortak hesap veya cihaz türü kapalı.");
+    const result=await c.env.DB.prepare("UPDATE ky_employee_portal_devices SET status=?,approved_by_user_id=?,approved_at=CASE WHEN ?='APPROVED' THEN ? ELSE approved_at END,revoked_at=CASE WHEN ?='REVOKED' THEN ? ELSE revoked_at END,updated_at=? WHERE id=? AND main_company_slug=? AND account_user_id=? AND status=? AND revoked_at IS NULL").bind(wanted,actor.user.id,wanted,stamp,wanted,stamp,stamp,id,actor.company,account.auth_user_id,expected).run();
+    if(Number(result.meta?.changes||0)!==1)return err(c,409,"DEVICE_STATE_CHANGED","Cihaz kararı değişti.");
+    await audit(c,actor.user.id,account.auth_user_id,actor.company,"DESEN_SHARED_DEVICE_"+wanted,{deviceId:id});
+    return ok(c,{id,status:wanted});
+  });
   app.get("/api/employee-portal/admin/employees",async(c:any)=>{
     if(!(await ready(c)))return err(c,503,"PERSONNEL_SCHEMA_NOT_READY","0060 semasi gerekli.");
     const actor=await manager(c,c.req.query("companySlug"),true);if(!actor)return err(c,403,"COMPANY_ADMIN_REQUIRED","Firma sahibi veya yetkili firma yoneticisi gerekli.");
@@ -441,6 +518,7 @@ export function registerEmployeePortalRoutes(app:any) {
     const body=await bodyOf(c),actor=await manager(c,body.companySlug,true);
     if(!actor)return err(c,403,"COMPANY_ADMIN_REQUIRED","Firma sahibi gerekli.");
     const employeeId=text(body.employeeId),local=text(body.username).toLocaleLowerCase("tr-TR");
+    if(local==="desen"||employeeId.startsWith("KY-DESEN-SHARED:"))return err(c,400,"DESEN_RESERVED_ACCOUNT","desen adı ortak DESEN hesabına ayrılmıştır.");
     const occupation=roleOf(body.occupation||"PERSONEL"),machineId=text(body.machineId);
     const password=String(body.password||"");
     if(!/^[a-z0-9][a-z0-9._-]{2,39}$/.test(local)||!OCCUPATIONS.has(occupation)||password.length<10||!employeeId)return err(c,400,"ACCOUNT_FIELDS_INVALID","Personel, 3-40 karakter kullanici adi, vasif ve en az 10 karakter parola gerekli.");
@@ -468,8 +546,8 @@ export function registerEmployeePortalRoutes(app:any) {
     if(!actor)return err(c,403,"COMPANY_ADMIN_REQUIRED","Firma yetkilisi gerekli.");
     const decision=roleOf(body.decision);
     if(!["APPROVE","REVOKE"].includes(decision))return err(c,400,"ACCOUNT_DECISION_INVALID","Hesabi onaylama veya onayi kaldirma karari gerekli.");
-    const target=await c.env.DB.prepare("SELECT id,auth_user_id,is_active,activated_at FROM ky_employee_portal_accounts WHERE auth_user_id=? AND main_company_slug=? LIMIT 1").bind(c.req.param("userId"),actor.company).first();
-    if(!target)return err(c,404,"PERSONNEL_ACCOUNT_NOT_FOUND","Firma personel hesabi bulunamadi.");
+    const target=await c.env.DB.prepare("SELECT id,auth_user_id,is_active,activated_at,occupation,username_local,employee_id,main_company_slug FROM ky_employee_portal_accounts WHERE auth_user_id=? AND main_company_slug=? LIMIT 1").bind(c.req.param("userId"),actor.company).first();
+    if(!target||isSharedDesenAccount(target))return err(c,404,"PERSONNEL_ACCOUNT_NOT_FOUND","Firma personel hesabi bulunamadi.");
     if(decision==="APPROVE"&&!Number(target.is_active))return err(c,409,"PERSONNEL_ACCOUNT_INACTIVE","Pasif personel hesabi onaylanamaz.");
     const timestamp=nowIso();
     if(decision==="APPROVE"){
@@ -495,7 +573,7 @@ export function registerEmployeePortalRoutes(app:any) {
     if(!(await ready(c)))return err(c,503,"PERSONNEL_SCHEMA_NOT_READY","0060 semasi gerekli.");
     const body=await bodyOf(c),actor=await manager(c,body.companySlug,true);if(!actor)return err(c,403,"COMPANY_ADMIN_REQUIRED","Firma sahibi gerekli.");
     const target=await c.env.DB.prepare("SELECT * FROM ky_employee_portal_accounts WHERE auth_user_id=? AND main_company_slug=? LIMIT 1").bind(c.req.param("userId"),actor.company).first();
-    if(!target)return err(c,404,"PERSONNEL_NOT_FOUND","Personel erisimi bulunamadi.");
+    if(!target||isSharedDesenAccount(target))return err(c,404,"PERSONNEL_NOT_FOUND","Personel erisimi bulunamadi.");
     const occupation=roleOf(body.occupation||target.occupation),machineId=body.machineId===undefined?text(target.machine_id):text(body.machineId);
     if(!OCCUPATIONS.has(occupation)||(occupation==="MAKINACI"&&!machineId))return err(c,400,"PERSONNEL_FORM_INVALID","Vasif veya makine gecersiz.");
     if(occupation==="MAKINACI"){

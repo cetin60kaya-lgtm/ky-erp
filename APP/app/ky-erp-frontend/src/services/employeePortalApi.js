@@ -45,7 +45,11 @@ async function sha256Hex(value) {
 }
 export async function personnelRequest(path,{method="GET",body,device,responseType="json",signal}={}) {
   const clean=path.replace(/^\/+/, "");
-  const url=API+"/"+clean,pathname="/api/"+clean;
+  let url=API+"/"+clean;const pathname="/api/"+clean;
+  if(clean==="employee-portal/account"){
+    const user=getStaffSession()?.user;
+    if(user?.id&&user?.mainCompanySlug){const local=await trustedPersonnelDevice({companySlug:user.mainCompanySlug,userId:user.id});if(local?.deviceId)url+="?deviceId="+encodeURIComponent(local.deviceId);}
+  }
   const raw=body===undefined?"":JSON.stringify(body);
   const headers={"Authorization":"Bearer "+token(),"Content-Type":"application/json"};
   if(device) {

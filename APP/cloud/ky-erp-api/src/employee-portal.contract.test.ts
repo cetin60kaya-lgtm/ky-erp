@@ -86,7 +86,7 @@ test("disabled manager approval does not leak into old phone/session approvals",
 
 test("approval lists and device decisions retain employee and account tenant scope",()=>{
  assert.match(api,/a.main_company_slug=d.main_company_slug JOIN hr_monthly_employees e ON e.id=a.employee_id AND e.main_company_id=a.main_company_slug/);
- assert.match(api,/employeeActive:Boolean\(person/);
+ assert.match(api,/employeeActive:shared\|\|Boolean\(person/);
  assert.match(api,/device.employee_status/);
  assert.match(api,/status IN \('PENDING','APPROVED'\)/);
 });
@@ -97,4 +97,12 @@ test("device registration retries keep the same key; revocation remains server a
  assert.match(api,/viewerDeviceStillAllowed\(c,scope.ctx\)/);
  assert.match(api,/d.status='APPROVED' AND d.revoked_at IS NULL/);
  assert.match(api,/kind='MOBILE' AND status IN \('PENDING','APPROVED'\)/);
+});
+
+test("company shared DESEN remains outside HR and production actions",()=>{
+ assert.match(api,/async function prove\(c:any,allowSharedDesen=false\)/);
+ assert.match(api,/isSharedDesenAccount\(ctx.account\)&&!allowSharedDesen/);
+ assert.match(api,/const ctx=await prove\(c,true\)/);
+ assert.match(api,/admin\/desen-shared\/devices\/:id\/decision/);
+ assert.match(api,/account_user_id=\? AND status=\? AND revoked_at IS NULL/);
 });
