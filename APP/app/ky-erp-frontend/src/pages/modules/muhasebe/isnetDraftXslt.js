@@ -87,9 +87,10 @@ export function prepareIsnetDraftVisual(raw,draft,source,refs=[],recipient=null)
  for(const [k,v] of [["UBLVersionID","2.1"],["CustomizationID",get(old,C,"CustomizationID")],["ProfileID",p.scenario],["ID","TASLAK"],["CopyIndicator","false"],["UUID",""],["IssueDate",p.issueDate],[inv?"InvoiceTypeCode":"DespatchAdviceTypeCode",inv?"SATIS":"SEVK"]])c(o,k,v);
  if(!inv)c(o,"IssueTime",clean(p.dispatchTime)+":00");
  c(o,"Note","TASLAK - RESMİ BELGE DEĞİLDİR. Gönderim yapılmamıştır.");
+ assert(![p.note,source.settings?.footer,...p.lines.map(l=>l.note)].some(v=>/\[BANKA\]/i.test(clean(v))),"Banka bilgisi belge notuna değil, onaylı firma şablonuna girilmelidir.");
  if(p.note)c(o,"Note",p.note);
  if(source.settings?.footer)c(o,"Note",source.settings.footer);
- if(!inv)for(const bank of source.settings?.banks||[])c(o,"Note","[BANKA]"+bank.iban+"|"+bank.name+" "+bank.currency);
+ if(!inv)for(const bank of source.settings?.banks||[])c(o,"Note","[BANKA]"+bank.iban+"|"+bank.currency+"|"+bank.name);
  if(inv)c(o,"DocumentCurrencyCode",cur);c(o,"LineCountNumeric",p.lines.length);
  const sourceIds=[...new Set(p.lines.map(l=>l.sourceDocumentId).filter(Boolean))];
  assert(sourceIds.length===refs.length&&sourceIds.every(id=>refs.some(r=>r.id===id&&r.documentNo&&r.issueDate)),"Kaynak irsaliye bağlantısı önizlemede doğrulanamadı.");
