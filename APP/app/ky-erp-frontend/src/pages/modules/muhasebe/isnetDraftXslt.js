@@ -52,7 +52,7 @@ function safeTemplate(doc){
 const toCents=v=>{const s=clean(v);assert(/^\d+(?:\.\d{1,2})?$/.test(s),"Taslak tutarı doğrulanamadı.");const [w,d=""]=s.split(".");return BigInt(w)*100n+BigInt(d.padEnd(2,"0"))};
 const scaled=(v,n)=>{const s=clean(v);assert(new RegExp("^\\d+(?:\\.\\d{1,"+n+"})?$").test(s),"Taslak miktar/fiyat doğrulanamadı.");const [w,d=""]=s.split(".");return BigInt(w)*10n**BigInt(n)+BigInt(d.padEnd(n,"0"))};
 const cents=v=>{const s=v.toString().padStart(3,"0");return s.slice(0,-2)+"."+s.slice(-2)};
-function invoiceAmounts(p){
+export function invoiceAmounts(p){
  let gross=0n,net=0n,vat=0n;const groups=new Map();
  const lines=p.lines.map(l=>{
   const g=(scaled(l.quantity,3)*scaled(l.price,4)+50000n)/100000n;
