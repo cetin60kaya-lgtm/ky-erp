@@ -446,7 +446,7 @@ async function syncCloudDesignBinding(c:Context<AppEnv>,slug:string,connectionId
   // Provider identity wins on all four DESEN purposes, not just MODEL.jpg.
   // An old relation must not be silently replaced by a filename after rename.
   const existingLinks=await c.env.DB.prepare(
-    "SELECT DISTINCT r.entity_id,r.relation_type,r.source,m.id,m.model_name,m.company_id,m.customer_id,m.status,m.deleted_at FROM file_hub_relations r LEFT JOIN model_records m ON m.id=r.entity_id AND m.main_company_slug=r.main_company_slug WHERE r.main_company_slug=? AND r.file_asset_id=? AND r.entity_type='MODEL'"
+    "SELECT DISTINCT r.entity_id,r.relation_type,r.source,r.metadata,m.id,m.model_name,m.company_id,m.customer_id,m.status,m.deleted_at FROM file_hub_relations r LEFT JOIN model_records m ON m.id=r.entity_id AND m.main_company_slug=r.main_company_slug WHERE r.main_company_slug=? AND r.file_asset_id=? AND r.entity_type='MODEL'"
   ).bind(slug,fileAssetId).all<Row>();
   const linked=existingLinks.results||[];
   const isRgb=purposeCode==="MODEL_IMAGE";
@@ -458,7 +458,7 @@ async function syncCloudDesignBinding(c:Context<AppEnv>,slug:string,connectionId
       (text(row.relation_type)===relationType||(isRgb&&text(row.relation_type)==="REVISION_IMAGE")));
     if(!compatible)return null;
     // Reviewed historical archive relations must not drive the legacy cover or operation updater.
-    const unique=[...new Map(linked.filter(row=>text(row.source)!=="DESEN_ARCHIVE_REVIEW").map(row=>[text(row.id),row])).values()];
+    const unique=[...new Map(linked.filter(row=>text(row.source)!=="DESEN_ARCHIVE_REVIEW"&&!["DETACHED","HISTORY"].includes(text(json(row.metadata).designRevision?.state))).map(row=>[text(row.id),row])).values()];
     if(!unique.length)return null;
     // Existing multi-model outgoing PSDs retain every explicit relation.
     // For a non-shared source do not guess which one owns the file.
@@ -609,8 +609,8 @@ async function googleUpload(token:string,parentId:string,fileName:string,mimeTyp
   if(noOverwrite&&existing)throw Object.assign(new Error("Aynı isimli dosya Drive arşivinde mevcut; orijinalin üzerine yazılmadı."),{code:"ARCHIVE_NAME_COLLISION",status:409});
   const updateId=text(existing?.id),method=updateId?"PATCH":"POST";
   const initUrl=updateId
-    ?`https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(updateId)}?uploadType=resumable&fields=id,name,mimeType,size,modifiedTime,webViewLink`
-    :"https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,mimeType,size,modifiedTime,webViewLink";
+    ?`https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(updateId)}?uploadType=resumable&fields=id,name,mimeType,size,createdTime,modifiedTime,sha256Checksum,webViewLink`
+    :"https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,mimeType,size,createdTime,modifiedTime,sha256Checksum,webViewLink";
   const metadata=updateId?{name:fileName}:{name:fileName,parents:[parentId||"root"]};
   const init=await fetch(initUrl,{method,headers:{Authorization:`Bearer ${token}`,"Content-Type":"application/json; charset=UTF-8","X-Upload-Content-Type":mimeType||"application/octet-stream","X-Upload-Content-Length":String(bytes.byteLength)},body:JSON.stringify(metadata)});
   if(!init.ok)throw Object.assign(new Error(`Google Drive upload oturumu HTTP ${init.status} döndürdü.`),{code:"GOOGLE_UPLOAD_SESSION_FAILED",status:init.status});
@@ -618,7 +618,7 @@ async function googleUpload(token:string,parentId:string,fileName:string,mimeTyp
   const upload=await fetch(location,{method:"PUT",headers:{"Content-Type":mimeType||"application/octet-stream","Content-Length":String(bytes.byteLength)},body:bytes});
   const payload=await upload.json().catch(()=>({})) as Row;
   if(!upload.ok)throw Object.assign(new Error(text(payload?.error?.message)||`Google Drive upload HTTP ${upload.status} döndürdü.`),{code:"GOOGLE_UPLOAD_FAILED",status:upload.status});
-  return{id:text(payload.id||updateId),name:text(payload.name||fileName),webUrl:text(payload.webViewLink||existing?.webViewLink),provider:"GOOGLE_DRIVE"};
+  return{id:text(payload.id||updateId),name:text(payload.name||fileName),webUrl:text(payload.webViewLink||existing?.webViewLink),provider:"GOOGLE_DRIVE",sha256:text(payload.sha256Checksum),size:Number(payload.size||0),createdAt:text(payload.createdTime),modifiedAt:text(payload.modifiedTime)};
 }
 function microsoftChildrenUrl(driveId:string,parentId:string){
   if(driveId)return parentId&&parentId!=="root"
