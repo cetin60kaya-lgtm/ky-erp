@@ -2693,10 +2693,10 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       ? `${legalLabel(row) || "İcra/Haciz"} (${legalSourceLabel(row)})`
       : "İcra/Haciz";
     const lines = [
-      ["Maaş", money(row.salary)],
+      ["Ücret toplamı", money(slip.wageTotal)],
       ["Yol", money(row.road)],
       ["Mesai", money(row.overtime)],
-      ["Hak Ediş", money(slip.mainGross)],
+      ["Hak Ediş", money(slip.gross)],
       ["Avans", row.advance ? `-${money(row.advance)}` : money(0)],
       ["Özel Kesinti", row.deduction ? `-${money(row.deduction)}` : money(0)],
       [legalTitle, row.garnishment ? `-${money(row.garnishment)}` : money(0)],
@@ -2706,10 +2706,10 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       <header><div class="brand">KY ERP</div><div class="period">${escapeHtml(MONTHS[month - 1])} ${escapeHtml(year)}<br><b>PERSONEL ÖDEME FİŞİ</b></div></header>
       <div class="person-block"><strong>${escapeHtml(row.employee.fullName)}</strong><span>${escapeHtml(row.employee.code || "-")} · ${escapeHtml(row.employee.department || "Bölüm yok")}</span></div>
       <div class="slip-lines">${lines.map(([label, value]) => `<div><span>${escapeHtml(label)}</span><b>${escapeHtml(value)}</b></div>`).join("")}</div>
-      <div class="pay-channels"><div><span>BANKA</span><b>${money(slip.mainBank)}</b></div><div class="cash-pay"><span>ELDEN</span><b>${money(slip.mainCash)}</b></div></div>
-      <div class="net"><span>TOPLAM TUTAR</span><b>${money(slip.mainNet)}</b></div>
+      <div class="pay-channels"><div><span>BANKA</span><b>${money(slip.bank)}</b></div><div class="cash-pay"><span>ELDEN</span><b>${money(slip.cash)}</b></div></div>
+      <div class="net"><span>TOPLAM TUTAR</span><b>${money(slip.fullNet)}</b></div>
       <footer><div><span>Personel İmza</span><i></i></div><div><span>Ödeme Yapan</span><i></i></div></footer>
-      ${slip.extraCoupon > 0 ? `<div class="extra-coupon"><span>✂ EK ÖDEME<br>${escapeHtml(row.employee.code || row.employee.fullName)} · ${escapeHtml(MONTHS[month - 1])} ${escapeHtml(year)}</span><b>${money(slip.extraCoupon)}</b><small>İmza: ______________<br>Banka: ${money(slip.couponBank)} · Elden: ${money(slip.couponCash)}</small></div>` : ""}
+      ${slip.extraCoupon > 0 ? `<div class="extra-coupon"><span>✂ EK ÖDEME<br>${escapeHtml(row.employee.code || row.employee.fullName)} · ${escapeHtml(MONTHS[month - 1])} ${escapeHtml(year)}</span><b>${money(slip.extraCoupon)}</b><small>Toplam tutara dahil · İmza: ______________<br>Banka: ${money(slip.couponBank)} · Elden: ${money(slip.couponCash)}</small></div>` : ""}
     </article>`;
   };
 
@@ -2719,19 +2719,19 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       <header><b>KY ERP</b><span>${escapeHtml(MONTHS[month - 1])} ${escapeHtml(year)}</span></header>
       <div class="compact-person"><strong>${escapeHtml(row.employee.fullName)}</strong><small>${escapeHtml(row.employee.code || "-")} · ${escapeHtml(row.employee.department || "Bölüm yok")}</small></div>
       <div class="compact-grid">
-        <div><span>MAAŞ</span><b>${money(slip.salary)}</b></div>
+        <div><span>ÜCRET TOPLAMI</span><b>${money(slip.wageTotal)}</b></div>
         <div><span>YOL</span><b>${money(slip.road)}</b></div>
         <div><span>MESAİ</span><b>${money(slip.overtime)}</b></div>
-        <div><span>HAK EDİŞ</span><b>${money(slip.mainGross)}</b></div>
+        <div><span>HAK EDİŞ</span><b>${money(slip.gross)}</b></div>
         <div><span>AVANS</span><b>-${money(slip.advance)}</b></div>
         <div><span>KESİNTİ</span><b>-${money(slip.deduction)}</b></div>
         <div><span>İCRA/HACİZ</span><b>-${money(slip.garnishment)}</b></div>
-        <div><span>BANKA</span><b>${money(slip.mainBank)}</b></div>
-        <div class="cash"><span>ELDEN</span><b>${money(slip.mainCash)}</b></div>
-        <div class="total"><span>TOPLAM TUTAR</span><b>${money(slip.mainNet)}</b></div>
+        <div><span>BANKA</span><b>${money(slip.bank)}</b></div>
+        <div class="cash"><span>ELDEN</span><b>${money(slip.cash)}</b></div>
+        <div class="total"><span>TOPLAM TUTAR</span><b>${money(slip.fullNet)}</b></div>
       </div>
       <footer><span>Personel İmza</span><i></i><span>Ödeme Yapan</span><i></i></footer>
-      ${slip.extraCoupon > 0 ? `<div class="compact-extra"><span>✂ EK · ${escapeHtml(row.employee.code || row.employee.fullName)}</span><b>${money(slip.extraCoupon)}</b><small>B:${money(slip.couponBank)} E:${money(slip.couponCash)} · İmza ________</small></div>` : ""}
+      ${slip.extraCoupon > 0 ? `<div class="compact-extra"><span>✂ EK · ${escapeHtml(row.employee.code || row.employee.fullName)}</span><b>${money(slip.extraCoupon)}</b><small>Toplama dahil<br>B:${money(slip.couponBank)} E:${money(slip.couponCash)} · İmza ________</small></div>` : ""}
     </article></div>`;
   };
 
@@ -4181,7 +4181,7 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
       return (
         <Modal title={modal === "fis" ? "Tek Kişi Ödeme Fişi" : "Ayrılış Ödeme Özeti"} sub={modal === "fis" ? "Personeli seçin; yanlış tutar varsa son bordrodan düzeltip yalnız bu fişi tekrar alın." : "Yazdırmadan önce önizleme"} size="small" onClose={() => setModal(null)}>
           {modal === "fis" && <div className="form"><Field label="Fişi alınacak personel" wide><select value={row?.employee?.id || ""} onChange={(event)=>setSelectedId(event.target.value)}>{payrollRows.map((item)=><option key={item.employee.id} value={item.employee.id}>{item.employee.fullName} · {item.employee.code || "HKN yok"}</option>)}</select></Field></div>}
-          <div className="print-sheet"><h2>{modal === "fis" ? "ÖDEME FİŞİ" : "AYRILIŞ ÖDEME ÖZETİ"}</h2><div className="print-row"><span>Personel</span><b>{row?.employee?.fullName || "-"}</b></div><div className="print-row"><span>Dönem</span><b>{MONTHS[month - 1]} {year}</b></div>{modal === "fis" ? <><div className="print-row"><span>Maaş</span><b>{money(slip?.salary)}</b></div><div className="print-row"><span>Yol</span><b>{money(slip?.road)}</b></div><div className="print-row"><span>Mesai</span><b>{money(slip?.overtime)}</b></div><div className="print-row"><span>Hak Ediş</span><b>{money(slip?.mainGross)}</b></div><div className="print-row"><span>Avans</span><b>-{money(slip?.advance)}</b></div><div className="print-row"><span>Özel Kesinti</span><b>-{money(slip?.deduction)}</b></div><div className="print-row"><span>İcra / Haciz</span><b>-{money(slip?.garnishment)}</b></div><div className="print-row"><span>Toplam Kesinti</span><b>-{money(slip?.totalDeductions)}</b></div><div className="print-row"><span>Banka</span><b>{money(slip?.mainBank)}</b></div><div className="print-row"><span>Elden</span><b>{money(slip?.mainCash)}</b></div><div className="print-row" style={{fontSize:20,fontWeight:900,border:"2px solid #111",padding:8,marginTop:6}}><span>TOPLAM TUTAR</span><b>{money(slip?.mainNet)}</b></div>{num(slip?.extraCoupon) > 0 && <div style={{borderTop:"2px dashed #667085",marginTop:16,paddingTop:8}}><div className="print-row"><span>✂ EK · {row?.employee?.code}</span><b>{money(slip?.extraCoupon)}</b></div><div className="print-row"><span>Banka / Elden</span><b>{money(slip?.couponBank)} / {money(slip?.couponCash)}</b></div></div>}</> : <><div className="print-row"><span>Maaş</span><b>{money(row?.salary)}</b></div><div className="print-row"><span>Yol</span><b>{money(row?.road)}</b></div><div className="print-row"><span>EK</span><b>{money(row?.extra)}</b></div><div className="print-row"><span>Mesai</span><b>{money(row?.overtime)}</b></div><div className="print-row"><span>Avans</span><b>{money(row?.advance)}</b></div><div className="print-row"><span>Özel Kesinti</span><b>{money(row?.deduction)}</b></div><div className="print-row"><span>İcra / Haciz</span><b>{money(row?.garnishment)}</b></div><div className="print-row"><span>Banka</span><b>{money(row?.bank)}</b></div><div className="print-row"><span>Elden</span><b>{money(row?.cash)}</b></div><div className="print-row"><span>Toplam</span><b>{money(row?.net)}</b></div></>}</div>
+          <div className="print-sheet"><h2>{modal === "fis" ? "ÖDEME FİŞİ" : "AYRILIŞ ÖDEME ÖZETİ"}</h2><div className="print-row"><span>Personel</span><b>{row?.employee?.fullName || "-"}</b></div><div className="print-row"><span>Dönem</span><b>{MONTHS[month - 1]} {year}</b></div>{modal === "fis" ? <><div className="print-row"><span>Ücret toplamı</span><b>{money(slip?.wageTotal)}</b></div><div className="print-row"><span>Yol</span><b>{money(slip?.road)}</b></div><div className="print-row"><span>Mesai</span><b>{money(slip?.overtime)}</b></div><div className="print-row"><span>Hak Ediş</span><b>{money(slip?.gross)}</b></div><div className="print-row"><span>Avans</span><b>-{money(slip?.advance)}</b></div><div className="print-row"><span>Özel Kesinti</span><b>-{money(slip?.deduction)}</b></div><div className="print-row"><span>İcra / Haciz</span><b>-{money(slip?.garnishment)}</b></div><div className="print-row"><span>Toplam Kesinti</span><b>-{money(slip?.totalDeductions)}</b></div><div className="print-row"><span>Banka</span><b>{money(slip?.bank)}</b></div><div className="print-row"><span>Elden</span><b>{money(slip?.cash)}</b></div><div className="print-row" style={{fontSize:20,fontWeight:900,border:"2px solid #111",padding:8,marginTop:6}}><span>TOPLAM TUTAR</span><b>{money(slip?.fullNet)}</b></div>{num(slip?.extraCoupon) > 0 && <div style={{borderTop:"2px dashed #667085",marginTop:16,paddingTop:8}}><div className="print-row"><span>✂ EK · {row?.employee?.code} · Toplama dahil</span><b>{money(slip?.extraCoupon)}</b></div><div className="print-row"><span>Banka / Elden</span><b>{money(slip?.couponBank)} / {money(slip?.couponCash)}</b></div></div>}</> : <><div className="print-row"><span>Maaş</span><b>{money(row?.salary)}</b></div><div className="print-row"><span>Yol</span><b>{money(row?.road)}</b></div><div className="print-row"><span>EK</span><b>{money(row?.extra)}</b></div><div className="print-row"><span>Mesai</span><b>{money(row?.overtime)}</b></div><div className="print-row"><span>Avans</span><b>{money(row?.advance)}</b></div><div className="print-row"><span>Özel Kesinti</span><b>{money(row?.deduction)}</b></div><div className="print-row"><span>İcra / Haciz</span><b>{money(row?.garnishment)}</b></div><div className="print-row"><span>Banka</span><b>{money(row?.bank)}</b></div><div className="print-row"><span>Elden</span><b>{money(row?.cash)}</b></div><div className="print-row"><span>Toplam</span><b>{money(row?.net)}</b></div></>}</div>
           <ModalFooter onClose={() => setModal(null)} actions={modal === "fis" ? <><button className="btn" disabled={!row || data.close?.isLocked} onClick={()=>openPayroll(row)}>Yanlışsa Düzenle</button><button className="btn primary" disabled={!row} onClick={() => printSlip(row)}>Sadece Bu Fişi Yazdır / PDF</button></> : <button className="btn primary" disabled={!row} onClick={() => printSettlement(row)}>Yazdır / PDF</button>} />
         </Modal>
       );

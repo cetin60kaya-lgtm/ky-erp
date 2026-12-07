@@ -67,3 +67,19 @@ test("detachable payment receipt main amount plus coupon reconciles the full rec
  assert.equal(p.mainGross,p.gross-p.extra);
  }
 });
+
+test("private detachable supplement is already included in actual receipt totals", () => {
+ for (const row of [
+ {salary:45500,road:1680,extra:2500,bank:28075,cash:21605,net:49680},
+ {salary:44000,extra:3000,bank:0,cash:47000,net:47000},
+ {salary:25000,extra:5000,bank:30000,cash:0,net:30000}
+ ]) {
+ const p=payrollPresentation(row);
+ assert.equal(p.reconciled,true);
+ assert.equal(p.wageTotal,row.salary+row.extra);
+ assert.equal(p.bank+p.cash,p.fullNet);
+ assert.equal(p.fullNet,row.net);
+ assert.equal(p.extraCoupon,row.extra);
+ assert.equal(p.couponBank+p.couponCash,p.extraCoupon);
+ }
+});
