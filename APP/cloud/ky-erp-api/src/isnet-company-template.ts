@@ -46,11 +46,11 @@ function validateXml(bytes:Uint8Array,issuer:string,kind:string){
 }
 async function archiveCandidates(c:Context<Env>,tenant:string,issuer:string,kind:string,documentId=""){
  const meta="CASE WHEN json_valid(d.raw_metadata) THEN d.raw_metadata ELSE '{}' END",family=kind==="DISPATCH"?"(d.document_type LIKE '%IRSALIYE%' OR d.document_type LIKE '%DISPATCH%' OR d.document_type LIKE '%DESPATCH%')":"(d.document_type LIKE '%FATURA%' OR d.document_type LIKE '%INVOICE%') AND d.document_type NOT LIKE '%ARSIV%'";
- return (await c.env.DB.prepare(`SELECT d.id,d.document_no documentNo,d.issue_date issueDate,d.uuid ettn,d.xml_file_asset_id xmlAssetId,d.pdf_file_asset_id pdfAssetId
+ return (await c.env.DB.prepare(`SELECT d.id,d.document_no documentNo,d.issue_date issueDate,d.uuid ettn,d.xml_file_asset_id xmlAssetId,d.pdf_file_asset_id pdfAssetId,d.source_type sourceType,d.provider_type providerType
  FROM accounting_documents d JOIN file_hub_assets x ON x.id=d.xml_file_asset_id AND x.main_company_slug=d.main_company_slug AND UPPER(x.extension)='XML' AND x.status='AVAILABLE'
  JOIN file_hub_assets p ON p.id=d.pdf_file_asset_id AND p.main_company_slug=d.main_company_slug AND UPPER(p.extension)='PDF' AND p.status='AVAILABLE'
  WHERE d.main_company_slug=? AND d.direction='OUTGOING' AND d.deleted_at IS NULL AND COALESCE(d.record_scope,'OFFICIAL')='OFFICIAL'
- AND UPPER(d.provider_type)='ISNET' AND ${family} AND json_extract(${meta},'$.supplierTaxNo')=? AND json_extract(${meta},'$.ublVerified')=1
+ AND (UPPER(d.provider_type)='ISNET' OR (UPPER(d.provider_type)='MANUAL' AND d.source_type='FILE_HUB_XML')) AND ${family} AND json_extract(${meta},'$.supplierTaxNo')=? AND json_extract(${meta},'$.ublVerified')=1
  AND UPPER(COALESCE(d.status,'')) NOT IN ('CANCELLED','CANCELED','REJECTED','IPTAL','REDDEDILDI') AND d.xml_file_asset_id<>d.pdf_file_asset_id
  AND (?='' OR d.id=?) ORDER BY d.issue_date DESC,d.document_no DESC LIMIT 20`).bind(tenant,issuer,documentId,documentId).all<Row>()).results||[]
 }
@@ -83,7 +83,7 @@ export function registerIsnetCompanyTemplateRoutes(app:Hono<Env>){
     bytes=new Uint8Array(await body.sampleXml.arrayBuffer());source={source:"XML_UPLOAD"};
    }else if(clean(body.documentId)){
     if(!uuidOk(body.documentId))throw Error("Arşiv belge kimliği geçersiz.");
-    const [row]=await archiveCandidates(c,a.tenant,a.issuer,kind,clean(body.documentId));if(!row)throw Error("Doğrulanmış İşNet arşiv çifti bulunamadı.");
+    const [row]=await archiveCandidates(c,a.tenant,a.issuer,kind,clean(body.documentId));if(!row)throw Error("Doğrulanmış özgün XML/PDF arşiv çifti bulunamadı.");
     bytes=new Uint8Array((await readFileHubAssetForMail(c,a.tenant,row.xmlAssetId,MAX)).bytes);source={source:"ARCHIVE",xmlAssetId:row.xmlAssetId,documentId:row.id,pdfAssetId:row.pdfAssetId,expected:row};
    }else{
     const prev=prior.value.pending||prior.value.active;if(!prev)throw Error("Önce XML veya İşNet arşiv kaynağı seçin.");
