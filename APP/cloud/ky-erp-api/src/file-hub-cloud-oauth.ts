@@ -786,10 +786,10 @@ export async function ensureCloudModelImagePreview(c: Context<AppEnv>, slug: str
 /** Stream an authorized PSD/PSB directly from its provider to the existing
  * File Hub Agent. No provider OAuth token, original PSD, or source bytes are
  * persisted in R2/Worker memory. Called only after tenant-scoped agent auth. */
-export async function streamCloudPsdPreviewSource(c:Context<AppEnv>,slug:string,assetId:string):Promise<Response>{
+export async function streamCloudPsdPreviewSource(c:Context<AppEnv>,slug:string,assetId:string,claim?:{connectionId:string,providerFileId:string,providerModifiedAt:string,sourceSha256:string}):Promise<Response>{
   const row=await c.env.DB.prepare(
-    "SELECT a.extension,a.size_bytes,a.status,a.preview_status,l.provider_file_id,sc.provider_type,x.oauth_account_id,x.provider_drive_id FROM file_hub_assets a JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1 JOIN file_hub_connections sc ON sc.id=l.storage_connection_id AND sc.main_company_slug=l.main_company_slug AND sc.is_active=1 JOIN file_hub_cloud_connection_accounts x ON x.connection_id=sc.id AND x.main_company_slug=sc.main_company_slug WHERE a.id=? AND a.main_company_slug=? AND a.source_type='CLOUD_API' LIMIT 1"
-  ).bind(assetId,slug).first<Row>();
+    "SELECT a.extension,a.size_bytes,a.status,a.preview_status,l.provider_file_id,sc.provider_type,x.oauth_account_id,x.provider_drive_id FROM file_hub_assets a JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1 JOIN file_hub_connections sc ON sc.id=l.storage_connection_id AND sc.main_company_slug=l.main_company_slug AND sc.is_active=1 JOIN file_hub_cloud_connection_accounts x ON x.connection_id=sc.id AND x.main_company_slug=sc.main_company_slug WHERE a.id=? AND a.main_company_slug=? AND a.source_type='CLOUD_API' AND (?='' OR (sc.provider_type='GOOGLE_DRIVE' AND l.storage_connection_id=? AND l.provider_file_id=? AND l.provider_modified_at=? AND json_extract(CASE WHEN json_valid(a.metadata) THEN a.metadata ELSE '{}' END,'$.providerSha256')=?)) LIMIT 1"
+  ).bind(assetId,slug,claim?.connectionId||"",claim?.connectionId||"",claim?.providerFileId||"",claim?.providerModifiedAt||"",claim?.sourceSha256||"").first<Row>();
   if(!row || !["PSD","PSB"].includes(upper(row.extension)) || upper(row.status)!=="AVAILABLE" || upper(row.preview_status)!=="PROCESSING"){
     throw Object.assign(new Error("PSD görevi bulunamadı."),{code:"SOURCE_NOT_READY",status:409});
   }

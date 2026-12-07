@@ -70,3 +70,13 @@ test("personnel session stays separate from a logged-in administrator browser",(
   assert.ok(staff.includes("clearStaffSession()"));
   assert.ok(login.includes("payload?.data?.token"));
 });
+
+test("manager decisions use the canonical ERP session and staff approval polling remains read-only",()=>{
+ const viewer=read("src/mobile/DesignViewer.jsx");
+ const manager=api.slice(api.indexOf("export async function managerPersonnelRequest"));
+ assert.match(manager,/apiFetch\("\/employee-portal\/admin\//);
+ assert.doesNotMatch(manager,/return personnelRequest\(/);
+ assert.match(viewer,/personnelRequest\("employee-portal\/account",\{signal:controller.signal\}\)/);
+ assert.match(viewer,/document.addEventListener\("visibilitychange",focus\)/);
+ assert.match(panel,/managerPersonnelRequest\("pending"/);
+});

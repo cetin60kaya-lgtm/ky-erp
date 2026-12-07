@@ -1,4 +1,5 @@
-import {viewerFileGroup,viewerSizeAllowed} from "./desen-viewer-core.ts";
+import {viewerFileGroup,viewerSourceSizeAllowed} from "./desen-viewer-core.ts";
+import {viewerPsdProof,fullCanvasKey} from "./file-hub-psd-proof.ts";
 import type { Context } from "hono";
 import { readDesenArchiveDriveProof } from "./file-hub-cloud-oauth";
 import { archiveCandidate, archiveId, archiveModelActive, archiveNameCandidate, archivePlacementCorrection, archiveRoleForPath, archiveSelectionNameAllowed, archiveSha, type Row } from "./desen-archive-preview-core.ts";
@@ -102,7 +103,7 @@ export async function publishDesenArchiveReviewed(c:Context<Env>,slug:string,act
  const {approved,already,companyId}=await reviewedArchiveSelection(c,slug,actor,model,input,true);
  if(already!==approved.length)throw Error("ARCHIVE_BIND_FIRST");
  for(const p of approved){
-   if(!viewerFileGroup(p.role,text(p.fileName).split(".").at(-1)||"")||!viewerSizeAllowed(p.sizeBytes))throw Error("ARCHIVE_VIEWER_FILE_UNSUPPORTED");
+   if(!viewerFileGroup(p.role,text(p.fileName).split(".").at(-1)||"")||!viewerSourceSizeAllowed(text(p.fileName).split(".").at(-1),p.sizeBytes))throw Error("ARCHIVE_VIEWER_FILE_UNSUPPORTED");
  }
  const result=await c.env.DB.prepare(PUBLISH_ARCHIVE_REVIEW_RELATIONS).bind(JSON.stringify(approved),slug,text(model.id),companyId,new Date().toISOString()).run();
  if(Number(result.meta?.changes??0)!==approved.length)throw Error("ARCHIVE_PUBLICATION_CHANGED");
@@ -110,5 +111,27 @@ export async function publishDesenArchiveReviewed(c:Context<Env>,slug:string,act
    const r=await c.env.DB.prepare("SELECT id FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='MODEL' AND entity_id=? AND relation_type=? AND json_extract(metadata,'$.viewerPublished')=1 AND json_extract(metadata,'$.viewerSha256')=? AND json_extract(metadata,'$.viewerProviderModifiedAt')=? AND json_extract(metadata,'$.viewerProviderFileId')=? AND json_extract(metadata,'$.viewerStorageConnectionId')=?").bind(slug,p.assetId,text(model.id),p.role,p.sha256,p.providerModifiedAt,p.providerFileId,p.connectionId).first<Row>();
    if(!r)throw Error("ARCHIVE_PUBLICATION_READBACK_FAILED");
  }
- return {published:approved.length};
+ // Only the explicitly reviewed and published relation can request a
+ // staff-safe derivative. This never creates another model or copies a PSD.
+ let previewReady=0,previewPending=0;
+ for(const p of approved){
+   if(!/\.(psd|psb)$/i.test(text(p.fileName)))continue;
+   const asset=await c.env.DB.prepare("SELECT preview_status,preview_storage_key,metadata asset_metadata,extension FROM file_hub_assets WHERE id=? AND main_company_slug=? AND status='AVAILABLE'").bind(p.assetId,slug).first<Row>();
+   const proof=asset&&viewerPsdProof({...asset,main_company_slug:slug,asset_id:p.assetId,publication_sha256:p.sha256,provider_file_id:p.providerFileId,storage_connection_id:p.connectionId,provider_modified_at:p.providerModifiedAt});
+   if(proof){
+     const object=await c.env.FILES.head(fullCanvasKey(slug,p.assetId,proof)).catch(()=>null);
+     if(object?.size===proof.bytes&&object.customMetadata?.previewSha256===proof.previewSha256&&object.customMetadata?.role==="PSD_FULL_CANVAS_V1"){previewReady++;continue;}
+   }
+   // In-flight work is not interrupted; only new verified jobs receive the
+   // staff-required flag, which prevents a legacy agent claiming them.
+   const queued=await c.env.DB.prepare(`UPDATE file_hub_assets SET preview_status='PENDING',preview_storage_key=NULL,metadata=json_set(json_remove(metadata,'$.psdPreviewClaim','$.psdPreviewProof'),'$.psdStaffProofRequired',1),updated_at=?
+     WHERE id=? AND main_company_slug=? AND status='AVAILABLE' AND UPPER(extension) IN ('PSD','PSB') AND source_type='CLOUD_API' AND json_valid(metadata) AND json_extract(metadata,'$.providerSha256')=?
+     AND preview_status NOT IN ('PENDING','PROCESSING')
+     AND EXISTS(SELECT 1 FROM file_hub_locations l WHERE l.file_asset_id=file_hub_assets.id AND l.main_company_slug=file_hub_assets.main_company_slug AND l.id=? AND l.is_available=1 AND l.provider_modified_at=? AND l.provider_file_id=? AND l.storage_connection_id=?)`)
+     .bind(new Date().toISOString(),p.assetId,slug,p.sha256,p.locationId,p.providerModifiedAt,p.providerFileId,p.connectionId).run();
+   // Publication already committed; report a pending derivative instead of
+   // pretending that a queued or unavailable preview is ready.
+   if(queued.meta?.changes||asset)previewPending++;
+ }
+ return {published:approved.length,previewReady,previewPending};
 }

@@ -38,7 +38,25 @@ export default function AdminCompanyPersonnelPanel({companySlug}) {
     }catch(e){setMessage("Hata: "+e.message);}
     finally{setBusy(false);}
   },[companySlug]);
-  useEffect(()=>{refresh();},[refresh]);
+  useEffect(()=>{setPending([]);setEmployees([]);setApprovedDevices([]);refresh();},[refresh]);
+  useEffect(()=>{
+    if(!companySlug||busy)return;
+    const controller=new AbortController();let timer,running=false;
+    async function check(){
+      if(controller.signal.aborted||running)return;
+      clearTimeout(timer);
+      if(document.visibilityState==="hidden"){timer=setTimeout(check,15000);return;}
+      running=true;
+      try{
+        const result=await managerPersonnelRequest("pending",{companySlug,signal:controller.signal});
+        if(!controller.signal.aborted&&Array.isArray(result))setPending(result);
+      }catch(error){if(!controller.signal.aborted&&[401,403].includes(error?.status))setPending([]);}
+      finally{running=false;if(!controller.signal.aborted)timer=setTimeout(check,15000);}
+    }
+    const visible=()=>{if(document.visibilityState!=="hidden")void check();};
+    document.addEventListener("visibilitychange",visible);timer=setTimeout(check,15000);
+    return()=>{controller.abort();clearTimeout(timer);document.removeEventListener("visibilitychange",visible);};
+  },[companySlug,busy]);
   async function create(e) {
     e.preventDefault();
     if(!selected||!username.trim()||password.length<10)return setMessage("Personel, kullanici adi ve en az 10 karakter parola gerekli.");
@@ -96,7 +114,7 @@ export default function AdminCompanyPersonnelPanel({companySlug}) {
     <div className="admpro-grid-2">
       <form onSubmit={create} className="admpro-card" style={{boxShadow:"none"}}>
         <h4>Personel Girişi Tanımla</h4>
-        <p style={{fontSize:12}}><a href="/mobile/personel" target="_blank" rel="noopener noreferrer">Personel test ekranını yeni sekmede aç</a> · Yönetici oturumu korunur.</p>
+        <p style={{fontSize:12}}><a href="/mobile/personel" target="_blank" rel="noopener noreferrer">Personel test ekranını yeni sekmede aç</a> · <a href="/mobile/desen" target="_blank" rel="noopener noreferrer">KY DESEN personel uygulaması</a> · Yönetici oturumu korunur.</p>
         <div className="admpro-form-grid">
           <label>İK Personel Kartı<select value={selected} onChange={e=>setSelected(e.target.value)} required><option value="">Personel seçiniz</option>{employees.filter(e=>!e.accountUserId).map(e=><option key={e.employeeId} value={e.employeeId}>{e.fullName} · {e.code||e.department}</option>)}</select></label>
           <label>Vasıf<select value={occupation} onChange={e=>setOccupation(e.target.value)}>{ROLES.map(([v,n])=><option key={v} value={v}>{n}</option>)}</select></label>
@@ -109,8 +127,8 @@ export default function AdminCompanyPersonnelPanel({companySlug}) {
         <p style={{fontSize:12}}>Giriş: firma seçimi + kullanıcı adı + şifre. Cihaz ilk kullanımda ayrıca onaylanır; kişisel e-posta zorunlu değildir.</p>
       </form>
       <div className="admpro-card" style={{boxShadow:"none"}}>
-        <h4>Yeni Cihaz Onayları ({pending.length})</h4>
-        {!pending.length?<p>Bekleyen cihaz bulunmuyor.</p>:pending.map(d=><div key={d.id} style={{padding:"10px 0",borderBottom:"1px solid #e1e7ec"}}><strong>{d.full_name}</strong><div style={{fontSize:12}}>{d.label} · {d.kind==="WORKPLACE"?"İşyeri bilgisayarı":"Telefon"} · {String(d.created_at).slice(0,16)}</div><div className="admpro-actions"><button className="primary" type="button" disabled={busy} onClick={()=>decide(d.id,"APPROVE")}>Cihazı Onayla</button><button type="button" disabled={busy} onClick={()=>decide(d.id,"DENY")}>Reddet</button></div></div>)}
+        <h4>Yeni Cihaz Onayları ({pending.length})</h4><p style={{fontSize:12}}>Bekleyen talepler ekran açıkken otomatik yenilenir. Hesap ve cihaz için ayrı karar verilir.</p>
+        {!pending.length?<p>Bekleyen cihaz bulunmuyor.</p>:pending.map(d=><div key={d.id} style={{padding:"10px 0",borderBottom:"1px solid #e1e7ec"}}><strong>{d.full_name}</strong><div style={{fontSize:12}}>{d.label} · {d.kind==="WORKPLACE"?"İşyeri bilgisayarı":"Telefon"} · {String(d.created_at).slice(0,16)} · {d.occupation||"Personel"} · {d.account_approved_at?"Hesap onaylı":"Hesap onayı bekliyor"}</div><div className="admpro-actions"><button className="primary" type="button" disabled={busy} onClick={()=>decide(d.id,"APPROVE")}>Cihazı Onayla</button><button type="button" disabled={busy} onClick={()=>decide(d.id,"DENY")}>Reddet</button></div></div>)}
         <h4>Onaylı Cihazlar ({approvedDevices.length})</h4>
         {!approvedDevices.length?<p>Henüz onaylı cihaz yok.</p>:approvedDevices.map(d=><div key={d.id} style={{padding:"8px 0",borderBottom:"1px solid #e1e7ec"}}><strong>{d.full_name}</strong><div style={{fontSize:12}}>{d.label} · {d.kind==="WORKPLACE"?"İşyeri PC":"Telefon"}</div><button type="button" disabled={busy} onClick={()=>{if(window.confirm("Bu cihazın erişimini iptal etmek istiyor musunuz?"))decide(d.id,"REVOKE");}}>Cihaz Yetkisini İptal Et</button></div>)}
         <h4>Cihaz Onaylamaya Yetkili Kullanıcı</h4>

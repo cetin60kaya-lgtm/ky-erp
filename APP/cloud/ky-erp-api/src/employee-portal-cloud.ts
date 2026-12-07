@@ -7,6 +7,7 @@ import { calculateStatutoryAnnualLeave, calculateAnnualLeaveBalance } from "./ik
 import { savePersonnelProductionEntry } from "./production-runtime-v2";
 import { viewerId, viewerOccupations, viewerFileView, viewerContentType, viewerSizeAllowed, reviewedArchiveImageSql } from "./desen-viewer-core.ts";
 import { streamPublishedDesignViewerFile } from "./file-hub-cloud-oauth";
+import {viewerPsdProof,fullCanvasKey,pngCanvasInfo,psdSha256} from "./file-hub-psd-proof.ts";
 import { designPhotoSearchTerms } from "./desen-ai";
 
 const text = (value: unknown) => value === null || value === undefined ? "" : String(value).trim();
@@ -170,10 +171,18 @@ async function viewerContext(c:any){
   return {ctx,slug,model};
 }
 async function publishedViewerRows(c:any,scope:any,assetId=""){
-  const sql=`SELECT DISTINCT a.id asset_id,a.file_name,a.extension,a.size_bytes,r.relation_type,l.provider_modified_at,l.provider_file_id,l.storage_connection_id,l.relative_path,
+  const sql=`SELECT DISTINCT a.id asset_id,a.file_name,a.extension,a.size_bytes,a.main_company_slug,a.preview_status,a.preview_storage_key,a.metadata asset_metadata,r.metadata relation_metadata,r.relation_type,l.provider_modified_at,l.provider_file_id,l.storage_connection_id,l.relative_path,
     json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerProviderModifiedAt') publication_modified_at,
     json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerSha256') publication_sha256,
-    CASE WHEN ${reviewedArchiveImageSql} THEN 1 ELSE 0 END archive_image_reviewed
+    CASE WHEN ${reviewedArchiveImageSql} THEN 1 ELSE 0 END archive_image_reviewed,
+    (SELECT json_extract(ev.details,'$.review') FROM file_hub_events ev JOIN model_records em ON em.id=r.entity_id AND em.main_company_slug=r.main_company_slug AND em.deleted_at IS NULL
+      WHERE ev.id=json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerArchiveReviewId')
+      AND ev.main_company_slug=r.main_company_slug AND ev.file_asset_id=a.id AND ev.event_type='DESEN_ARCHIVE_OPERATOR_REVIEW' AND ev.actor_type='USER' AND json_valid(ev.details)
+      AND json_extract(ev.details,'$.proof.assetId')=a.id AND json_extract(ev.details,'$.proof.modelId')=r.entity_id
+      AND json_extract(ev.details,'$.proof.companyId')=COALESCE(NULLIF(em.company_id,''),em.customer_id,'')
+      AND (COALESCE(em.company_id,'')='' OR COALESCE(em.customer_id,'')='' OR em.company_id=em.customer_id)
+      AND json_extract(ev.details,'$.proof.role')=r.relation_type AND json_extract(ev.details,'$.proof.sha256')=json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerSha256')
+      AND json_extract(ev.details,'$.proof.providerFileId')=l.provider_file_id AND json_extract(ev.details,'$.proof.connectionId')=l.storage_connection_id AND json_extract(ev.details,'$.proof.providerModifiedAt')=l.provider_modified_at LIMIT 1) viewer_review
     FROM file_hub_relations r JOIN file_hub_assets a ON a.id=r.file_asset_id AND a.main_company_slug=r.main_company_slug
     JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1
     JOIN file_hub_connections sc ON sc.id=l.storage_connection_id AND sc.main_company_slug=l.main_company_slug AND sc.is_active=1 AND sc.provider_type='GOOGLE_DRIVE'
@@ -212,7 +221,8 @@ function registerDesignViewerRoutes(app:any){
     const scope=await viewerAccount(c);if(scope.response)return scope.response;
     const body=await bodyOf(c),q=text(body.q).slice(0,160),companyId=text(body.companyId).slice(0,100);
     const page=Math.max(0,Math.min(10000,Math.floor(Number(body.page)||0))),size=8;
-    const sort=body.sort==="recent"?"recent":"name";
+    const sort=["recent","name","name_desc","model_new","model_old","file_old"].includes(body.sort)?body.sort:"recent";
+    const filter=body.filter==="placement"?"placement":body.filter==="outgoing"?"outgoing":"";
     // Reuse the existing Desen Workflow AI index only for the exact published image revision.
     // No private metadata, Drive paths or raw AI descriptions leave the server.
     const base=`WITH images AS (
@@ -221,6 +231,10 @@ function registerDesignViewerRoutes(app:any){
         MIN(CASE WHEN r.relation_type='MODEL_IMAGE' AND m.image_url='/api/file-hub/files/'||a.id||'/preview' THEN a.first_seen_at END) first_seen_at,
         MAX(CASE WHEN r.relation_type='MODEL_IMAGE' AND m.image_url='/api/file-hub/files/'||a.id||'/preview' THEN json_extract(CASE WHEN json_valid(a.metadata) THEN a.metadata ELSE '{}' END,'$.providerCreatedAt') END) created_at,
         MAX(CASE WHEN r.relation_type='MODEL_IMAGE' AND m.image_url='/api/file-hub/files/'||a.id||'/preview' THEN l.provider_modified_at END) modified_at,MAX(l.provider_modified_at) file_modified_at,
+        MAX(julianday(r.created_at)) file_added_order,
+        strftime('%Y-%m-%dT%H:%M:%fZ',MAX(julianday(r.created_at))) file_added_at,
+        COUNT(DISTINCT CASE WHEN r.relation_type='PLACEMENT' THEN a.id END) placement_count,
+        COUNT(DISTINCT CASE WHEN r.relation_type='OUTGOING_DESIGN' OR r.relation_type='RIP_PDF' THEN a.id END) outgoing_count,
         MAX(CASE WHEN r.relation_type='MODEL_IMAGE' AND json_extract(CASE WHEN json_valid(j.data) THEN j.data ELSE '{}' END,'$.metadata.analysis.visionStatus')='COMPLETED'
           AND json_extract(CASE WHEN json_valid(j.data) THEN j.data ELSE '{}' END,'$.metadata.analysis.sourceFingerprint') =
             a.id||':'||json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerSha256')
@@ -253,14 +267,14 @@ function registerDesignViewerRoutes(app:any){
     const photoTerms=Array.isArray(body.photoTerms)?[...new Set(body.photoTerms.slice(0,12).map((x:any)=>normalize(text(x).slice(0,60))).filter((x:string)=>x.length>=3))]:[];
     const terms=normalized.split(/\s+/).filter(Boolean).slice(0,8);
     const searchable=fold("COALESCE(model_name,'')||' '||COALESCE(model_code,'')||' '||COALESCE(customer_name,'')||' '||COALESCE(analysis_text,'')");
-    const where=" WHERE (?='' OR company_id=?)"+terms.map(()=> " AND instr("+searchable+",?)>0").join("");
+    const where=" WHERE (?='' OR company_id=?)"+terms.map(()=> " AND instr("+searchable+",?)>0").join("")+(filter==="placement"?" AND placement_count>0":filter==="outgoing"?" AND outgoing_count>0":"");
     const score=photoTerms.length?photoTerms.map(()=>"(CASE WHEN instr("+fold("COALESCE(analysis_text,'')")+",?)>0 THEN 1 ELSE 0 END)").join("+"):"0";
-    const order=(photoTerms.length?"photo_score DESC,":"")+(sort==="recent"?"file_modified_at DESC,first_seen_at DESC,id":"model_name COLLATE NOCASE,id");
+    const order=(photoTerms.length?"photo_score DESC,":"")+({recent:"file_added_order IS NULL,file_added_order DESC,id",file_old:"file_added_order IS NULL,file_added_order ASC,id",name:"model_name COLLATE NOCASE,id",name_desc:"model_name COLLATE NOCASE DESC,id",model_new:"julianday(created_at) IS NULL,julianday(created_at) DESC,id",model_old:"julianday(created_at) IS NULL,julianday(created_at) ASC,id"}[sort]);
     try{
-      const result=await c.env.DB.prepare(base+", ranked AS (SELECT *,("+score+") photo_score FROM images"+where+") SELECT id,model_name,model_code,customer_name,company_id,image_id,first_seen_at,created_at,modified_at,file_modified_at FROM ranked"+(photoTerms.length?" WHERE photo_score>0":"")+" ORDER BY "+order+" LIMIT ? OFFSET ?").bind(scope.slug,...photoTerms,companyId,companyId,...terms,size+1,page*size).all();
+      const result=await c.env.DB.prepare(base+", ranked AS (SELECT *,("+score+") photo_score FROM images"+where+") SELECT id,model_name,model_code,customer_name,company_id,image_id,first_seen_at,created_at,modified_at,file_modified_at,file_added_at,placement_count,outgoing_count FROM ranked"+(photoTerms.length?" WHERE photo_score>0":"")+" ORDER BY "+order+" LIMIT ? OFFSET ?").bind(scope.slug,...photoTerms,companyId,companyId,...terms,size+1,page*size).all();
       const firms=body.includeCompanies===false?null:await c.env.DB.prepare(base+" SELECT company_id,MAX(customer_name) company_name FROM images WHERE company_id<>'' GROUP BY company_id ORDER BY company_name COLLATE NOCASE,company_id").bind(scope.slug).all();
       const rows=result.results||[];
-      return ok(c,{models:rows.slice(0,size).map((r:any)=>({modelId:text(r.id),modelName:text(r.model_name),modelCode:text(r.model_code),companyId:text(r.company_id),companyName:text(r.customer_name),imageId:text(r.image_id),imageCreatedAt:text(r.created_at),imageIndexedAt:text(r.first_seen_at),imageModifiedAt:text(r.modified_at),fileModifiedAt:text(r.file_modified_at)})),...(firms?{companies:(firms.results||[]).map((r:any)=>({id:text(r.company_id),name:text(r.company_name)}))}:{}),hasMore:rows.length>size});
+      return ok(c,{models:rows.slice(0,size).map((r:any)=>({modelId:text(r.id),modelName:text(r.model_name),modelCode:text(r.model_code),companyId:text(r.company_id),companyName:text(r.customer_name),imageId:text(r.image_id),imageCreatedAt:text(r.created_at),imageIndexedAt:text(r.first_seen_at),imageModifiedAt:text(r.modified_at),fileModifiedAt:text(r.file_modified_at),fileAddedAt:text(r.file_added_at),placementCount:Number(r.placement_count),outgoingCount:Number(r.outgoing_count)})),...(firms?{companies:(firms.results||[]).map((r:any)=>({id:text(r.company_id),name:text(r.company_name)}))}:{}),hasMore:rows.length>size});
     }catch{return err(c,409,"VIEWER_CATALOG_UNVERIFIED","Model listesi doğrulanamadı.");}
   });
 
@@ -280,7 +294,20 @@ function registerDesignViewerRoutes(app:any){
     if(rows.length!==1)return err(c,404,"FILE_NOT_FOUND","Dosya bulunamadı veya yayımlanmamış.");
     const {row,file}=rows[0];
     // Staff must never receive the source Photoshop binary from the viewer.
-    if(["PSD","PSB"].includes(file.extension))return err(c,409,"VIEWER_PSD_PREVIEW_REQUIRED","Bu kalıbın doğrulanmış PNG önizlemesi henüz yayımlanmadı.");
+    if(["PSD","PSB"].includes(file.extension)){
+      const proof=viewerPsdProof(row);
+      if(!proof)return err(c,409,"VIEWER_PSD_PREVIEW_REQUIRED","Bu kalıbın doğrulanmış PNG önizlemesi henüz yayımlanmadı.");
+      try{
+        const object=await c.env.FILES.get(fullCanvasKey(scope.slug,id,proof));
+        if(!object||object.size!==proof.bytes||object.httpMetadata?.contentType!=="image/png"||object.customMetadata?.role!=="PSD_FULL_CANVAS_V1"||object.customMetadata?.fileAssetId!==id||object.customMetadata?.mainCompanySlug!==scope.slug||object.customMetadata?.sourceSha256!==proof.sourceSha256||object.customMetadata?.claimId!==proof.claimId||object.customMetadata?.previewSha256!==proof.previewSha256)throw Error("PREVIEW_PROOF_MISMATCH");
+        const bytes=await object.arrayBuffer(),canvas=pngCanvasInfo(new Uint8Array(bytes));
+        if(bytes.byteLength!==proof.bytes||!canvas||canvas.width!==proof.width||canvas.height!==proof.height||await psdSha256(bytes)!==proof.previewSha256)throw Error("PREVIEW_BYTES_MISMATCH");
+        // Recheck the current publication and source identity after the object read.
+        const latest=await publishedViewerRows(c,scope,id);
+        if(latest.length!==1||viewerPsdProof(latest[0].row)?.claimId!==proof.claimId)throw Error("PREVIEW_PUBLICATION_CHANGED");
+        return new Response(bytes,{headers:{"Content-Type":"image/png","Content-Disposition":"attachment; filename*=UTF-8''"+encodeURIComponent(file.displayFileName),"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
+      }catch{return err(c,409,"VIEWER_PSD_PREVIEW_REQUIRED","Kalıp önizlemesi güncel kaynakla doğrulanamadı.");}
+    }
     if(!viewerSizeAllowed(file.sizeBytes))return err(c,413,"VIEWER_FILE_TOO_LARGE","Dosya 50 MB sınırını aşıyor veya boyutu doğrulanamadı. PDF/JPG önizlemesini kullanın.");
     try{
       const body=await streamPublishedDesignViewerFile(c,scope.slug,row);
@@ -298,8 +325,13 @@ export function registerEmployeePortalRoutes(app:any) {
   app.get("/api/employee-portal/account",async(c:any)=>{
     if(!(await ready(c)))return err(c,503,"PERSONNEL_SCHEMA_NOT_READY","0060 personel erisim semasi gerekli.");
     const ctx=await ownAccount(c);if(!ctx)return err(c,403,"PERSONNEL_ACCOUNT_REQUIRED","Personel hesabi bulunamadi.");
-    const devices=await c.env.DB.prepare("SELECT id,kind,label,status,created_at,approved_at,revoked_at FROM ky_employee_portal_devices WHERE account_user_id=? ORDER BY created_at DESC").bind(ctx.user.id).all();
-    return ok(c,{userId:ctx.user.id,companySlug:ctx.account.main_company_slug,occupation:ctx.account.occupation,accountApproved:Boolean(ctx.account.activated_at),mobileEnabled:Boolean(ctx.account.mobile_enabled),workplaceEnabled:Boolean(ctx.account.workplace_enabled),devices:devices.results||[]});
+    const devices=await c.env.DB.prepare("SELECT id,kind,label,status,created_at,approved_at,revoked_at FROM ky_employee_portal_devices WHERE account_user_id=? AND main_company_slug=? ORDER BY created_at DESC").bind(ctx.user.id,ctx.account.main_company_slug).all();
+    const [company,person]=await Promise.all([
+      c.env.DB.prepare("SELECT name FROM main_companies WHERE slug=? AND COALESCE(is_active,1)<>0 LIMIT 1").bind(ctx.account.main_company_slug).first(),
+      c.env.DB.prepare("SELECT status FROM hr_monthly_employees WHERE id=? AND main_company_id=? LIMIT 1").bind(ctx.account.employee_id,ctx.account.main_company_slug).first(),
+    ]);
+    if(!company)return err(c,403,"COMPANY_INACTIVE","Firma erişimi kapalı.");
+    return ok(c,{userId:ctx.user.id,companySlug:ctx.account.main_company_slug,companyName:text(company.name),employeeActive:Boolean(person&&!["PASIF","PASSIVE","INACTIVE","TERMINATED","AYRILDI"].includes(roleOf(person.status))),occupation:ctx.account.occupation,accountApproved:Boolean(ctx.account.activated_at),mobileEnabled:Boolean(ctx.account.mobile_enabled),workplaceEnabled:Boolean(ctx.account.workplace_enabled),devices:devices.results||[]});
   });
   app.post("/api/employee-portal/devices/register",async(c:any)=>{
     if(!(await ready(c)))return err(c,503,"PERSONNEL_SCHEMA_NOT_READY","0060 personel erisim semasi gerekli.");
@@ -348,8 +380,8 @@ export function registerEmployeePortalRoutes(app:any) {
     if(!(await ready(c)))return err(c,503,"PERSONNEL_SCHEMA_NOT_READY","0060 semasi gerekli.");
     const actor=await manager(c,c.req.query("companySlug"),true);if(!actor)return err(c,403,"COMPANY_ADMIN_REQUIRED","Firma sahibi veya yetkili firma yoneticisi gerekli.");
     const rows=await c.env.DB.prepare("SELECT e.id,e.code,e.full_name,e.department,e.title,e.status,a.auth_user_id,a.username_local,a.occupation,a.machine_id,a.mobile_enabled,a.workplace_enabled,a.activated_at,a.is_active,u.is_active AS login_active FROM hr_monthly_employees e LEFT JOIN ky_employee_portal_accounts a ON a.employee_id=e.id AND a.main_company_slug=e.main_company_id LEFT JOIN auth_users u ON u.id=a.auth_user_id WHERE e.main_company_id=? ORDER BY e.full_name COLLATE NOCASE").bind(actor.company).all();
-    const pending=await c.env.DB.prepare("SELECT d.id,d.account_user_id,d.kind,d.label,d.status,d.created_at,a.employee_id,e.full_name FROM ky_employee_portal_devices d JOIN ky_employee_portal_accounts a ON a.auth_user_id=d.account_user_id JOIN hr_monthly_employees e ON e.id=a.employee_id WHERE d.main_company_slug=? AND d.status='PENDING' ORDER BY d.created_at DESC").bind(actor.company).all();
-    const approved=await c.env.DB.prepare("SELECT d.id,d.kind,d.label,d.created_at,d.approved_at,d.account_user_id,e.full_name FROM ky_employee_portal_devices d JOIN ky_employee_portal_accounts a ON a.auth_user_id=d.account_user_id JOIN hr_monthly_employees e ON e.id=a.employee_id AND e.main_company_id=a.main_company_slug WHERE d.main_company_slug=? AND d.status='APPROVED' ORDER BY d.approved_at DESC LIMIT 100").bind(actor.company).all();
+    const pending=await c.env.DB.prepare("SELECT d.id,d.account_user_id,d.kind,d.label,d.status,d.created_at,a.employee_id,a.occupation,a.activated_at AS account_approved_at,e.full_name FROM ky_employee_portal_devices d JOIN ky_employee_portal_accounts a ON a.auth_user_id=d.account_user_id AND a.main_company_slug=d.main_company_slug JOIN hr_monthly_employees e ON e.id=a.employee_id AND e.main_company_id=a.main_company_slug WHERE d.main_company_slug=? AND d.status='PENDING' ORDER BY d.created_at DESC").bind(actor.company).all();
+    const approved=await c.env.DB.prepare("SELECT d.id,d.kind,d.label,d.created_at,d.approved_at,d.account_user_id,e.full_name FROM ky_employee_portal_devices d JOIN ky_employee_portal_accounts a ON a.auth_user_id=d.account_user_id AND a.main_company_slug=d.main_company_slug JOIN hr_monthly_employees e ON e.id=a.employee_id AND e.main_company_id=a.main_company_slug WHERE d.main_company_slug=? AND d.status='APPROVED' ORDER BY d.approved_at DESC LIMIT 100").bind(actor.company).all();
     return ok(c,{companySlug:actor.company,employees:(rows.results||[]).map((x:any)=>({employeeId:x.id,code:x.code,fullName:x.full_name,department:x.department,title:x.title,status:x.status,accountUserId:x.auth_user_id||"",username:x.username_local||"",occupation:x.occupation||"",machineId:x.machine_id||"",mobileEnabled:Boolean(x.mobile_enabled),workplaceEnabled:Boolean(x.workplace_enabled),approved:Boolean(x.activated_at),active:Boolean(x.is_active)&&Boolean(x.login_active)})),pendingDevices:pending.results||[],approvedDevices:approved.results||[]});
   });
   app.get("/api/employee-portal/admin/machines",async(c:any)=>{
@@ -414,7 +446,7 @@ export function registerEmployeePortalRoutes(app:any) {
       if(!text(target.activated_at))return err(c,409,"ACCOUNT_STATE_CHANGED","Hesap zaten onaysiz.");
       await c.env.DB.batch([
         c.env.DB.prepare("UPDATE ky_employee_portal_accounts SET activated_at=NULL,approved_by_user_id=NULL,updated_at=? WHERE id=? AND main_company_slug=?").bind(timestamp,target.id,actor.company),
-        c.env.DB.prepare("UPDATE ky_employee_portal_devices SET status='REVOKED',revoked_at=?,updated_at=? WHERE account_user_id=? AND main_company_slug=? AND status='APPROVED'").bind(timestamp,timestamp,target.auth_user_id,actor.company),
+        c.env.DB.prepare("UPDATE ky_employee_portal_devices SET status='REVOKED',revoked_at=?,updated_at=? WHERE account_user_id=? AND main_company_slug=? AND status IN ('PENDING','APPROVED')").bind(timestamp,timestamp,target.auth_user_id,actor.company),
         c.env.DB.prepare("UPDATE auth_sessions SET revoked_at=COALESCE(revoked_at,?) WHERE user_id=? AND revoked_at IS NULL").bind(timestamp,target.auth_user_id),
         auditStatement(c,actor.user.id,target.auth_user_id,actor.company,"PERSONNEL_ACCOUNT_APPROVAL_REVOKED"),
       ]);
@@ -441,7 +473,7 @@ export function registerEmployeePortalRoutes(app:any) {
       c.env.DB.prepare("UPDATE auth_users SET is_active=?,updated_at=? WHERE id=?").bind(active,timestamp,target.auth_user_id),
       ...(active?[]:[
         c.env.DB.prepare("UPDATE auth_sessions SET revoked_at=COALESCE(revoked_at,?) WHERE user_id=? AND revoked_at IS NULL").bind(timestamp,target.auth_user_id),
-        c.env.DB.prepare("UPDATE ky_employee_portal_devices SET status='REVOKED',revoked_at=?,updated_at=? WHERE account_user_id=? AND main_company_slug=? AND status='APPROVED'").bind(timestamp,timestamp,target.auth_user_id,actor.company),
+        c.env.DB.prepare("UPDATE ky_employee_portal_devices SET status='REVOKED',revoked_at=?,updated_at=? WHERE account_user_id=? AND main_company_slug=? AND status IN ('PENDING','APPROVED')").bind(timestamp,timestamp,target.auth_user_id,actor.company),
         c.env.DB.prepare("UPDATE ky_employee_portal_accounts SET activated_at=NULL,approved_by_user_id=NULL,updated_at=? WHERE id=? AND main_company_slug=?").bind(timestamp,target.id,actor.company),
       ]),
     ]);
@@ -464,16 +496,16 @@ export function registerEmployeePortalRoutes(app:any) {
   app.get("/api/employee-portal/admin/pending",async(c:any)=>{
     if(!(await ready(c)))return err(c,503,"PERSONNEL_SCHEMA_NOT_READY","0060 semasi gerekli.");
     const actor=await manager(c,c.req.query("companySlug"));if(!actor)return err(c,403,"DEVICE_APPROVER_REQUIRED","Cihaz onay yetkisi gerekli.");
-    const rows=await c.env.DB.prepare("SELECT d.id,d.kind,d.label,d.created_at,a.username_local,a.occupation,e.full_name FROM ky_employee_portal_devices d JOIN ky_employee_portal_accounts a ON a.auth_user_id=d.account_user_id JOIN hr_monthly_employees e ON e.id=a.employee_id AND e.main_company_id=a.main_company_slug WHERE d.main_company_slug=? AND d.status='PENDING' ORDER BY d.created_at DESC").bind(actor.company).all();
+    const rows=await c.env.DB.prepare("SELECT d.id,d.kind,d.label,d.created_at,a.username_local,a.occupation,a.activated_at AS account_approved_at,e.full_name FROM ky_employee_portal_devices d JOIN ky_employee_portal_accounts a ON a.auth_user_id=d.account_user_id AND a.main_company_slug=d.main_company_slug JOIN hr_monthly_employees e ON e.id=a.employee_id AND e.main_company_id=a.main_company_slug WHERE d.main_company_slug=? AND d.status='PENDING' ORDER BY d.created_at DESC").bind(actor.company).all();
     return ok(c,rows.results||[]);
   });
   app.post("/api/employee-portal/admin/devices/:id/decision",async(c:any)=>{
     if(!(await ready(c)))return err(c,503,"PERSONNEL_SCHEMA_NOT_READY","0060 semasi gerekli.");
     const body=await bodyOf(c),actor=await manager(c,body.companySlug);if(!actor)return err(c,403,"DEVICE_APPROVER_REQUIRED","Cihaz onay yetkisi gerekli.");
     const decision=roleOf(body.decision);if(!["APPROVE","DENY","REVOKE"].includes(decision))return err(c,400,"DEVICE_DECISION_INVALID","Onay, ret veya iptal secilmeli.");
-    const device=await c.env.DB.prepare("SELECT d.*,a.is_active AS account_active,a.mobile_enabled,a.workplace_enabled FROM ky_employee_portal_devices d JOIN ky_employee_portal_accounts a ON a.auth_user_id=d.account_user_id AND a.main_company_slug=d.main_company_slug WHERE d.id=? AND d.main_company_slug=? LIMIT 1").bind(c.req.param("id"),actor.company).first();
+    const device=await c.env.DB.prepare("SELECT d.*,a.is_active AS account_active,a.mobile_enabled,a.workplace_enabled,e.status AS employee_status,u.is_active AS login_active FROM ky_employee_portal_devices d JOIN ky_employee_portal_accounts a ON a.auth_user_id=d.account_user_id AND a.main_company_slug=d.main_company_slug JOIN hr_monthly_employees e ON e.id=a.employee_id AND e.main_company_id=a.main_company_slug JOIN auth_users u ON u.id=a.auth_user_id WHERE d.id=? AND d.main_company_slug=? LIMIT 1").bind(c.req.param("id"),actor.company).first();
     if(!device)return err(c,404,"DEVICE_NOT_FOUND","Firma cihaz kaydi bulunamadi.");
-    if(decision==="APPROVE"&&!device.account_active)return err(c,409,"ACCOUNT_INACTIVE","Pasif personel cihazi onaylanamaz.");
+    if(decision==="APPROVE"&&(!Number(device.account_active)||!Number(device.login_active)||["PASIF","PASSIVE","INACTIVE","TERMINATED","AYRILDI"].includes(roleOf(device.employee_status))))return err(c,409,"ACCOUNT_INACTIVE","Pasif personel cihazi onaylanamaz.");
     if(decision==="APPROVE"&&((device.kind==="MOBILE"&&!device.mobile_enabled)||(device.kind==="WORKPLACE"&&!device.workplace_enabled)))return err(c,409,"DEVICE_KIND_BLOCKED","Personel kartinda bu cihaz turu acik degil.");
     const wanted=decision==="APPROVE"?"APPROVED":decision==="DENY"?"DENIED":"REVOKED";
     const expected=decision==="REVOKE"?"APPROVED":"PENDING",timestamp=nowIso();

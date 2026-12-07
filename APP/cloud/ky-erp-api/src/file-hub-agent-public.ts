@@ -3,6 +3,7 @@ import type { Context, Hono } from "hono";
 import { syncFileHubDesignModel } from "./file-hub-design-sync";
 import { verifyFileHubAgentCredential } from "./file-hub-agent-auth";
 import { streamCloudPsdPreviewSource } from "./file-hub-cloud-oauth";
+import { fullCanvasKey, isSha256, parsePsdClaim, pngCanvasInfo, psdSha256 } from "./file-hub-psd-proof.ts";
 
 // Public transport contract stays X-KYERP-Agent-Key. Validation is now tenant-scoped.
 type Bindings = Cloudflare.Env & { FILE_HUB_AGENT_KEY?: string };
@@ -107,16 +108,17 @@ async function previewUpload(c:Context<AppEnv>){
   if(!(await verifyFileHubAgentCredential(c,slug)).ok)return c.json(err("AGENT_UNAUTHORIZED","Bu firma için File Agent anahtarı geçersiz."),401);
   const file=candidate instanceof File?candidate:Array.isArray(candidate)?candidate.find((x:any)=>x instanceof File):null;
   if(!fileAssetId||!file)return c.json(err("REQUIRED","fileAssetId ve file zorunludur."),422);
-  const asset=await c.env.DB.prepare(`SELECT id,file_name,mime_type,extension,preview_status FROM file_hub_assets WHERE id=? AND main_company_slug=? LIMIT 1`).bind(fileAssetId,slug).first<Row>();
+  const asset=await c.env.DB.prepare(`SELECT id,file_name,mime_type,extension,status,preview_status,metadata FROM file_hub_assets WHERE id=? AND main_company_slug=? LIMIT 1`).bind(fileAssetId,slug).first<Row>();
   if(!asset)return c.json(err("NOT_FOUND","Dosya indeksi bulunamadı."),404);
   const derivedPsd=["PSD","PSB"].includes(upper(asset.extension));
+  const meta=json(asset.metadata),claim=derivedPsd?parsePsdClaim(meta.psdPreviewClaim):null;
+  if(derivedPsd&&(meta.psdPreviewClaim&&!claim||text(form.claimId)!==(claim?.claimId||"")||claim&&(text(form.sourceSha256)!==claim.sourceSha256||meta.providerSha256!==claim.sourceSha256||asset.status!=="AVAILABLE")))
+    return c.json(err("PREVIEW_JOB_MISMATCH","Kaynak sürümü veya iş kimliği değişti."),409);
   if (derivedPsd && (upper(asset.preview_status)!=="PROCESSING" || file.type!=="image/png"))
     return c.json(err("PREVIEW_JOB_MISMATCH","PSD işleme görevi güncel değil."),409);
   if (derivedPsd) {
-    const header=new Uint8Array(await file.slice(0,24).arrayBuffer());
-    const view=new DataView(header.buffer);
-    if (header.length!==24 || Array.from(header.slice(0,8)).join(",")!=="137,80,78,71,13,10,26,10" ||
-        view.getUint32(16)<1 || view.getUint32(20)<1 || view.getUint32(16)>2400 || view.getUint32(20)>2400)
+    const header=new Uint8Array(await file.slice(0,33).arrayBuffer());
+    if (!pngCanvasInfo(header))
       return c.json(err("PREVIEW_INVALID_PNG","Önizleme PNG imzası veya boyutu hatalı."),422);
   }
   const type=text(file.type||asset.mime_type).toLowerCase();
@@ -124,11 +126,29 @@ async function previewUpload(c:Context<AppEnv>){
   if(!isImage&&!isPdf)return c.json(err("UNSUPPORTED_PREVIEW","Yalnız JPEG, PNG, WebP ve PDF web cache'e alınabilir."),415);
   const max=isPdf?PDF_MAX_BYTES:IMAGE_MAX_BYTES;
   if(file.size>max)return c.json(err("PREVIEW_TOO_LARGE","Web önizleme boyut sınırını aşıyor.",{maxBytes:max}),413);
+  if(claim){
+    const bytes=await file.arrayBuffer(),canvas=pngCanvasInfo(new Uint8Array(bytes));
+    if(!canvas)return c.json(err("PREVIEW_INVALID_PNG","Tam tuval PNG doğrulanamadı."),422);
+    const proof={...claim,...canvas,bytes:bytes.byteLength,previewSha256:await psdSha256(bytes)};
+    const key=fullCanvasKey(slug,fileAssetId,claim),ts=now();
+    await c.env.FILES.put(key,bytes,{httpMetadata:{contentType:"image/png"},customMetadata:{fileAssetId,mainCompanySlug:slug,role:"PSD_FULL_CANVAS_V1",claimId:claim.claimId,sourceSha256:claim.sourceSha256,previewSha256:proof.previewSha256}});
+    // Revalidate after the R2 put. A stale worker can only leave an unreferenced
+    // derivative under its own unique key, never publish an old source revision.
+    const saved=await c.env.DB.prepare(`UPDATE file_hub_assets SET preview_status='READY',preview_storage_key=?,metadata=json_set(json_remove(metadata,'$.psdPreviewClaim'),'$.psdPreviewProof',json(?)),updated_at=?
+      WHERE id=? AND main_company_slug=? AND status='AVAILABLE' AND preview_status='PROCESSING' AND json_valid(metadata)
+      AND json_extract(metadata,'$.psdPreviewClaim.claimId')=? AND json_extract(metadata,'$.providerSha256')=?
+      AND EXISTS(SELECT 1 FROM file_hub_locations l JOIN file_hub_connections sc ON sc.id=l.storage_connection_id AND sc.main_company_slug=l.main_company_slug AND sc.is_active=1 AND sc.provider_type='GOOGLE_DRIVE' WHERE l.file_asset_id=file_hub_assets.id AND l.main_company_slug=file_hub_assets.main_company_slug AND l.is_available=1 AND l.provider_file_id=? AND l.storage_connection_id=? AND l.provider_modified_at=?)`)
+      .bind(key,JSON.stringify(proof),ts,fileAssetId,slug,claim.claimId,claim.sourceSha256,claim.providerFileId,claim.connectionId,claim.providerModifiedAt).run();
+    if(Number(saved.meta?.changes||0)!==1)return c.json(err("PREVIEW_JOB_MISMATCH","Önizleme hazırlanırken kaynak sürümü değişti."),409);
+    await logEvent(c,slug,"PREVIEW_READY",{deviceName:form.deviceName,fileAssetId,details:{contentType:"image/png",size:proof.bytes,proofVersion:1}});
+    return c.json({ok:true,data:{fileAssetId,previewUrl:`/api/file-hub/files/${encodeURIComponent(fileAssetId)}/preview?mainCompanySlug=${encodeURIComponent(slug)}`,contentType:"image/png",size:proof.bytes}});
+  }
   const safeName=text(asset.file_name||file.name).replace(/[\\/:*?"<>|]+/g,"-");
   const key=`file-hub/previews/${slug}/${fileAssetId}/${derivedPsd ? "full-canvas.png" : safeName}`;
   await c.env.FILES.put(key,file.stream(),{httpMetadata:{contentType:type},customMetadata:{fileAssetId,mainCompanySlug:slug,role:"PREVIEW_CACHE"}});
   const ts=now();
-  await c.env.DB.prepare(`UPDATE file_hub_assets SET preview_status='READY',preview_storage_key=?,updated_at=? WHERE id=? AND main_company_slug=?`).bind(key,ts,fileAssetId,slug).run();
+  const saved=await c.env.DB.prepare(`UPDATE file_hub_assets SET preview_status='READY',preview_storage_key=?,updated_at=? WHERE id=? AND main_company_slug=?${derivedPsd?" AND preview_status='PROCESSING' AND json_extract(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,'$.psdPreviewClaim') IS NULL":""}`).bind(key,ts,fileAssetId,slug).run();
+  if(derivedPsd&&Number(saved.meta?.changes||0)!==1)return c.json(err("PREVIEW_JOB_MISMATCH","Önizleme işi değişti."),409);
   await logEvent(c,slug,"PREVIEW_READY",{deviceName:form.deviceName,fileAssetId,details:{contentType:type,size:file.size}});
   return c.json({ok:true,data:{fileAssetId,previewUrl:`/api/file-hub/files/${encodeURIComponent(fileAssetId)}/preview?mainCompanySlug=${encodeURIComponent(slug)}`,contentType:type,size:file.size}});
 }
@@ -141,14 +161,35 @@ async function claimPsdPreview(c:Context<AppEnv>){
   // A real error reported by the worker stays FAILED until the user requests retry.
   const staleAt=new Date(Date.now()-45*60*1000).toISOString();
   await c.env.DB.prepare(
-    "UPDATE file_hub_assets SET preview_status='PENDING',updated_at=? WHERE main_company_slug=? AND source_type='CLOUD_API' AND UPPER(extension) IN ('PSD','PSB') AND preview_status='PROCESSING' AND updated_at<?"
+    "UPDATE file_hub_assets SET preview_status='PENDING',metadata=json_remove(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,'$.psdPreviewClaim'),updated_at=? WHERE main_company_slug=? AND source_type='CLOUD_API' AND UPPER(extension) IN ('PSD','PSB') AND preview_status='PROCESSING' AND updated_at<?"
   ).bind(now(),slug,staleAt).run();
+  if(b.proofVersion===1){
+    const candidate=await c.env.DB.prepare(`SELECT a.id,a.updated_at,json_extract(CASE WHEN json_valid(a.metadata) THEN a.metadata ELSE '{}' END,'$.providerSha256') source_sha,l.provider_file_id,l.storage_connection_id,l.provider_modified_at
+      FROM file_hub_assets a JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1
+      JOIN file_hub_connections sc ON sc.id=l.storage_connection_id AND sc.main_company_slug=l.main_company_slug AND sc.is_active=1 AND sc.provider_type='GOOGLE_DRIVE'
+      JOIN file_hub_cloud_connection_accounts x ON x.connection_id=sc.id AND x.main_company_slug=sc.main_company_slug
+      WHERE a.main_company_slug=? AND a.status='AVAILABLE' AND a.source_type='CLOUD_API' AND UPPER(a.extension) IN ('PSD','PSB') AND a.preview_status='PENDING'
+      AND length(json_extract(CASE WHEN json_valid(a.metadata) THEN a.metadata ELSE '{}' END,'$.providerSha256'))=64
+      AND json_extract(CASE WHEN json_valid(a.metadata) THEN a.metadata ELSE '{}' END,'$.providerSha256') NOT GLOB '*[^a-f0-9]*'
+      AND COALESCE(l.provider_file_id,'')<>'' AND COALESCE(l.provider_modified_at,'')<>''
+      AND EXISTS(SELECT 1 FROM file_hub_relations r WHERE r.main_company_slug=a.main_company_slug AND r.file_asset_id=a.id AND r.entity_type='MODEL')
+      ORDER BY a.updated_at,l.id LIMIT 1`).bind(slug).first<Row>();
+    const claim=candidate&&parsePsdClaim({version:1,claimId:crypto.randomUUID(),sourceSha256:text(candidate.source_sha),providerFileId:text(candidate.provider_file_id),connectionId:text(candidate.storage_connection_id),providerModifiedAt:text(candidate.provider_modified_at)});
+    if(candidate&&claim&&isSha256(claim.sourceSha256)){
+      const result=await c.env.DB.prepare(`UPDATE file_hub_assets SET preview_status='PROCESSING',preview_storage_key=NULL,metadata=json_set(json_remove(metadata,'$.psdPreviewProof'),'$.psdPreviewClaim',json(?)),updated_at=?
+        WHERE id=? AND main_company_slug=? AND status='AVAILABLE' AND preview_status='PENDING' AND updated_at=? AND json_extract(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,'$.providerSha256')=?
+        AND EXISTS(SELECT 1 FROM file_hub_locations l JOIN file_hub_connections sc ON sc.id=l.storage_connection_id AND sc.main_company_slug=l.main_company_slug AND sc.is_active=1 AND sc.provider_type='GOOGLE_DRIVE' WHERE l.file_asset_id=file_hub_assets.id AND l.main_company_slug=file_hub_assets.main_company_slug AND l.is_available=1 AND l.provider_file_id=? AND l.storage_connection_id=? AND l.provider_modified_at=?)`)
+        .bind(JSON.stringify(claim),now(),candidate.id,slug,candidate.updated_at,claim.sourceSha256,claim.providerFileId,claim.connectionId,claim.providerModifiedAt).run();
+      if(!result.meta?.changes)return c.json({ok:true,data:{job:null}});
+      return c.json({ok:true,data:{job:{fileAssetId:text(candidate.id),claimId:claim.claimId,sourceSha256:claim.sourceSha256}}});
+    }
+  }
   const row=await c.env.DB.prepare(
-    "SELECT a.id FROM file_hub_assets a WHERE a.main_company_slug=? AND a.status='AVAILABLE' AND a.source_type='CLOUD_API' AND UPPER(a.extension) IN ('PSD','PSB') AND a.preview_status='PENDING' AND EXISTS(SELECT 1 FROM file_hub_relations r WHERE r.main_company_slug=a.main_company_slug AND r.file_asset_id=a.id AND r.entity_type='MODEL') ORDER BY a.updated_at LIMIT 1"
+    "SELECT a.id FROM file_hub_assets a WHERE a.main_company_slug=? AND a.status='AVAILABLE' AND a.source_type='CLOUD_API' AND UPPER(a.extension) IN ('PSD','PSB') AND a.preview_status='PENDING' AND COALESCE(json_extract(CASE WHEN json_valid(a.metadata) THEN a.metadata ELSE '{}' END,'$.psdStaffProofRequired'),0)<>1 AND EXISTS(SELECT 1 FROM file_hub_relations r WHERE r.main_company_slug=a.main_company_slug AND r.file_asset_id=a.id AND r.entity_type='MODEL') ORDER BY a.updated_at LIMIT 1"
   ).bind(slug).first<Row>();
   if(!row)return c.json({ok:true,data:{job:null}});
   const result=await c.env.DB.prepare(
-    "UPDATE file_hub_assets SET preview_status='PROCESSING',updated_at=? WHERE id=? AND main_company_slug=? AND preview_status='PENDING'"
+    "UPDATE file_hub_assets SET preview_status='PROCESSING',metadata=json_remove(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,'$.psdPreviewClaim','$.psdPreviewProof'),updated_at=? WHERE id=? AND main_company_slug=? AND preview_status='PENDING' AND COALESCE(json_extract(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,'$.psdStaffProofRequired'),0)<>1"
   ).bind(now(),row.id,slug).run();
   if(!result.meta?.changes)return c.json({ok:true,data:{job:null}});
   return c.json({ok:true,data:{job:{fileAssetId:text(row.id)}}});
@@ -157,7 +198,13 @@ async function claimPsdPreview(c:Context<AppEnv>){
 async function sourcePsdPreview(c:Context<AppEnv>){
   const slug=slugOf(c);
   if(!(await verifyFileHubAgentCredential(c,slug)).ok)return c.json(err("AGENT_UNAUTHORIZED","Agent yetkisi geçersiz."),401);
-  try{return await streamCloudPsdPreviewSource(c,slug,c.req.param("assetId"));}
+  try{
+    const id=c.req.param("assetId"),claimId=text(c.req.header("X-KYERP-Preview-Claim"));
+    const asset=await c.env.DB.prepare("SELECT metadata FROM file_hub_assets WHERE id=? AND main_company_slug=? AND preview_status='PROCESSING'").bind(id,slug).first<Row>();
+    const meta=json(asset?.metadata),claim=parsePsdClaim(meta.psdPreviewClaim);
+    if(!asset||(meta.psdPreviewClaim&&!claim)||claimId!==(claim?.claimId||"")||(claim&&claim.sourceSha256!==meta.providerSha256))return c.json(err("SOURCE_NOT_READY","Önizleme işinin kaynak sürümü değişti."),409);
+    return await streamCloudPsdPreviewSource(c,slug,id,claim||undefined);
+  }
   catch(error:any){return c.json(err(text(error?.code)||"SOURCE_FAILED","PSD kaynağı geçici olarak alınamadı."),Number(error?.status)||502);}
 }
 
@@ -167,8 +214,8 @@ async function failPsdPreview(c:Context<AppEnv>){
   if(!id)return c.json(err("REQUIRED","Dosya kimliği gerekli."),422);
   const code=/^[A-Z0-9_]{3,64}$/.test(text(b.code))?text(b.code):"PREVIEW_FAILED";
   const result=await c.env.DB.prepare(
-    "UPDATE file_hub_assets SET preview_status='FAILED',updated_at=? WHERE id=? AND main_company_slug=? AND preview_status='PROCESSING' AND UPPER(extension) IN ('PSD','PSB')"
-  ).bind(now(),id,slug).run();
+    "UPDATE file_hub_assets SET preview_status='FAILED',metadata=json_remove(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,'$.psdPreviewClaim'),updated_at=? WHERE id=? AND main_company_slug=? AND preview_status='PROCESSING' AND UPPER(extension) IN ('PSD','PSB') AND COALESCE(json_extract(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,'$.psdPreviewClaim.claimId'),'')=?"
+  ).bind(now(),id,slug,text(b.claimId)).run();
   if(result.meta?.changes)await logEvent(c,slug,"PREVIEW_FAILED",{fileAssetId:id,deviceName:b.deviceName,details:{code}});
   return c.json({ok:true,data:{failed:Boolean(result.meta?.changes)}});
 }
