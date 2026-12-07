@@ -1420,6 +1420,11 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       cash: Math.max(num(editor.cash), 0),
     };
     const totals = calcRow(desired);
+    const selectedMaster = masterEmployees.find(item => item.id === modalDraft.id);
+    if (paymentLabel(selectedMaster || {paymentType:editor.paymentType}) === "Banka + Elden") {
+      const manual = splitManualBankPayment(totals.net, editor.bank, monthlySetup?.active ? employees.find(item => item.id === modalDraft.id)?.sgkFollow : undefined);
+      if (!manual.valid) return setModalDraft(old => ({...old,formMessage:manual.message}));
+    }
     if (monthlySetup?.active) {
       const employee = employees.find((item) => item.id === modalDraft.id);
       if (!employee || (employee.sgkFollow !== true && employee.sgkFollow !== false)) {
@@ -3735,9 +3740,16 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
         if (["salary", "road", "extra", "overtime", "advance", "deduction", "garnishment", "bank", "cash"].includes(key)) {
           const net = calcRow(next).net;
           const channel = paymentLabel(masterEmployees.find(item => item.id === old.id) || {paymentType:next.paymentType});
-          const plan = paymentSplitByType(channel, net, next.bank);
           next.paymentType = channel === "Banka + Elden" ? "BANKA_ELDEN" : channel;
-          if (channel !== "Banka + Elden" || next.bank !== "") { next.bank = plan.bank; next.cash = plan.cash; }
+          if (channel === "Banka + Elden") {
+            const sgk = monthlySetup?.active ? employees.find(item => item.id === old.id)?.sgkFollow : undefined;
+            const manual = splitManualBankPayment(net, next.bank, sgk);
+            // Do not silently clamp an invalid input: the raw bank value stays visible.
+            next.cash = manual.valid ? manual.cash : "";
+          } else {
+            const plan = paymentSplitByType(channel, net, next.bank);
+            next.bank = plan.bank; next.cash = plan.cash;
+          }
         }
         return { ...old, finalEditor: next, formMessage: "" };
       });
@@ -3754,6 +3766,10 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
           deduction: finalEditor.deduction,
           garnishment: finalEditor.garnishment,
         }).net;
+        if (paymentLabel({paymentType:finalEditor.paymentType}) === "Banka + Elden") {
+          const manual = splitManualBankPayment(netOnly, finalEditor.bank, monthlySetup?.active ? employees.find(item => item.id === modalDraft.id)?.sgkFollow : undefined);
+          if (!manual.valid) return setModalDraft(old => ({...old,formMessage:manual.message}));
+        }
         const split = paymentSplitByType(finalEditor.paymentType || modalDraft.paymentType, netOnly, finalEditor.bank);
         setModalDraft((old) => ({
           ...old,
@@ -3899,6 +3915,7 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
                         <Field label="Ödeme Tipi · Personel Kartı"><input readOnly value={paymentLabel({paymentType:finalEditor.paymentType})}/></Field>
                         <Field label="Bankadan Ödenecek"><input type="number" min="0" value={finalEditor.bank ?? ""} readOnly={paymentLabel({paymentType:finalEditor.paymentType}) !== "Banka + Elden"} onChange={(event) => setFinalValue("bank", event.target.value)} /></Field>
                         <Field label="Elden Ödenecek"><input type="number" min="0" value={finalEditor.cash ?? ""} readOnly /></Field>
+                        {paymentLabel({paymentType:finalEditor.paymentType}) === "Banka + Elden" && !splitManualBankPayment(finalTotals.net, finalEditor.bank).valid && <div className="wide warnline warn" role="alert">{splitManualBankPayment(finalTotals.net, finalEditor.bank).message}</div>}
                       </>}
                         </div>
                       </details>
