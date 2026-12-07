@@ -99,7 +99,8 @@ test("personnel cards use the complete HKN master roster while payroll stays per
 
 test("person card save keeps the modal open for serial personnel editing", () => {
   assert.match(monthly, /const successMessage = savedCard\?\.periodComplianceSkipped/);
-  assert.match(monthly, /formMessage: successMessage/);
+  assert.match(monthly, /await refreshAfterWrite\(successMessage\)/);
+  assert.doesNotMatch(monthly, /formMessage: successMessage/);
   assert.match(monthly, /version: savedCard\?\.version \|\| savedCard\?\.updatedAt \|\| old\.version/);
   assert.match(monthly, /await load\(\{ force: true, silent: true \}\)/);
   assert.doesNotMatch(monthly, /setSelectedId\(employeeId\);\s*setModal\(null\);\s*setNotice\(/);
