@@ -1,4 +1,4 @@
-import {useCallback,useEffect,useMemo,useState} from "react";
+import {useCallback,useEffect,useMemo,useState, useRef} from "react";
 import {AlertTriangle,CheckCircle2,Factory,FileCheck2,ImageOff,Layers3,Mail,Palette,RefreshCcw,Save,X} from "lucide-react";
 import {useAuth} from "../../context/AuthContext";
 import {apiGet,apiPost} from "../../utils/api";
@@ -71,14 +71,17 @@ export default function Model360Modal({modelId,initialTab="general",activeMainCo
   const [jobNotes,setJobNotes] = useState({});
   const [savingBoyahane,setSavingBoyahane] = useState("");
   const refresh = useCallback(()=>setReload(v=>v+1),[]);
+  const loadCache=useRef({scope:"",requests:new Map()});
   useEffect(()=>{
-    const listener = e=>{if(e.key==="Escape"&&!archiveOpen){e.stopPropagation();onClose();}};
+    const listener = e=>{if(e.key==="Escape"&&!archiveOpen&&!document.querySelector(".ky-rev-overlay")){e.stopPropagation();onClose();}};
     window.addEventListener("keydown",listener);
     return ()=>window.removeEventListener("keydown",listener);
   },[onClose,archiveOpen]);
   useEffect(()=>{
     let disposed = false;
-    setLoading(true);setErrors({});setData({});setSelectedInvoice("");setImageIndex(0);setImageSourceUnverified(false);
+    const scope=JSON.stringify([tenant,modelId,reload,user?.id,canProduction,canDesign,canDocuments,canMail,canDyehouse]);
+    if(loadCache.current.scope!==scope){loadCache.current={scope,requests:new Map()};setErrors({});setData({});setSelectedInvoice("");setImageIndex(0);setImageSourceUnverified(false);}
+    setLoading(true);
     const requests = [
       ["production",canProduction,()=>getProductionCenterModel(activeMainCompany,modelId)],
       ["identity",model360Access(user,"general"),()=>apiGet("/model-360/"+encodeURIComponent(modelId)+"/identity",{mainCompanySlug:tenant})],
@@ -89,11 +92,9 @@ export default function Model360Modal({modelId,initialTab="general",activeMainCo
       ["outlookEvidence",canMail&&canDocuments,()=>apiGet("/muhasebe/invoice-mail-outlook-history",{mainCompanySlug:tenant,modelId})],
       ["dyehouse",canDyehouse,()=>listBoyahaneJobs(activeMainCompany)],
     ];
-    const enabled = requests.filter(([,can])=>can);
-    Promise.all(enabled.map(async ([key,,fn])=>{
-      try{return {key,value:unwrap(await fn())};}
-      catch(error){return {key,error:error?.message||"Kayıt okunamadı.",status:Number(error?.status||0)};}
-    })).then(results=>{
+    const needed=new Set(["identity","design",...(["general","production","documents","review","history"].includes(tab)?["production"]:[]),...(tab==="review"?["canonicalLines"]:[]),...(["documents","review","mail","history"].includes(tab)?["documents"]:[]),...(["mail","history"].includes(tab)?["mail"]:[]),...(tab==="mail"?["outlookEvidence"]:[]),...(tab==="dyehouse"?["dyehouse"]:[])]);
+    const enabled=requests.filter(([key,can])=>can&&needed.has(key));
+    Promise.all(enabled.map(([key,,fn])=>{if(!loadCache.current.requests.has(key))loadCache.current.requests.set(key,Promise.resolve().then(fn).then(value=>({key,value:unwrap(value)})).catch(error=>({key,error:error?.message||"Kayıt okunamadı.",status:Number(error?.status||0)})));return loadCache.current.requests.get(key);})).then(results=>{
       if(disposed)return;
       const next={},failures={};
       for(const result of results){
@@ -102,11 +103,11 @@ export default function Model360Modal({modelId,initialTab="general",activeMainCo
       }
       // A missing record in one optional workspace is not a source outage.
       setImageSourceUnverified(results.some(r=>r.error&&r.status!==404&&["production","design","identity"].includes(r.key)));
-      setData(next);setErrors(failures);setLoading(false);
+      setData(previous=>({...previous,...next}));setErrors(previous=>{const merged={...previous};for(const result of results)delete merged[result.key];return {...merged,...failures};});setLoading(false);
       if(Array.isArray(next.dyehouse))setJobNotes(Object.fromEntries(next.dyehouse.filter(job=>job.id).map(job=>[job.id,String(job.note||"")])));
     });
     return ()=>{disposed=true;};
-  },[activeMainCompany,tenant,modelId,reload,user,canProduction,canDesign,canDocuments,canMail,canDyehouse]);
+  },[activeMainCompany,tenant,modelId,reload,user,canProduction,canDesign,canDocuments,canMail,canDyehouse,tab]);
   useEffect(()=>{
     const changed=event=>{if(!event?.detail?.modelId||String(event.detail.modelId)===String(modelId))refresh();};
     window.addEventListener("kyerp:production-refresh",changed);
@@ -131,14 +132,15 @@ export default function Model360Modal({modelId,initialTab="general",activeMainCo
   const outlookEvidence=[...new Map([...array(data.outlookEvidence?.items),...olderEvidence].map(row=>[row.id,row])).values()];
   const activeOlderCursor=olderCursor===null?data.outlookEvidence?.nextCursor:olderCursor;
   const dyehouseJobs=array(data.dyehouse).filter(job=>modelMatchesJob(job,modelId));
-  const imageSources=[...new Set([production?.imageUrl,design?.mainImage?.previewUrl,design?.mainImage?.thumbnailUrl,identity?.imageUrl]
+  const coverManaged=design?.metadata?.model360CoverManaged===true;
+  const imageSources=[...new Set((coverManaged?[design?.mainImage?.previewUrl,design?.mainImage?.thumbnailUrl]:[design?.mainImage?.previewUrl,design?.mainImage?.thumbnailUrl,identity?.imageUrl,production?.imageUrl])
     .map(productionImagePath).filter(Boolean))];
   const imageSource=imageSources[imageIndex]||"";
   const imageStatus=model360ImageStatus(imageSources,imageIndex,{loading,sourceUnverified:imageSourceUnverified});
   const name=identity?.modelName||production?.modelName||design?.modelName||"Model kaydı";
   const company=identity?.companyName||production?.companyName||design?.companyName||"Firma bağlantısı bekliyor";
-  const warnings=useMemo(()=>model360Warnings(production,canDocuments?docs:null),[production,docs,canDocuments]);
-  const quantityReview=useMemo(()=>model360QuantityReview(production,canDocuments?docs:null),[production,docs,canDocuments]);
+  const warnings=useMemo(()=>model360Warnings(production,canDocuments&&data.documents?docs:null),[production,docs,canDocuments,data.documents]);
+  const quantityReview=useMemo(()=>model360QuantityReview(production,canDocuments&&data.documents?docs:null),[production,docs,canDocuments,data.documents]);
   const invoices=useMemo(()=>model360LinkedInvoices(docs),[docs]);
   const picked=invoices.find(row=>row.id===selectedInvoice)||null;
   const canWriteEntry=writeProduction&&!production?.isVirtual&&Boolean(production?.id);
@@ -209,7 +211,7 @@ export default function Model360Modal({modelId,initialTab="general",activeMainCo
   return <div className="m360-backdrop" role="presentation">
     <section className="m360-dialog" role="dialog" aria-modal="true" aria-labelledby="m360-title">
       <header className="m360-header">
-        <div><span className="m360-eyebrow">KY ERP · ORTAK MODEL İŞLEM MERKEZİ</span><h2 id="m360-title">{name}</h2><p>{company} · Model ID: <code>{modelId}</code></p></div>
+        <div><span className="m360-eyebrow">KYERP · MODEL 360</span><h2 id="m360-title">{name}</h2><p>{company}</p></div>
         <div className="m360-header-actions"><button type="button" onClick={refresh} disabled={loading}><RefreshCcw size={16}/> Yenile</button><button type="button" aria-label="Model kartını kapat" onClick={onClose}><X size={20}/></button></div>
       </header>
       <div className="m360-scroll">
@@ -252,7 +254,7 @@ export default function Model360Modal({modelId,initialTab="general",activeMainCo
             {production?.isVirtual?<ErrorNotice text="Bu yalnızca kaynak eşleşmesi bekleyen sanal modeldir. Kalıcı model kartına bağlamadan fiş girişi yapılamaz."/>:null}
           </section>}
           {tab==="design"&&(canDesign?<section>
-            <h3><Palette size={18}/> DESEN · Görsel, baskı bölgesi, kanal ve dosyalar</h3>
+            <h3><Palette size={18}/> DESEN · Model dosyaları</h3>
             <p>PSD, AI, PDF, yerleşim ve model görseli File Hub'daki tek kaynak üzerinden yönetilir.</p>
             <div className="m360-operation-grid">{array(design?.operations).map((operation,index)=><article key={operation.id||index}>
               <b>{operation.printAreaName||operation.regionName||"Baskı bölgesi"}</b>
