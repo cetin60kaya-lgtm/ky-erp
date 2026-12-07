@@ -43,7 +43,7 @@ export function normalizeDraft(value:unknown,kind:DraftKind) {
     if(catalogId&&!/^(MODEL|PRODUCT|HISTORY):.+$/.test(catalogId))throw Error("Geçersiz katalog kimliği.");
     const sourceDocumentId=clean(raw.sourceDocumentId,100),sourceLineId=clean(raw.sourceLineId,100);
     if(raw.sourceDocumentId||raw.sourceLineId){
-      if(!invoice||!sourceDocumentId||!sourceLineId||sourceDocumentId!==raw.sourceDocumentId||sourceLineId!==raw.sourceLineId||catalogId)throw Error("Geçersiz irsaliye kaynak kimliği.");
+      if(!sourceDocumentId||!sourceLineId||sourceDocumentId!==raw.sourceDocumentId||sourceLineId!==raw.sourceLineId||catalogId)throw Error("Geçersiz irsaliye kaynak kimliği.");
       const key=JSON.stringify([sourceDocumentId,sourceLineId]);
       if(sources.has(key))throw Error("Aynı kaynak kalemi bir taslakta iki kez kullanılamaz.");
       sources.add(key);
@@ -54,7 +54,7 @@ export function normalizeDraft(value:unknown,kind:DraftKind) {
   if(!invoice&&(!/^([01]\d|2[0-3]):[0-5]\d$/.test(dispatchTime)||!deliveryAddress))throw new Error("Sevk saati ve teslim adresi gerekli.");
   if(!invoice&&dispatchDate<issueDate)throw new Error("Fiili sevk tarihi belge tarihinden önce olamaz.");
   const warnings:string[]=[];
-  if(sources.size)warnings.push("Kaynak irsaliyelerin resmî fatura mutabakatı doğrulanmadan kontrol/onay tamamlanamaz.");
+  if(sources.size)warnings.push(invoice?"Kaynak irsaliyelerin resmî fatura mutabakatı doğrulanmadan kontrol/onay tamamlanamaz.":"Gelen kaynak irsaliyenin resmî sevk mutabakatı doğrulanmadan gönderim tamamlanamaz.");
   if(invoice&&lines.some((l:typeof lines[number])=>l.freeKind))warnings.push("Bedelsiz kalemlerin vergi/istisna kabulü ayrı doğrulanmalıdır.");
   if(invoice&&lines.some((l:typeof lines[number])=>l.vatRate==="0.00"&&!l.freeKind))warnings.push("Sıfır KDV için yasal dayanak doğrulanmalıdır.");
   if(!invoice&&(!driver||!plate))warnings.push("Sürücü/plaka veya uygun taşıma istisnası doğrulanmalıdır.");

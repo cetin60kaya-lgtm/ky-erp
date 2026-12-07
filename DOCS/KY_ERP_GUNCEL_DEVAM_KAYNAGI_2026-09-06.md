@@ -1,5 +1,9 @@
 # KY ERP — GÜNCEL DEVAM + YAPILAN İŞLER ANA KAYNAĞI
 
+## 07.12.2026 — Gelen müşteri irsaliyesinden çıkış taslağı
+
+Mevcut operator draft motoru, kaynak türünü hedef INVOICE/DISPATCH ile ayırır. Gelen müşteri irsaliyesinden giden taslakta tenant/cari, doğrulanmış XML, satır kimliği, miktar ve atomik iç rezervasyon; taslak iptali kapasiteyi serbest bırakır. Resmî sevk/fatura bağı olan kaynaklar kalem tahsisi mutabakatı yapılmadan otomatik kullanılamaz. Gelen belge detayı ve faturalandırma takibinden ortak editör açılır. Giden irsaliyeden faturaya mevcut yol korunur. Önizleme ile gerçek taslak ayrılır; gönderim, gerçek kalan miktar ve İşNet TEST kabulü ayrı açık. CI/yayın ve canlı kabul bekleniyor; gerçek işletme verisi değiştirilmedi.
+
 ## 07.12.2026 — e-Belge İşlem Merkezi tek tuş belge güncelleme
 
 İşlem Merkezi üst araçlarında Belgeleri Güncelle, aktif firma için mevcut İşNet alım bileşenini doğrudan çalıştırır. Varsayılan son 7 gün ve beş tür, aynı tenant ve server kuyruk/kimlik/ortak hata kapıları. Hızlı görünüm Drive kapsam taramasını sorgulamaz, canlı işlem makbuzu ve hata nedenlerini gösterir; yeni terminal makbuzunda mevcut havuz yüklemesi çağrılır. Listeyi Yenile ayrı salt okunur, ayrıntılı aktarım ayarları ayrı, fatura/irsaliye oluşturma ve resmî/mali onay değişmez. Gerçek 117 belge aktarım kabulü açık; yeni UI CI/Pages kanıtı bekler.

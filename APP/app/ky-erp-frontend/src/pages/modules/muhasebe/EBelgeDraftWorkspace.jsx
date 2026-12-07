@@ -55,7 +55,7 @@ export default function EBelgeDraftWorkspace({activeMainCompany,kind,family="ALL
  const manualCatalog=({description,unit})=>{if(busy||catalogIndex<0||!form?.lines[catalogIndex]||form.lines[catalogIndex].sourceLineId)return;const i=catalogIndex;setForm(f=>({...f,lines:f.lines.map((row,j)=>j===i?{...row,catalogId:"",description,unit}:row)}));setDirty(true);setPreview(false);setHistoryIndex(-1);resetCatalog();setNotice("Serbest kalem taslağa eklendi. Kalıcı ürün kartı oluşturulmadı.")};
  const update=(key,value)=>{setForm(f=>({...f,[key]:value}));setDirty(true);setPreview(false)};
  const changeLine=(i,key,value)=>{setForm(f=>({...f,lines:f.lines.map((l,j)=>j===i?{...l,[key]:value,...(key==="description"?{catalogId:""}:{}),...(key==="freeKind"&&value?{price:"0",vatRate:"0",discountRate:"0"}:{})}:l)}));setDirty(true);setPreview(false)};
- const start=(fromDispatch=false,directSource=null)=>{resetCatalog();resetSources();setSourceOpen(invoice&&fromDispatch===true);setForm(blank(kind));setSaved(null);setDraftId(crypto.randomUUID());setProvider(adapters.length===1?adapters[0].key:"");setPartyQuery("");setCompanies([]);setDirty(true);setPreview(false);setNotice("");setError("");if(invoice&&directSource?.partyId&&directSource?.documentId)void loadDirectSource(directSource)};
+ const start=(fromDispatch=false,directSource=null)=>{resetCatalog();resetSources();setSourceOpen(invoice&&fromDispatch===true);setForm(blank(kind));setSaved(null);setDraftId(crypto.randomUUID());setProvider(adapters.length===1?adapters[0].key:"");setPartyQuery("");setCompanies([]);setDirty(true);setPreview(false);setNotice("");setError("");if(directSource?.partyId&&directSource?.documentId)void loadDirectSource(directSource)};
  const consumedAction=useRef("");
  useEffect(()=>{const nonce=actionContext?.nonce;if(!nonce||actionContext?.targetModule!=="e-belge"||actionContext.targetTab!==(family==="ARCHIVE"?"earchive-drafts":invoice?"fatura-taslaklari":"irsaliye-taslaklari")||consumedAction.current===nonce||rows===null||busy||form)return;consumedAction.current=nonce;if(actionContext.createDraft&&family!=="ARCHIVE")start(actionContext.fromDispatch===true,actionContext.dispatchSource);else if(["ACTIVE","CHECKED","CANCELLED"].includes(actionContext.draftState)){setStateFilter(actionContext.draftState);setPage(1)}},[actionContext?.nonce,rows,busy,form]); // eslint-disable-line react-hooks/exhaustive-deps
  const edit=d=>{if(d.state==="CANCELLED")return;resetCatalog();resetSources();setSourceOpen(false);setForm(d.payload);setSaved(d);setDraftId(d.id);setProvider(d.provider_key||"");setDirty(false);setPreview(false);setPartyQuery("");setCompanies([]);setNotice("");setError("")};
@@ -80,12 +80,12 @@ export default function EBelgeDraftWorkspace({activeMainCompany,kind,family="ALL
  }
  async function loadDirectSource(s){
   if(lock.current||!slug)return;const tenant=slug;lock.current=true;setBusy(true);
-  try{const r=unwrap(await apiGet("/e-belge/operator-dispatch-sources",{mainCompanySlug:tenant,partyId:s.partyId,documentId:s.documentId},{forceFresh:true}));
+  try{const r=unwrap(await apiGet("/e-belge/operator-dispatch-sources",{mainCompanySlug:tenant,partyId:s.partyId,documentId:s.documentId,targetKind:kind},{forceFresh:true}));
    if(scopeRef.current!==tenant)return;
-   if(!validScope(r)||r.partyId!==s.partyId||r.documentId!==s.documentId||r.party?.id!==s.partyId||!Array.isArray(r.items)||r.items.some(x=>x.documentId!==s.documentId))throw Error("Kaynak irsaliye doğrulanamadı.");
-   if(!r.items.length||r.items.some(x=>!sourceUsable(x)))throw Error("İrsaliye kalemleri tam aktarım için uygun değil. Cari seçerek kalan uygun kalemleri inceleyin.");
-   setForm(f=>({...f,partyId:r.party.id,partyName:r.party.name,partyTaxNo:r.party.taxNo||"",lines:r.items.map(sourceLine)}));setDirty(true);setSourceOpen(false);setNotice("İrsaliye ve cari otomatik aktarıldı. Fiyat, KDV ve fiili kalan miktarı kontrol edin.");
-  }catch(e){if(scopeRef.current===tenant)setError(e.message||"İrsaliye aktarılamadı.")}finally{lock.current=false;setBusy(false)}
+   if(!validScope(r)||r.partyId!==s.partyId||r.documentId!==s.documentId||r.targetKind!==kind||r.party?.id!==s.partyId||!Array.isArray(r.items)||r.items.some(x=>x.documentId!==s.documentId))throw Error("Kaynak irsaliye doğrulanamadı.");
+   const usable=r.items.filter(sourceUsable);if(!usable.length)throw Error("Aktarılabilir kaynak kalemi yok. Mevcut sevk/fatura bağlantısı, XML veya taslak rezervasyonu kontrol edilmeli.");
+   setForm(f=>({...f,partyId:r.party.id,partyName:r.party.name,partyTaxNo:r.party.taxNo||"",lines:usable.map(sourceLine)}));setDirty(true);setSourceOpen(false);setNotice(invoice?"İrsaliye ve cari aktarıldı. Fiyat, KDV ve kalan miktarı kontrol edin.":"Gelen irsaliye ve cari aktarıldı. Sevk miktarlarını azaltabilir, taşıma bilgilerini tamamlayabilirsiniz. Kaydetme yalnız iç rezervasyondur.");
+  }catch(e){if(scopeRef.current===tenant){setForm(null);setSaved(null);setDirty(false);setError(e.message||"İrsaliye aktarılamadı.")}}finally{lock.current=false;setBusy(false)}
  }
  async function cancelDraft(d){
   if(lock.current||!slug||d.state==="CANCELLED"||!window.confirm("Taslağı iptal etmek istiyor musunuz? Resmî belge iptali değildir."))return;

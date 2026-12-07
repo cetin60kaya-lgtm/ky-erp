@@ -18,7 +18,7 @@ const roleName = role => ({
   UNCLASSIFIED: "Cari türü belirlenmemiş",
 }[role] || "Cari türü kontrolü");
 
-export default function IncomingDispatchBillingWorkspace({ activeMainCompany, onOpenDocument, actionContext }) {
+export default function IncomingDispatchBillingWorkspace({ activeMainCompany, onOpenDocument, actionContext, onConvertIncomingDispatch }) {
   const [data, setData] = useState({ loading: true, error: "", rows: [], summary: {}, truncated: false });
   const [filter, setFilter] = useState("CUSTOMER_MISSING");
   const [search, setSearch] = useState("");
@@ -106,7 +106,7 @@ export default function IncomingDispatchBillingWorkspace({ activeMainCompany, on
               <span className="idb-pending">Fatura bağlantısı bulunamadı · kontrol bekliyor</span>}</td>
             <td><button type="button" onClick={() => onOpenDocument?.(row.id)}>
               <FileText size={14}/> İrsaliyeyi Aç
-            </button>{row.companyType==="CUSTOMER"&&row.companyCardRole==="CUSTOMER"&&<button type="button" onClick={()=>setPartial(row)}>Gelenden irsaliye oluştur</button>}{row.companyType==="CUSTOMER"&&row.companyCardRole!=="CUSTOMER"&&<span>İşlem öncesi cari doğrulaması gerekli</span>}</td>
+            </button>{row.companyType==="CUSTOMER"&&row.companyCardRole==="CUSTOMER"&&<><button type="button" disabled={!row.companyId||!onConvertIncomingDispatch} onClick={()=>onConvertIncomingDispatch?.(row)}>Giden İrsaliye Oluştur</button><button type="button" onClick={()=>setPartial(row)}>Sevk / fatura bakiye incele</button></>}{row.companyType==="CUSTOMER"&&row.companyCardRole!=="CUSTOMER"&&<span>İşlem öncesi cari doğrulaması gerekli</span>}</td>
           </tr>)}
         </tbody>
       </table>{!shown.length && <p className="idb-empty">Bu filtrede kayıt yok.</p>}</div>}
