@@ -1,6 +1,7 @@
 import {useEffect,useState} from "react";
 import {apiGet,apiFetch,apiPost,apiUpload} from "../../../utils/api";
 import {renderIsnetDraftVisual} from "./isnetDraftXslt";
+import {getEBelgeFilePreview} from "../../../services/eBelgeApi";
 const empty=()=>({logo:"",banks:[],footer:""});
 const unwrap=x=>x?.ok===true?x.data:x;
 const clean=v=>String(v??"").trim();
@@ -30,6 +31,28 @@ function TemplateEditor({slug,kind}){
  const change=(k,v)=>{invalidate();setSettings(s=>({...s,[k]:v}))};
  const bankChange=(i,k,v)=>change("banks",settings.banks.map((b,j)=>j===i?{...b,[k]:v}:b));
  const logoFile=async f=>{if(!f)return;try{if(!["image/png","image/jpeg"].includes(f.type)||f.size>130000)throw Error("PNG/JPEG ve en fazla 130 KB logo seçin.");const bytes=new Uint8Array(await f.arrayBuffer());let binary="";for(const byte of bytes)binary+=String.fromCharCode(byte);change("logo","data:"+f.type+";base64,"+btoa(binary));setError("")}catch(e){setError(e.message)}};
+ const importBanks=async()=>{if(busy||!data)return;setBusy(true);setError("");invalidate();try{
+  const selected=data.candidates?.find(d=>d.id===docId),p=data.pending||data.active;
+  const blob=file|| (selected?await getEBelgeFilePreview(selected.xmlAssetId):p?await apiFetch(path(kind)+"/xml"+tenantQuery(slug)+(data.pending?"&pending=1":"")+"&revision="+p.revision,{responseType:"blob",timeoutMs:60000}):null);
+  if(!blob||blob.size>20*1024*1024)throw Error("Özgün XML kaynağı seçin.");
+  const raw=await blob.text();if(/<!DOCTYPE|<!ENTITY/i.test(raw))throw Error("Güvensiz XML.");
+  const d=new DOMParser().parseFromString(raw,"application/xml"),root=d.documentElement;
+  if(d.querySelector("parsererror")||root.localName!==(kind==="INVOICE"?"Invoice":"DespatchAdvice"))throw Error("XML belge türü geçersiz.");
+  const direct=(n,k)=>Array.from(n?.children||[]).filter(x=>x.localName===k),val=(n,k)=>direct(n,k)[0]?.textContent?.trim()||"";
+  const supplier=direct(direct(root,kind==="INVOICE"?"AccountingSupplierParty":"DespatchSupplierParty")[0],"Party")[0];
+  if(!direct(supplier,"PartyIdentification").some(n=>val(n,"ID")===data.issuerTaxNo))throw Error("XML ana firma kimliği uyuşmuyor.");
+  const banks=[];
+  for(const m of direct(root,"PaymentMeans"))for(const a of direct(m,"PayeeFinancialAccount")){
+   const iban=val(a,"ID").replace(/\s/g,"").toUpperCase(),currency=val(a,"CurrencyCode"),name=val(a,"PaymentNote");
+   if(/^TR\d{24}$/.test(iban)&&name&&/^[A-Z]{3}$/.test(currency))banks.push({iban,currency,name});
+  }
+  if(kind==="DISPATCH")for(const n of direct(root,"Note")){
+   const t=n.textContent.trim();if(t.startsWith("[BANKA]")){const [iban,currency,name]=t.slice(7).split("|");if(/^TR\d{24}$/.test(iban||"")&&/^[A-Z]{3}$/.test(currency||"")&&name)banks.push({iban,currency,name})}
+  }
+  const unique=[...new Map(banks.map(x=>[x.iban,x])).values()].slice(0,8);
+  if(!unique.length){setNotice("Bu XML'de yapılandırılmış banka hesabı bulunmadı. Mevcut banka ayarları korunuyor.");return}
+  change("banks",unique);setNotice("XML banka alanları öneri olarak alındı. Hesapların firmaya ait olduğunu kontrol edip yeni sürüm hazırlayın.")
+ }catch(e){setError(e.message||"XML banka bilgisi okunamadı.")}finally{setBusy(false)}};
  const save=async()=>{if(busy||!data)return;setBusy(true);setError("");invalidate();try{
   const f=new FormData();f.set("expectedRevision",String(data.revision));f.set("settings",JSON.stringify(settings));if(file)f.set("sampleXml",file);else if(docId)f.set("documentId",docId);
   const r=unwrap(await apiUpload(path(kind)+"/setup"+tenantQuery(slug),f));if(!r?.pending||r.revision!==data.revision+1)throw Error("Yeni şablon sürümü doğrulanamadı.");
@@ -53,10 +76,10 @@ function TemplateEditor({slug,kind}){
   <p><strong>Aktif şablon:</strong> {data.active?"Sürüm "+data.active.revision+" · "+data.active.documentNo:"Henüz onaylı şablon yok"}{data.pending&&" · Yeni sürüm "+data.pending.revision+" onay bekliyor"}</p>
   <div className="eb-visual-file-grid">
    <label>İşNet arşivinden kur / güncelle<select disabled={busy} value={docId} onChange={e=>{invalidate();setDocId(e.target.value);setFile(null)}}><option value="">Kayıtlı kaynağı koru</option>{data.candidates?.map(d=><option key={d.id} value={d.id}>{d.documentNo} · {d.issueDate}</option>)}</select></label>
-   <label>veya özgün XML'den kur / güncelle<input type="file" key={file?"selected":"empty"} accept=".xml,application/xml,text/xml" disabled={busy} onChange={e=>{invalidate();setFile(e.target.files?.[0]||null);setDocId("")}}/></label>
+   <label>veya özgün XML'den kur / güncelle<input type="file" accept=".xml,application/xml,text/xml" disabled={busy} onChange={e=>{invalidate();setFile(e.target.files?.[0]||null);setDocId("")}}/>{file&&<small>Seçilen: {file.name}</small>}</label>
   </div>
   <div className="eb-visual-file-grid"><label>Firma logosu (isteğe bağlı)<input type="file" accept="image/png,image/jpeg" disabled={busy} onChange={e=>void logoFile(e.target.files?.[0])}/></label><div>{settings.logo?<><img src={settings.logo} alt="Özel firma logosu" style={{maxWidth:160,maxHeight:80}}/><button type="button" disabled={busy} onClick={()=>change("logo","")}>XML logosuna dön</button></>:<span>Özgün XML'deki logo korunacak.</span>}</div></div>
-  <div><strong>Banka hesapları</strong><small>Yalnız firmanıza ait doğrulanmış IBAN'ları ekleyin. Geçmiş belgenin ödeme bilgisi kendiliğinden taşınmaz.</small>
+  <div><strong>Banka hesapları</strong><div className="eb-visual-actions"><button type="button" disabled={busy||!file&&!docId&&!data.active&&!data.pending} onClick={()=>void importBanks()}>XML’den banka bilgilerini al</button></div><small>Yalnız firmanıza ait doğrulanmış IBAN'ları ekleyin. Geçmiş belgenin ödeme bilgisi kendiliğinden taşınmaz.</small>
   {settings.banks.map((v,i)=><div key={i} className="eb-visual-file-grid"><label>Banka / şube<input value={v.name} disabled={busy} onChange={e=>bankChange(i,"name",e.target.value)}/></label><label>IBAN<input value={v.iban} disabled={busy} onChange={e=>bankChange(i,"iban",e.target.value)}/></label><label>Para birimi<select value={v.currency} disabled={busy} onChange={e=>bankChange(i,"currency",e.target.value)}>{["TRY","USD","EUR","GBP"].map(c=><option key={c}>{c}</option>)}</select></label><button type="button" disabled={busy} onClick={()=>change("banks",settings.banks.filter((_,j)=>j!==i))}>Kaldır</button></div>)}
   <button type="button" disabled={busy||settings.banks.length>=8} onClick={()=>change("banks",[...settings.banks,{name:"",iban:"",currency:"TRY"}])}>+ Banka hesabı ekle</button></div>
   <label>Firma sabit belge notu<textarea maxLength={500} value={settings.footer} disabled={busy} onChange={e=>change("footer",e.target.value)}/></label>
