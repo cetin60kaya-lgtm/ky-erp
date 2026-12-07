@@ -5,7 +5,7 @@ import EBelgeIsnetPortalSync from "./EBelgeIsnetPortalSync";
 import IsnetOfficeReadWorkspace from "./IsnetOfficeReadWorkspace";
 import IsnetOfficeStatus from "./IsnetOfficeStatus";
 import "./eBelgeOperator.css";
-export default function EBelgeReceiveWorkspace({activeMainCompany,openModule}){
+export default function EBelgeReceiveWorkspace({activeMainCompany,openModule,quick=false,disabled=false,onVerifiedReceipt}){
  const slug=canonicalCompanySlug(activeMainCompany);
  const [data,setData]=useState(null),[error,setError]=useState(""),[retry,setRetry]=useState(0),[show,setShow]=useState(false);
  useEffect(()=>{let live=true;if(!slug)return;setShow(false);setError("");getCompanyEBelgeAdapters({slug}).then(r=>{
@@ -15,6 +15,9 @@ export default function EBelgeReceiveWorkspace({activeMainCompany,openModule}){
  const scoped=String(data?.mainCompanySlug||"").toLowerCase()===String(slug||"").toLowerCase()?data:null;
  const isnet=scoped?.companyAdapters.find(x=>x.key==="ISNET"&&x.selected===true&&x.enabled===true);
  const nav=tabKey=>openModule?.("e-belge",{tabKey});
+ if(quick){if(isnet)return <IsnetOfficeReadWorkspace key={"quick:"+slug} slug={slug} openModule={openModule} quick disabled={disabled} onVerifiedReceipt={onVerifiedReceipt}/>;
+  return <div className="io-quick"><button type="button" disabled>Belgeleri Güncelle</button><small role={error?"alert":"status"}>{error?"İşNet bağlantısı okunamadı.":scoped?"İşNet bu firma için etkin değil.":"Firma bağlantısı okunuyor…"}</small>{error&&<button type="button" disabled={disabled} onClick={()=>{setError("");setRetry(v=>v+1)}}>Bağlantıyı Yenile</button>}</div>;
+ }
  return <section className="ebo-workspace">
   <h3>Belge Aktarım Kaynakları</h3>
   <div className="ebo-actions">

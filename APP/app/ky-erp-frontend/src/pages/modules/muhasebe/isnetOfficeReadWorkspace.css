@@ -29,3 +29,6 @@
 
 /* Daily operator: one primary action, real server progress, technical detail on demand. */
 .io-daily{padding:18px;gap:14px}.io-daily-status{display:grid;gap:7px;border:1px solid var(--border,#dbe4ee);border-radius:8px;padding:14px;min-width:0}.io-daily-status>strong{font-size:18px;line-height:1.3}.io-daily-status progress{width:100%;height:10px;accent-color:#2158a0}.io-daily-actions{display:flex;gap:8px;flex-wrap:wrap}.io-daily-actions .io-primary{min-height:44px;min-width:min(220px,100%);font-size:14px}.io-daily-actions button{min-height:44px}@media(max-width:600px){.io-daily{padding:10px}.io-daily-actions button{flex:1 1 100%}}
+
+/* Compact daily action in the existing e-Belge operation toolbar. */
+.io-quick{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}.io-quick-status{display:grid;gap:3px;max-width:340px;min-width:0;overflow-wrap:anywhere}.io-quick-status small{font-size:11px;line-height:1.35}.io-quick-status details small{display:block;margin:3px 0}.io-quick-status progress{width:100%;height:7px;accent-color:#2158a0}.io-quick-status summary{cursor:pointer;font-size:11px}.io-quick>button{white-space:nowrap}@media(max-width:600px){.io-quick{width:100%}.io-quick-status{max-width:100%}}

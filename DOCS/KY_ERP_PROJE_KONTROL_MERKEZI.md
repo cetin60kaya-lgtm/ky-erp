@@ -1,5 +1,10 @@
 # KY ERP — PROJE KONTROL MERKEZİ
 
+## 07.12.2026 — e-Belge İşlem Merkezi tek tuş belge güncelleme
+
+İşlem Merkezi üst araçlarında Belgeleri Güncelle, aktif firma için mevcut İşNet alım bileşenini doğrudan çalıştırır. Varsayılan son 7 gün ve beş tür, aynı tenant ve server kuyruk/kimlik/ortak hata kapıları. Hızlı görünüm Drive kapsam taramasını sorgulamaz, canlı işlem makbuzu ve hata nedenlerini gösterir; yeni terminal makbuzunda mevcut havuz yüklemesi çağrılır. Listeyi Yenile ayrı salt okunur, ayrıntılı aktarım ayarları ayrı, fatura/irsaliye oluşturma ve resmî/mali onay değişmez. Gerçek 117 belge aktarım kabulü açık; yeni UI CI/Pages kanıtı bekler.
+
+
 ## 07.12.2026 — Model 360 dosya ve revizyon yönetimi
 
 PR #791, merge `baba363dac1570f815bc8ce58ebaaccabe021232`. Arayüz lint/test/build ve Worker typecheck/test/build, CI 47751625011 başarılı. Worker canlı yayın 47751864461 başarılı, production sağlık kontrolü ve salt-okunur D1 schema kontrolü geçti; migration ve mevcut iş kayıtlarına mutasyon yok. Kategori kartı, sürükle-bırak/ekle, aynı kartta revizyon/onay/geçmiş/karşılaştır/ilişki kaldır/geri al, yetkili atomik işlem ve kaynak doğrulamalı PNG okuma kodlandı. #793 hazır PNG yolu korunur. Cloudflare Pages sürümü ve gerçek yetkili ekranda görsel/Drive/D1 işlem kabulü doğrulanamadı (tarayıcı bağlamı yok, X çevrimdışı). Otomatik görsel benzerliği motoru, eski yalnız R2 kaynaklar ve doğrudan görsel yerleşim yükleme ayrı açık kapsam; tamamlandı sayılmaz.
