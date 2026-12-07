@@ -2761,6 +2761,24 @@ export function validatePayrollBatchTransition(savedRows: Row[], employeeIds: st
   return null;
 }
 
+// Materialized pre-update snapshot is evaluated inside the write statement.
+// All selected IDs and versions must still match before any UPDATE.
+export const PAYROLL_ATOMIC_TRANSITION_SQL = `
+WITH expected AS MATERIALIZED (
+  SELECT json_extract(value,'$.id') AS id, json_extract(value,'$.version') AS version
+  FROM json_each(?)
+), eligible AS MATERIALIZED (
+  SELECT p.id FROM hr_payrolls_v2 p JOIN expected e ON e.id=p.id AND e.version=p.updated_at
+  WHERE p.main_company_id=? AND p.year=? AND p.month=? AND p.status!='PAID'
+), gate AS MATERIALIZED (
+  SELECT (SELECT COUNT(*) FROM eligible)=(SELECT COUNT(*) FROM expected)
+     AND NOT EXISTS (SELECT 1 FROM ik_monthly_close
+       WHERE main_company_id=? AND period_year=? AND period_month=? AND is_locked=1) AS ok
+)
+UPDATE hr_payrolls_v2 SET status=?,updated_at=?
+WHERE id IN (SELECT id FROM eligible) AND (SELECT ok FROM gate)=1
+`;
+
 async function saveAdvancedPayrollLines(c: Context<AppEnv>) {
   const body = await bodyOf(c);
   const companyId = companyIdOf(c, body);
@@ -2787,12 +2805,12 @@ async function saveAdvancedPayrollLines(c: Context<AppEnv>) {
   const guard = validatePayrollBatchTransition(rows, employeeIds, lines, status);
   if (guard) return error(c, 409, guard.code, guard.message);
   const timestamp = nowIso();
-  // Optimistic status/version fence: a concurrent PAID transition is never
-  // reverted even if it occurs after our read-only batch preflight.
-  const updates = await c.env.DB.batch(rows.map((row) => c.env.DB.prepare(
-    "UPDATE hr_payrolls_v2 SET status=?,updated_at=? WHERE id=? AND main_company_id=? AND year=? AND month=? AND status!='PAID' AND updated_at=?"
-  ).bind(status, timestamp, text(row.id), companyId, year, month, text(row.updated_at))));
-  if (updates.some((result) => number(result.meta?.changes) !== 1)) {
+  // Tek SQLite statement: herhangi bir satır eskidiyse veya dönem kilitlendiyse
+  // hiçbir satır güncellenmez. Ayrı UPDATE'lerin no-op sonucu batch'i rollback etmez.
+  const expected = JSON.stringify(rows.map((row) => ({ id: text(row.id), version: text(row.updated_at) })));
+  const result = await c.env.DB.prepare(PAYROLL_ATOMIC_TRANSITION_SQL)
+    .bind(expected, companyId, year, month, companyId, year, month, status, timestamp).run();
+  if (number(result.meta?.changes) !== rows.length) {
     return error(c, 409, "PAYROLL_CONCURRENT_CHANGE", "Bordro başka oturumda değişti; ödeme işaretlemesi durduruldu. Güncel listeyi yeniden kontrol edin.");
   }
   await audit(c, {
