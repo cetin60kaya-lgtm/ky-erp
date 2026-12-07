@@ -5,7 +5,7 @@ import MobileLogin from "./MobileLogin";
 import {designQrPath,designDeviceApproved,designRoleAllowed,createDesignImageGate} from "./designEntry.js";
 import "./design-viewer.css";
 
-const labels={IMAGE:"Model görseli",ARCHIVE_IMAGE:"Onaylı arşiv görselleri",SOURCE:"Model klasörü / orijinal dosyalar",OUTGOING:"Giden desen / üretim PSD",PLACEMENT:"Yerleşim dosyaları"};
+const labels={IMAGE:"Model görseli",ARCHIVE_IMAGE:"Onaylı arşiv görselleri",SOURCE:"Model klasörü / orijinal dosyalar",OUTGOING:"Giden desen önizlemeleri",PLACEMENT:"Yerleşim dosyaları"};
 const detailTabs=[["general","Genel"],["placement","Yerleşim"],["outgoing","Giden kalıplar"]];
 const detailGroups={general:["IMAGE","ARCHIVE_IMAGE","SOURCE"],placement:["PLACEMENT"],outgoing:["OUTGOING"]};
 const areaNames={MODEL:"Model",FRONT:"Ön",BACK:"Arka",NECK:"Yaka",NECK_LABEL:"Ense etiketi",ARM:"Kol",LEFT_SLEEVE:"Sol kol",RIGHT_SLEEVE:"Sağ kol",LEFT_LEG:"Sol paça",RIGHT_LEG:"Sağ paça",POCKET:"Cep",COLLAR:"Yaka parçası",OTHER:"Diğer"};
@@ -165,6 +165,8 @@ export default function DesignViewer({modelId}){
   const [account,setAccount]=useState(null),[device,setDevice]=useState(null),[model,setModel]=useState(null);
   const [loading,setLoading]=useState(false),[message,setMessage]=useState(""),[opened,setOpened]=useState(null),[zoom,setZoom]=useState(100);
   const [busyFile,setBusyFile]=useState("");
+  const [deviceLabel,setDeviceLabel]=useState("");
+  const [accessBlocked,setAccessBlocked]=useState(true);
   const [detailTab,setDetailTab]=useState("general");
   const [cover,setCover]=useState(null);
   const coverUrl=useRef(null);
@@ -176,12 +178,12 @@ export default function DesignViewer({modelId}){
   },[]);
   const reload=useCallback(async()=>{
     request.current?.abort();const controller=new AbortController();request.current=controller;
-    clearOpened();setAccount(null);setDevice(null);if(coverUrl.current)URL.revokeObjectURL(coverUrl.current);coverUrl.current=null;setCover(null);setLoading(true);setMessage("");setModel(null);
+    setAccessBlocked(true);clearOpened();setAccount(null);setDevice(null);if(coverUrl.current)URL.revokeObjectURL(coverUrl.current);coverUrl.current=null;setCover(null);setLoading(true);setMessage("");setModel(null);
     try{
       const current=await personnelRequest("employee-portal/account",{signal:controller.signal});
       const local=await trustedPersonnelDevice(current);
       if(controller.signal.aborted)return;
-      setAccount(current);setDevice(local);
+      setAccount(current);setDevice(local);setAccessBlocked(false);
       const approved=designDeviceApproved(current,local);
       if(!approved||!modelId)return;
       const result=await personnelRequest(prefix(modelId),{device:local,signal:controller.signal});
@@ -195,7 +197,7 @@ export default function DesignViewer({modelId}){
         if(!blob.size)throw Error("Model görseli boş.");
         const url=URL.createObjectURL(blob);coverUrl.current=url;setCover({file:image,url});
       }
-    }catch(error){if(!controller.signal.aborted)setMessage(error?.message||"Model bilgisi alınamadı.");}
+    }catch(error){if(!controller.signal.aborted){if(error?.status===401||error?.code==="PERSONNEL_ACCOUNT_REQUIRED"){clearStaffSession();setSession(null);}else setMessage(error?.message||"Model bilgisi alınamadı.");}}
     finally{if(!controller.signal.aborted)setLoading(false);}
   },[modelId,clearOpened]);
   useEffect(()=>{
@@ -209,7 +211,7 @@ export default function DesignViewer({modelId}){
     setLoading(true);setMessage("");
     try{
       const kind=/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent)?"MOBILE":"WORKPLACE";
-      await registerPersonnelDevice(account,kind,kind==="MOBILE"?"Desen telefonu":"Desen bilgisayarı");
+      await registerPersonnelDevice(account,kind,deviceLabel.trim()||(kind==="MOBILE"?(/iPhone|iPad/i.test(navigator.userAgent)?"Apple telefonu/tableti":"Android telefonu"):"Desen bilgisayarı"));
       await reload();
     }catch(error){setMessage(error?.message||"Cihaz kaydedilemedi.");setLoading(false);}
   }
@@ -224,19 +226,20 @@ export default function DesignViewer({modelId}){
       if(!expected||blob.type!==expected)throw Error("Dosya biçimi doğrulanamadı.");
       const url=URL.createObjectURL(blob);urls.current.add(url);
       setOpened({file,url});setZoom(100);
-    }catch(error){if(!controller.signal.aborted)setMessage(error?.message||"Dosya açılamadı.");}
+    }catch(error){if(!controller.signal.aborted){if([401,403].includes(error?.status)){setAccessBlocked(true);await reload();}else setMessage(error?.message||"Dosya açılamadı.");}}
     finally{if(!controller.signal.aborted)setBusyFile("");}
   }
   const deviceStatus=account?.devices?.find(d=>d.id===device?.deviceId)?.status;
-  const approved=designDeviceApproved(account,device);
+  const authorized=designDeviceApproved(account,device);
+  const approved=authorized&&!accessBlocked;
   // Account and device decisions remain independent; polling only reads the
   // existing server decision. Never manufacture a local approval.
   const waiting=Boolean(account&&(!account.accountApproved||deviceStatus==="PENDING"));
   useEffect(()=>{
-    if(!session||!account||loading||(!waiting&&!approved))return;
+    if(!session||!account||loading||(!waiting&&!authorized))return;
     const controller=new AbortController();
     let timer,checking=false;
-    const schedule=()=>{if(!controller.signal.aborted)timer=setTimeout(check,waiting?10000:30000);};
+    const schedule=()=>{if(!controller.signal.aborted)timer=setTimeout(check,10000);};
     async function check(){
       if(controller.signal.aborted||checking)return;
       clearTimeout(timer);
@@ -247,20 +250,21 @@ export default function DesignViewer({modelId}){
         if(controller.signal.aborted)return;
         const local=await trustedPersonnelDevice(fresh);
         if(controller.signal.aborted)return;
-        if(fresh.userId!==account.userId||fresh.companySlug!==account.companySlug||local?.deviceId!==device?.deviceId||designDeviceApproved(fresh,local)!==approved){
+        if(fresh.userId!==account.userId||fresh.companySlug!==account.companySlug||local?.deviceId!==device?.deviceId||designDeviceApproved(fresh,local)!==authorized){
           await reload();return;
         }
+        setAccessBlocked(false);
         const nextStatus=fresh.devices?.find(d=>d.id===local?.deviceId)?.status;
         if(fresh.accountApproved!==account.accountApproved||nextStatus!==deviceStatus||fresh.occupation!==account.occupation||fresh.mobileEnabled!==account.mobileEnabled||fresh.workplaceEnabled!==account.workplaceEnabled||fresh.employeeActive!==account.employeeActive){setAccount(fresh);setDevice(local);}
       }catch(error){
-        if(!controller.signal.aborted&&[401,403].includes(error?.status)){await reload();return;}
+        if(!controller.signal.aborted){setAccessBlocked(true);clearOpened();if([401,403].includes(error?.status)){await reload();return;}setMessage("Bağlantı veya cihaz yetkisi doğrulanamadı. Tekrar kontrol ediliyor.");}
       }finally{checking=false;schedule();}
     }
-    const focus=()=>{if(document.visibilityState!=="hidden")void check();};
-    document.addEventListener("visibilitychange",focus);schedule();
-    return()=>{controller.abort();clearTimeout(timer);document.removeEventListener("visibilitychange",focus);};
-  },[session,account,device?.deviceId,deviceStatus,waiting,approved,loading,reload]);
-  if(!session)return <MobileLogin personnelOnly onLogin={()=>setSession(getStaffSession())}/>;
+    const focus=()=>{setAccessBlocked(true);clearOpened();if(document.visibilityState!=="hidden"&&navigator.onLine)void check();};
+    document.addEventListener("visibilitychange",focus);window.addEventListener("offline",focus);window.addEventListener("online",focus);schedule();
+    return()=>{controller.abort();clearTimeout(timer);document.removeEventListener("visibilitychange",focus);window.removeEventListener("offline",focus);window.removeEventListener("online",focus);};
+  },[session,account,device?.deviceId,deviceStatus,waiting,authorized,loading,reload,clearOpened]);
+  if(!session)return <MobileLogin personnelOnly designMode onLogin={()=>setSession(getStaffSession())}/>;
   const kind=/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent)?"MOBILE":"WORKPLACE";
   const eligible=designRoleAllowed(account?.occupation)&&(kind==="MOBILE"?account?.mobileEnabled:account?.workplaceEnabled);
   const showCatalog=!modelId&&approved&&!loading&&["home","models"].includes(tab);
@@ -268,26 +272,26 @@ export default function DesignViewer({modelId}){
   return <main className="ky-design-viewer">
     <header className="kd-brand"><span className="kd-monogram" aria-hidden="true">KY</span><div><strong>KY DESEN</strong><small>Personel çalışma merkezi</small></div>{modelId?<a href={catalogPath+"?view=models"}>Modeller</a>:<a aria-label="Hesabım" href={catalogPath+"?view=account"}><DesignIcon path={designTabs[3][2]}/></a>}</header>
     {approved&&!modelId&&tab==="qr"?<DesignQr/>:null}
-    {account&&!modelId&&tab==="account"&&!loading?<section className="kd-card"><h1>Hesabım</h1><p>Firma: {account.companyName||account.companySlug}</p><p>Görev: {account.occupation||"Belirtilmemiş"}</p><p>Hesap: {account.accountApproved?"Onaylı":"Onay bekliyor"}</p><p>Cihaz: {deviceStatus==="APPROVED"?"Onaylı":deviceStatus==="PENDING"?"Onay bekliyor":"Onaylı değil"}</p><button type="button" onClick={reload}>Durumu yenile</button><button type="button" onClick={logout}>Çıkış yap</button></section>:null}
+    {account&&!modelId&&tab==="account"&&!loading?<section className="kd-card"><h1>Hesabım</h1><p>Firma: {account.companyName||account.companySlug}</p><p>Görev: {account.occupation||"Belirtilmemiş"}</p><p>Hesap: {account.accountApproved?"Onaylı":"Onay bekliyor"}</p><p>Telefon adı: {account.devices?.find(d=>d.id===device?.deviceId)?.label||"Tanımlanmadı"}</p><p>Cihaz: {deviceStatus==="APPROVED"?"Onaylı":deviceStatus==="PENDING"?"Onay bekliyor":"Onaylı değil"}</p><button type="button" onClick={reload}>Durumu yenile</button><button type="button" onClick={logout}>Çıkış yap</button></section>:null}
     {message?<div className="kd-notice" role="alert">{message}<button type="button" onClick={reload} disabled={loading}>Tekrar dene</button></div>:null}
-    {loading?<p role="status">{modelId?"Model yükleniyor…":"Cihaz doğrulanıyor…"}</p>:null}
+    {loading||authorized&&accessBlocked?<p role="status">{authorized&&accessBlocked?"Cihaz erişimi yeniden doğrulanıyor…":modelId?"Model yükleniyor…":"Cihaz doğrulanıyor…"}</p>:null}
     {showCatalog?<DesignCatalog device={device} tab={tab}/>:null}
-    {!model&&!approved&&account&&!loading?<section className="kd-card">
+    {!model&&!authorized&&account&&!loading?<section className="kd-card">
       {!account.accountApproved?<p>Personel hesabınız firma yöneticisinin onayını bekliyor. Durum otomatik kontrol edilir.</p>:null}
       {deviceStatus==="PENDING"?<p>Telefonunuz firma yetkilisinin onayını bekliyor. Onaylandığında ekran otomatik açılır.</p>:null}{deviceStatus==="DENIED"?<p>Cihaz talebi reddedildi. Firma yetkilisine danışın.</p>:null}{deviceStatus==="REVOKED"?<p>Bu cihazın onayı kaldırıldı.</p>:null}
       <button type="button" onClick={reload} disabled={loading}>Durumu yenile</button>
       {account.employeeActive===false?<p>Aktif personel kaydı gerekli. Firma yöneticinize başvurun.</p>:null}
       {!eligible?<p>Bu görev veya cihaz türü için DESEN erişimi açık değil.</p>:null}
-      {eligible&&account.employeeActive!==false&&account.accountApproved&&(!device||!deviceStatus||["REVOKED","DENIED"].includes(deviceStatus))?<button type="button" onClick={register}>Bu cihazı tanımla</button>:null}
+      {eligible&&account.employeeActive!==false&&account.accountApproved&&(!device||!deviceStatus||["REVOKED","DENIED"].includes(deviceStatus))?<><label className="kd-search-label">Telefon adı<input maxLength={100} value={deviceLabel} onChange={e=>setDeviceLabel(e.target.value)} placeholder="Örn. Kendi adım - Samsung"/></label><button type="button" onClick={register}>Cihaz onayı iste</button></>:null}
     </section>:null}
-    {!approved&&!loading?<button type="button" className="kd-secondary" onClick={logout}>Yeniden giriş yap</button>:null}
+    {!authorized&&!loading?<button type="button" className="kd-secondary" onClick={logout}>Yeniden giriş yap</button>:null}
     {model&&approved?<><h1>{model.modelName}</h1><p className="kd-sub">{[model.companyName,model.modelCode].filter(Boolean).join(" · ")}</p>
       {cover?<button className="kd-cover" type="button" onClick={()=>{clearOpened();setOpened(cover);setZoom(100);}}><img src={cover.url} alt={model.modelName+" model kartı"}/><span>Görseli büyüt</span></button>:null}
       <div className="kd-detail-tabs" aria-label="Model dosyaları">{detailTabs.map(([id,label])=><button type="button" key={id} aria-pressed={detailTab===id} onClick={()=>setDetailTab(id)}>{label}{id!=="general"?" ("+model.files.filter(f=>fileGroup(f)===(id==="placement"?"PLACEMENT":"OUTGOING")).length+")":""}</button>)}</div>
       {detailGroups[detailTab].map(group=><section className="kd-card" key={group}>
         <h2>{labels[group]}</h2>
         {model.files.filter(f=>fileGroup(f)===group).map(file=><button className="kd-file" type="button" key={file.id} disabled={!!busyFile||!fileReady(file)} onClick={()=>openFile(file)}>
-          <span>{group==="IMAGE"?"▧":file.extension==="PDF"?"PDF":file.extension}</span><span>{file.name}{file.variants?.length?file.variants.map((v,i)=><small key={i}>{[areaNames[v.printArea]||v.printArea,v.boy||"Boy belirtilmemiş",v.revision?"Sürüm: "+v.revision:""].filter(Boolean).join(" · ")}</small>):group==="OUTGOING"||group==="PLACEMENT"?<small>Boy / bölge doğrulanmadı</small>:null}<small>{busyFile===file.id?"Açılıyor…":isPsd(file)?fileReady(file)?"Tam tuval PNG · Görüntüle / indir":file.previewStatus==="FAILED"?"Desen birimi kontrol ediyor":"PNG önizlemesi hazırlanıyor":fileReady(file)?"Görüntüle / indir":"Güvenli önizleme gerekli"}</small>{file.modifiedAt?<small>Dosya güncelleme: {catalogDate(file.modifiedAt)}</small>:null}</span><b>›</b>
+          <span>{group==="IMAGE"?"▧":file.extension==="PDF"?"PDF":file.extension}</span><span>{file.name}{file.variants?.length?file.variants.map((v,i)=><small key={i}>{[areaNames[v.printArea]||v.printArea,v.boy||"Boy belirtilmemiş",v.revision?"Sürüm: "+v.revision:""].filter(Boolean).join(" · ")}</small>):group==="OUTGOING"||group==="PLACEMENT"?<small>Boy / bölge doğrulanmadı</small>:null}<small>{busyFile===file.id?"Açılıyor…":isPsd(file)?fileReady(file)?"Tam tuval PNG · Görüntüle / indir":"Hazır PNG henüz bağlı değil":fileReady(file)?"Görüntüle / indir":"Güvenli önizleme gerekli"}</small>{file.modifiedAt?<small>Dosya güncelleme: {catalogDate(file.modifiedAt)}</small>:null}</span><b>›</b>
         </button>)}
         {!model.files.some(f=>fileGroup(f)===group)?<p className="kd-sub">Onaylı dosya henüz yok.</p>:null}
       </section>)}</>:null}
@@ -301,7 +305,7 @@ export default function DesignViewer({modelId}){
           <button onClick={()=>download(opened.url,opened.file.displayFileName||opened.file.name)}>İndir</button>
         </div>
         {isImage(opened.file)?<div className="kd-image-scroll"><img src={opened.url} alt={opened.file.name} style={{width:zoom+"%",maxWidth:"none"}}/></div>:
-          opened.file.extension==="PDF"?<div className="kd-pdf"><p>PDF dosyanız hazır. Tam ekran açabilir veya indirebilirsiniz.</p><a href={opened.url} target="_blank" rel="noreferrer">PDF'yi görüntüle</a></div>:<p>Orijinal dosya hazır. İndir ile kaydedebilirsiniz.</p>}
+          opened.file.extension==="PDF"?<div className="kd-pdf"><p>PDF dosyanız hazır. Tam ekran açabilir veya indirebilirsiniz.</p><a href={opened.url} target="_blank" rel="noreferrer">PDF'yi görüntüle</a></div>:<p>Görüntülenebilir dosya bulunamadı.</p>}
       </section>
     </div>:null}
   </main>;

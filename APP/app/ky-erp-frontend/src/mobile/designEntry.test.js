@@ -15,6 +15,7 @@ test("account, occupation, device state and device type must all agree",()=>{
  assert.equal(designDeviceApproved({...a,employeeActive:false},d),false);
  assert.equal(designDeviceApproved({...a,devices:[{...a.devices[0],status:"REVOKED"}]},d),false);
  assert.equal(designDeviceApproved(a,{deviceId:"other"}),false);
+ assert.equal(designDeviceApproved({...a,devices:[{...a.devices[0],revoked_at:"2026-12-07T00:00:00Z"}]},d),false);
  assert.equal(designRoleAllowed("MAKİNACI"),true);
 });
 
