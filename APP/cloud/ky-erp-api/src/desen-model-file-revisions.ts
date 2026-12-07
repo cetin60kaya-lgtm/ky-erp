@@ -29,9 +29,9 @@ export function projectRevisionFiles(model:Row,relations:Row[]){
  if(!managed.length)return model;
  const byAsset=new Map(managed.map(r=>[t(r.file_asset_id),obj(obj(r.metadata).designRevision)]));
  const approvedCover=managed.find(r=>revisionRole(t(r.relation_type))==="MODEL_IMAGE"&&obj(obj(r.metadata).designRevision).state==="APPROVED");
- const coverTouched=managed.some(r=>revisionRole(t(r.relation_type))==="MODEL_IMAGE"&&["APPROVED","HISTORY","DETACHED"].includes(t(obj(obj(r.metadata).designRevision).state)));
+ const coverTouched=Boolean(approvedCover)||managed.some(r=>revisionRole(t(r.relation_type))==="MODEL_IMAGE"&&obj(obj(r.metadata).designRevision).coverSelectionManaged===true);
  const files=(Array.isArray(model.files)?model.files:[]).filter((f:Row)=>byAsset.get(assetOf(f))?.state!=="DETACHED").map((f:Row)=>{
-  const rev=byAsset.get(assetOf(f));return rev?{...f,revisionState:rev.state,revisionGroupId:rev.groupId,...(coverTouched&&["MODEL_IMAGE","REVISION_IMAGE"].includes(f.role)?{role:assetOf(f)===t(approvedCover?.file_asset_id)?"MODEL_IMAGE":"REVISION_IMAGE"}:{})}:f;
+  const rev=byAsset.get(assetOf(f));return {...f,...(rev?{revisionState:rev.state,revisionGroupId:rev.groupId}:{}),...(coverTouched&&["MODEL_IMAGE","REVISION_IMAGE"].includes(f.role)?{role:assetOf(f)===t(approvedCover?.file_asset_id)?"MODEL_IMAGE":"REVISION_IMAGE"}:{})};
  });
  const operations=(Array.isArray(model.operations)?model.operations:[]).map((o:Row)=>{
   if(byAsset.get(t(o.placementFileId))?.state!=="DETACHED")return o;
@@ -61,9 +61,12 @@ export async function mutateDesignRevision(c:Context<Env>,slug:string,modelId:st
  const target=rows.find(r=>r.relation_id===relationId);
  if(!target||!DESIGN_REVISION_ROLES.includes(t(target.relation_type)))fail("REVISION_NOT_FOUND","Teknik dosya ilişkisi bulunamadı.",404);
  const info=revisionInfo(target,model!,workflow);
+ if(rows.filter(r=>r.asset_id===target.asset_id).length!==1)fail("REVISION_RELATION_AMBIGUOUS","Aynı dosyanın bu kartta birden fazla rolü var; önce ilişkileri ayırın.");
  if(t(body.expectedUpdatedAt)!==t(target.relation_updated_at))fail("REVISION_STALE","Dosya değişti. Listeyi yenileyin.");
  const parent=action==="GROUP"?rows.find(r=>r.relation_id===parentId):null;
  if(action==="GROUP"&&(!parent||parent===target||revisionRole(t(parent.relation_type))!==info.role||info.managed||info.state!=="CANDIDATE"||revisionInfo(parent,model!,workflow).state==="DETACHED"||t(body.parentUpdatedAt)!==t(parent.relation_updated_at)))fail("REVISION_GROUP_CONFLICT","Revizyon grubu değişti veya dosya uygun değil.");
+ const variantKey=(r:Row)=>JSON.stringify([...new Set((Array.isArray(obj(r.relation_metadata).variants)?obj(r.relation_metadata).variants:[]).map((v:Row)=>t(v.boy)+"|"+t(v.printArea)).filter((v:string)=>v!=="|"))].sort());
+ if(parent&&variantKey(parent)!==variantKey(target))fail("REVISION_VARIANT_CONFLICT","Revizyonun BOY ve baskı bölgesi önceki dosyayla aynı olmalı; farklıysa ilave olarak ekleyin.");
  const groupId=parent?revisionInfo(parent,model!,workflow).groupId:info.groupId;
  const group=rows.filter(r=>revisionInfo(r,model!,workflow).groupId===groupId&&revisionRole(t(r.relation_type))===info.role);
  if(group.filter(r=>revisionInfo(r,model!,workflow).state==="APPROVED").length>1)fail("REVISION_GROUP_CONFLICT","Birden fazla mevcut onay var; önce dosya grubunu doğrulayın.");
@@ -97,11 +100,11 @@ export async function mutateDesignRevision(c:Context<Env>,slug:string,modelId:st
   change(target,"CANDIDATE",{previousRelationId:parentId,sha256:proof!.sha256});
  }else if(action==="APPROVE"){
   for(const row of group){if(row!==target&&revisionInfo(row,model!,workflow).state==="APPROVED")change(row,"HISTORY");}
-  change(target,"APPROVED",{sha256:proof!.sha256,providerVersion:proof!.providerVersion,providerRevision:proof!.providerRevision,providerModifiedAt:proof!.providerModifiedAt});
- }else if(action==="DETACH")change(target,"DETACHED");
+  change(target,"APPROVED",{...(info.role==="MODEL_IMAGE"?{coverSelectionManaged:true}:{}),sha256:proof!.sha256,providerVersion:proof!.providerVersion,providerRevision:proof!.providerRevision,providerModifiedAt:proof!.providerModifiedAt});
+ }else if(action==="DETACH")change(target,"DETACHED",info.role==="MODEL_IMAGE"&&info.state==="APPROVED"?{coverSelectionManaged:true}:{});
  else change(target,"CANDIDATE",{sha256:proof!.sha256});
  const managedRows=rows.map(r=>({file_asset_id:r.asset_id,relation_type:r.relation_type,metadata:changes.has(r.relation_id)?JSON.stringify(changes.get(r.relation_id)):r.relation_metadata}));
- let next={...workflow,files:Array.isArray(workflow.files)?[...workflow.files]:[]};
+ let next:Row={...workflow,files:Array.isArray(workflow.files)?[...workflow.files]:[]};
  if(action!=="DETACH"&&!next.files.some((f:Row)=>assetOf(f)===fileId)){
   next.files.push({id:fileId,fileHubAssetId:fileId,fileName:target.file_name,role:info.role==="PLACEMENT"?"PLACEMENT_PDF":info.role,contentType:target.mime_type,size:target.size_bytes,sourceSha256:proof?.sha256,sourceRelativePath:location?.relative_path,previewUrl:urlFor(fileId),createdAt:stamp,firstLinkedAt:stamp,fileHubManaged:true});
  }
@@ -127,7 +130,7 @@ export async function mutateDesignRevision(c:Context<Env>,slug:string,modelId:st
  AND EXISTS(SELECT 1 FROM model_records WHERE id=? AND main_company_slug=? AND deleted_at IS NULL AND COALESCE(raw,'')=? AND COALESCE(image_url,'')=? AND COALESCE(updated_at,'')=?)
  AND (SELECT COUNT(*) FROM file_hub_relations WHERE main_company_slug=? AND entity_type='MODEL' AND entity_id=?)=?
  AND NOT EXISTS(SELECT 1 FROM json_each(?) j LEFT JOIN file_hub_relations r ON r.id=json_extract(j.value,'$.id') AND r.main_company_slug=? AND r.entity_type='MODEL' AND r.entity_id=? WHERE r.id IS NULL OR COALESCE(r.metadata,'')<>json_extract(j.value,'$.metadata') OR COALESCE(r.updated_at,'')<>json_extract(j.value,'$.updatedAt'))`+sourceGuard)
- .bind(eventId,slug,fileId,actor,JSON.stringify({modelId,action,groupId,relationId,previousApprovedRelationId:active?.relation_id||"",changes:[...changes.keys()]}),stamp,snapshot.id,slug,REV_SCOPE,modelId,snapshot.data,modelId,slug,t(model!.raw),t(model!.image_url),t(model!.updated_at),slug,modelId,rows.length,relationSnapshot,slug,modelId,...guardValues);
+ .bind(eventId,slug,fileId,actor,JSON.stringify({modelId,action,groupId,relationId,previousApprovedRelationId:active?.relation_id||"",changes:[...changes.keys()]}),stamp,snapshot.id,slug,REV_SCOPE,modelId,snapshot.data,modelId,slug,String(model!.raw??""),String(model!.image_url??""),String(model!.updated_at??""),slug,modelId,rows.length,relationSnapshot,slug,modelId,...guardValues);
  const fence=" AND EXISTS(SELECT 1 FROM file_hub_events WHERE id=? AND main_company_slug=?)";
  const statements=[event,...[...changes].map(([id,meta])=>db.prepare("UPDATE file_hub_relations SET metadata=?,updated_at=? WHERE id=? AND main_company_slug=? AND entity_id=?"+fence).bind(JSON.stringify(meta),stamp,id,slug,modelId,eventId,slug)),
  db.prepare("UPDATE json_store SET data=?,updated_at=? WHERE id=? AND main_company_slug=?"+fence).bind(JSON.stringify({...next,updatedAt:stamp}),stamp,snapshot.id,slug,eventId,slug)];
