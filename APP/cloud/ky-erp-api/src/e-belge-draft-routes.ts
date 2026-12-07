@@ -166,8 +166,10 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
     try{
       const draft=await read(c,a.tenant,draftId);
       if(!draft||draft.state==="CANCELLED"||draft.provider_key!=="ISNET")return c.json(err("SOURCE_DRAFT_REQUIRED","Kayıtlı İşNet taslağı gerekli."),404);
-      const company=await party(c,a.tenant,clean(draft.party_company_id));
-      const owner=await c.env.DB.prepare("SELECT tax_number FROM main_companies WHERE slug=? AND is_active=1 LIMIT 1").bind(a.tenant).first<Row>();
+      const [company,owner]=await Promise.all([
+        c.env.DB.prepare("SELECT id,name,tax_no,address,tax_office,phone,email FROM companies WHERE main_company_slug=? AND id=? AND deleted_at IS NULL AND is_active=1 LIMIT 1").bind(a.tenant,clean(draft.party_company_id)).first<Row>(),
+        c.env.DB.prepare("SELECT tax_number FROM main_companies WHERE slug=? AND is_active=1 LIMIT 1").bind(a.tenant).first<Row>()
+      ]);
       const issuer=clean(owner?.tax_number),recipient=clean(company?.tax_no);
       if(!/^\d{10,11}$/.test(issuer)||!/^\d{10,11}$/.test(recipient))return c.json(err("SOURCE_IDENTITY_REQUIRED","Firma veya cari vergi kimliği doğrulanamadı."),409);
       const meta="CASE WHEN json_valid(d.raw_metadata) THEN d.raw_metadata ELSE '{}' END";
@@ -192,7 +194,7 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
         AND UPPER(COALESCE(d.status,'')) NOT IN ('CANCELLED','CANCELED','REJECTED','IPTAL','REDDEDILDI')
         AND d.id IN (${linkedIds.map(()=>"?").join(",")})`).bind(a.tenant,company!.id,draft.kind==="INVOICE"?"OUTGOING":"INCOMING",draft.payload.issueDate,...linkedIds).all<Row>()).results||[]:[];
       if(refs.length!==linkedIds.length)return c.json(err("VISUAL_SOURCE_LINK_INVALID","Bağlı irsaliye referansı doğrulanamadı."),409);
-      const currentParty=profile?await c.env.DB.prepare("SELECT name,tax_no,address,tax_office,phone,email FROM companies WHERE main_company_slug=? AND id=? AND deleted_at IS NULL AND is_active=1 LIMIT 1").bind(a.tenant,company!.id).first<Row>():null;
+      const currentParty=profile?company:null;
       if(profile&&(!currentParty||clean(currentParty.tax_no)!==recipient||clean(draft.payload.partyTaxNo)!==recipient))return c.json(err("SOURCE_PARTY_CHANGED","Cari vergi kimliği değişmiş; taslağı yeniden kaydedin."),409);
       c.header("Cache-Control","private, no-store");
       return c.json({ok:true,data:{mainCompanySlug:a.tenant,draftId,version:draft.version,kind:draft.kind,partyId:draft.party_company_id,sourceRefs:refs,profile,recipient:currentParty?{name:currentParty.name,taxNo:recipient,address:currentParty.address,taxOffice:currentParty.tax_office,phone:currentParty.phone,email:currentParty.email}:null,source:row?{documentId:row.id,documentNo:row.document_no,issueDate:row.issue_date,ettn:row.uuid,issuerTaxNo:issuer,recipientTaxNo:recipient,xmlAssetId:row.xml_file_asset_id,pdfAssetId:row.pdf_file_asset_id}:null}});
@@ -291,8 +293,10 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
     if(!["ALL","EINVOICE","ARCHIVE"].includes(family)||(kind!=="INVOICE"&&family!=="ALL"))return c.json(err("INVALID_FAMILY","Taslak ailesi geçersiz."),400);
     const clause=(state==="ACTIVE"?"state IN ('DRAFT','CHECKED')":"state=?")+(family==="ARCHIVE"?" AND json_extract(payload,'$.scenario')='EARSIVFATURA'":family==="EINVOICE"?" AND COALESCE(json_extract(payload,'$.scenario'),'')<>'EARSIVFATURA'":"");
     const args=state==="ACTIVE"?[a.tenant,kind]:[a.tenant,kind,state];
-    const result=await c.env.DB.prepare("SELECT "+select+" FROM accounting_document_drafts WHERE main_company_slug=? AND kind=? AND "+clause+" ORDER BY updated_at DESC,id LIMIT 50 OFFSET ?").bind(...args,(page-1)*50).all<Row>();
-    const count=await c.env.DB.prepare("SELECT COUNT(*) n FROM accounting_document_drafts WHERE main_company_slug=? AND kind=? AND "+clause).bind(...args).first<Row>();
+    const [result,count]=await Promise.all([
+      c.env.DB.prepare("SELECT "+select+" FROM accounting_document_drafts WHERE main_company_slug=? AND kind=? AND "+clause+" ORDER BY updated_at DESC,id LIMIT 50 OFFSET ?").bind(...args,(page-1)*50).all<Row>(),
+      c.env.DB.prepare("SELECT COUNT(*) n FROM accounting_document_drafts WHERE main_company_slug=? AND kind=? AND "+clause).bind(...args).first<Row>()
+    ]);
     c.header("Cache-Control","no-store");
     return c.json({ok:true,data:{mainCompanySlug:a.tenant,items:(result.results||[]).map(unpack),total:Number(count?.n||0),page,pageSize:50}});
   });
