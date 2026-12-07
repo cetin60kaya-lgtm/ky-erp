@@ -29,7 +29,7 @@ export default function EBelgeReceiveWorkspace({activeMainCompany,openModule,qui
    {(scoped.companyAdapters||[]).filter(x=>x.selected).map(x=><p key={x.key}><strong>{scoped.systemCatalog?.find(a=>a.key===x.key)?.label||x.key}</strong> · {x.enabled!==true?"Pasif":x.key==="ISNET"?"Canlı ofis bağlantısı":x.key==="MANUAL"?"Dosya yükleme":"Belge aktarım servisi henüz doğrulanmadı"}</p>)}
 
   </div>}
-  {isnet&&<><IsnetOfficeStatus key={slug} slug={slug} compact/><IsnetOfficeReadWorkspace key={"read:"+slug} slug={slug} openModule={openModule}/></>}
+  {isnet&&<><IsnetOfficeReadWorkspace key={"read:"+slug} slug={slug} openModule={openModule}/><IsnetOfficeStatus key={slug} slug={slug} compact/></>}
   {isnet&&<details className="ebo-recovery" open={show} onToggle={e=>setShow(e.currentTarget.open)}><summary>Teknik kurtarma · Eski portal yöntemi</summary><p>Yalnız canlı ofis bağlantısı kullanılamadığında. Normal aktarım yukarıdaki tek İşNet sorgusudur.</p>{show&&<EBelgeIsnetPortalSync key={slug} activeMainCompany={activeMainCompany} openModule={openModule} enabled={true}/>}</details>}
  </section>;
 }
