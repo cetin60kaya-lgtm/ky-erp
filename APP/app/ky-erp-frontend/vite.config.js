@@ -10,7 +10,13 @@ const proxyTarget =
 export default defineConfig({
   base: unifiedProBuild?"/guvenlik/pro/":"/",
   publicDir: unifiedProBuild?false:"public",
-  plugins: [react()],
+  plugins: [react(),...(!unifiedProBuild?[{
+    name:"ky-desen-release",
+    generateBundle(){
+      const release=process.env.CF_PAGES_COMMIT_SHA||process.env.GITHUB_SHA||"local";
+      this.emitFile({type:"asset",fileName:"ky-desen-release.json",source:JSON.stringify({release})});
+    }
+  }]:[])],
   define: { "import.meta.env.VITE_KYERP_PRO_SOURCE_SHA": JSON.stringify(process.env.CF_PAGES_COMMIT_SHA || process.env.GITHUB_SHA || "") },
   resolve: { preserveSymlinks: true },
   server: {
