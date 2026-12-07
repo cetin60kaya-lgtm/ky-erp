@@ -10,7 +10,7 @@ function unwrap(payload) {
 }
 
 const IK_MUTATION_CHANNEL = "kyerp.ik.monthly.live.v1";
-const freshOptions = (options = {}) => ({ ...options, forceFresh: options.forceFresh !== false });
+const freshOptions = (options = {}) => ({ timeoutMs: 12000, ...options, forceFresh: options.forceFresh !== false });
 
 function publishIkMutation(type = "mutation") {
   if (typeof window === "undefined" || typeof window.BroadcastChannel !== "function") return;
@@ -24,9 +24,18 @@ function publishIkMutation(type = "mutation") {
 }
 
 async function postAndPublish(path, payload, type) {
-  const result = unwrap(await apiPost(path, payload));
-  publishIkMutation(type);
-  return result;
+  try {
+    const response = await apiPost(path, payload);
+    if (response?.ok === false) throw new Error(response.message || "İK kaydı sunucu tarafından reddedildi.");
+    const result = unwrap(response);
+    publishIkMutation(type);
+    return result;
+  } catch (error) {
+    if (["NETWORK_ERROR", "REQUEST_TIMEOUT"].includes(error?.code)) {
+      throw new Error("Kayıt sonucu doğrulanamadı. Aynı işlemi tekrar göndermeden önce Yenile ile mevcut kaydı kontrol edin.");
+    }
+    throw error;
+  }
 }
 
 export async function getIkAdvancedSyncState(params = {}, options = {}) {
