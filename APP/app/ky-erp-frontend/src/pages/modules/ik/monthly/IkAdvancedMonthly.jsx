@@ -893,10 +893,10 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
 
   const employeeLeave = useCallback((employee) => {
     const own = masterLeaves.filter((item) => item.employeeId === employee.id);
-    const canonical = leaveEmployeeMap.get(employee.id);
+    const canonical = leaveCenterWarning ? null : leaveEmployeeMap.get(employee.id);
     if (canonical) return { own, annual: num(canonical.usedDays), right: num(canonical.annualRight), balance: num(canonical.balance), carryover: num(canonical.annualCarryover), adjustment: num(canonical.balanceAdjustment), source: "LEAVE_CENTER" };
     return { own, annual: null, right: null, balance: null, source: "UNVERIFIED" };
-  }, [masterLeaves, leaveEmployeeMap]);
+  }, [masterLeaves, leaveEmployeeMap, leaveCenterWarning]);
 
   const docsFor = useCallback((employee) => masterDocuments.filter((item) => item.employeeId === employee.id), [masterDocuments]);
 
@@ -4282,9 +4282,9 @@ function Modal({ title, sub = "", size = "", children, onClose, scrollKey = "" }
   }, [scrollKey]);
   return createPortal(
     <div className="modal-bg show" onMouseDown={(event) => { if (!operationBusy && event.target === event.currentTarget) onClose?.(); }}>
-      <div className={`modal ${size}`}>
+      <div className={`modal ${size}`} role="dialog" aria-modal="true" aria-label={title} aria-busy={operationBusy}>
         <div className="mh"><div><b>{title}</b>{sub ? <small>{sub}</small> : null}</div><button className="btn" disabled={operationBusy} onClick={onClose}>Kapat</button></div>
-        <div className="mb" ref={bodyRef} onScroll={(event) => {
+        <div className="mb" inert={operationBusy} ref={bodyRef} onScroll={(event) => {
           if (!scrollKey) return;
           try { window.sessionStorage.setItem(scrollKey, String(event.currentTarget.scrollTop)); }
           catch { /* Ignore storage-restricted browsers. */ }

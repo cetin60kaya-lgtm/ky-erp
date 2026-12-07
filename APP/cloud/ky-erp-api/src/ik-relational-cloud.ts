@@ -1783,6 +1783,13 @@ async function advancedPayroll(c: Context<AppEnv>, selectedYear?: number, select
   return okData(c, { mainCompanyId: companyId, year, month, policy: { roadByActualPresence: true, defaultOvertimeBase: 225, advanceFirstFromCash: false, deductionRespectsSource: true, legalDeductionsAreMovements: true }, lines, totals });
 }
 
+export const IK_PERSON_CARD_VERSION_GUARD_SQL = `INSERT INTO hr_monthly_employees(id,main_company_id,full_name)
+    SELECT ?,?,NULL WHERE NOT EXISTS (
+      SELECT 1 FROM hr_monthly_employees e
+      LEFT JOIN ik_person_card_settings s ON s.employee_id=e.id AND s.main_company_id=e.main_company_id
+      WHERE e.id=? AND e.main_company_id=? AND COALESCE(e.updated_at,'')=? AND COALESCE(s.updated_at,'')=?
+    )`;
+
 async function savePersonCard(c: Context<AppEnv>) {
   const body = await bodyOf(c);
   const companyId = companyIdOf(c, body);
@@ -1996,11 +2003,10 @@ async function savePersonCard(c: Context<AppEnv>) {
     if (effectiveLock) return effectiveLock;
   }
   // D1 batch is transactional: no partial card, settings, history or audit writes.
-  const guard = c.env.DB.prepare(`UPDATE hr_monthly_employees SET full_name=CASE WHEN
-    COALESCE(updated_at,'')=? AND COALESCE((SELECT s.updated_at FROM ik_person_card_settings s
-      WHERE s.employee_id=hr_monthly_employees.id AND s.main_company_id=hr_monthly_employees.main_company_id),'')=?
-    THEN full_name ELSE NULL END WHERE id=? AND main_company_id=?`)
-    .bind(text(current.updated_at),text(currentCard?.updated_at),employeeId,companyId);
+  // No-op if the read versions still match. A missing/deleted or changed row
+  // deliberately violates the existing NOT NULL constraint and aborts the entire D1 batch.
+  const guard = c.env.DB.prepare(IK_PERSON_CARD_VERSION_GUARD_SQL)
+    .bind(employeeId,companyId,employeeId,companyId,text(current.updated_at),text(currentCard?.updated_at));
   try {
     await c.env.DB.batch([guard,...statements]);
   } catch (writeError) {
