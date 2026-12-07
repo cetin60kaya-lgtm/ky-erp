@@ -1,5 +1,8 @@
 # KY ERP — PROJE KONTROL MERKEZİ
 
+## 07.12.2026 — KY DESEN ortak şifre kolaylığı
+Kullanıcı isteğiyle sadece DESEN_VIEWER ortak firma hesabının alt sınırı 8 karakter; basit tahmin edilebilir örnekler reddedilir. Firma yönetimi ekranında güvenli yerel rastgele şifre üretimi ve göster/gizle. Gerçek şifre kaynak kodda, GitHub'da veya sohbette saklanmaz. Normal ERP/personel şifre kuralları, ayrı cihaz onayı ve firma kapsamı değişmez. Canlı şifre kaydı ve telefon kabulü henüz yok.
+
 ## 07.12.2026 — KY DESEN firma ortak hesabı
 Firma başına tek `desen` kullanıcı adı; şifre yalnız firma sahibi/muhasebe yetkilisinin canlı KYERP ekranından belirlenir, kaynak koda veya sohbete taşınmaz. Aynı firmanın aktif ERP kullanıcıları (personel ve denetim hesapları hariç) yalnız ortak DESEN cihazlarını onaylayabilir veya iptal edebilir. Platform sahibi seçili firmayı yönetebilir. Ayrı İK kartı oluşturulmaz; mevcut PERSONNEL hesabı altyapısında ayrılmış DESEN_VIEWER işaretli, firma kapsamlı hizmet kimliği kullanılır. Mevcut kişisel personel ve İK/üretim erişimi korunur; ortak hesap bunlara kapalıdır. Cihaz anahtarı ve mevcut ayrı onay düzeni korunur. En çok 100 aktif/bekleyen ortak cihaz; eski kişisel hesap limiti 5. Ortak parola değişirse oturumlar kapanır, cihaz onayları kalır. Ana sayfa ve firma kullanıcıları ekranında KY DESEN Telefon Onayları. Yeni D1 migration yok. Gerçek firma şifresi, cihaz kabulü ve yetkili PNG/PDF testi henüz yapılmadı. APK imza ve fiziksel cihaz kabulü ayrıca bekliyor.
 
