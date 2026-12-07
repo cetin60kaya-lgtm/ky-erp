@@ -3204,7 +3204,7 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
               </div>
 
               <div className="ik-leave-kpi-grid">
-                <div><span>Hak Ediş / Kanuni</span><b>{num(person.effectiveEntitlement)} / {num(person.statutoryEntitlement)} gün</b><small>{person.leaveEligible ? "Kayıtlı hak ve kıdeme/yaşa göre asgari" : "1 yıl dolmadı"}</small></div>
+                <div><span>Hakediş / Kanuni Hak</span><b>{num(person.effectiveEntitlement)} / {num(person.statutoryEntitlement)} gün</b><small>{person.leaveEligible ? "Kayıtlı hak ve kıdeme/yaşa göre asgari" : "1 yıl dolmadı"}</small></div>
                 <div><span>Devreden</span><b>{num(person.annualCarryover)} gün</b><small>Önceki dönem</small></div>
                 <div><span>Kullanılan / Onaylı</span><b>{num(person.usedDays)} gün</b><small>{person.entitlementYear || year} yılı · Tüm geçmiş: {num(person.usedDaysAllTime)}</small></div>
                 <div><span>Planlanan</span><b>{num(person.plannedDays)} gün</b><small>Henüz kesinleşmeyen</small></div>
@@ -3222,10 +3222,10 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
               <nav className="ik-leave-tabs">
                 {[
                   ["overview", "Özet & Hızlı İzin"],
-                  ["history", "Sicil & Günler"],
+                  ["history", "Sicil ve Gün Dökümü"],
                   ["calendar", "Takvim & Ekip"],
                   ["other", "Rapor / Diğer"],
-                  ["cash", "İzin Ücreti"],
+                  ["cash", "İzin Ücreti Talepleri"],
                   ["settings", "Hakediş & Ayarlar"],
                 ].map(([key, label]) => <button type="button" key={key} className={leaveDeskTab === key ? "active" : ""} onClick={() => setLeaveDeskTab(key)}>{label}</button>)}
               </nav>
