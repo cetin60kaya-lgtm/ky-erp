@@ -101,7 +101,10 @@ test("IK payment outputs keep EK visible and A4 outputs readable", () => {
   assert.match(monthly, /✂ EK/);
   const calculation = frontend("pages/modules/ik/monthly/ikPayrollPresentation.js");
   assert.match(calculation, /const mainNet = net - coupon/);
-  assert.match(monthly, /GENEL NET · EK DAHİL/);
+  const slips = monthly.slice(monthly.indexOf("const slipCardHtml ="), monthly.indexOf("const slipCss ="));
+  assert.equal((slips.match(/<span>TOPLAM TUTAR<\/span><b>\$\{money\(slip\.fullNet\)\}/g)||[]).length, 2);
+  assert.equal((slips.match(/<span>✂ EK<\/span>/g)||[]).length, 2);
+  assert.doesNotMatch(slips, /EK HARİÇ|EK DAHİL|Toplama dahil|Toplam tutara dahil/);
   assert.match(monthly, /index \+= 10/);
   assert.match(monthly, /A4 başına 10 adet kesimli toplu ödeme fişi/);
 });

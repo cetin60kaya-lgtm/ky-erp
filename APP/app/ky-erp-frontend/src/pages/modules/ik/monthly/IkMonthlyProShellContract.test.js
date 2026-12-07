@@ -18,8 +18,8 @@ test("reference salary is printed in main payslip while detachable EK is paid on
   assert.match(monthly, /import \{ payrollPresentation \} from "\.\/ikPayrollPresentation"/);
   assert.match(presentation, /const mainNet = net - coupon/);
   assert.match(presentation, /const gross = salary \+ road \+ extra \+ overtime/);
-  assert.match(monthly, /GENEL NET ÖDEME \(EK DAHİL\)/);
-  assert.match(monthly, /money\(slip\.mainNet\)/);
+  assert.match(monthly, /<span>TOPLAM TUTAR<\/span><b>\$\{money\(slip\.fullNet\)\}/);
+  assert.match(monthly, /money\(slip\.fullNet\)/);
   assert.match(monthly, /money\(slip\.extraCoupon\)/);
   assert.doesNotMatch(monthly, /\["EK", money\(row\.extra\)\]/);
   assert.doesNotMatch(monthly, /Personel: \$\{escapeHtml\(row\.employee\.fullName\)\} · İmza/);
@@ -99,7 +99,8 @@ test("personnel cards use the complete HKN master roster while payroll stays per
 
 test("person card save keeps the modal open for serial personnel editing", () => {
   assert.match(monthly, /const successMessage = savedCard\?\.periodComplianceSkipped/);
-  assert.match(monthly, /formMessage: successMessage/);
+  assert.match(monthly, /await refreshAfterWrite\(successMessage\)/);
+  assert.doesNotMatch(monthly, /formMessage: successMessage/);
   assert.match(monthly, /version: savedCard\?\.version \|\| savedCard\?\.updatedAt \|\| old\.version/);
   assert.match(monthly, /await load\(\{ force: true, silent: true \}\)/);
   assert.doesNotMatch(monthly, /setSelectedId\(employeeId\);\s*setModal\(null\);\s*setNotice\(/);
@@ -230,7 +231,8 @@ test("final payroll save uses one backend mutation and keeps the modal open", ()
   const block = monthly.slice(start, end);
   assert.match(block, /const savedFinal = await saveIkAdvancedFinalPayrollControl/);
   assert.doesNotMatch(block, /saveIkAdvancedPersonCard/);
-  assert.match(block, /Kaydedildi ✓ Yalnız seçili ayın bordrosu/);
+  assert.match(block, /const refreshed = await refreshAfterWrite\(\)/);
+  assert.doesNotMatch(block, /setNotice\("Bordro kontrolü kaydedildi/);
   assert.match(block, /updatePersonnelCard/);
   assert.doesNotMatch(block, /setModal\(null\)/);
 });
@@ -398,7 +400,7 @@ test("fixed EK remains a permanent monthly personnel setting and can normalize a
   assert.match(monthly, /const sourceExtra = Math\.max\(round\(num\(modalDraft\.extraPaymentAmount\)\), 0\)/);
   assert.match(monthly, /const compensation = payrollCompensation\(employee, allEmployees\)/);
   assert.match(monthly, /draftPerson\(employee, rawMasterEmployees\)/);
-  assert.match(monthly, /Kaydedildi ✓ Yalnız seçili ayın bordrosu/);
+  assert.match(monthly, /const refreshed = await refreshAfterWrite\(\)/);
 });
 
 
@@ -469,3 +471,29 @@ test("single card channel and nonsticky modal navigation", () => {
    assert.ok(monthly.indexOf("const selectedMaster = masterEmployees.find") < monthly.indexOf("const bankBasis = num(editor.bank)"));
    assert.match(monthly,/if \(!manual\.valid\) return setModalDraft/);
  });
+
+test("person and final payroll successful writes use only one short auto-dismissed acknowledgement", () => {
+  const person = monthly.slice(monthly.indexOf("const savePerson = async"), monthly.indexOf("const overtimeAmountFor ="));
+  const payroll = monthly.slice(monthly.indexOf("const saveFinalPayrollControl = async"), monthly.indexOf("const openLeave ="));
+  assert.match(person, /savedCard\?\.saved !== true/);
+  assert.match(person, /formMessage: "",\s*changeNote: "",/);
+  assert.match(person, /setNotice\(""\);\s*await refreshAfterWrite\(successMessage\)/);
+  assert.match(payroll, /formMessage: "",\s*\}\)\);\s*setNotice\(""\);\s*const refreshed = await refreshAfterWrite\(\)/);
+  assert.match(monthly, /saveFeedback\?\.phase !== "saved" \|\| saveFeedback\.message !== "Kaydedildi ✓"/);
+  assert.match(monthly, /2200/);
+  assert.match(monthly, /\["refresh-error","write-uncertain"\]/);
+  assert.match(css, /\.ik-operation-feedback\.compact-success/);
+});
+
+test("person card uses separate tab panels with shared draft and navigation-only scroll reset", () => {
+ assert.match(monthly,/aria-selected=\{personCardTab===id\}/);
+ for (const id of ["ik-card-pay","ik-card-identity","ik-card-sgk","ik-card-admin"]) {
+   assert.ok(monthly.includes('hidden={personCardTab !== "'+id+'"}'));
+ }
+ assert.match(monthly,/resetKey=\{\x60\$\{modalDraft.id/);
+ assert.match(monthly,/if \(resetKey && bodyRef.current\) bodyRef.current.scrollTop = 0/);
+ assert.match(css,/\[role="tabpanel"\]\[hidden\]/);
+ assert.match(monthly,/cancelled \|\| operationRef.current \|\| busy \|\| modal/);
+ assert.match(monthly,/sgkRosterTone/);
+ assert.match(css,/\.ik-sgk-missing/);
+});
