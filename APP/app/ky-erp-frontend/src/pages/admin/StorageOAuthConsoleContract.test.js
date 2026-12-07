@@ -11,6 +11,6 @@ test("Google 400 redirect mismatch ve Microsoft OAuth eksikliği için gerçek d
  assert.match(source,/https:\/\/console\.cloud\.google\.com\/auth\/clients/);
  assert.match(source,/https:\/\/entra\.microsoft\.com\//);
  assert.match(source,/kayıtlı olmalı/);
- assert.match(source,/OAuth anahtarları mevcut; sağlayıcı konsolundaki dönüş URI kaydı henüz doğrulanmadı/);
+ assert.match(source,/Uygulama anahtarlarının bulunması, Google veya Microsoft konsolundaki izinli dönüş adresinin doğrulandığı anlamına gelmez/);
  assert.match(style,/storage-oauth-help/);
 });

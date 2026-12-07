@@ -15,8 +15,12 @@ test("Tüm entegrasyon ekranlarında bağlantı adımları tek bileşendir",()=>
 
 test("Mail OAuth güvenliği korunur: şifre aktarımı ve sahte bağlandı etiketi yok",()=>{
  const mail=read("../../admin/AdminMailConnectionsV2.jsx");
+ const rules=read("../../admin/mailAccountRules.js");
  assert.match(mail,/startMicrosoftMailOAuth/);
  assert.match(mail,/startGoogleMailOAuth/);
- assert.match(mail,/Aktif \+ OAuth bağlı/);
+ assert.match(mail,/mailAccountReadiness\(account, available\)/);
+ assert.match(mail,/state.ready \? "Hazır"/);
+ assert.match(rules,/ready: approved && oauth && sync && configured && active/);
+ assert.match(rules,/provider\?\.configured && provider\?\.adapterReady/);
  assert.doesNotMatch(mail,/password:\s*account\./);
 });
