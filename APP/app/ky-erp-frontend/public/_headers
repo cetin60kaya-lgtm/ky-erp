@@ -23,3 +23,8 @@
 
 /desen
   Cache-Control: no-store, no-cache, must-revalidate
+
+/ky-desen-release.json
+  Cache-Control: no-store, no-cache, must-revalidate
+/ky-desen.webmanifest
+  Cache-Control: no-store, no-cache, must-revalidate
