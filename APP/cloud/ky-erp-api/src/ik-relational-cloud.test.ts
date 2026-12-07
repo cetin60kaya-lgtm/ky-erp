@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   calculatePermanentPaymentPlan,
+  projectIkPermanentPlans,
   canonicalHrCompanyId,
   hrDateOnly,
   hrTodayIstanbul,
@@ -304,4 +305,15 @@ test("permanent payroll plan includes EK exactly once and uses a single payment 
   assert.deepEqual(calculatePermanentPaymentPlan(36000, 1000, 500, false, "BANKA_ELDEN", 30000), { bank: 30000, cash: 7500, paymentType: "Banka + Elden" });
   assert.deepEqual(calculatePermanentPaymentPlan(36500, 1000, 500, true, "Elden", 30000), { bank: 0, cash: 37500, paymentType: "Elden" });
   assert.deepEqual(calculatePermanentPaymentPlan(100, 0, 0, false, "BANKA_ELDEN", 200), { bank: 100, cash: 0, paymentType: "Banka + Elden" });
+});
+
+test("master and historical payment projections share the selected channel and reference EK", () => {
+ const employee={id:"synthetic",salary:55000,roadAllowance:1680,extraPaymentAmount:0,bankPaymentType:"Elden",paymentType:"Banka + Elden",bankAmount:30000,cashAmount:25000};
+ const [master]=projectIkPermanentPlans([employee]);
+ assert.equal(master.paymentType,"Elden");assert.equal(master.bankAmount,0);assert.equal(master.cashAmount,56680);
+ const historical=applyHistoricalEmployeeValues(employee,[{employee_id:"synthetic",field_name:"bankPaymentType",old_value:"Banka",effective_date:"2026-12-07"}],"2026-10-31");
+ const [october]=projectIkPermanentPlans([historical]);
+ assert.equal(october.paymentType,"Banka");assert.equal(october.bankAmount,56680);assert.equal(october.cashAmount,0);
+ const linked=projectIkPermanentPlans([{id:"reference",salary:40000,bankPaymentType:"Banka"},{id:"linked",salary:42000,baseEmployeeId:"reference",extraPaymentAmount:2000,roadAllowance:1000,bankPaymentType:"Elden"}])[1];
+ assert.equal(linked.effectiveBaseSalary,40000);assert.equal(linked.effectiveExtra,2000);assert.equal(linked.cashAmount,43000);
 });

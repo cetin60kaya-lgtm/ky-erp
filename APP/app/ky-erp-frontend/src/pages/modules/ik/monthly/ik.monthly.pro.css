@@ -2762,3 +2762,15 @@
 @media(max-width:600px){.ik-operation-feedback{top:12px;right:8px;left:8px;max-width:none}.ik-person-save-inline{max-width:calc(100vw - 48px)}}
 
 .ik-operation-feedback.write-uncertain,.ik-operation-feedback.checked{background:#fff7ed;border-color:#d97706;color:#92400e}
+
+/* IK master plan: fill the centered modal rather than leaving half blank. */
+.modal-bg .personnel-card-dialog .ik-card-payment-section{width:100%;max-width:none;grid-column:1/-1;box-sizing:border-box}
+.modal-bg .personnel-card-dialog .ik-card-payment-section .form{grid-template-columns:repeat(4,minmax(0,1fr))}
+.modal-bg .personnel-card-dialog .ik-card-payment-section .wide{grid-column:1/-1}
+.ik-card-payment-totals{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:8px 0 12px}
+.ik-card-payment-totals span{padding:9px 12px;border:1px solid #d6e2ef;background:#f5f8fc;border-radius:7px;color:#40536a;font-size:12px}
+.ik-card-payment-totals b{display:block;font-size:16px;color:#173a5c;margin-top:3px}
+.ik-master-plan-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:12px 0 6px}.ik-master-plan-heading small{color:#62768b}
+.ik-monthly-pro .ik-pro-finance-snapshot{grid-template-columns:repeat(6,minmax(0,1fr))}
+@media(max-width:1150px){.modal-bg .personnel-card-dialog .ik-card-payment-section .form{grid-template-columns:repeat(2,minmax(0,1fr))}.ik-monthly-pro .ik-pro-finance-snapshot{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:560px){.modal-bg .personnel-card-dialog .ik-card-payment-section .form,.ik-card-payment-totals{grid-template-columns:minmax(0,1fr)}.ik-monthly-pro .ik-pro-finance-snapshot{grid-template-columns:repeat(2,minmax(0,1fr))}.ik-master-plan-heading{align-items:flex-start;flex-direction:column}}
