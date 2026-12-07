@@ -1,6 +1,7 @@
 // @ts-nocheck
 import { Hono } from "hono";
 import { cors } from "hono/cors";
+import { createMailGatewayCors } from "./mail-gateway-cors.ts";
 import { getAuthenticatedUser } from "./auth-cloud.ts";
 import { canonicalAccountingRouteGuard } from "./accounting-canonical-route-guard";
 import base from "./main-entry";
@@ -112,7 +113,7 @@ async function dispatch(request:Request,env:Cloudflare.Env,ctx:ExecutionContext)
 // Preflight must complete without a database query; authenticate before looking
 // up a mailbox provider so anonymous requests cannot inspect schema or accounts.
 const gateway = new Hono<Env>();
-gateway.use("/api/*", cors({origin:allowedOrigin,allowMethods:["GET","POST","PATCH","PUT","DELETE","HEAD","OPTIONS"],allowHeaders:["Accept","Authorization","Content-Type","X-KYERP-Tenant-Slug","X-KYERP-Device","X-KYERP-Push-Device","X-KYERP-Push-Token","X-KYERP-Security-Timestamp","X-KYERP-Security-Signature","X-KYERP-Security-App-Version"],exposeHeaders:["Content-Length","Content-Type","ETag","X-Request-Id"],maxAge:86400,credentials:true}));
+gateway.use("/api/*", createMailGatewayCors(allowedOrigin));
 gateway.use("/api/*", async (c, next) => {
   const guarded = canonicalAccountingRouteGuard(new URL(c.req.url).pathname, c.req.method);
   if (!guarded) return next();

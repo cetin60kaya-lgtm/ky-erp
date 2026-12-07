@@ -1,5 +1,9 @@
 # KY ERP — PROJE KONTROL MERKEZİ
 
+## 07.12.2026 — KY DESEN gerçek tarayıcı CORS kabul hatası
+Kullanıcının DevTools kanıtı: /api/employee-portal/design-viewer/catalog OPTIONS yanıtı X-KYERP-Employee-Signature başlığını kabul etmiyor. #811 iç shell ve index CORS'u düzenledi; gerçek engel bütün /api/* isteklerinde OPTIONS'ı erken karşılayan main-entry-mail.ts gateway'inin sabit allowlist'iydi. Dört imzalı cihaz başlığı dış gateway'e eklendi; origin allowlist, auth, P-256 imza, nonce, firma ve dosya yayın kapsamı korunur. Gerçek Hono OPTIONS davranış testi ve yetkisiz POST regresyonu eklendi. Fiziksel cihazda model açılışı ayrı kabul.
+
+
 ## 07.12.2026 — Ortak DESEN hesap kaydı D1 güvenlik uyumu
 Kullanıcı ekranında hesap oluşturma 409; #805 kodu 0029 güvenlik trigger'ına uyumsuz PASSWORD_ONLY/28800 yazıyordu. Yalnız ayrılmış ortak DESEN kimliği canonical ANY_MFA/36000 kayıt politikasını kullanır; genel ERP MFA kuralı ve D1 trigger'ı değişmez. Turnstile ve parola sonrası ayrı imzalı, rota kısıtlı DESEN cihaz kayıt oturumu; onaylı cihazın özel anahtar imzası olmadan içerik yok. Normal ERP oturumuna, MFA yönetimine ve yenilemeye kapalı. 10 saniyelik otomatik liste yenilemesi devam eden isteği iptal etmez. Gerçek firma kaydı ve cihaz kabulü canlı test ile doğrulanacaktır; mevcut veri ve parolalara müdahale yok.
 
