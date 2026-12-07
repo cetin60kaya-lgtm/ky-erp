@@ -39,8 +39,8 @@ export function projectRevisionFiles(model:Row,relations:Row[]){
  });
  const operations=(Array.isArray(model.operations)?model.operations:[]).map((o:Row)=>{
   const rev=byAsset.get(t(o.placementFileId));
-  if(!rev||!["DETACHED","HISTORY"].includes(t(rev.state)))return o;
-  const replacement=approvedByGroup.get("PLACEMENT|"+t(rev.groupId))||"";
+  if(!rev||(!["DETACHED","HISTORY"].includes(t(rev.state))&&!(rev.state==="CANDIDATE"&&rev.invalidatedReason==="SOURCE_CHANGED")))return o;
+  const replacement=rev.state==="CANDIDATE"?t(o.placementFileId):approvedByGroup.get("PLACEMENT|"+t(rev.groupId))||"";
   return {...o,placementFileId:replacement,placementStatus:"WAITING",productionReady:false,manualPlacementConfirmed:false};
  });
  return {...model,files,operations,...(coverTouched?{mainImage:approvedCover?files.find((f:Row)=>assetOf(f)===t(approvedCover.file_asset_id))||null:null,metadata:{...obj(model.metadata),model360CoverManaged:true,model360ApprovedCoverId:t(approvedCover?.file_asset_id)}}:{})};
@@ -105,7 +105,7 @@ export async function mutateDesignRevision(c:Context<Env>,slug:string,modelId:st
   change(target,"CANDIDATE",{previousRelationId:parentId,sha256:proof!.sha256});
  }else if(action==="APPROVE"){
   for(const row of group){if(row!==target&&revisionInfo(row,model!,workflow).state==="APPROVED")change(row,"HISTORY");}
-  change(target,"APPROVED",{...(info.role==="MODEL_IMAGE"?{coverSelectionManaged:true}:{}),sha256:proof!.sha256,providerVersion:proof!.providerVersion,providerRevision:proof!.providerRevision,providerModifiedAt:proof!.providerModifiedAt});
+  change(target,"APPROVED",{...(info.role==="MODEL_IMAGE"?{coverSelectionManaged:true}:{}),sha256:proof!.sha256,providerVersion:proof!.providerVersion,providerRevision:proof!.providerRevision,providerModifiedAt:proof!.providerModifiedAt,invalidatedReason:""});
  }else if(action==="DETACH")change(target,"DETACHED",info.role==="MODEL_IMAGE"&&info.state==="APPROVED"?{coverSelectionManaged:true}:{});
  else change(target,"CANDIDATE",{sha256:proof!.sha256});
  const managedRows=rows.map(r=>({file_asset_id:r.asset_id,relation_type:r.relation_type,metadata:changes.has(r.relation_id)?JSON.stringify(changes.get(r.relation_id)):r.relation_metadata}));
