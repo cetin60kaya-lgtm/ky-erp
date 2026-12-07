@@ -6,8 +6,12 @@ import type { Context, Hono } from "hono";
 import { folderCandidates, folderError, folderSnapshot, INSERT_SELECTED_FOLDER_RELATIONS, isInModelFolder, MAX_FOLDER_SELECTION, MODEL_FOLDER_INDEX_FILTER, modelFolderIndexSegments, parseFolderSelection, selectedFolderRows } from "./model-folder-selection.ts";
 import { normalizeModelBoy, normalizeModelPrintArea } from "./model-file-boy";
 import { getAuthenticatedUser } from "./auth-cloud";
-import { archiveFileToCloudConnection, readFileHubAssetForMail } from "./file-hub-cloud-oauth";
+import { archiveFileToCloudConnection, readFileHubAssetForMail,readReadyDesignDrivePng } from "./file-hub-cloud-oauth";
 import { syncFileHubDesignModel } from "./file-hub-design-sync";
+import { DESIGN_REVISION_ROLES, revisionInfo, revisionRole, mutateDesignRevision } from "./desen-model-file-revisions";
+import { technicalPreviewName } from "./desen-cover-policy";
+import { viewerPsdProof } from "./file-hub-psd-proof.ts";
+import { readyDrivePreview } from "./desen-drive-ready-preview.ts";
 import { archiveDocumentIdentity } from "./e-belge-document-automation.ts";
 import { ingestIndexedFileHubEBelge } from "./e-belge-center-cloud.ts";
 
@@ -65,7 +69,9 @@ function mime(ext:string) {
 }
 async function scope(c:Context<AppEnv>,moduleKeys:string[],write=false) {
   const user=await getAuthenticatedUser(c) as Row|null;
-  const slug=text(c.req.header("X-KYERP-Tenant-Slug")||c.req.query("mainCompanySlug"));
+  const header=text(c.req.header("X-KYERP-Tenant-Slug")),query=text(c.req.query("mainCompanySlug"));
+  if(header&&query&&header!==query)throw Object.assign(Error("Firma kapsamı uyuşmuyor."),{code:"TENANT_SCOPE_CONFLICT",status:403});
+  const slug=header||query;
   if(!user||!slug)throw Object.assign(new Error("Oturum ve ana firma gereklidir."),{code:"UNAUTHORIZED",status:401});
   const own=text(user.mainCompanySlug||user.main_company_slug),role=upper(user.role);
   if(role!=="SUPER_ADMIN"&&(!own||own!==slug))throw Object.assign(new Error("Başka firmanın kartına erişilemez."),{code:"TENANT_FORBIDDEN",status:403});
@@ -85,7 +91,7 @@ function assignList(raw:unknown,primary:string){
   const seen=new Set<string>();
   return result.filter(x=>{const k=x.modelId+"|"+x.boy+"|"+x.printArea;if(seen.has(k))return false;seen.add(k);return true});
 }
-const DESEN_FILE_ROLES=["MODEL_IMAGE","MODEL_SOURCE","OUTGOING_DESIGN","PLACEMENT","SOURCE_PSD","SOURCE_AI","SOURCE_FILE","PLACEMENT_PDF"];
+const DESEN_FILE_ROLES=["REVISION_IMAGE","MODEL_IMAGE","MODEL_SOURCE","OUTGOING_DESIGN","PLACEMENT","SOURCE_PSD","SOURCE_AI","SOURCE_FILE","PLACEMENT_PDF"];
 const ACCOUNTING_FILE_ROLES=["INVOICE","DELIVERY_NOTE"];
 function allowedFileRoles(user:Row):string[]|null {
   const role=upper(user.role);
@@ -109,6 +115,7 @@ async function relateAssetToModels(c:Context<AppEnv>,slug:string,assetId:string,
       .bind(slug,assetId,linkedModelId,role).first<Row>();
     if(row){
       const existing=parseRelationMetadata(row.metadata);
+      if(existing.designRevision?.state==="DETACHED")throw Object.assign(Error("Bu bağlantı kaldırılmış. Önce geri alın."),{code:"REVISION_DETACHED",status:409});
       const unique=new Map<string,Row>();
       for(const item of [...(Array.isArray(existing.variants)?existing.variants:[]),...variants]){
         if(!item||typeof item!=="object")continue;
@@ -171,8 +178,24 @@ async function upload(c:Context<AppEnv>,id:string){
   const modelName=safeName(m.model_name);
   if(!modelName)throw Object.assign(new Error("Model adı boş."),{code:"MODEL_NAME_REQUIRED",status:422});
   const buffer=await file.arrayBuffer(),sha=await digest(buffer);
+  const bytes=new Uint8Array(buffer);
+  if(role==="MODEL_IMAGE"&&(technicalPreviewName(file.name)||!(picked.ext==="PNG"?bytes[0]===137&&bytes[1]===80&&bytes[2]===78&&bytes[3]===71:picked.ext==="WEBP"?new TextDecoder().decode(bytes.slice(0,4))==="RIFF"&&new TextDecoder().decode(bytes.slice(8,12))==="WEBP":bytes[0]===255&&bytes[1]===216&&bytes[2]===255)))throw Object.assign(Error("Gerçek model JPEG/PNG/WebP görseli gerekli."),{code:"MODEL_IMAGE_INVALID",status:422});
+  if(role==="PLACEMENT"&&new TextDecoder().decode(bytes.slice(0,5))!=="%PDF-")throw Object.assign(Error("Geçerli yerleşim PDF dosyası gerekli."),{code:"PLACEMENT_PDF_INVALID",status:422});
+  const revisionOf=text(form.get("revisionOf"));let revisionParent=null;
+  if(revisionOf){if(!DESIGN_REVISION_ROLES.includes(role)||assignments.some(a=>a.modelId!==id))throw Object.assign(Error("Revizyon tek model ve teknik dosya olmalıdır."),{code:"REVISION_SCOPE_CONFLICT",status:422});revisionParent=await c.env.DB.prepare("SELECT id,relation_type,metadata,updated_at FROM file_hub_relations WHERE main_company_slug=? AND entity_type='MODEL' AND entity_id=? AND id=?").bind(slug,id,revisionOf).first();if(!revisionParent||revisionRole(revisionParent.relation_type)!==role||parseRelationMetadata(revisionParent.metadata).designRevision?.state==="DETACHED"||text(form.get("revisionParentUpdatedAt"))!==text(revisionParent.updated_at))throw Object.assign(Error("Önceki dosya değişti. Yenileyin."),{code:"REVISION_STALE",status:409});}
   // Same physical source should be linked to additional model+BOY rows, not uploaded twice.
   // File name is part of the key so identical technical sheets with different names remain distinct.
+  const finishRevision=async(assetId)=>{
+    const relation=await c.env.DB.prepare("SELECT id,updated_at,metadata FROM file_hub_relations WHERE main_company_slug=? AND entity_type='MODEL' AND entity_id=? AND file_asset_id=? AND relation_type=? LIMIT 1").bind(slug,id,assetId,role).first();
+    if(!relation)return{relationId:null,revisionLinked:false,revisionError:"Dosya bağlantısı doğrulanamadı."};
+    const result={relationId:relation.id,relationUpdatedAt:relation.updated_at,revisionOf:revisionParent?.id||null};
+    if(!revisionParent)return result;
+    if(relation.id===revisionParent.id)return{...result,revisionLinked:true,unchanged:true};
+    const rev=parseRelationMetadata(relation.metadata).designRevision,parentGroup=parseRelationMetadata(revisionParent.metadata).designRevision?.groupId||(role==="MODEL_IMAGE"?"COVER":revisionParent.id);
+    if(rev?.groupId===parentGroup&&rev?.state!=="DETACHED")return{...result,revisionLinked:true};
+    try{await mutateDesignRevision(c,slug,id,text(user.id),{action:"GROUP",relationId:relation.id,parentRelationId:revisionParent.id,expectedUpdatedAt:relation.updated_at,parentUpdatedAt:revisionParent.updated_at});return{...result,revisionLinked:true};}
+    catch(e){return{...result,revisionLinked:false,revisionError:text(e.code)?text(e.message):"Dosya kaydedildi; revizyon grubuna bağlantı için listeyi yenileyin."};}
+  };
   const duplicate=await c.env.DB.prepare(
     `SELECT a.id,a.file_name,a.extension,a.mime_type,a.size_bytes,l.relative_path,l.storage_connection_id
        FROM file_hub_assets a JOIN file_hub_relations r ON r.file_asset_id=a.id AND r.main_company_slug=a.main_company_slug
@@ -187,13 +210,13 @@ async function upload(c:Context<AppEnv>,id:string){
       extension:duplicate.extension,fileName:duplicate.file_name,mimeType:duplicate.mime_type,
       sizeBytes:duplicate.size_bytes,sha256:sha,storageConnectionId:duplicate.storage_connection_id,
       relativePath:duplicate.relative_path});
-    return{assetId:text(duplicate.id),fileName:text(duplicate.file_name),role,
+    return{assetId:text(duplicate.id),...(!ACCOUNTING_FILE_ROLES.includes(role)?await finishRevision(text(duplicate.id)):{}),fileName:text(duplicate.file_name),role,
       linkedModels:[...new Set(assignments.map(x=>x.modelId))].length,duplicate:true,archived:true};
   }
   const stem=picked.document?picked.document.documentNo:
     safeName(file.name.replace(/\.[^.]+$/,""));
   // Gelen model dosyası/klasöründeki gerçek isim değiştirilmez (ör. MAMBI FT ÖLÇÜ.pdf).
-  const name=["OUTGOING_DESIGN","MODEL_SOURCE","PLACEMENT"].includes(role)
+  const name=revisionParent?safeName(stem).slice(0,85)+" REV-"+sha.slice(0,12)+"."+picked.ext.toLowerCase():["OUTGOING_DESIGN","MODEL_SOURCE","PLACEMENT"].includes(role)
     ? originalName : safeName(stem)+" "+modelName+"."+picked.ext.toLowerCase();
   const root=text(target.root_path).replace(/\\/g,"/").replace(/^\/+|\/+$/g,"");
   const relativePath=role==="MODEL_SOURCE"
@@ -204,13 +227,14 @@ async function upload(c:Context<AppEnv>,id:string){
     relativePath,fileName:name,mimeType:mime(picked.ext),bytes:buffer,noOverwrite:true,
   });
   const ts=stamp(),assetId=crypto.randomUUID();
+  const verifiedDesign=DESIGN_REVISION_ROLES.includes(role)&&text(stored.sha256).toLowerCase()===sha&&Number(stored.size)===file.size&&!!text(stored.modifiedAt);
   await c.env.DB.prepare("INSERT INTO file_hub_assets (id,main_company_slug,logical_key,file_name,extension,mime_type,size_bytes,status,source_type,preview_status,metadata,first_seen_at,last_seen_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'AVAILABLE','CLOUD_API','NONE',?,?,?,?,?)")
     .bind(assetId,slug,"GOOGLE_DRIVE:"+text(target.storage_connection_id)+":"+text(stored.id),name,picked.ext,mime(picked.ext),file.size,
-      JSON.stringify({provider:"GOOGLE_DRIVE",providerFileId:stored.id,sha256:sha,originalName:file.name,
+      JSON.stringify({provider:"GOOGLE_DRIVE",providerFileId:stored.id,sha256:sha,...(verifiedDesign?{providerSha256:sha,providerCreatedAt:stored.createdAt||null}:{}),originalName:file.name,
         modelId:id,modelName:text(m.model_name),sourceSubfolder,modelSelectedBy:text(user.id),createdFrom:"MODEL_CARD_DROP",webUrl:text(stored.webUrl)}),
       ts,ts,ts,ts).run();
   await c.env.DB.prepare("INSERT INTO file_hub_locations (id,main_company_slug,file_asset_id,storage_connection_id,provider_file_id,relative_path,location_role,is_available,provider_modified_at,last_seen_at,created_at,updated_at) VALUES (?,?,?,?,?,?,'PRIMARY',1,?,?,?,?)")
-    .bind(crypto.randomUUID(),slug,assetId,text(target.storage_connection_id),text(stored.id),relativePath,ts,ts,ts,ts).run();
+    .bind(crypto.randomUUID(),slug,assetId,text(target.storage_connection_id),text(stored.id),relativePath,verifiedDesign?text(stored.modifiedAt):ts,ts,ts,ts).run();
   await relateAssetToModels(c,slug,assetId,role,assignments,file.name,sha);
   let documentStatus="NOT_APPLICABLE",documentId="";
   if(role==="INVOICE"||role==="DELIVERY_NOTE"){
@@ -226,16 +250,20 @@ async function upload(c:Context<AppEnv>,id:string){
       extension:picked.ext,fileName:name,mimeType:mime(picked.ext),sizeBytes:file.size,
       sha256:sha,storageConnectionId:text(target.storage_connection_id),relativePath});
   }
-  return{assetId,fileName:name,role,relativePath,documentId,documentStatus,linkedModels:[...new Set(assignments.map(x=>x.modelId))].length,archived:true,duplicate:false};
+  return{assetId,...(!ACCOUNTING_FILE_ROLES.includes(role)?await finishRevision(assetId):{}),fileName:name,role,relativePath,documentId,documentStatus,linkedModels:[...new Set(assignments.map(x=>x.modelId))].length,archived:true,duplicate:false};
 }
 async function list(c:Context<AppEnv>,id:string){
-  const {slug,user}=await scope(c,["DESEN","IMALAT","BOYAHANE","MUHASEBE","E_BELGE"],false);await model(c,slug,id);
+  const {slug,user}=await scope(c,["DESEN","IMALAT","BOYAHANE","MUHASEBE","E_BELGE"],false);const modelRow=await c.env.DB.prepare("SELECT id,image_url,raw FROM model_records WHERE main_company_slug=? AND id=? AND deleted_at IS NULL").bind(slug,id).first();if(!modelRow)throw Object.assign(Error("Model bulunamadı."),{status:404});
+  const workflowRow=await c.env.DB.prepare("SELECT data FROM json_store WHERE main_company_slug=? AND scope='DESEN_WORKFLOW_MODEL' AND file_name=? LIMIT 1").bind(slug,id).first();
+  const workflow=parseRelationMetadata(workflowRow?.data);
   const allowed=allowedFileRoles(user);
   const rows=await c.env.DB.prepare(
-    "SELECT a.id,a.file_name,a.extension,a.size_bytes,a.created_at,a.status,r.relation_type,r.metadata relation_metadata,l.relative_path, d.id document_id,d.document_no,d.status document_status FROM file_hub_relations r JOIN file_hub_assets a ON a.id=r.file_asset_id AND a.main_company_slug=r.main_company_slug LEFT JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1 LEFT JOIN file_hub_relations dr ON dr.file_asset_id=a.id AND dr.main_company_slug=a.main_company_slug AND dr.entity_type='DOCUMENT' LEFT JOIN accounting_documents d ON d.id=dr.entity_id AND d.main_company_slug=dr.main_company_slug AND d.deleted_at IS NULL WHERE r.main_company_slug=? AND r.entity_type='MODEL' AND r.entity_id=? AND a.status='AVAILABLE' ORDER BY a.created_at DESC LIMIT 250"
+    "SELECT a.id,a.file_name,a.extension,a.size_bytes,a.created_at,a.status,a.preview_status,a.preview_storage_key,r.id relation_id,r.file_asset_id asset_id,r.updated_at relation_updated_at,r.relation_type,r.metadata relation_metadata,l.relative_path, d.id document_id,d.document_no,d.status document_status FROM file_hub_relations r JOIN file_hub_assets a ON a.id=r.file_asset_id AND a.main_company_slug=r.main_company_slug LEFT JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1 LEFT JOIN file_hub_relations dr ON dr.file_asset_id=a.id AND dr.main_company_slug=a.main_company_slug AND dr.entity_type='DOCUMENT' LEFT JOIN accounting_documents d ON d.id=dr.entity_id AND d.main_company_slug=dr.main_company_slug AND d.deleted_at IS NULL WHERE r.main_company_slug=? AND r.entity_type='MODEL' AND r.entity_id=? AND (a.status='AVAILABLE' OR json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.designRevision.state') IS NOT NULL) ORDER BY a.created_at DESC LIMIT 500"
   ).bind(slug,id).all<Row>();
-  return (rows.results||[]).filter((a:Row)=>allowed===null||allowed.includes(upper(a.relation_type))).map((a:Row)=>({id:a.id,fileName:a.file_name,role:a.relation_type,
-    relativePath:a.relative_path||"",variants:(()=>{try{return JSON.parse(a.relation_metadata||"{}").variants||[]}catch{return[]}})(),size:Number(a.size_bytes||0),documentId:a.document_id||null,
+  const canEdit=["SUPER_ADMIN","COMPANY_ADMIN","ADMIN","OWNER","COMPANY_OWNER"].includes(upper(user.role))||(Array.isArray(user.permissions)?user.permissions:[]).some(p=>upper(p.moduleKey||p.module_key)==="DESEN"&&(p.canUpdate===true||p.can_update===true||p.can_update===1));
+  return [...new Map((rows.results||[]).map(a=>[a.relation_id,a])).values()].filter((a:Row)=>(allowed===null||allowed.includes(upper(a.relation_type)))&&(canEdit||parseRelationMetadata(a.relation_metadata).designRevision?.state!=="DETACHED")).map((a:Row)=>({id:a.id,fileName:a.file_name,role:a.relation_type,
+    ...(DESIGN_REVISION_ROLES.includes(a.relation_type)?{revision:revisionInfo(a,modelRow,workflow),revisionEditable:canEdit,relationUpdatedAt:a.relation_updated_at}:{}),
+    status:a.status,previewReady:a.preview_status==="READY"&&!!a.preview_storage_key,relativePath:a.relative_path||"",variants:(()=>{try{return JSON.parse(a.relation_metadata||"{}").variants||[]}catch{return[]}})(),size:Number(a.size_bytes||0),documentId:a.document_id||null,
     documentNo:a.document_no||null,documentStatus:a.document_status||null,createdAt:a.created_at}));
 }
 /** Attach only explicitly selected indexed assets from this exact model folder. */
@@ -388,15 +416,30 @@ export function registerModelFileTransferRoutes(app:Hono<AppEnv>){
     try{return c.json({ok:true,data:await upload(c,c.req.param("modelId"))});}
     catch(e:any){return c.json(err(text(e.code)||"MODEL_UPLOAD_FAILED",text(e.message)||"Dosya yüklenemedi."),Number(e.status)||409);}
   });
+  app.post("/api/model-files/:modelId/revision",async c=>{
+    try{const {slug,user}=await scope(c,["DESEN"],true);const admin=["SUPER_ADMIN","COMPANY_ADMIN","ADMIN","OWNER","COMPANY_OWNER"].includes(upper(user.role));if(!admin&&!(Array.isArray(user.permissions)?user.permissions:[]).some(p=>upper(p.moduleKey||p.module_key)==="DESEN"&&(p.canUpdate===true||p.can_update===true||p.can_update===1)))throw Object.assign(Error("Desen düzenleme yetkisi gerekli."),{code:"DESEN_EDIT_FORBIDDEN",status:403});return c.json({ok:true,data:await mutateDesignRevision(c,slug,c.req.param("modelId"),text(user.id),await c.req.json())});}
+    catch(e){return c.json(err(text(e.code)||"DESEN_REVISION_FAILED",text(e.code)?text(e.message):"Kaynak veya sürüm doğrulanamadı. Dosya bilgilerini kontrol edin."),Number(e.status)||409);}
+  });
   app.get("/api/model-files/:modelId/file/:fileId",async c=>{
     try{
       const {slug,user}=await scope(c,["DESEN","IMALAT","BOYAHANE","MUHASEBE","E_BELGE"],false),id=c.req.param("modelId"),assetId=c.req.param("fileId");
       await model(c,slug,id);
-      const linked=await c.env.DB.prepare("SELECT relation_type FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='MODEL' AND entity_id=? LIMIT 1")
+      const linked=await c.env.DB.prepare("SELECT relation_type,metadata FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='MODEL' AND entity_id=? LIMIT 1")
         .bind(slug,assetId,id).first<Row>();
       const allowed=allowedFileRoles(user);
-      if(!linked||(allowed!==null&&!allowed.includes(upper(linked.relation_type))))
+      if(!linked||parseRelationMetadata(linked.metadata).designRevision?.state==="DETACHED"||(allowed!==null&&!allowed.includes(upper(linked.relation_type))))
         throw Object.assign(new Error("Dosya bu modelde yetkinizle erişilebilir değil."),{code:"FILE_FORBIDDEN",status:404});
+      const asset=await c.env.DB.prepare("SELECT extension,file_name FROM file_hub_assets WHERE main_company_slug=? AND id=? AND status='AVAILABLE'").bind(slug,assetId).first();
+      if(!asset)throw Object.assign(Error("Dosya bulunamadı."),{status:404,code:"FILE_NOT_FOUND"});
+      if(["PSD","PSB"].includes(upper(asset.extension))){
+        const sources=(await c.env.DB.prepare("SELECT a.id asset_id,a.main_company_slug,a.extension,a.file_name,a.size_bytes,a.metadata asset_metadata,a.preview_status,a.preview_storage_key,l.provider_file_id,l.storage_connection_id,l.provider_modified_at,l.relative_path,json_extract(CASE WHEN json_valid(a.metadata) THEN a.metadata ELSE '{}' END,'$.providerSha256') publication_sha256 FROM file_hub_assets a JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1 WHERE a.main_company_slug=? AND a.id=? AND a.status='AVAILABLE' LIMIT 2").bind(slug,assetId).all()).results||[];
+        const proof=sources.length===1?viewerPsdProof(sources[0]):null;
+        const preview=proof?await c.env.FILES.get(sources[0].preview_storage_key):null;
+        let body=proof&&preview&&preview.size===proof.bytes?preview.body:null;
+        if(!body&&sources.length===1){const row={...sources[0],relation_type:linked.relation_type,relation_metadata:linked.metadata};const ready=readyDrivePreview(row);if(ready){try{body=(await readReadyDesignDrivePng(c,slug,row,ready)).bytes;}catch{throw Object.assign(Error("Hazır PNG kaynağı değişmiş; güncel dosyayı bağlayın."),{code:"PSD_PREVIEW_REQUIRED",status:409});}}}
+        if(!body)throw Object.assign(Error("Doğrulanmış tam PNG önizlemesi hazır değil."),{code:"PSD_PREVIEW_REQUIRED",status:409});
+        return new Response(body,{headers:{"Content-Type":"image/png","Content-Disposition":"attachment; filename*=UTF-8''"+encodeURIComponent(text(asset.file_name).replace(/\.[^.]+$/,"")+"_ONIZLEME.png"),"Cache-Control":"private,no-store","X-Content-Type-Options":"nosniff"}});
+      }
       const item=await readFileHubAssetForMail(c,slug,assetId,25*1024*1024);
       return new Response(item.bytes,{headers:{"Content-Type":item.mimeType,"Content-Disposition":"inline; filename*=UTF-8''"+encodeURIComponent(item.fileName),"Cache-Control":"private,no-store"}});
     }catch(e:any){return c.json(err(text(e.code)||"FILE_DOWNLOAD_FAILED",text(e.message)),Number(e.status)||409);}

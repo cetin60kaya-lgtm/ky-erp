@@ -362,7 +362,11 @@ async function upsertCloudFile(c: Context<AppEnv>, slug: string, connectionId: s
     if (changed) {
       // JPEG değiştiyse eski küçük önizlemeyi bir sonraki görüntülemede yeniden üret.
       const previewChanged = text(location.provider_modified_at) !== text(item.modifiedAt) ||
-        text(oldMeta.checksum) !== text(item.checksum);
+        text(oldMeta.checksum) !== text(item.checksum) || (Boolean(oldMeta.providerSha256&&sourceMetadata.providerSha256)&&text(oldMeta.providerSha256)!==text(sourceMetadata.providerSha256));
+      const invalidation=previewChanged?[
+        c.env.DB.prepare(`UPDATE model_records SET image_url=NULL,raw=json_set(CASE WHEN json_valid(raw) THEN raw ELSE '{}' END,'$.imageUrl','','$.thumbnailUrl','','$.mainImage',NULL,'$.model360ApprovedCoverId',''),updated_at=? WHERE main_company_slug=? AND deleted_at IS NULL AND json_extract(CASE WHEN json_valid(raw) THEN raw ELSE '{}' END,'$.model360CoverManaged')=1 AND json_extract(CASE WHEN json_valid(raw) THEN raw ELSE '{}' END,'$.model360ApprovedCoverId')=? AND EXISTS(SELECT 1 FROM file_hub_relations r WHERE r.main_company_slug=model_records.main_company_slug AND r.entity_type='MODEL' AND r.entity_id=model_records.id AND r.file_asset_id=? AND r.relation_type IN ('MODEL_IMAGE','REVISION_IMAGE') AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.designRevision.state')='APPROVED')`).bind(seenAt,slug,location.asset_id,location.asset_id),
+        c.env.DB.prepare(`UPDATE file_hub_relations SET metadata=json_set(metadata,'$.designRevision.state','CANDIDATE','$.designRevision.invalidatedReason','SOURCE_CHANGED','$.designRevision.changedAt',?,'$.viewerPublished',0),updated_at=? WHERE main_company_slug=? AND file_asset_id=? AND entity_type='MODEL' AND json_extract(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,'$.designRevision.state')='APPROVED'`).bind(seenAt,seenAt,slug,location.asset_id)
+      ]:[];
       await c.env.DB.batch([c.env.DB.prepare(`UPDATE file_hub_assets
           SET file_name=?,extension=?,mime_type=?,size_bytes=?,status='AVAILABLE',source_type='CLOUD_API',
               last_seen_at=?,updated_at=?,metadata=?,
@@ -370,6 +374,7 @@ async function upsertCloudFile(c: Context<AppEnv>, slug: string, connectionId: s
               preview_storage_key=CASE WHEN ?=1 THEN NULL ELSE preview_storage_key END
           WHERE id=? AND main_company_slug=?`)
         .bind(fileName, extension || null, text(item.mimeType) || null, Number(item.size || 0), seenAt, seenAt, JSON.stringify(sourceMetadata), previewChanged ? 1 : 0, previewChanged ? 1 : 0, location.asset_id, slug),
+      ...invalidation,
       c.env.DB.prepare(`UPDATE file_hub_locations SET provider_file_id=?,relative_path=?,is_available=1,provider_modified_at=?,last_seen_at=?,updated_at=? WHERE id=?`)
         // Six SQL placeholders: provider id, path, modification time, last seen, updated, location id.
         .bind(text(item.id), relativePath, text(item.modifiedAt) || null, seenAt, seenAt, location.id)]);
@@ -448,7 +453,7 @@ async function syncCloudDesignBinding(c:Context<AppEnv>,slug:string,connectionId
   // Provider identity wins on all four DESEN purposes, not just MODEL.jpg.
   // An old relation must not be silently replaced by a filename after rename.
   const existingLinks=await c.env.DB.prepare(
-    "SELECT DISTINCT r.entity_id,r.relation_type,r.source,m.id,m.model_name,m.company_id,m.customer_id,m.status,m.deleted_at FROM file_hub_relations r LEFT JOIN model_records m ON m.id=r.entity_id AND m.main_company_slug=r.main_company_slug WHERE r.main_company_slug=? AND r.file_asset_id=? AND r.entity_type='MODEL'"
+    "SELECT DISTINCT r.entity_id,r.relation_type,r.source,r.metadata,m.id,m.model_name,m.company_id,m.customer_id,m.status,m.deleted_at FROM file_hub_relations r LEFT JOIN model_records m ON m.id=r.entity_id AND m.main_company_slug=r.main_company_slug WHERE r.main_company_slug=? AND r.file_asset_id=? AND r.entity_type='MODEL'"
   ).bind(slug,fileAssetId).all<Row>();
   const linked=existingLinks.results||[];
   const isRgb=purposeCode==="MODEL_IMAGE";
@@ -460,7 +465,7 @@ async function syncCloudDesignBinding(c:Context<AppEnv>,slug:string,connectionId
       (text(row.relation_type)===relationType||(isRgb&&text(row.relation_type)==="REVISION_IMAGE")));
     if(!compatible)return null;
     // Reviewed historical archive relations must not drive the legacy cover or operation updater.
-    const unique=[...new Map(linked.filter(row=>text(row.source)!=="DESEN_ARCHIVE_REVIEW").map(row=>[text(row.id),row])).values()];
+    const unique=[...new Map(linked.filter(row=>text(row.source)!=="DESEN_ARCHIVE_REVIEW"&&!["DETACHED","HISTORY"].includes(text(json(row.metadata).designRevision?.state))).map(row=>[text(row.id),row])).values()];
     if(!unique.length)return null;
     // Existing multi-model outgoing PSDs retain every explicit relation.
     // For a non-shared source do not guess which one owns the file.
@@ -611,8 +616,8 @@ async function googleUpload(token:string,parentId:string,fileName:string,mimeTyp
   if(noOverwrite&&existing)throw Object.assign(new Error("Aynı isimli dosya Drive arşivinde mevcut; orijinalin üzerine yazılmadı."),{code:"ARCHIVE_NAME_COLLISION",status:409});
   const updateId=text(existing?.id),method=updateId?"PATCH":"POST";
   const initUrl=updateId
-    ?`https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(updateId)}?uploadType=resumable&fields=id,name,mimeType,size,modifiedTime,webViewLink`
-    :"https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,mimeType,size,modifiedTime,webViewLink";
+    ?`https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(updateId)}?uploadType=resumable&fields=id,name,mimeType,size,createdTime,modifiedTime,sha256Checksum,webViewLink`
+    :"https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,mimeType,size,createdTime,modifiedTime,sha256Checksum,webViewLink";
   const metadata=updateId?{name:fileName}:{name:fileName,parents:[parentId||"root"]};
   const init=await fetch(initUrl,{method,headers:{Authorization:`Bearer ${token}`,"Content-Type":"application/json; charset=UTF-8","X-Upload-Content-Type":mimeType||"application/octet-stream","X-Upload-Content-Length":String(bytes.byteLength)},body:JSON.stringify(metadata)});
   if(!init.ok)throw Object.assign(new Error(`Google Drive upload oturumu HTTP ${init.status} döndürdü.`),{code:"GOOGLE_UPLOAD_SESSION_FAILED",status:init.status});
@@ -620,7 +625,7 @@ async function googleUpload(token:string,parentId:string,fileName:string,mimeTyp
   const upload=await fetch(location,{method:"PUT",headers:{"Content-Type":mimeType||"application/octet-stream","Content-Length":String(bytes.byteLength)},body:bytes});
   const payload=await upload.json().catch(()=>({})) as Row;
   if(!upload.ok)throw Object.assign(new Error(text(payload?.error?.message)||`Google Drive upload HTTP ${upload.status} döndürdü.`),{code:"GOOGLE_UPLOAD_FAILED",status:upload.status});
-  return{id:text(payload.id||updateId),name:text(payload.name||fileName),webUrl:text(payload.webViewLink||existing?.webViewLink),provider:"GOOGLE_DRIVE"};
+  return{id:text(payload.id||updateId),name:text(payload.name||fileName),webUrl:text(payload.webViewLink||existing?.webViewLink),provider:"GOOGLE_DRIVE",sha256:text(payload.sha256Checksum),size:Number(payload.size||0),createdAt:text(payload.createdTime),modifiedAt:text(payload.modifiedTime)};
 }
 function microsoftChildrenUrl(driveId:string,parentId:string){
   if(driveId)return parentId&&parentId!=="root"
@@ -2101,7 +2106,7 @@ export async function archiveVerifiedIsnetGoogleOriginal(c:Context<AppEnv>,slug:
 
 
 // Historical archive proof: only Google reads, no upsert, no design sync, no cover or publication write.
-export async function readDesenArchiveDriveProof(c:Context<AppEnv>,slug:string,row:Row,role:string,verifyPlacementBytes=false){
+export async function readDesenArchiveDriveProof(c:Context<AppEnv>,slug:string,row:Row,role:string,verifyPlacementBytes=false,allowMissingIndexedHash=false){
   const connectionId=text(row.storage_connection_id),fileId=text(row.provider_file_id);
   const {link,accessToken}=await connectionAccount(c,slug,connectionId);
   if(upper(link.provider_type)!=="GOOGLE_DRIVE"||Number(link.is_active)!==1||upper(link.sync_mode)!=="CLOUD_API")throw Error("ARCHIVE_CONNECTION_CHANGED");
@@ -2110,7 +2115,7 @@ export async function readDesenArchiveDriveProof(c:Context<AppEnv>,slug:string,r
   const meta=await providerJson("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(fileId)+"?fields=id,name,parents,trashed,modifiedTime,sha256Checksum,version,headRevisionId,size&supportsAllDrives=true",accessToken);
   const hash=text(meta.sha256Checksum).toLowerCase(),version=text(meta.version),headRevisionId=text(meta.headRevisionId);
   if(!rootId||text(meta.id)!==fileId||meta.trashed!==false||text(meta.name)!==text(row.file_name)||text(meta.modifiedTime)!==text(row.provider_modified_at)||
-     !/^[a-f0-9]{64}$/.test(hash)||hash!==text(row.provider_sha256).toLowerCase()||!/^\d+$/.test(version)||!headRevisionId||
+     !/^[a-f0-9]{64}$/.test(hash)||((!allowMissingIndexedHash||text(row.provider_sha256))&&hash!==text(row.provider_sha256).toLowerCase())||!/^\d+$/.test(version)||!headRevisionId||
      !Number.isSafeInteger(Number(meta.size))||Number(meta.size)<=0||Number(meta.size)!==Number(row.size_bytes)||!Array.isArray(meta.parents)||meta.parents.length!==1)
     throw Error("ARCHIVE_PROVIDER_REVISION_CHANGED");
   let parent=text(meta.parents[0]);const ancestors:{id:string;name:string}[]=[],visited=new Set<string>();
