@@ -156,6 +156,35 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
       c.header("Cache-Control","private, no-store");return c.json({ok:true,data:{mainCompanySlug:a.tenant,...data}});
     }catch{return c.json(err("COMMERCIAL_HISTORY_UNAVAILABLE","Cari/model ilişkisi veya fiyat geçmişi doğrulanamadı."),422)}
   });
+  // Resolve an archived provider original for the saved draft, not a generated PDF.
+  // Never use a different tenant, issuer, recipient or document kind as a silent fallback.
+  app.get("/api/e-belge/operator-draft-visual-source",async c=>{
+    const a=await operatorAccess(c,"GET");if(!a)return c.json(err("FORBIDDEN","Firma erişimi gerekli."),403);
+    const draftId=clean(c.req.query("draftId"));
+    if(!idOk(draftId))return c.json(err("INVALID_DRAFT","Geçerli kayıtlı taslak gerekli."),400);
+    try{
+      const draft=await read(c,a.tenant,draftId);
+      if(!draft||draft.state==="CANCELLED"||draft.provider_key!=="ISNET")return c.json(err("SOURCE_DRAFT_REQUIRED","Kayıtlı İşNet taslağı gerekli."),404);
+      const company=await party(c,a.tenant,clean(draft.party_company_id));
+      const owner=await c.env.DB.prepare("SELECT tax_number FROM main_companies WHERE slug=? AND is_active=1 LIMIT 1").bind(a.tenant).first<Row>();
+      const issuer=clean(owner?.tax_number),recipient=clean(company?.tax_no);
+      if(!/^\d{10,11}$/.test(issuer)||!/^\d{10,11}$/.test(recipient))return c.json(err("SOURCE_IDENTITY_REQUIRED","Firma veya cari vergi kimliği doğrulanamadı."),409);
+      const meta="CASE WHEN json_valid(d.raw_metadata) THEN d.raw_metadata ELSE '{}' END";
+      const family=draft.kind==="DISPATCH"?"(d.document_type LIKE '%IRSALIYE%' OR d.document_type LIKE '%DISPATCH%' OR d.document_type LIKE '%DESPATCH%')":"(d.document_type LIKE '%FATURA%' OR d.document_type LIKE '%INVOICE%' OR d.document_type LIKE '%ARSIV%')";
+      const row=await c.env.DB.prepare(`SELECT d.id,d.document_no,d.issue_date,d.uuid,d.xml_file_asset_id,d.pdf_file_asset_id FROM accounting_documents d
+        JOIN file_hub_assets x ON x.id=d.xml_file_asset_id AND x.main_company_slug=d.main_company_slug AND UPPER(x.extension)='XML' AND x.status='AVAILABLE'
+        JOIN file_hub_assets p ON p.id=d.pdf_file_asset_id AND p.main_company_slug=d.main_company_slug AND UPPER(p.extension)='PDF' AND p.status='AVAILABLE'
+        WHERE d.main_company_slug=? AND d.party_company_id=? AND d.direction='OUTGOING' AND d.deleted_at IS NULL
+        AND COALESCE(d.record_scope,'OFFICIAL')='OFFICIAL' AND UPPER(d.provider_type)='ISNET' AND ${family}
+        AND json_extract(${meta},'$.ublVerified')=1 AND json_extract(${meta},'$.supplierTaxNo')=? AND json_extract(${meta},'$.customerTaxNo')=?
+        AND json_extract(${meta},'$.profileId')=? AND COALESCE(d.uuid,'')<>'' AND COALESCE(d.document_no,'')<>''
+        AND d.xml_file_asset_id<>d.pdf_file_asset_id AND date(d.issue_date)<=date(?)
+        AND UPPER(COALESCE(d.status,'')) NOT IN ('CANCELLED','CANCELED','REJECTED','IPTAL','REDDEDILDI')
+        ORDER BY date(d.issue_date) DESC,d.document_no DESC,d.id DESC LIMIT 1`).bind(a.tenant,company!.id,issuer,recipient,draft.payload.scenario,draft.payload.issueDate).first<Row>();
+      c.header("Cache-Control","private, no-store");
+      return c.json({ok:true,data:{mainCompanySlug:a.tenant,draftId,version:draft.version,kind:draft.kind,partyId:draft.party_company_id,source:row?{documentId:row.id,documentNo:row.document_no,issueDate:row.issue_date,ettn:row.uuid,issuerTaxNo:issuer,recipientTaxNo:recipient,xmlAssetId:row.xml_file_asset_id,pdfAssetId:row.pdf_file_asset_id}:null}});
+    }catch{return c.json(err("VISUAL_SOURCE_UNAVAILABLE","İşNet özgün belge kaynağı okunamadı."),503)}
+  });
   app.get("/api/e-belge/operator-dispatch-defaults",async c=>{
     const a=await operatorAccess(c,"GET");if(!a)return c.json(err("FORBIDDEN","Firma erişimi gerekli."),403);
     const partyId=clean(c.req.query("partyId"));
