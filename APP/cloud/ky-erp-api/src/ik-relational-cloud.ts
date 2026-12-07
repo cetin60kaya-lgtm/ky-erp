@@ -686,6 +686,280 @@ async function saveAdjustment(c:Context<AppEnv>){
   return error(c,410,"IK_LEGACY_WRITE_RETIRED","Mali hareket kaydı için güncel İK Aylık ekranını kullanın.");
 }
 
+// Referans maaşı veya sabit EK güncellendiğinde bağlı personelin gerçek
+// ücret tabanı bordrodan farklı kalmasın; eski hareket tutarlarını değiştirme.
+async function currentRealSalary(c: Context<AppEnv>, companyId: string, employeeId: string, movementDate = "") {
+  const employee = await first(c, `SELECT salary,road_allowance,overtime_hourly_base
+    FROM hr_monthly_employees WHERE id=? AND main_company_id=? LIMIT 1`, [employeeId, companyId]);
+  if (!employee) return null;
+  const card = await first(c, "SELECT base_employee_id,extra_payment_amount FROM ik_person_card_settings WHERE employee_id=? AND main_company_id=? LIMIT 1", [employeeId, companyId]);
+  const referenceId = text(card?.base_employee_id);
+  const reference = referenceId
+    ? await first(c, "SELECT salary FROM hr_monthly_employees WHERE id=? AND main_company_id=? LIMIT 1", [referenceId, companyId])
+    : null;
+  const real = resolveReferencePay(employee.salary, reference?.salary, card?.extra_payment_amount, Boolean(referenceId));
+  if (movementDate) {
+    const period = movementDate.slice(0,7);
+    const periodEnd = `${period}-${String(new Date(number(period.slice(0,4)),number(period.slice(5,7)),0).getDate()).padStart(2,"0")}`;
+    const [allEmployees, changes] = await Promise.all([monthlyRows(c,companyId), all(c,"SELECT employee_id,field_name,old_value,new_value,effective_date,created_at FROM ik_employee_change_history WHERE main_company_id=? AND effective_date>?",[companyId,periodEnd])]);
+    const calc = await personCardCalc(c,companyId,employeeId);
+    const projected = projectIkPermanentPlans(allEmployees.map(row=>applyHistoricalEmployeeValues(text(row.id)===employeeId ? {...row,deductionHourlyBase:calc.deductionHourlyBase} : row,changes,periodEnd)));
+    const dated = projected.find(row=>text(row.id)===employeeId);
+    if (dated) return { ...employee, realSalary: Boolean(dated.baseEmployeeId) ? number(dated.effectiveBaseSalary)+number(dated.effectiveExtra) : number(dated.salary), road_allowance:dated.roadAllowance, overtime_hourly_base:dated.overtimeHourlyBase, datedDeductionHourlyBase:dated.deductionHourlyBase };
+  }
+  return { ...employee, realSalary: real.actualSalary };
+}
+
+async function overtimeAmountForEmployee(c: Context<AppEnv>, companyId: string, employeeId: string, hours: number, multiplierValue: unknown, movementDate = "") {
+  const employee = await currentRealSalary(c, companyId, employeeId, movementDate);
+  if (!employee) return 0;
+  const salary = number(employee.realSalary);
+  const divisor = number(employee.overtime_hourly_base) || 225;
+  return calculateOvertimeAmount(salary, hours, multiplierValue, divisor);
+}
+
+const IK_PERSON_CARD_CALC_SCOPE = "IK_PERSON_CARD_CALC";
+const IK_LEAVE_PROFILE_SCOPE = "IK_LEAVE_PROFILE";
+const IK_LEAVE_BALANCE_ADJUSTMENT_SCOPE = "IK_LEAVE_BALANCE_ADJUSTMENT";
+const IK_LEAVE_CASH_REQUEST_SCOPE = "IK_LEAVE_CASH_REQUEST";
+
+function fullYearsBetween(startValue: unknown, endValue: unknown) {
+  const start = hrDateOnly(startValue);
+  const end = hrDateOnly(endValue);
+  if (!start || !end || end < start) return 0;
+  let years = number(end.slice(0, 4)) - number(start.slice(0, 4));
+  if (end.slice(5) < start.slice(5)) years -= 1;
+  return Math.max(0, years);
+}
+
+function anniversaryInYear(dateValue: unknown, year: number) {
+  const date = hrDateOnly(dateValue);
+  if (!date || !year) return "";
+  const month = number(date.slice(5, 7));
+  const day = number(date.slice(8, 10));
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return String(year) + "-" + String(month).padStart(2, "0") + "-" + String(Math.min(day, lastDay)).padStart(2, "0");
+}
+
+export function calculateStatutoryAnnualLeave(hireDateValue: unknown, birthDateValue: unknown, asOfValue: unknown = hrTodayIstanbul()) {
+  const hireDate = hrDateOnly(hireDateValue);
+  const birthDate = hrDateOnly(birthDateValue);
+  const asOf = hrDateOnly(asOfValue) || hrTodayIstanbul();
+  const serviceYears = fullYearsBetween(hireDate, asOf);
+  const age = birthDate ? fullYearsBetween(birthDate, asOf) : null;
+  let entitlementDays = serviceYears < 1 ? 0 : serviceYears <= 5 ? 14 : serviceYears < 15 ? 20 : 26;
+  if (serviceYears >= 1 && age !== null && (age <= 18 || age >= 50)) entitlementDays = Math.max(entitlementDays, 20);
+  const anniversaryThisYear = anniversaryInYear(hireDate, number(asOf.slice(0, 4)));
+  const nextEntitlementDate = !hireDate ? "" : anniversaryThisYear > asOf
+    ? anniversaryThisYear
+    : anniversaryInYear(hireDate, number(asOf.slice(0, 4)) + 1);
+  return { hireDate, birthDate, asOf, serviceYears, age, entitlementDays, nextEntitlementDate, eligible: serviceYears >= 1 };
+}
+
+type LeaveProfile = {
+  birthDate: string;
+  adjustments: Row[];
+  carryoverBasisYear?: string;
+  updatedAt?: string;
+};
+
+function leaveProfileFileName(companyId: string, employeeId: string) {
+  return companyId + ":" + employeeId;
+}
+
+function parseLeaveProfile(row: Row | null | undefined): LeaveProfile {
+  try {
+    const parsed = JSON.parse(text(row?.data) || "{}") as Row;
+    return {
+      birthDate: hrDateOnly(parsed.birthDate),
+      adjustments: Array.isArray(parsed.adjustments) ? parsed.adjustments as Row[] : [],
+      carryoverBasisYear: text(parsed.carryoverBasisYear),
+      updatedAt: text(parsed.updatedAt || row?.updated_at),
+    };
+  } catch {
+    return { birthDate: "", adjustments: [] };
+  }
+}
+
+export function calculateAnnualLeaveBalance(input: { entitlement: number; carryover: number; adjustment: number; used: number; planned?: number }) {
+  const annualRight = Math.round((input.entitlement + input.carryover + input.adjustment) * 2) / 2;
+  const usedDays = Math.round(input.used * 2) / 2;
+  const balance = Math.round((annualRight - usedDays) * 2) / 2;
+  const plannedDays = Math.round((input.planned || 0) * 2) / 2;
+  return { annualRight, usedDays, balance, projectedBalance: Math.round((balance - plannedDays) * 2) / 2, excessDays: Math.max(0, -balance) };
+}
+
+export function leaveAdjustmentTotal(profile: LeaveProfile | null | undefined, year = hrTodayIstanbul().slice(0, 4)) {
+  // A correction belongs to its recorded year. It must not be re-added in every later year.
+  return (profile?.adjustments || [])
+    .filter((item) => hrDateOnly(item.date || item.createdAt).startsWith(year))
+    .reduce((sum, item) => sum + number(item.days), 0);
+}
+export function annualLeaveDaysForYear(plan: Row, year: string): number {
+  let calculation: Row = {};
+  try {
+    calculation = typeof plan.calculation_json === "string"
+      ? JSON.parse(plan.calculation_json) as Row
+      : {};
+  } catch {}
+  const details = Array.isArray(plan.dayDetails) ? plan.dayDetails : Array.isArray(calculation.dayDetails) ? calculation.dayDetails : null;
+  if (details && details.length) {
+    return Math.round(details.filter((day: Row) => hrDateOnly(day.date).startsWith(year))
+      .reduce((sum: number, day: Row) => sum + number(day.counted), 0) * 2) / 2;
+  }
+  const start = hrDateOnly(plan.startDate || plan.start_date);
+  return start.startsWith(year) ? number(plan.countedDays ?? plan.counted_days ?? plan.day_count) : 0;
+}
+async function annualUsedForYear(c: Context<AppEnv>, companyId: string, employeeId: string, year: string, excludingPlanId = "") {
+  const [managed, legacy] = await Promise.all([
+    all(c, `SELECT id,start_date,counted_days,calculation_json FROM ik_leave_plans
+      WHERE main_company_id=? AND employee_id=? AND status IN ('APPROVED','TAKEN') AND id<>?`,
+      [companyId,employeeId,excludingPlanId]),
+    all(c, `SELECT l.start_date,l.day_count,l.record_type FROM hr_leave_records_v2 l
+      JOIN hr_monthly_employees e ON e.id=l.employee_id
+      WHERE e.main_company_id=? AND l.employee_id=?
+      AND (l.document_path IS NULL OR l.document_path NOT LIKE 'ik-leave-plan:%')`,
+      [companyId,employeeId]),
+  ]);
+  return Math.round((managed.reduce((total, row) => total + annualLeaveDaysForYear(row, year), 0)
+    + legacy.filter((row) => financeKey(row.record_type).includes("YILLIK")).reduce((total, row) => total + annualLeaveDaysForYear(row, year), 0)) * 2) / 2;
+}
+
+function parseLeaveAdjustment(row: Row | null | undefined): Row | null {
+  try {
+    const parsed = JSON.parse(text(row?.data) || "{}") as Row;
+    const employeeId = text(parsed.employeeId);
+    if (!employeeId) return null;
+    return {
+      id: text(parsed.id || row?.id),
+      employeeId,
+      date: hrDateOnly(parsed.date),
+      days: number(parsed.days),
+      reason: text(parsed.reason),
+      actor: text(parsed.actor),
+      createdAt: text(parsed.createdAt || row?.created_at),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function leaveAdjustmentRows(c: Context<AppEnv>, companyId: string, employeeId = ""): Promise<Row[]> {
+  const prefix = employeeId ? companyId + ":" + employeeId + ":%" : companyId + ":%";
+  const rows = await all(
+    c,
+    "SELECT id,file_name,data,created_at FROM json_store WHERE scope=? AND main_company_slug=? AND file_name LIKE ? ORDER BY created_at ASC",
+    [IK_LEAVE_BALANCE_ADJUSTMENT_SCOPE, companyId, prefix],
+  ).catch(() => []);
+  return rows.map(parseLeaveAdjustment).filter(Boolean) as Row[];
+}
+
+async function leaveProfile(c: Context<AppEnv>, companyId: string, employeeId: string): Promise<LeaveProfile> {
+  const [row, adjustmentRows] = await Promise.all([
+    first(c, "SELECT data,updated_at FROM json_store WHERE scope=? AND main_company_slug=? AND file_name=? LIMIT 1", [IK_LEAVE_PROFILE_SCOPE, companyId, leaveProfileFileName(companyId, employeeId)]).catch(() => null),
+    leaveAdjustmentRows(c, companyId, employeeId),
+  ]);
+  const profile = parseLeaveProfile(row);
+  profile.adjustments = [...profile.adjustments, ...adjustmentRows].sort((a, b) => text(a.createdAt).localeCompare(text(b.createdAt)));
+  return profile;
+}
+
+async function leaveProfileMap(c: Context<AppEnv>, companyId: string): Promise<Map<string, LeaveProfile>> {
+  const [rows, adjustmentRows] = await Promise.all([
+    all(c, "SELECT file_name,data,updated_at FROM json_store WHERE scope=? AND main_company_slug=? AND file_name LIKE ?", [IK_LEAVE_PROFILE_SCOPE, companyId, companyId + ":%"]).catch(() => []),
+    leaveAdjustmentRows(c, companyId),
+  ]);
+  const prefix = companyId + ":";
+  const result = new Map<string, LeaveProfile>();
+  for (const row of rows) {
+    const fileName = text(row.file_name);
+    if (!fileName.startsWith(prefix)) continue;
+    result.set(fileName.slice(prefix.length), parseLeaveProfile(row));
+  }
+  for (const adjustment of adjustmentRows) {
+    const employeeId = text(adjustment.employeeId);
+    if (!employeeId) continue;
+    const profile = result.get(employeeId) || { birthDate: "", adjustments: [] };
+    profile.adjustments.push(adjustment);
+    profile.adjustments.sort((a, b) => text(a.createdAt).localeCompare(text(b.createdAt)));
+    result.set(employeeId, profile);
+  }
+  return result;
+}
+
+async function leaveCashRequests(c: Context<AppEnv>, companyId: string): Promise<Row[]> {
+  const rows = await all(c, "SELECT id,file_name,data,created_at,updated_at FROM json_store WHERE scope=? AND main_company_slug=? ORDER BY updated_at DESC", [IK_LEAVE_CASH_REQUEST_SCOPE, companyId]).catch(() => []);
+  return rows.map((row) => {
+    try {
+      const parsed = JSON.parse(text(row.data) || "{}") as Row;
+      return { ...parsed, id: text(parsed.id || row.id), createdAt: parsed.createdAt || row.created_at, updatedAt: parsed.updatedAt || row.updated_at };
+    } catch {
+      return null;
+    }
+  }).filter(Boolean) as Row[];
+}
+
+type PersonCardCalc = {
+  deductionHourlyBase: number;
+};
+
+type AbsenceDeductionResult = {
+  hours: number;
+  deductionDivisor: number;
+  salaryHourly: number;
+  salaryCut: number;
+  roadDaily: number;
+  roadCut: number;
+  total: number;
+};
+
+function personCardCalcFileName(companyId: string, employeeId: string) {
+  return `${companyId}:${employeeId}`;
+}
+
+function parsePersonCardCalc(row: Row | null | undefined): PersonCardCalc {
+  try {
+    const parsed = JSON.parse(text(row?.data) || "{}") as Row;
+    return { deductionHourlyBase: number(parsed.deductionHourlyBase) || 300 };
+  } catch {
+    return { deductionHourlyBase: 300 };
+  }
+}
+
+async function personCardCalc(c: Context<AppEnv>, companyId: string, employeeId: string): Promise<PersonCardCalc> {
+  const row = await first(c, "SELECT data FROM json_store WHERE scope=? AND file_name=? LIMIT 1", [IK_PERSON_CARD_CALC_SCOPE, personCardCalcFileName(companyId, employeeId)]);
+  return parsePersonCardCalc(row);
+}
+
+function personCardCalcStatement(c: Context<AppEnv>, companyId: string, employeeId: string, deductionHourlyBase: number, timestamp: string) {
+  const fileName = personCardCalcFileName(companyId, employeeId);
+  const id = `ik-person-card-calc:${companyId}:${employeeId}`;
+  const data = JSON.stringify({ deductionHourlyBase, updatedAt: timestamp });
+  return c.env.DB.prepare(`INSERT INTO json_store (id,scope,main_company_slug,file_name,data,created_at,updated_at)
+    VALUES (?,?,?,?,?,?,?)
+    ON CONFLICT(id) DO UPDATE SET scope=excluded.scope,main_company_slug=excluded.main_company_slug,file_name=excluded.file_name,data=excluded.data,updated_at=excluded.updated_at`)
+    .bind(id, IK_PERSON_CARD_CALC_SCOPE, null, fileName, data, timestamp, timestamp);
+}
+
+async function absenceDeductionForEmployee(c: Context<AppEnv>, companyId: string, employeeId: string, mode: "DAY" | "HOUR", hoursValue: unknown, movementDate = ""): Promise<AbsenceDeductionResult> {
+  const employee = await currentRealSalary(c, companyId, employeeId, movementDate);
+  if (!employee) return { hours: 0, deductionDivisor: 300, salaryHourly: 0, salaryCut: 0, roadDaily: 0, roadCut: 0, total: 0 };
+  const salary = Math.max(0, number(employee.realSalary));
+  const road = Math.max(0, number(employee.road_allowance));
+  const calc = await personCardCalc(c, companyId, employeeId);
+  const deductionDivisor = number(employee.datedDeductionHourlyBase ?? calc.deductionHourlyBase) || 300;
+  const salaryDaily = Math.round((salary / 30) * 100) / 100;
+  const roadDaily = Math.round((road / 30) * 100) / 100;
+  if (mode === "DAY") {
+    return { hours: 10, deductionDivisor, salaryHourly: Math.round((salary / deductionDivisor) * 100) / 100, salaryCut: salaryDaily, roadDaily, roadCut: roadDaily, total: Math.round((salaryDaily + roadDaily) * 100) / 100 };
+  }
+  const hours = Math.max(0, Math.min(number(hoursValue), 10));
+  const salaryHourly = Math.round((salary / deductionDivisor) * 100) / 100;
+  const salaryCut = Math.round((salaryHourly * hours) * 100) / 100;
+  const roadCut = hours >= 10 ? roadDaily : 0;
+  return { hours, deductionDivisor, salaryHourly, salaryCut, roadDaily, roadCut, total: Math.round((salaryCut + roadCut) * 100) / 100 };
+}
+
 async function saveAdvancedFinance(c: Context<AppEnv>) {
   const body = await bodyOf(c);
   const companyId = companyIdOf(c, body);
