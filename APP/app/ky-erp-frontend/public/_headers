@@ -13,3 +13,10 @@
 
 /*
   Permissions-Policy: loopback-network=(self "http://127.0.0.1:8791"), local-network=(self "http://127.0.0.1:8791")
+
+/mobile/desen
+  Cache-Control: no-store, no-cache, must-revalidate
+/mobile/desen/*
+  Cache-Control: no-store, no-cache, must-revalidate
+/desen.html
+  Cache-Control: no-store, no-cache, must-revalidate

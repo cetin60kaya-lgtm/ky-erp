@@ -28,7 +28,7 @@ export default defineConfig({
   build: {
     ...(unifiedProBuild?{outDir:"dist-security-pro",emptyOutDir:true}:{}),
     rollupOptions: {
-      ...(unifiedProBuild?{input:fileURLToPath(new URL("./pro.html",import.meta.url))}:{}),
+      ...(unifiedProBuild?{input:fileURLToPath(new URL("./pro.html",import.meta.url))}:{input:{main:fileURLToPath(new URL("./index.html",import.meta.url)),desen:fileURLToPath(new URL("./desen.html",import.meta.url))}}),
       output: {
         manualChunks(id) {
           if (!id.includes("node_modules")) {

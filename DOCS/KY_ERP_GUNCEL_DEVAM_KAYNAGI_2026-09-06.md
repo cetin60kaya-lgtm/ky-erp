@@ -1,5 +1,9 @@
 # KY ERP — GÜNCEL DEVAM + YAPILAN İŞLER ANA KAYNAĞI
 
+## 07.12.2026 — KY DESEN personel: hazır PNG, kalıcı cihaz onayı ve bağımsız giriş
+
+Personel uygulaması yalnız yetkilendirilmiş hazır PNG/JPG/PDF gösterir; orijinal PSD/PSB personel erişimine açılmaz, PSD dönüşümü ve Windows ajanı zorunluluğu yoktur. Mevcut `Giden Desenler/PSD Önizleme` içinde aynı kaynak adıyla kayıtlı PNG, Model 360 / dosya panelinden kaynak revizyonuna doğrulanarak bağlanır; mevcut doğrulanmış hazır R2 görseller korunur. Firma personel hesabı ve cihaz onayı ayrı; aynı cihaz anahtarı tekrar kullanılır, firma yöneticisi tek cihazı iptal edebilir, açık uygulama 10 saniyelik denetim ve odak/bağlantı kontrolünde kilitlenir. #792 CI ve iki Cloudflare yayını başarılı; dış tarayıcıda mobil lazy başlangıç yükleme hatası görüldüğünden DESEN bağımsız HTML girişine ayrılıyor. Gerçek yetkili telefon, iptal ve hazır PNG kabulü henüz yapılmadı; tamamlandı sayılmaz. Mevcut çoklu model PSD bağımsız yayın koruması gevşetilmedi.
+
 ## 06.12.2026 — İşNet alımında ortak hata durdurucu ve tek işlem disiplini
 
 İlk doğrulanmış canonical kayıt ön kontrol olarak gösterilir. Üç ardışık aynı hata veya belirsiz ERP yazma/kısmi kayıt ilk hatada alımı durdurur; kalan manifest ve hata adetleri korunur. Otomatik 20 dk sorgu çalışabilir, durdurulmuş alım kendiliğinden yeniden oynatılmaz; açık yeni kullanıcı işlemi gerekir. Önceki tümü başarısız makbuz da salt okunur duraklatılır. Staging ve ERP yazma hatası ayrı güvenli kod; gerçek kök neden canlı hata makbuzu görülmeden kesinleşmedi. Arşiv bağımsızlığı, kimlik ve mali onay kapıları korunur. Test/yayın ve gerçek belge kabulü açık.
