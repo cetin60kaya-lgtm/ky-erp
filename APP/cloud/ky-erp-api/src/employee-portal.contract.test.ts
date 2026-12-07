@@ -90,3 +90,11 @@ test("approval lists and device decisions retain employee and account tenant sco
  assert.match(api,/device.employee_status/);
  assert.match(api,/status IN \('PENDING','APPROVED'\)/);
 });
+
+test("device registration retries keep the same key; revocation remains server authoritative",()=>{
+ assert.match(api,/public_key_jwk=\? ORDER BY created_at DESC LIMIT 1/);
+ assert.match(api,/DEVICE_KEY_REVOKED/);
+ assert.match(api,/viewerDeviceStillAllowed\(c,scope.ctx\)/);
+ assert.match(api,/d.status='APPROVED' AND d.revoked_at IS NULL/);
+ assert.match(api,/kind='MOBILE' AND status IN \('PENDING','APPROVED'\)/);
+});

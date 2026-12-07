@@ -63,10 +63,20 @@ export async function personnelRequest(path,{method="GET",body,device,responseTy
   return payload.data;
 }
 export async function registerPersonnelDevice(account,kind,label) {
-  const pair=await crypto.subtle.generateKey({name:"ECDSA",namedCurve:"P-256"},false,["sign","verify"]);
-  const publicKeyJwk=await crypto.subtle.exportKey("jwk",pair.publicKey);
-  const registered=await personnelRequest("employee-portal/devices/register",{method:"POST",body:{kind,label,publicKeyJwk}});
-  await storeKey(keyOf(account),{deviceId:registered.id,privateKey:pair.privateKey,kind,label});
+  const old=await trustedPersonnelDevice(account);
+  const status=account.devices?.find(d=>d.id===old?.deviceId);
+  if(old?.privateKey&&status&&["PENDING","APPROVED"].includes(status.status)&&status.kind===kind)return status;
+  let pending=old?.deviceId===""&&old.kind===kind&&old.privateKey&&old.publicKeyJwk?old:null;
+  if(!pending){
+    const pair=await crypto.subtle.generateKey({name:"ECDSA",namedCurve:"P-256"},false,["sign","verify"]);
+    const publicKeyJwk=await crypto.subtle.exportKey("jwk",pair.publicKey);
+    pending={deviceId:"",privateKey:pair.privateKey,publicKeyJwk,kind,label};
+    // Persist before the POST, so a lost response can be retried with the same key.
+    await storeKey(keyOf(account),pending);
+  }
+  const registered=await personnelRequest("employee-portal/devices/register",{method:"POST",body:{kind,label:pending.label,publicKeyJwk:pending.publicKeyJwk}});
+  if(!registered?.id||!["PENDING","APPROVED"].includes(registered.status))throw Error("Cihaz kaydı doğrulanamadı.");
+  await storeKey(keyOf(account),{deviceId:registered.id,privateKey:pending.privateKey,kind,label:registered.label||pending.label});
   return registered;
 }
 export async function managerPersonnelRequest(path,{method="GET",body,companySlug="",signal}={}) {

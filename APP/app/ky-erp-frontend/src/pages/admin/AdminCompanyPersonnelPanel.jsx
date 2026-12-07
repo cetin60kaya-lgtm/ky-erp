@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { listUsers } from "../../services/adminApi";
 import { managerPersonnelRequest } from "../../services/employeePortalApi";
 const ROLES=[["PERSONEL","Personel"],["MAKINACI","Makinacı"],["NUMUNECI","Numuneci"],["BOYACI","Boyacı"]];
@@ -19,6 +19,7 @@ export default function AdminCompanyPersonnelPanel({companySlug}) {
   const [machines,setMachines]=useState([]);
   const [busy,setBusy]=useState(false);
   const [message,setMessage]=useState("");
+  const scopeRef=useRef(companySlug);scopeRef.current=companySlug;
   const refresh=useCallback(async()=>{
     if(!companySlug)return;
     setBusy(true);
@@ -29,14 +30,15 @@ export default function AdminCompanyPersonnelPanel({companySlug}) {
         managerPersonnelRequest("approvers",{companySlug}),
         managerPersonnelRequest("machines",{companySlug}),
       ]);
+      if(scopeRef.current!==companySlug)return;
       setApprovers(Array.isArray(approvedList)?approvedList:[]);
       setMachines(Array.isArray(machineList)?machineList:[]);
       setEmployees(result.employees||[]);
       setPending(result.pendingDevices||[]);
       setApprovedDevices(result.approvedDevices||[]);
       setUsers(rows(allUsers).filter(u=>String(u.mainCompanySlug)===String(companySlug)&&u.isActive!==false&&u.role!=="PERSONNEL"));
-    }catch(e){setMessage("Hata: "+e.message);}
-    finally{setBusy(false);}
+    }catch(e){if(scopeRef.current===companySlug)setMessage("Hata: "+e.message);}
+    finally{if(scopeRef.current===companySlug)setBusy(false);}
   },[companySlug]);
   useEffect(()=>{setPending([]);setEmployees([]);setApprovedDevices([]);refresh();},[refresh]);
   useEffect(()=>{
@@ -80,7 +82,7 @@ export default function AdminCompanyPersonnelPanel({companySlug}) {
     setBusy(true);
     try {
       await managerPersonnelRequest("devices/"+encodeURIComponent(id)+"/decision",{method:"POST",body:{companySlug,decision}});
-      setMessage(decision==="APPROVE"?"Yalniz cihaz onaylandi. Hesap icin ayri onay gereklidir.":decision==="REVOKE"?"Cihaz erisimi iptal edildi.":"Cihaz reddedildi.");
+      setMessage(decision==="APPROVE"?"Cihaz onaylandı. Aynı kayıtlı cihaz tekrar onay istemez.":decision==="REVOKE"?"Cihaz bağlantısı kaldırıldı. Diğer onaylı cihazlar korunuyor.":"Cihaz reddedildi.");
       await refresh();
     }catch(e){setMessage("Hata: "+e.message);}finally{setBusy(false);}
   }
@@ -129,8 +131,8 @@ export default function AdminCompanyPersonnelPanel({companySlug}) {
       <div className="admpro-card" style={{boxShadow:"none"}}>
         <h4>Yeni Cihaz Onayları ({pending.length})</h4><p style={{fontSize:12}}>Bekleyen talepler ekran açıkken otomatik yenilenir. Hesap ve cihaz için ayrı karar verilir.</p>
         {!pending.length?<p>Bekleyen cihaz bulunmuyor.</p>:pending.map(d=><div key={d.id} style={{padding:"10px 0",borderBottom:"1px solid #e1e7ec"}}><strong>{d.full_name}</strong><div style={{fontSize:12}}>{d.label} · {d.kind==="WORKPLACE"?"İşyeri bilgisayarı":"Telefon"} · {String(d.created_at).slice(0,16)} · {d.occupation||"Personel"} · {d.account_approved_at?"Hesap onaylı":"Hesap onayı bekliyor"}</div><div className="admpro-actions"><button className="primary" type="button" disabled={busy} onClick={()=>decide(d.id,"APPROVE")}>Cihazı Onayla</button><button type="button" disabled={busy} onClick={()=>decide(d.id,"DENY")}>Reddet</button></div></div>)}
-        <h4>Onaylı Cihazlar ({approvedDevices.length})</h4>
-        {!approvedDevices.length?<p>Henüz onaylı cihaz yok.</p>:approvedDevices.map(d=><div key={d.id} style={{padding:"8px 0",borderBottom:"1px solid #e1e7ec"}}><strong>{d.full_name}</strong><div style={{fontSize:12}}>{d.label} · {d.kind==="WORKPLACE"?"İşyeri PC":"Telefon"}</div><button type="button" disabled={busy} onClick={()=>{if(window.confirm("Bu cihazın erişimini iptal etmek istiyor musunuz?"))decide(d.id,"REVOKE");}}>Cihaz Yetkisini İptal Et</button></div>)}
+        <h4>Bağlı Telefonlar ve Bilgisayarlar ({approvedDevices.length})</h4><p style={{fontSize:12}}>Onay bir kez verilir. Bağlantıyı kaldırınca yalnız seçilen cihazın erişimi iptal edilir.</p>
+        {!approvedDevices.length?<p>Henüz onaylı cihaz yok.</p>:approvedDevices.map(d=><div key={d.id} style={{padding:"8px 0",borderBottom:"1px solid #e1e7ec"}}><strong>{d.full_name}</strong><div style={{fontSize:12}}>{d.label} · {d.kind==="WORKPLACE"?"İşyeri PC":"Telefon"}</div><small>Onay: {d.approved_at?new Date(d.approved_at).toLocaleString("tr-TR"):"—"} · Son erişim: {d.last_seen_at?new Date(d.last_seen_at).toLocaleString("tr-TR"):"—"}</small><button type="button" disabled={busy} onClick={()=>{if(window.confirm("Bu cihazın erişimini iptal etmek istiyor musunuz?"))decide(d.id,"REVOKE");}}>Bağlantıyı Kaldır</button></div>)}
         <h4>Cihaz Onaylamaya Yetkili Kullanıcı</h4>
         <label>Firma sahibi cihaz onay yetkisini devredebilir<select value={approverId} onChange={e=>setApproverId(e.target.value)}><option value="">Kullanıcı seçiniz</option>{users.map(u=><option key={u.id} value={u.id}>{u.fullName||u.username} · {u.role}</option>)}</select></label>
         <div className="admpro-actions"><button type="button" disabled={busy||!approverId} onClick={delegate}>Onay Yetkisi Ver</button></div>

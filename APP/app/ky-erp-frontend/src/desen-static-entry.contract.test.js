@@ -1,0 +1,17 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+const read=(path)=>readFileSync(new URL(path,import.meta.url),"utf8");
+test("DESEN production route has an isolated static entry and no lazy bootstrap",()=>{
+ const html=read("../desen.html"),entry=read("mobile/design-main.jsx"),vite=read("../vite.config.js"),routes=read("../public/_redirects");
+ assert.ok(html.includes('href="/ky-desen.webmanifest"'));
+ assert.ok(html.includes('src="/src/mobile/design-main.jsx"'));
+ assert.ok(entry.includes('import DesignViewer from "./DesignViewer.jsx"'));
+ assert.ok(entry.includes('import "./mobile.css"'));
+ assert.ok(!entry.includes("import("));
+ assert.ok(entry.includes('modelId={route[1]||""}'));
+ assert.ok(vite.includes('new URL("./desen.html",import.meta.url)'));
+ const routeLines=routes.trim().split("\n");
+ assert.ok(routeLines.indexOf("/mobile/desen /desen.html 200")>=0);
+ assert.ok(routeLines.indexOf("/mobile/desen/* /desen.html 200")<routeLines.indexOf("/* /index.html 200"));
+});
