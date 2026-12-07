@@ -22,3 +22,27 @@ export function validSharedDesenPassword(password:unknown){
  if(/^([a-z0-9])\1+$/i.test(password)||["12345678","87654321","password","qwertyui","desen123","desen1234","123456789","1234567890"].includes(lower))return false;
  return true;
 }
+
+/** A DESEN device-registration session is not an ERP login/MFA exemption.
+ *  Only the reserved, active viewer identity can receive one; all content
+ *  requests still require a separately approved P-256 device and signed nonce.
+ */
+export const SHARED_DESEN_DEVICE_POLICY="DESEN_DEVICE_APPROVAL";
+export function sharedDesenSessionPathAllowed(method:string,path:string){
+ if(method==="GET"&&(path==="/api/employee-portal/account"||/^\/api\/employee-portal\/design-viewer\/[^/]+(?:\/files\/[^/]+)?$/.test(path)))return true;
+ if(method==="POST"&&["/api/employee-portal/devices/register","/api/employee-portal/design-viewer/catalog","/api/employee-portal/design-viewer/photo-query","/api/auth/logout"].includes(path))return true;
+ return false;
+}
+export function sharedDesenPrincipal(user:Record<string,any>,row:Record<string,any>|null){
+ return Boolean(row&&isSharedDesenAccount(row)&&row.auth_user_id===user.id&&
+  user.username===row.main_company_slug+"--desen"&&user.main_company_slug===row.main_company_slug&&
+  user.role==="PERSONNEL"&&!user.role_override&&Number(user.is_active)===1&&Number(row.is_active)===1&&
+  Boolean(row.activated_at)&&(Number(row.mobile_enabled)===1||Number(row.workplace_enabled)===1)&&
+  user.login_policy==="ANY_MFA"&&Number(user.session_seconds)===36000&&
+  !Number(user.approval_required)&&!Number(user.mfa_enabled)&&!Number(user.google_mfa_enabled)&&!Number(user.microsoft_mfa_enabled));
+}
+export async function verifiedSharedDesenPrincipal(c:any,user:Record<string,any>){
+ if(user.role!=="PERSONNEL"||typeof user.username!=="string"||!user.username.endsWith("--desen"))return false;
+ const row=await c.env.DB.prepare("SELECT a.* FROM ky_employee_portal_accounts a JOIN main_companies m ON m.slug=a.main_company_slug AND COALESCE(m.is_active,1)<>0 WHERE a.auth_user_id=? AND a.main_company_slug=? LIMIT 1").bind(user.id,user.main_company_slug).first();
+ return sharedDesenPrincipal(user,row);
+}

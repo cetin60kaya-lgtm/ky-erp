@@ -70,7 +70,7 @@ export default function MobileLogin({ onLogin, personnelOnly = false, designMode
     setError("");
     try {
       const identity = personnelMode ? company + "--" + username.trim().toLowerCase() : username.trim();
-      const loginBody={username:identity,password,turnstileToken};
+      const loginBody={username:identity,password,turnstileToken,...(designMode?{designMode:true}:{})};
       const res=personnelMode?await publicMobileRequest(API_BASE,"auth/login",{body:loginBody}):await mobileApiPost("auth/login",loginBody);
       if (!res.ok) throw new Error(res.data?.error?.message || res.message || "Giris reddedildi.");
       

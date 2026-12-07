@@ -459,7 +459,7 @@ export function registerEmployeePortalRoutes(app:any) {
       if(!current){
         await c.env.DB.batch([
           c.env.DB.prepare("INSERT INTO auth_users(id,username,password_hash,full_name,role,is_active,must_change_password,created_at,updated_at) VALUES (?,?,?,?, 'PERSONNEL',1,0,?,?)").bind(uid,actor.company+"--desen",digest,"KY DESEN Ortak",timestamp,timestamp),
-          c.env.DB.prepare("INSERT INTO auth_user_security(user_id,email,main_company_slug,role_override,mfa_enabled,email_verified,approval_required,google_mfa_enabled,microsoft_mfa_enabled,login_policy,session_seconds,created_at,updated_at) VALUES (?,NULL,?,NULL,0,0,0,0,0,'PASSWORD_ONLY',28800,?,?)").bind(uid,actor.company,timestamp,timestamp),
+          c.env.DB.prepare("INSERT INTO auth_user_security(user_id,email,main_company_slug,role_override,mfa_enabled,email_verified,approval_required,google_mfa_enabled,microsoft_mfa_enabled,login_policy,session_seconds,created_at,updated_at) VALUES (?,NULL,?,NULL,0,0,0,0,0,'ANY_MFA',36000,?,?)").bind(uid,actor.company,timestamp,timestamp),
           c.env.DB.prepare("INSERT INTO ky_employee_portal_accounts(id,main_company_slug,employee_id,auth_user_id,username_local,occupation,machine_id,mobile_enabled,workplace_enabled,activated_at,approved_by_user_id,created_by_user_id,created_at,updated_at) VALUES (?,?,?,?, 'desen',?,'',1,1,?,?,?, ?,?)").bind(crypto.randomUUID(),actor.company,sharedDesenEmployeeId(actor.company),uid,SHARED_DESEN_ROLE,timestamp,actor.user.id,actor.user.id,timestamp,timestamp),
           auditStatement(c,actor.user.id,uid,actor.company,"DESEN_SHARED_CREATED"),
         ]);
@@ -471,7 +471,13 @@ export function registerEmployeePortalRoutes(app:any) {
           auditStatement(c,actor.user.id,uid,actor.company,"DESEN_SHARED_PASSWORD_CHANGED"),
         ]);
       }
-    }catch{return err(c,409,"DESEN_SHARED_SAVE_CONFLICT","Hesap kaydı tamamlanmadı. Mevcut hesapları kontrol edin.");}
+    }catch(error){
+      // Only a whitelisted constraint identifier, never SQL bindings, hashes or user data.
+      const message=String(error instanceof Error?error.message:error);
+      const reason=message.includes("AUTH_MFA_POLICY_REQUIRED")?"AUTH_MFA_POLICY_REQUIRED":message.includes("UNIQUE constraint failed")?"UNIQUE_CONSTRAINT":"D1_WRITE_FAILED";
+      console.error(JSON.stringify({event:"DESEN_SHARED_SAVE_FAILED",reason}));
+      return err(c,409,"DESEN_SHARED_SAVE_CONFLICT",reason==="AUTH_MFA_POLICY_REQUIRED"?"Hesap güvenlik politikası doğrulanamadı. Sistem yöneticisine bildirin.":"Hesap kaydı tamamlanmadı. Mevcut hesapları kontrol edin.");
+    }
     const saved=await sharedRow(c,actor.company);
     const stored=await c.env.DB.prepare("SELECT id FROM auth_users WHERE id=? AND role='PERSONNEL' AND password_hash=? LIMIT 1").bind(uid,digest).first();
     if(!stored||!saved||saved.auth_user_id!==uid)return err(c,409,"DESEN_SHARED_READBACK_FAILED","Hesap kaydı doğrulanamadı.");

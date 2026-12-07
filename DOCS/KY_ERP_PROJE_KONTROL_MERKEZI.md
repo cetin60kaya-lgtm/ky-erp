@@ -1,5 +1,8 @@
 # KY ERP — PROJE KONTROL MERKEZİ
 
+## 07.12.2026 — Ortak DESEN hesap kaydı D1 güvenlik uyumu
+Kullanıcı ekranında hesap oluşturma 409; #805 kodu 0029 güvenlik trigger'ına uyumsuz PASSWORD_ONLY/28800 yazıyordu. Yalnız ayrılmış ortak DESEN kimliği canonical ANY_MFA/36000 kayıt politikasını kullanır; genel ERP MFA kuralı ve D1 trigger'ı değişmez. Turnstile ve parola sonrası ayrı imzalı, rota kısıtlı DESEN cihaz kayıt oturumu; onaylı cihazın özel anahtar imzası olmadan içerik yok. Normal ERP oturumuna, MFA yönetimine ve yenilemeye kapalı. 10 saniyelik otomatik liste yenilemesi devam eden isteği iptal etmez. Gerçek firma kaydı ve cihaz kabulü canlı test ile doğrulanacaktır; mevcut veri ve parolalara müdahale yok.
+
 ## 07.12.2026 — KY DESEN telefon yönetim ekranı
 Kullanıcının onayladığı tasarım: ana sayfa özet kartında kompakt giriş, tam genişlik şerit kaldırıldı. Ortalanmış duyarlı cihaz yönetimi, gerçek firma cihaz listesi, arama/durum filtreleri, onay/red/kaldırma, son erişim, geçmiş (aktif kayıtlar öncelikli son 300 kayıt), ayrı ortak şifre ayarları. Cihaz etiketi mevcut kayıttan; doğrulanmamış iOS/Android model bilgisi uydurulmaz. Mevcut firma/cihaz güvenlik kuralları ve #804 kısa şifre düzeni korunur. Gerçek telefon kabulü ayrı.
 

@@ -54,6 +54,33 @@ class PortalSchemaSmoke(unittest.TestCase):
     def tearDown(self) -> None:
         self.db.close()
 
+    def test_shared_desen_account_uses_real_auth_policy_guard(self):
+        import re
+        db = sqlite3.connect(":memory:")
+        try:
+            for name in ("0018_auth_mfa_sessions.sql", "0019_auth_dual_mfa_recovery.sql",
+                         "0021_auth_security_policy_owner_recovery.sql", "0029_auth_security_policy_guard.sql",
+                         "0060_employee_portal_access.sql"):
+                db.executescript((ROOT / "migrations" / name).read_text(encoding="utf-8"))
+            route = API.read_text(encoding="utf-8").split('app.post("/api/employee-portal/admin/desen-shared"', 1)[1].split('app.post("/api/employee-portal/admin/desen-shared/devices', 1)[0]
+            sql = re.findall(r'prepare\("(INSERT INTO [^"]+)"\)', route)
+            self.assertEqual(len(sql), 3)
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "AUTH_MFA_POLICY_REQUIRED"):
+                with db:
+                    db.execute(sql[0], ("test-user", "a--desen", "fake-hash", "Test", "now", "now"))
+                    db.execute(sql[1].replace("'ANY_MFA',36000", "'PASSWORD_ONLY',28800"), ("test-user", "a", "now", "now"))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM auth_users").fetchone()[0], 0)
+            with db:
+                db.execute(sql[0], ("test-user", "a--desen", "fake-hash", "Test", "now", "now"))
+                db.execute(sql[1], ("test-user", "a", "now", "now"))
+                db.execute(sql[2], ("account","a","KY-DESEN-SHARED:a","test-user","DESEN_VIEWER","now","manager","manager","now","now"))
+            self.assertEqual(db.execute("SELECT login_policy,session_seconds FROM auth_user_security").fetchone(), ("ANY_MFA",36000))
+            self.assertEqual(db.execute("SELECT occupation,username_local FROM ky_employee_portal_accounts").fetchone(), ("DESEN_VIEWER","desen"))
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "AUTH_MFA_POLICY_REQUIRED"):
+                db.execute("UPDATE auth_user_security SET login_policy='PASSWORD_ONLY' WHERE user_id='test-user'")
+        finally:
+            db.close()
+
     def test_all_four_sandbox_tables_exist(self):
         rows = self.db.execute(
             "SELECT name FROM sqlite_master WHERE type='table'"
