@@ -435,3 +435,13 @@ test("personnel payment plan updates immediately and preserves one calculated re
   assert.match(monthly,/const detailRows = historical \? \[\]/);
   assert.match(css,/ik-explain-money/);
 });
+
+ test("live acceptance separates verified roster paint from the pending payroll gate and renders every roster row", () => {
+  assert.ok(monthly.indexOf("setLoadedScope(requestKey);") < monthly.indexOf("await periodResults"));
+  assert.match(monthly,/const payrollReady = periodPrepared && !periodLoading/);
+  assert.match(monthly,/Firma verisi yüklenemedi/);
+  assert.match(monthly,/Geçmiş dönem ve güncel kart farklı/);
+  assert.match(css,/\.ik-pro-roster-scroll,\.ik-monthly-pro \.ik-leave-roster-list\{max-height:none;height:auto;overflow:visible/);
+  assert.match(css,/\.ik-dashboard-main\{display:grid/);
+  assert.match(monthly,/aria-label="İzin personeli değiştir"/);
+});

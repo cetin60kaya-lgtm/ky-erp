@@ -39,12 +39,11 @@ export default function IkMonthlyProShell({
   ];
 
   return (
-    <div className="ik-pro-shell">
+    <div className={`ik-pro-shell ${page === "ozet" ? "ik-home-shell" : "ik-inner-shell"}`}>
       <header className="ik-pro-command">
         <div className="ik-pro-identity">
           <span className="ik-pro-kicker">{companyName || "KY ERP"}</span>
-          <h1>İK Aylık</h1>
-          <p>{page === "ozet" ? "Çalışma merkezi" : NAV_ITEMS.find(([key]) => key === page)?.[1]}</p>
+          <h1>{page === "ozet" ? "İK Yönetim Merkezi" : NAV_ITEMS.find(([key]) => key === page)?.[1]}</h1>
         </div>
         <div className="ik-pro-period-panel">
           <div className="ik-pro-period-fields">
@@ -61,7 +60,7 @@ export default function IkMonthlyProShell({
       {page === "ozet" && <nav className="ik-pro-nav ik-workspace-launcher" aria-label="İK aylık bölümleri">
         {NAV_ITEMS.filter(([key]) => key !== "ozet").map(([key, label]) => (
           <button type="button" key={key} className={page === key ? "active" : ""} aria-current={page === key ? "page" : undefined} onClick={() => onNavigate(key)}>
-            <span className="ik-launcher-title"><span className="ik-launcher-icon" aria-hidden="true">{{personel:"01",ucret:"02",hareket:"03",izin:"04",bordro:"05",evrak:"06"}[key]}</span>{label}<span className="ik-launcher-arrow" aria-hidden="true">›</span></span><small>{{personel:"Özlük ve ana kayıt",ucret:"Kalıcı maaş ve ödeme planı",hareket:"Mesai, avans, kesinti",izin:"Hakediş ve izin sicili",bordro:"Aylık hesap ve çıktılar",evrak:"Evrak, SGK ve kapanış"}[key]}</small>
+            <span className="ik-launcher-title"><span className="ik-launcher-icon" aria-hidden="true">{{personel:"♙",ucret:"₺",hareket:"±",izin:"▦",bordro:"▤",evrak:"✓"}[key]}</span>{label}<span className="ik-launcher-arrow" aria-hidden="true">›</span></span><small>{{personel:"Özlük ve ana kayıt",ucret:"Kalıcı maaş ve ödeme planı",hareket:"Mesai, avans, kesinti",izin:"Hakediş ve izin sicili",bordro:"Aylık hesap ve çıktılar",evrak:"Evrak, SGK ve kapanış"}[key]}</small>
           </button>
         ))}
       </nav>}
