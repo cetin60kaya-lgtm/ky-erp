@@ -28,6 +28,7 @@ import {
   updateIkAdvancedFinanceMovement,
   uploadIkAdvancedDocument,
   downloadIkAdvancedDocument,
+  verifyIkAdvancedDocumentStorage,
 } from "../../../../services/ik/monthlyApi";
 import { printHtmlDocument } from "../../../../services/printService";
 import { exportRowsToExcelFile } from "../../../../utils/excelExport";
@@ -493,6 +494,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
   const [autoSetupPending, setAutoSetupPending] = useState(false);
   const startMonthlyPayrollSetupRef = useRef(null);
   const documentInput = useRef(null);
+  const [documentFile,setDocumentFile] = useState(null);
   const payrollInput = useRef(null);
   const period = `${year}-${String(month).padStart(2, "0")}`;
   const periodPrepared = preparedPeriods.includes(period);
@@ -1621,7 +1623,8 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
 
   const openDocument = (employee = selected) => {
     if (employee?.id) setSelectedId(employee.id);
-    setModalDraft({ employeeId: employee?.id || "", documentType: "Personel evragi", note: "" });
+    setDocumentFile(null);
+    setModalDraft({ employeeId: employee?.id || "", documentType: "Personel evrağı", note: "" });
     setModal("evrak");
   };
 
@@ -2363,9 +2366,10 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     if (!employeeId) return setNotice("Evrak yuklemek icin personel secilmelidir.");
     if (!beginOperation()) return;
     try {
-      await uploadIkAdvancedDocument(file, { mainCompanyId: companyId, year, month, employeeId, documentType: modalDraft.documentType || "Personel evragi", note: modalDraft.note || "" });
+      const receipt = await uploadIkAdvancedDocument(file, { mainCompanyId: companyId, year, month, employeeId, documentType: modalDraft.documentType || "Personel evrağı", note: modalDraft.note || "" });
+      setDocumentFile(null);
       setModal(null);
-      setNotice("Evrak yuklendi.");
+      setNotice(receipt?.storageType === "FILE_HUB_PRIVATE" ? "Evrak kaydedildi · File Hub okuma doğrulandı." : "Evrak kaydedildi · özel ERP arşivi.");
       await refreshAfterWrite();
     } catch (error) { handleWriteFailure(error);
       setNotice(error?.message || "Evrak yuklenemedi.");
@@ -2373,6 +2377,21 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       finishOperation();
       if (documentInput.current) documentInput.current.value = "";
     }
+  };
+
+  const verifyDocumentStorage = async () => {
+    if (!beginOperation()) return;
+    const scope = currentDataScopeRef.current;
+    try {
+      const receipt = await verifyIkAdvancedDocumentStorage({mainCompanyId:companyId});
+      if(currentDataScopeRef.current!==scope)return;
+      setData(previous=>({...previous,fileHubPersonnelStorage:receipt}));
+      setNotice("Özel File Hub klasörü doğrulandı. Fiziksel yazma ilk gerçek evrak kaydında doğrulanır.");
+    } catch(error) {
+      if(currentDataScopeRef.current!==scope)return;
+      setData(previous=>({...previous,fileHubPersonnelStorage:{state:"UNKNOWN",providerVerified:false}}));
+      setNotice(error?.message || "File Hub klasörü doğrulanamadı.");
+    } finally { finishOperation(); }
   };
 
   const runClose = async (mode = "CHECK") => {
@@ -3006,7 +3025,7 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
   function renderHareket() { return <IkMonthlyMovementsView {...{ EmptyRow, LogTable, data, deleteFinance, editFromLog, employees, exportRowsToExcelFile, filteredMovements, filters, money, normalizeFinanceType, num, openFinance, overtimeTypeLabel, period, scopedLogs, summary, summaryBox, upper }} />; }
   function renderIzin() { return <IkMonthlyLeaveView {...{ EmptyRow, LogTable, MONTHS, addDateDays, busy, cancelLeave, durationLabel, editFromLog, editLeavePlan, employeeHireDate, exportRowsToExcelFile, filters, financeKey, istanbulDateKey, leaveCashDraft, leaveCenter, leaveCenterWarning, leaveDeskTab, leaveDetailPlanId, leavePlanStatusLabel, leaveProfileDraft, leaveRoster, leaveSelected, load, masterLeaves, money, num, openLeave, policyDraft, printLeaveForm, quickLeaveDraft, quickLeavePreview, runQuickLeavePreview, safeList, saveLeaveCashRequest, saveLeavePolicy, saveLeaveProfile, saveQuickLeave, scopedLogs, setLeaveCashDraft, setLeaveDeskTab, setLeaveDetailPlanId, setLeaveProfileDraft, setModal, setPolicyDraft, setQuickLeaveDraft, setQuickLeavePreview, setSelectedId, sgkLabel, sgkRosterTone, updateLeaveCashRequestStatus, upper, year }} />; }
   function renderBordro() { return <IkMonthlyPayrollView {...{ EmptyRow, LogTable, MONTHS, balanced, busy, channelConflicts, data, editFromLog, employeeExitDate, employeeHireDate, employmentStateAtPeriod, exportPayroll, filteredPayrollRows, filters, go, load, money, month, num, openBulkPayment, openPayroll, payrollEmploymentFilter, payrollPresentation, payrollReady, payrollRows, period, periodCheckFailed, periodLoading, periodPrepared, preparePeriod, printMonthlyControlReport, printPaymentSlips, printPayrollReport, refreshPayroll, runClose, scopedLogs, selectedPayrollIds, setModal, setModalDraft, setPayrollEmploymentFilter, setSearch, setSelectedId, setSelectedPayrollIds, sgkRosterTone, startMonthlyPayrollSetup, summary, summaryBox, year }} />; }
-  function renderEvrak() { return <IkMonthlyDocumentsView {...{ EmptyRow, LogTable, busy, checks, data, docsFor, downloadIkAdvancedDocument, editFromLog, employees, filteredDocuments, filters, go, money, num, openDocument, payrollInput, period, previewPayrollFiles, runClose, safeList, scopedLogs, setModal, setNotice, summaryBox, visibleDocumentEmployeeIds }} />; }
+  function renderEvrak() { return <IkMonthlyDocumentsView {...{ EmptyRow, LogTable, busy, checks, data, docsFor, downloadIkAdvancedDocument, editFromLog, employees, filteredDocuments, filters, go, money, num, openDocument, payrollInput, period, previewPayrollFiles, runClose, safeList, scopedLogs, setModal, setNotice, summaryBox, verifyDocumentStorage, visibleDocumentEmployeeIds }} />; }
   /* IK_MONTHLY_VIEW_CONTRACT */
 
   function withPerson(log) {
@@ -3555,9 +3574,15 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
     }
 
     if (modal === "evrak") return (
-      <Modal title="Evrak Yukle" sub="Belge baglantisi" size="small" onClose={() => setModal(null)}>
-        <div className="form"><Field label="Personel" half><select value={modalDraft.employeeId || selected?.id || ""} onChange={(event) => setModalDraft((old) => ({ ...old, employeeId: event.target.value }))}>{employees.map((employee) => <option key={employee.id} value={employee.id}>{employee.fullName}</option>)}</select></Field><Field label="Belge Turu" half><input value={modalDraft.documentType || ""} onChange={(event) => setModalDraft((old) => ({ ...old, documentType: event.target.value }))} /></Field><Field label="Dosya" wide><input ref={documentInput} type="file" onChange={(event) => uploadDocument(event.target.files?.[0])} /></Field><Field label="Not" wide><textarea value={modalDraft.note || ""} onChange={(event) => setModalDraft((old) => ({ ...old, note: event.target.value }))} /></Field></div>
-        <ModalFooter onClose={() => setModal(null)} actions={<button className="btn primary" onClick={() => documentInput.current?.click()}>Dosya Sec</button>} />
+      <Modal title="Evrak Yükle" sub="Özel personel arşivi" size="small" onClose={() => setModal(null)}>
+        <div className="form">
+          <Field label="Personel" half><select value={modalDraft.employeeId || selected?.id || ""} onChange={event=>setModalDraft(old=>({...old,employeeId:event.target.value}))}><option value="">Personel seçin</option>{employees.map(employee=><option key={employee.id} value={employee.id}>{employee.fullName}</option>)}</select></Field>
+          <Field label="Belge Türü" half><input value={modalDraft.documentType || ""} onChange={event=>setModalDraft(old=>({...old,documentType:event.target.value}))}/></Field>
+          <Field label="Dosya" wide><input ref={documentInput} type="file" onChange={event=>setDocumentFile(event.target.files?.[0]||null)}/></Field>
+          <Field label="Not" wide><textarea value={modalDraft.note || ""} onChange={event=>setModalDraft(old=>({...old,note:event.target.value}))}/></Field>
+          <div className="ik-private-storage-note">{["CONFIGURED_UNVERIFIED","FOLDER_VERIFIED"].includes(data.fileHubPersonnelStorage?.state) ? "Özel File Hub: dosya şifrelenir ve okunarak doğrulanır. ERP kurtarma kopyası korunur." : data.fileHubPersonnelStorage?.state==="BINDING_MISSING" ? "File Hub ataması yok; belge özel ERP arşivine kaydedilir." : "Depolama ataması doğrulanmadan File Hub kaydı yapılmaz."}</div>
+        </div>
+        <ModalFooter onClose={()=>setModal(null)} actions={<button className="btn primary" disabled={busy||!documentFile||!modalDraft.employeeId||!modalDraft.documentType?.trim()} onClick={()=>uploadDocument(documentFile)}>Kaydet</button>}/>
       </Modal>
     );
 

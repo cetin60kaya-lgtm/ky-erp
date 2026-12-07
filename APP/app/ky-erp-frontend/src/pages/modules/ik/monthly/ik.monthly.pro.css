@@ -3050,3 +3050,9 @@
  .ik-monthly-pro .ik-pro-content :is(input:not([type=checkbox]):not([type=radio]),select,textarea),.modal-bg .personnel-card-dialog :is(input:not([type=checkbox]):not([type=radio]),select,textarea),.modal-bg .prepayroll-dialog :is(input:not([type=checkbox]):not([type=radio]),select,textarea){font-size:16px}
  .modal-bg:has(.personnel-card-dialog) .btn,.modal-bg:has(.prepayroll-dialog) .btn{min-height:44px}
 }
+
+/* R04: private archive status, responsive document action row. */
+.ik-monthly-pro .ik-private-storage-panel{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px;flex-wrap:wrap}
+.ik-monthly-pro .ik-private-storage-label{display:block;margin-top:4px;color:var(--muted,#64748b);font-size:11px}
+.modal .ik-private-storage-note{grid-column:1/-1;padding:10px 12px;background:#f3f6fa;border:1px solid #d5e0eb;border-radius:6px;color:#31465e;font-size:13px;line-height:1.45}
+@media(max-width:680px){.ik-monthly-pro .ik-private-storage-panel>button{width:100%;min-height:44px}.ik-monthly-pro .ik-private-storage-panel{align-items:stretch}.modal .ik-private-storage-note{font-size:14px}}
