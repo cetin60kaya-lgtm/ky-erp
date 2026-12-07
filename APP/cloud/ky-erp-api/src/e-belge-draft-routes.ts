@@ -181,8 +181,17 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
         AND d.xml_file_asset_id<>d.pdf_file_asset_id AND date(d.issue_date)<=date(?)
         AND UPPER(COALESCE(d.status,'')) NOT IN ('CANCELLED','CANCELED','REJECTED','IPTAL','REDDEDILDI')
         ORDER BY date(d.issue_date) DESC,d.document_no DESC,d.id DESC LIMIT 1`).bind(a.tenant,company!.id,issuer,recipient,draft.payload.scenario,draft.payload.issueDate).first<Row>();
+      const linkedIds=[...new Set((draft.payload.lines as Row[]).map(l=>clean(l.sourceDocumentId)).filter(Boolean))];
+      if(linkedIds.length>100||linkedIds.some(id=>!idOk(id)))return c.json(err("VISUAL_SOURCE_LINK_INVALID","Bağlı irsaliye kimliği doğrulanamadı."),409);
+      const refs=linkedIds.length?(await c.env.DB.prepare(`SELECT d.id,d.document_no documentNo,d.issue_date issueDate FROM accounting_documents d
+        WHERE d.main_company_slug=? AND d.party_company_id=? AND d.direction=? AND d.deleted_at IS NULL
+        AND COALESCE(d.record_scope,'OFFICIAL')='OFFICIAL' AND (d.document_type LIKE '%IRSALIYE%' OR d.document_type LIKE '%DISPATCH%' OR d.document_type LIKE '%DESPATCH%')
+        AND json_extract(${meta},'$.ublVerified')=1 AND COALESCE(d.document_no,'')<>'' AND date(d.issue_date)<=date(?)
+        AND UPPER(COALESCE(d.status,'')) NOT IN ('CANCELLED','CANCELED','REJECTED','IPTAL','REDDEDILDI')
+        AND d.id IN (${linkedIds.map(()=>"?").join(",")})`).bind(a.tenant,company!.id,draft.kind==="INVOICE"?"OUTGOING":"INCOMING",draft.payload.issueDate,...linkedIds).all<Row>()).results||[]:[];
+      if(refs.length!==linkedIds.length)return c.json(err("VISUAL_SOURCE_LINK_INVALID","Bağlı irsaliye referansı doğrulanamadı."),409);
       c.header("Cache-Control","private, no-store");
-      return c.json({ok:true,data:{mainCompanySlug:a.tenant,draftId,version:draft.version,kind:draft.kind,partyId:draft.party_company_id,source:row?{documentId:row.id,documentNo:row.document_no,issueDate:row.issue_date,ettn:row.uuid,issuerTaxNo:issuer,recipientTaxNo:recipient,xmlAssetId:row.xml_file_asset_id,pdfAssetId:row.pdf_file_asset_id}:null}});
+      return c.json({ok:true,data:{mainCompanySlug:a.tenant,draftId,version:draft.version,kind:draft.kind,partyId:draft.party_company_id,sourceRefs:refs,source:row?{documentId:row.id,documentNo:row.document_no,issueDate:row.issue_date,ettn:row.uuid,issuerTaxNo:issuer,recipientTaxNo:recipient,xmlAssetId:row.xml_file_asset_id,pdfAssetId:row.pdf_file_asset_id}:null}});
     }catch{return c.json(err("VISUAL_SOURCE_UNAVAILABLE","İşNet özgün belge kaynağı okunamadı."),503)}
   });
   app.get("/api/e-belge/operator-dispatch-defaults",async c=>{
