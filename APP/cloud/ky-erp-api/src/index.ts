@@ -51,7 +51,7 @@ app.use(
   cors({
     origin: (origin) => (ALLOWED_ORIGINS.has(origin) ? origin : undefined),
     allowMethods: ["GET", "POST", "PATCH", "PUT", "DELETE", "HEAD", "OPTIONS"],
-    allowHeaders: ["Accept", "Authorization", "Content-Type"],
+    allowHeaders: ["Accept", "Authorization", "Content-Type", "X-KYERP-Employee-Device", "X-KYERP-Employee-Timestamp", "X-KYERP-Employee-Nonce", "X-KYERP-Employee-Signature"],
     exposeHeaders: ["Content-Length", "Content-Type", "ETag"],
     maxAge: 86400,
     credentials: true,

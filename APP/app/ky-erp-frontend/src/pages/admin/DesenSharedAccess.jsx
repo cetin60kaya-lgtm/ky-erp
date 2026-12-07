@@ -24,14 +24,14 @@ export default function DesenSharedAccess({companySlug}){
   const current=epoch.current;
   try{
    const value=await managerPersonnelRequest("desen-shared",{companySlug:scope,signal:controller.signal});
-   if(!controller.signal.aborted&&current===epoch.current){setData(value);setLoading(false);}
-  }catch(e){if(!controller.signal.aborted&&current===epoch.current){setData(null);setLoading(false);setMessage({error:true,text:e.message||"Firma erişimi doğrulanamadı."});}}
+   if(!controller.signal.aborted&&current===epoch.current){setData(value);setLoading(false);setMessage(previous=>previous?.connection?null:previous);}
+  }catch(e){if(!controller.signal.aborted&&current===epoch.current){setData(null);setLoading(false);setMessage({error:true,connection:true,text:e.message||"Firma erişimi doğrulanamadı."});}}
   finally{signal?.removeEventListener("abort",abort);if(request.current===controller)request.current=null;}
  },[scope]);
  useEffect(()=>{
   if(!open)return;
   const controller=new AbortController();void refresh(controller.signal);
-  const id=setInterval(()=>{if(!document.hidden&&!actionLock.current&&!request.current)void refresh(controller.signal);},10000);
+  const id=setInterval(()=>{if(!document.hidden&&!actionLock.current&&!request.current)void refresh(controller.signal);},15000);
   return()=>{controller.abort();request.current?.abort();clearInterval(id);};
  },[open,refresh]);
  const minimum=data?.passwordMinLength||12;

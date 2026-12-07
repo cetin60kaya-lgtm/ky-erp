@@ -60,11 +60,22 @@ export async function personnelRequest(path,{method="GET",body,device,responseTy
     const signature=new Uint8Array(await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},device.privateKey,new TextEncoder().encode(signed)));
     Object.assign(headers,{"X-KYERP-Employee-Device":device.deviceId,"X-KYERP-Employee-Timestamp":timestamp,"X-KYERP-Employee-Nonce":nonce,"X-KYERP-Employee-Signature":bytes64url(signature)});
   }
-  const response=await fetch(url,{method,headers,cache:"no-store",signal,...(body!==undefined?{body:raw}:{})});
-  if(response.ok&&responseType==="blob")return response.blob();
-  const payload=await response.json().catch(()=>({ok:false,error:{message:"Yanıt okunamadi."}}));
-  if(!response.ok||payload.ok===false)throw Object.assign(new Error(payload?.error?.message||"Islem basarisiz."),{status:response.status,code:payload?.error?.code});
-  return payload.data;
+  const controller=new AbortController();let timedOut=false;
+  const abort=()=>controller.abort();if(signal?.aborted)abort();else signal?.addEventListener("abort",abort,{once:true});
+  const limit=responseType==="blob"?60000:clean.endsWith("/photo-query")?45000:clean.endsWith("/catalog")?35000:20000;
+  const timer=setTimeout(()=>{timedOut=true;controller.abort();},limit);
+  try{
+    const response=await fetch(url,{method,headers,cache:"no-store",signal:controller.signal,...(body!==undefined?{body:raw}:{})});
+    if(response.ok&&responseType==="blob")return await response.blob();
+    const payload=await response.json().catch(error=>{if(controller.signal.aborted)throw error;return {ok:false,error:{message:"Sunucu yanıtı okunamadı."}};});
+    if(!response.ok||payload.ok===false)throw Object.assign(new Error(payload?.error?.message||"İşlem başarısız."),{status:response.status,code:payload?.error?.code,requestId:response.headers.get("X-Request-Id")||""});
+    return payload.data;
+  }catch(error){
+    if(signal?.aborted)throw error;
+    if(timedOut)throw Object.assign(new Error("KY DESEN sunucusu zamanında yanıt vermedi. Tekrar deneyin."),{code:"REQUEST_TIMEOUT"});
+    if(error instanceof TypeError)throw Object.assign(new Error("KY DESEN API bağlantısı kurulamadı. Tekrar deneyin."),{code:"NETWORK_ERROR"});
+    throw error;
+  }finally{clearTimeout(timer);signal?.removeEventListener("abort",abort);}
 }
 export async function registerPersonnelDevice(account,kind,label) {
   const old=await trustedPersonnelDevice(account);
@@ -87,7 +98,7 @@ export async function managerPersonnelRequest(path,{method="GET",body,companySlu
   // Administration must use the canonical ERP manager session, never the
   // independent personnel session stored in the same browser.
   const payload=await apiFetch("/employee-portal/admin/"+path,{
-    method,signal,cache:"no-store",timeoutMs:15000,
+    method,signal,cache:"no-store",timeoutMs:method==="GET"?25000:30000,
     ...(method==="GET"?{params:{companySlug}}:{body:body??{companySlug}}),
   });
   return payload?.data;
