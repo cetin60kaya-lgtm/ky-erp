@@ -1,5 +1,6 @@
 // @ts-nocheck
 import { compare } from "bcryptjs";
+import { SHARED_DESEN_DEVICE_POLICY, verifiedSharedDesenPrincipal } from "./desen-shared-access.ts";
 import { getAuthenticatedUser } from "./auth-cloud";
 import { AUTH_SECURITY_SCOPES, securityStorePut as securityStorePut } from "./auth-security-core";
 import { turnstilePublicConfig, verifyTurnstileForLogin } from "./turnstile-cloud";
@@ -480,7 +481,10 @@ async function issueSession(c: any, user: AnyRow, source: AnyRow = {}) {
   const refreshed = await userById(c, text(user.id));
   const security = refreshed || user;
   const role = roleOf(security);
-  const policy = effectivePolicy(security, role);
+  const desenDeviceEnrollment=source.desenDeviceEnrollment===true;
+  // Revalidate the live principal and the password read before issuing a restricted token.
+  if(desenDeviceEnrollment&&(!refreshed||refreshed.password_hash!==user.password_hash||!await verifiedSharedDesenPrincipal(c,security)))return jsonError("DESEN_ACCOUNT_INVALID","Ortak DESEN hesabı doğrulanamadı.");
+  const policy = desenDeviceEnrollment?SHARED_DESEN_DEVICE_POLICY:effectivePolicy(security, role);
   const ttl = effectiveSessionSeconds(security, role);
   const sid = crypto.randomUUID();
   const now = Math.floor(Date.now() / 1000);
@@ -531,7 +535,7 @@ async function issueSession(c: any, user: AnyRow, source: AnyRow = {}) {
       await audit(c, "SESSION_VERIFIED_BY_PHONE_LOGIN", text(source.phoneApprovalActorId || user.id), user.id, text(security.main_company_slug), sid, { phoneApprovalId: text(source.phoneApprovalId), securityDeviceId: text(source.securityDeviceId) });
     } catch (error) { logAuthError(c, "PHONE_LOGIN_SESSION_TRUST_WRITE", error, { userId: user.id, sessionId: sid, phoneApprovalId: text(source.phoneApprovalId) }); }
   }
-  if (!kySecurityCodeVerified && !text(source.phoneApprovalId)) {
+  if (!desenDeviceEnrollment && !kySecurityCodeVerified && !text(source.phoneApprovalId)) {
     // Girişte yönetici onayı kapali ise oturum sonradan tekrar onaya dusmez.
     // Giris onayi verilmis bir oturum icin de ikinci bir onay kuyruğu acilmaz.
     const managerReviewRequired = Boolean(security.approval_required) && !isSuper(role) && !isCompanyAdmin(role);
@@ -878,6 +882,14 @@ export function registerAuthPolicyRoutes(app: any) {
       return c.json(jsonError("INVALID_CREDENTIALS", "Kullanıcı adı/e-posta veya şifre hatalı."), 401);
     }
     const role = roleOf(user);
+    // The reserved shared viewer has a distinct, route-limited token. The password
+    // alone never grants model access: employee-portal prove() requires the approved
+    // device's private-key signature. No generic ERP MFA policy is relaxed.
+    if(role==="PERSONNEL"&&text(user.username).endsWith("--desen")){
+      if(body.designMode!==true||!await verifiedSharedDesenPrincipal(c,user))return c.json(jsonError("DESEN_ACCOUNT_INVALID","Ortak DESEN hesabını KY DESEN giriş ekranından doğrulayın."),403);
+      await audit(c,"DESEN_DEVICE_ENROLLMENT_PASSWORD_VERIFIED",user.id,user.id,text(user.main_company_slug),"",{policy:SHARED_DESEN_DEVICE_POLICY});
+      return c.json(await issueSession(c,user,{deviceLabel:deviceLabel(c,body),userAgent:userAgent(c),ipAddress:clientIp(c),desenDeviceEnrollment:true}));
+    }
     await audit(c, "PASSWORD_VERIFIED_POLICY", user.id, user.id, text(user.main_company_slug), "", { policy: effectivePolicy(user, role) });
     return c.json(await beginPolicyLogin(c, user, { deviceLabel: deviceLabel(c, body), userAgent: userAgent(c), ipAddress: clientIp(c) }));
   });

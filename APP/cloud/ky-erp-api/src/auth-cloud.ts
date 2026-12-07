@@ -1,5 +1,6 @@
 // @ts-nocheck
 import { hash } from "bcryptjs";
+import { SHARED_DESEN_DEVICE_POLICY, sharedDesenSessionPathAllowed, verifiedSharedDesenPrincipal } from "./desen-shared-access.ts";
 import {archiveRequestAuthMemo} from "./isnet-request-auth-memo.ts";
 
 const DEFAULT_COMPANY_SLUG = "mecit-hakan";
@@ -252,6 +253,12 @@ async function authenticateUserOnce(c: any, explicitToken?: string) {
   const user = await findUserById(c, text(payload.sub));
   if (!user || !Boolean(user.is_active)) return null;
   const security = await securityFor(c, user);
+  // The signed policy is issued only for KY DESEN enrollment/viewing. Reject it
+  // centrally on every other route, including normal ERP and MFA/refresh routes.
+  if(payload.policy===SHARED_DESEN_DEVICE_POLICY){
+    if(!sharedDesenSessionPathAllowed(c.req.method,c.req.path)||payload.role!=="PERSONNEL"||
+      !await verifiedSharedDesenPrincipal(c,{...security,...user}))return null;
+  }
   const responseUser = await userPayload(c, user, security);
   const lastSeen = Date.parse(text(session.last_seen_at) || "0");
   if (!Number.isFinite(lastSeen) || Date.now() - lastSeen > 60_000) {

@@ -31,7 +31,7 @@ export default function DesenSharedAccess({companySlug}){
  useEffect(()=>{
   if(!open)return;
   const controller=new AbortController();void refresh(controller.signal);
-  const id=setInterval(()=>{if(!document.hidden&&!actionLock.current)void refresh(controller.signal);},10000);
+  const id=setInterval(()=>{if(!document.hidden&&!actionLock.current&&!request.current)void refresh(controller.signal);},10000);
   return()=>{controller.abort();request.current?.abort();clearInterval(id);};
  },[open,refresh]);
  const minimum=data?.passwordMinLength||12;
