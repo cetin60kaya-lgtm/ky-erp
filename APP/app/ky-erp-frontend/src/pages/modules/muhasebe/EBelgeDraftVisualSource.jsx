@@ -22,7 +22,7 @@ export default function EBelgeDraftVisualSource({slug,draft}){
     if(!s.xmlAssetId||!s.pdfAssetId||s.xmlAssetId===s.pdfAssetId||!s.documentNo||!s.ettn)throw Error("Özgün XML/PDF ilişkisi doğrulanamadı.");
     const [xml,pdf]=await Promise.all([getEBelgeFilePreview(s.xmlAssetId),getEBelgeFilePreview(s.pdfAssetId)]);
     if(!live)return;
-    if(xml.size>20*1024*1024||await pdf.slice(0,5).text()!=="%PDF-")throw Error("Özgün dosya biçimi doğrulanamadı.");
+    if(xml.size>20*1024*1024||pdf.size>30*1024*1024||await pdf.slice(0,5).text()!=="%PDF-")throw Error("Özgün dosya biçimi doğrulanamadı.");
     const parsed=parseUblForVisualOutput(await xml.text());
     if(!live)return;
     if(parsed.kind!==kind||parsed.number!==s.documentNo||normalizeUuid(parsed.uuid)!==normalizeUuid(s.ettn)||parsed.supplier.tax!==s.issuerTaxNo||parsed.customer.tax!==s.recipientTaxNo)throw Error("İşNet XML kimliği arşiv kaydıyla uyuşmuyor.");
@@ -35,7 +35,7 @@ export default function EBelgeDraftVisualSource({slug,draft}){
  },[slug,draftId,version,partyId,kind]);
  return <section aria-label="İşNet özgün şablon kaynağı" style={{border:"1px solid #c9d2df",borderRadius:8,padding:12,background:"#fff",color:"#24344a"}}>
   <strong>İşNet özgün şablon kaynağı</strong>
-  {state.status==="loading"?<p role="status">Mevcut carinin özgün XML ve PDF arşivi okunuyor…</p>:state.status==="missing"?<p role="status">Bu cari ve belge senaryosuna ait doğrulanmış özgün XML/PDF çifti bulunamadı. Başka bir carinin belgesi kullanılmadı.</p>:state.status==="error"?<p role="alert">{state.message}</p>:state.status==="ready"?<><p>Doğrulanmış geçmiş kaynak: {state.number}. Bu eski İşNet belgesidir, yeni taslağın resmî çıktısı değildir.</p><details><summary>İşNet özgün PDF şablonunu karşılaştır</summary><iframe title="İşNet özgün arşiv PDF referansı" src={state.url} style={{width:"100%",height:"min(75vh,900px)",border:0}}/></details></>:null}
+  {state.status==="loading"?<p role="status">Mevcut carinin özgün XML ve PDF arşivi okunuyor…</p>:state.status==="missing"?<p role="status">Bu cari ve belge senaryosuna ait doğrulanmış özgün XML/PDF çifti bulunamadı. Başka bir carinin belgesi kullanılmadı.</p>:state.status==="error"?<p role="alert">{state.message}</p>:state.status==="ready"?<><p>XML kimliği doğrulanan geçmiş kaynak: {state.number}. PDF, aynı ERP kaydının bağlı özgün dosyasıdır; PDF içeriğinin kimliği ayrıca görsel kontrol gerektirir. Bu yeni taslağın resmî çıktısı değildir.</p><details><summary>İşNet özgün PDF şablonunu karşılaştır</summary><iframe title="İşNet özgün arşiv PDF referansı" src={state.url} style={{width:"100%",height:"min(75vh,900px)",border:0}}/></details></>:null}
   <p>Yeni taslağın sağlayıcı şablonuyla birebir görsel üretimi henüz doğrulanmadı. Aşağıdaki çalışma taslağı özgün İşNet PDF'si değildir.</p>
  </section>
 }
