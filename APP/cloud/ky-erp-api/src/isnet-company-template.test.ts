@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {templateSettings,validIban} from "./isnet-company-template";
+import {templateSettings,validIban} from "./isnet-company-template-core.ts";
 function syntheticIban(n:string){const body=n.padStart(22,"0");let rem=0;for(const c of body+"292700")rem=(rem*10+Number(c))%97;return "TR"+String(98-rem).padStart(2,"0")+body}
 test("bank entries require valid Turkish checksum and no duplicates or note injection",()=>{
  const iban=syntheticIban("123456789"),bank={iban,name:"SENTETIK BANKA",currency:"TRY"};
