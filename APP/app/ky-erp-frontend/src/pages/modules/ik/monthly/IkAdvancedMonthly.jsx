@@ -39,6 +39,7 @@ import { expandAccountantPayrollFiles } from "./ikPayrollZip";
 import { splitManualBankPayment } from "./ikPayrollManualBank";
 import "./ik.advanced.css";
 import "./ik.monthly.pro.css";
+import { readIkPayrollAfterPeriod } from "./ikSaveReceipt.js";
 
 const MONTHS = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"];
 const FINANCE_TYPES = ["Mesai", "Avans", "Toplu avans", "Ozel kesinti", "Icra", "Haciz", "Eksik gün", "Eksik saat"];
@@ -427,6 +428,11 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     setNotice("");
     return true;
   };
+  const handleWriteFailure = (error) => {
+    if (error?.code !== "IK_WRITE_UNCERTAIN" || currentDataScopeRef.current !== `${companyId}|${year}|${month}`) return;
+    setRefreshBlocked(true);
+    setSaveFeedback({ phase: "write-uncertain", message: "Kayıt sonucu belirsiz", scope: currentDataScopeRef.current });
+  };
   const finishOperation = () => {
     operationRef.current = false;
     setOperationBusy(false);
@@ -562,10 +568,9 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
         const periodRequest = getIkAdvancedPeriodState(params({ mainCompanyId: companyId, year, month }));
         // Payroll waits only for the authoritative period gate, not historical
         // leave, audit or master-card queries. All other reads run concurrently.
-        const payrollRequest = periodRequest.then((state) => {
-          if (!state?.prepared || (state.mainCompanyId && canonicalCompanySlug(state.mainCompanyId) !== canonicalCompanySlug(companyId))) return null;
-          return getIkAdvancedPayroll(params({ mainCompanyId: companyId, year, month }));
-        });
+        const payrollRequest = readIkPayrollAfterPeriod(periodRequest,
+          state => Boolean(state?.prepared) && (!state.mainCompanyId || canonicalCompanySlug(state.mainCompanyId) === canonicalCompanySlug(companyId)),
+          () => getIkAdvancedPayroll(params({ mainCompanyId: companyId, year, month })));
         const [resultState, auditState, centerState, periodState, payrollState] = await Promise.allSettled([
           getIkAdvancedMonth(params({ mainCompanyId: companyId, year, month })),
           getIkAdvancedAuditLogs(params({ mainCompanyId: companyId, period, limit: 180 })),
@@ -651,7 +656,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
         lastSuccessfulLoadStartedAtRef.current = loadStartedAt;
         if (!auxiliaryFailed) {
           setRefreshBlocked(false);
-          setSaveFeedback((previous) => previous?.phase === "refresh-error" ? { ...previous, phase: "saved" } : previous);
+          setSaveFeedback((previous) => previous?.phase === "refresh-error" ? { ...previous, phase: "saved" } : previous?.phase === "write-uncertain" ? { ...previous, phase: "checked" } : previous);
         }
         if (!silent) setNotice(periodStateFailed
           ? "Aylık bordro durumu sunucudan doğrulanamadı. Yerel bilgisayar bilgileriyle bordro açılmadı; tekrar Yenile seçin."
@@ -678,7 +683,8 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
   }, [companyId, month, period, year]);
 
   const refreshAfterWrite = async (message = "Kaydedildi ✓") => {
-    const scope = currentDataScopeRef.current;
+    const scope = `${companyId}|${year}|${month}`;
+    if (currentDataScopeRef.current !== scope) return false;
     setSaveFeedback({ phase: "refreshing", message, scope });
     const refreshed = await load({ force: true, silent: true, afterWrite: true });
     if (currentDataScopeRef.current !== scope) return false;
@@ -752,7 +758,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       const ok = await refreshAfterWrite(message);
       if (!ok) return false;
       return true;
-    } catch (error) {
+    } catch (error) { handleWriteFailure(error);
       setNotice(error?.message || "Aylık dönem hazırlanamadı.");
       return false;
     } finally {
@@ -1096,7 +1102,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       setModal(null);
       setNotice(`Personel kodu ${result?.oldCode || modalDraft.code} → ${result?.code || modalDraft.adminNewCode} olarak değiştirildi.`);
       await refreshAfterWrite();
-    } catch (error) {
+    } catch (error) { handleWriteFailure(error);
       setModalDraft((old) => ({ ...old, adminActionMessage: error?.message || "Personel kodu değiştirilemedi." }));
     } finally {
       finishOperation();
@@ -1121,7 +1127,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       setSelectedId(target.id);
       setNotice(`${modalDraft.code} kaydı ${result?.targetCode || target.code} personeline birleştirildi; bağlı geçmiş kayıtlar korundu.`);
       await refreshAfterWrite();
-    } catch (error) {
+    } catch (error) { handleWriteFailure(error);
       setModalDraft((old) => ({ ...old, adminActionMessage: error?.message || "Personel kayıtları birleştirilemedi." }));
     } finally {
       finishOperation();
@@ -1143,7 +1149,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       setSelectedId("");
       setNotice(`${modalDraft.fullName} (${modalDraft.code}) yanlış/mükerrer personel kaydı silindi. HKN kodu emekliye ayrıldı ve tekrar otomatik verilmez.`);
       await refreshAfterWrite();
-    } catch (error) {
+    } catch (error) { handleWriteFailure(error);
       setModalDraft((old) => ({ ...old, adminActionMessage: error?.message || "Personel kaydı silinemedi." }));
     } finally {
       finishOperation();
@@ -1328,7 +1334,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       }));
       setNotice("");
       await refreshAfterWrite();
-    } catch (error) {
+    } catch (error) { handleWriteFailure(error);
       setModalDraft((old) => ({ ...old, formMessage: error?.message || "Hareket kaydedilemedi." }));
     } finally {
       finishOperation();
@@ -1343,7 +1349,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       await deleteIkAdvancedFinanceMovement({ mainCompanyId: companyId, id: row.id });
       setModalDraft((old) => ({ ...old, formMessage: "Hareket kaynağından silindi ✓" }));
       await refreshAfterWrite();
-    } catch (error) {
+    } catch (error) { handleWriteFailure(error);
       setModalDraft((old) => ({ ...old, formMessage: error?.message || "Hareket silinemedi." }));
     } finally {
       finishOperation();
@@ -1459,7 +1465,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
           finishMonthlyPayrollSetup(reviewed.length);
         }
       }
-    } catch (error) {
+    } catch (error) { handleWriteFailure(error);
       setModalDraft((old) => ({ ...old, formMessage: error?.message || "Son bordro kontrolü kaydedilemedi." }));
     } finally {
       finishOperation();
@@ -1590,7 +1596,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       setModal(null);
       setNotice(`${num(result?.changed)} personelin ücret/yol planı tarihçeli olarak güncellendi.`);
       await refreshAfterWrite();
-    } catch (error) {
+    } catch (error) { handleWriteFailure(error);
       setNotice(error?.message || "Toplu ücret/yol düzenlemesi kaydedilemedi.");
     } finally {
       finishOperation();
@@ -1757,13 +1763,14 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
         });
         employeeId = created?.id || created?.employeeId || "";
         createdEmployeeId = employeeId;
-        if (!employeeId) throw new Error("Yeni personel kimliği alınamadı.");
+        if (!employeeId) throw Object.assign(new Error("Yeni personel kimliği alınamadı. Yenile ile mevcut kaydı kontrol edin."), {code:"IK_WRITE_UNCERTAIN"});
         cardPayload.personelKodu = created?.code || modalDraft.code;
         cardPayload.expectedVersion = created?.version || created?.updatedAt || "";
+        setModalDraft(old => ({...old, id: employeeId, code: cardPayload.personelKodu, version: cardPayload.expectedVersion}));
       }
 
       const savedCard = await saveIkAdvancedPersonCard(employeeId, cardPayload);
-      if (savedCard?.saved !== true || savedCard.employeeId !== employeeId || !savedCard.version) throw new Error("Personel kartı kayıt yanıtı doğrulanamadı. Tekrar kaydetmeden güncel kartı okuyun.");
+      if (savedCard?.saved !== true || savedCard.employeeId !== employeeId || !savedCard.version) throw Object.assign(new Error("Personel kartı kayıt yanıtı doğrulanamadı. Tekrar kaydetmeden güncel kartı okuyun."), {code:"IK_WRITE_UNCERTAIN"});
       const successMessage = savedCard?.periodComplianceSkipped
         ? `Kaydedildi ✓ ${MONTHS[month - 1]} ${year} dönemi kapalı olduğu için dönemsel SGK alanlarına dokunulmadı.`
         : "Kaydedildi ✓";
@@ -1781,7 +1788,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       }));
       setNotice(successMessage);
       await refreshAfterWrite(successMessage);
-    } catch (error) {
+    } catch (error) { handleWriteFailure(error);
       const detail = error?.message || "Personel kartı kaydedilemedi.";
       const message = createdEmployeeId ? `Personel ana kaydı oluştu ancak kart ayrıntıları tamamlanamadı: ${detail}` : detail;
       setModalDraft((old) => ({ ...old, ...(createdEmployeeId ? { id: createdEmployeeId } : {}), formMessage: message }));
@@ -1881,7 +1888,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
         ? `${overtimeTypeLabel(payload.overtimeMultiplier)} mesai kaydı doğru personele kaydedildi.`
         : "Hareket doğru personele kaydedildi.");
       await refreshAfterWrite();
-    } catch (error) {
+    } catch (error) { handleWriteFailure(error);
       setNotice(error?.message || "Hareket kaydedilemedi.");
     } finally {
       finishOperation();
@@ -1897,7 +1904,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       await deleteIkAdvancedFinanceMovement({ mainCompanyId: companyId, id: row.id });
       setNotice("Hareket silindi.");
       await refreshAfterWrite();
-    } catch (error) {
+    } catch (error) { handleWriteFailure(error);
       setNotice(error?.message || "Hareket silinemedi.");
     } finally {
       finishOperation();
@@ -1956,7 +1963,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       setLeavePreview(null);
       setNotice(modal === "yillik" ? "Izin kaydi ve gun hesaplamasi tamamlandi." : "Gunluk kayit tamamlandi.");
       await refreshAfterWrite();
-    } catch (error) {
+    } catch (error) { handleWriteFailure(error);
       setNotice(error?.message || "Kayit yapilamadi.");
     } finally {
       finishOperation();
@@ -2005,7 +2012,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       setPolicyDraft(result?.policy || { countedWeekdays: [1, 2, 3, 4, 5, 6], excludeOfficialHolidays: true, maxConcurrentDepartment: 1 });
       setNotice("Sirket izin gun sayim ayarlari kaydedildi.");
       await refreshAfterWrite();
-    } catch (error) { setNotice(error?.message || "Izin ayarlari kaydedilemedi."); } finally { finishOperation(); }
+    } catch (error) { handleWriteFailure(error); setNotice(error?.message || "Izin ayarlari kaydedilemedi."); } finally { finishOperation(); }
   };
 
   const runQuickLeavePreview = async () => {
@@ -2074,7 +2081,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       setLeaveDetailPlanId(saved?.planId || "");
       setNotice("Yıllık izin kaydı gün gün hesaplanarak kaydedildi.");
       await refreshAfterWrite();
-    } catch (error) {
+    } catch (error) { handleWriteFailure(error);
       setNotice(error?.message || "Yıllık izin kaydedilemedi.");
     } finally {
       finishOperation();
@@ -2099,7 +2106,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       });
       setNotice("İzin hesabı, doğum tarihi ve gerekçeli bakiye bilgileri kaydedildi.");
       await refreshAfterWrite();
-    } catch (error) {
+    } catch (error) { handleWriteFailure(error);
       setNotice(error?.message || "İzin hesap ayarları kaydedilemedi.");
     } finally {
       finishOperation();
@@ -2125,7 +2132,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       setLeaveCashDraft((old) => ({ ...old, requestedDays: "", note: "" }));
       setNotice("İzin ücreti talebi kaydedildi. Yıllık izin bakiyesi değiştirilmedi. Referans tutar: " + money(saved?.referenceAmount));
       await refreshAfterWrite();
-    } catch (error) {
+    } catch (error) { handleWriteFailure(error);
       setNotice(error?.message || "İzin ücreti talebi kaydedilemedi.");
     } finally {
       finishOperation();
@@ -2149,7 +2156,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       });
       setNotice("İzin ücreti talep durumu güncellendi; izin bakiyesine düşüm yapılmadı.");
       await refreshAfterWrite();
-    } catch (error) {
+    } catch (error) { handleWriteFailure(error);
       setNotice(error?.message || "Talep durumu güncellenemedi.");
     } finally {
       finishOperation();
@@ -2161,7 +2168,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     if (reason === null) return;
     if (!beginOperation()) return;
     try { await cancelIkAdvancedLeave({ mainCompanyId: companyId, id: plan.id, reason }); setNotice("Izin iptal edildi; resmi kayit ve puantaj etkisi geri alindi."); await refreshAfterWrite(); }
-    catch (error) { setNotice(error?.message || "Izin iptal edilemedi."); } finally { finishOperation(); }
+    catch (error) { handleWriteFailure(error); setNotice(error?.message || "Izin iptal edilemedi."); } finally { finishOperation(); }
   };
 
   const refreshPayroll = async () => {
@@ -2275,7 +2282,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       setModal(null);setSgkPreview(null);setSgkUploadFiles([]);
       setNotice(`${result?.matched || rows.length} kişinin resmî bordrosu kaydedildi. Ödeme durumu değiştirilmedi.`);
       await refreshAfterWrite();
-    } catch (error) {
+    } catch (error) { handleWriteFailure(error);
       setNotice(error?.message || "Bordro onayı kaydedilemedi.");
     } finally { finishOperation(); }
   };
@@ -2290,7 +2297,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       setModal(null);
       setNotice("Evrak yuklendi.");
       await refreshAfterWrite();
-    } catch (error) {
+    } catch (error) { handleWriteFailure(error);
       setNotice(error?.message || "Evrak yuklenemedi.");
     } finally {
       finishOperation();
@@ -2325,7 +2332,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
           ? "Ay kilidi açıldı. Bordro ve aylık kaynaklar yeniden düzenlenebilir."
           : "Ay sonu kontrolü çalıştırıldı.");
       if (lock || unlock) await refreshAfterWrite();
-    } catch (error) {
+    } catch (error) { handleWriteFailure(error);
       setNotice(error?.message || (lock ? "Ay kilitlenemedi." : unlock ? "Ay kilidi açılamadı." : "Ay sonu kontrolü çalışmadı."));
     } finally {
       finishOperation();
@@ -2874,9 +2881,11 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
           <div><strong>{saveFeedback?.message || "İşlem sürüyor…"}</strong>
           <small>{saveFeedback?.phase === "refreshing" ? "Sunucu kaydı onayladı. Ekran verileri güncelleniyor."
             : saveFeedback?.phase === "refresh-error" ? "Kayıt başarılı; güncel liste doğrulanamadı. Tekrar kaydetmeyin, yalnız yenileyin."
-              : saveFeedback?.phase === "saved" ? "Güncel kayıtlar okundu." : "Sunucu yanıtı bekleniyor. Aynı işlemi tekrar göndermeyin."}</small></div>
-          {saveFeedback?.phase === "refresh-error" ? <button type="button" disabled={readBusy || operationBusy} onClick={() => load({ force: true })}>Yenile</button>
-            : saveFeedback?.phase === "saved" && !operationBusy ? <button type="button" onClick={() => setSaveFeedback(null)}>Kapat</button> : null}
+              : saveFeedback?.phase === "write-uncertain" ? "İşlem sunucuda tamamlanmış olabilir. Yalnız Yenile ile kontrol edin; otomatik tekrar yok."
+                : saveFeedback?.phase === "checked" ? "Liste yenilendi. Yeni kayıt göndermeden önce mevcut sonucu kontrol edin."
+                  : saveFeedback?.phase === "saved" ? "Güncel kayıtlar okundu." : "Sunucu yanıtı bekleniyor. Aynı işlemi tekrar göndermeyin."}</small></div>
+          {["refresh-error","write-uncertain"].includes(saveFeedback?.phase) ? <button type="button" disabled={readBusy || operationBusy} onClick={() => load({ force: true })}>Yenile</button>
+            : ["saved","checked"].includes(saveFeedback?.phase) && !operationBusy ? <button type="button" onClick={() => setSaveFeedback(null)}>Kapat</button> : null}
         </div>, document.body)}
       {modal && notice ? createPortal(
         <div className="ik-modal-notice" role="alert" aria-live="assertive">

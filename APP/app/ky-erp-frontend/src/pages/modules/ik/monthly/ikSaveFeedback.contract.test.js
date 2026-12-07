@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
+import { requireIkWriteReceipt, normalizeIkWriteError, readIkPayrollAfterPeriod } from "./ikSaveReceipt.js";
 const page=readFileSync(new URL("./IkAdvancedMonthly.jsx",import.meta.url),"utf8");
 test("İK kayıt onayı yenilemeden önce görünür, yenileme hatası kayıt hatası değildir",()=>{
  const f=page.slice(page.indexOf("const refreshAfterWrite ="),page.indexOf("  useEffect(() => {\n    load();",page.indexOf("const refreshAfterWrite =")));
@@ -18,5 +19,23 @@ test("yazma kilidi anlık, liste yükleme bağımsız; eski yanıt yeni kaydı e
  assert.match(page,/const busy = operationBusy \|\| readBusy \|\| refreshBlocked/);
  assert.match(page,/if \(!afterWrite && activeRequest.key === requestKey\)/);
  assert.match(page,/loadRequestRef.current.seq !== requestId \|\| currentDataScopeRef.current !== requestKey/);
- assert.match(page,/const payrollRequest = periodRequest.then/);
+ assert.match(page,/const payrollRequest = readIkPayrollAfterPeriod/);
+});
+
+test("sunucu makbuzu doğrulanmadan başarı yok, ağ hatası otomatik tekrar edilmez",()=>{
+ const data={employeeId:"synthetic",saved:true,version:"1"};
+ assert.deepEqual(requireIkWriteReceipt({ok:true,data}),data);
+ for(const response of [{ok:false},{ok:true},null,{data}]) assert.throws(()=>requireIkWriteReceipt(response),{code:"IK_WRITE_UNCERTAIN"});
+ assert.equal(normalizeIkWriteError({code:"REQUEST_TIMEOUT"}).code,"IK_WRITE_UNCERTAIN");
+ assert.equal(normalizeIkWriteError({status:503}).code,"IK_WRITE_UNCERTAIN");
+ const conflict={status:409,code:"VERSION_CONFLICT"};
+ assert.equal(normalizeIkWriteError(conflict),conflict);
+});
+test("bordro yalnız hazırlanmış firma/dönemden ve diğer sorgular bitmeden başlar",async()=>{
+ let unlock;const gate=new Promise(resolve=>{unlock=resolve});let calls=0;
+ const payroll=readIkPayrollAfterPeriod(gate,s=>s.prepared&&s.company==="firm",()=>{calls++;return "payroll"});
+ assert.equal(calls,0);unlock({prepared:true,company:"firm"});assert.equal(await payroll,"payroll");assert.equal(calls,1);
+ assert.equal(await readIkPayrollAfterPeriod(Promise.resolve({prepared:true,company:"other"}),s=>s.company==="firm",()=>{calls++}),null);
+ assert.equal(await readIkPayrollAfterPeriod(Promise.resolve({prepared:false}),s=>s.prepared,()=>{calls++}),null);
+ assert.equal(calls,1);
 });
