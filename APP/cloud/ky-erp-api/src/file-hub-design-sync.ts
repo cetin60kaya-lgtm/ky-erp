@@ -1,5 +1,5 @@
 // @ts-nocheck
-import {isDesignCover,technicalPreviewName} from "./desen-cover-policy.ts";
+import {isDesignCover,technicalPreviewName,selectDesignCover} from "./desen-cover-policy.ts";
 import type { Context } from "hono";
 import { ensureCanonicalModel, canonicalModelKey } from "./canonical-model-identity.ts";
 
@@ -60,7 +60,7 @@ async function upsertCanonicalModelRecord(c: Context<AppEnv>, slug: string, mode
   const columns = new Set((info.results || []).map((row: Row) => text(row.name)).filter(Boolean));
   if (!columns.has("id") || !columns.has("model_name")) return;
 
-  const mainImage = (Array.isArray(model.files) ? model.files : []).find(isDesignCover);
+  const mainImage = selectDesignCover(model);
   // Kaynak PDF/AI/PSD ayrı senkron olduğunda workflow files içinde ana JPEG
   // bulunmayabilir. Bu, model_records üzerindeki mevcut görseli SİLME sebebi olamaz.
   const existing = await c.env.DB.prepare(
@@ -68,7 +68,8 @@ async function upsertCanonicalModelRecord(c: Context<AppEnv>, slug: string, mode
   ).bind(text(model.id), slug).first<Row>();
   const existingRaw = objectOf(existing?.raw);
   const workflowRaw = objectOf(model.raw);
-  const canonicalImage = preserveCanonicalImageUrl(
+  const managedCover=existingRaw.model360CoverManaged===true;
+  const canonicalImage = managedCover?text(existing?.image_url):preserveCanonicalImageUrl(
     mainImage?.thumbnailUrl, mainImage?.previewUrl,
     existing?.image_url,
     existingRaw.imageUrl, existingRaw.thumbnailUrl,
@@ -85,6 +86,7 @@ async function upsertCanonicalModelRecord(c: Context<AppEnv>, slug: string, mode
     companyId:text(model.companyId),
     companyName:text(model.companyName),
     imageUrl:canonicalImage || "",
+    ...(managedCover?{model360CoverManaged:true,model360ApprovedCoverId:text(existingRaw.model360ApprovedCoverId),mainImage:existingRaw.mainImage||null,thumbnailUrl:canonicalImage||""}:{}),
     sourceType:text(model.sourceType || "FILE_HUB"),
     workflowStatus:text(model.status || "NEW_ARRIVAL"),
     updatedAt:now(),
@@ -108,8 +110,8 @@ async function upsertCanonicalModelRecord(c: Context<AppEnv>, slug: string, mode
   if (!existing?.id) throw new Error("MODEL_FILE_SYNC_IDENTITY_MISSING");
   const update = Object.entries(payload).filter(([key]) => columns.has(key) && ["image_url","raw"].includes(key));
   if (update.length) {
-    await c.env.DB.prepare(`UPDATE model_records SET ${update.map(([key]) => `"${key}"=?`).join(",")} WHERE id=? AND main_company_slug=? AND deleted_at IS NULL`)
-      .bind(...update.map(([,value]) => value), payload.id, slug).run();
+    await c.env.DB.prepare(`UPDATE model_records SET ${update.map(([key]) => key==="image_url"?"image_url=CASE WHEN json_extract(CASE WHEN json_valid(raw) THEN raw ELSE '{}' END,'$.model360CoverManaged')=1 THEN image_url ELSE ? END":"raw=CASE WHEN json_extract(CASE WHEN json_valid(raw) THEN raw ELSE '{}' END,'$.model360CoverManaged')=1 THEN json_set(?,'$.model360CoverManaged',1,'$.model360ApprovedCoverId',json_extract(raw,'$.model360ApprovedCoverId'),'$.mainImage',json_extract(raw,'$.mainImage'),'$.imageUrl',COALESCE(image_url,''),'$.thumbnailUrl',COALESCE(image_url,'')) ELSE ? END").join(",")} WHERE id=? AND main_company_slug=? AND deleted_at IS NULL`)
+      .bind(...update.flatMap(([key,value])=>key==="raw"?[value,value]:[value]), payload.id, slug).run();
   }
 
 }
@@ -245,6 +247,8 @@ export async function syncFileHubDesignModel(c: Context<AppEnv>, input: Row) {
     };
   }
 
+  const revisionRows=(await c.env.DB.prepare("SELECT metadata FROM file_hub_relations WHERE main_company_slug=? AND entity_type='MODEL' AND entity_id=? AND file_asset_id=?").bind(slug,text(current.id),fileAssetId).all<Row>()).results||[];
+  if(revisionRows.some(row=>["DETACHED","HISTORY"].includes(text(objectOf(row.metadata).designRevision?.state))))return null;
   const previewUrl = `/api/file-hub/files/${encodeURIComponent(fileAssetId)}/preview`;
   let role = roleFor(purposeCode, extension, input.isDtf === true);
   let files = Array.isArray(current.files) ? [...current.files] : [];
@@ -253,6 +257,7 @@ export async function syncFileHubDesignModel(c: Context<AppEnv>, input: Row) {
   // New candidates remain revisions until explicitly chosen when a primary exists.
   if(role==="MODEL_IMAGE" && ((oldIndex>=0 && files[oldIndex].role==="REVISION_IMAGE") ||
     (oldIndex<0 && (files.some((row:Row)=>row.role==="MODEL_IMAGE") || (text(canonical?.image_url)&&text(canonical?.image_url)!==previewUrl))))) role="REVISION_IMAGE";
+  if(role==="MODEL_IMAGE"&&objectOf(canonical?.raw).model360CoverManaged===true&&text(objectOf(canonical?.raw).model360ApprovedCoverId)!==fileAssetId)role="REVISION_IMAGE";
   const previous=oldIndex>=0?files[oldIndex]:{};
   const incomingModified=text(input.sourceModifiedAt),previousModified=text(previous.sourceModifiedAt);
   const sameVersion=!incomingModified||incomingModified===previousModified;
