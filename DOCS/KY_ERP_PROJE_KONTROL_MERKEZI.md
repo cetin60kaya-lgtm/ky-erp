@@ -1,5 +1,8 @@
 # KY ERP — PROJE KONTROL MERKEZİ
 
+## 08.12.2026 — İK Aylık R04 özel evrak ve son temizlik
+R03 üzerine: personel evrakı için özel IK/PERSONNEL_DOCUMENT Google Drive ataması, gerçek klasör doğrulaması ve şifreli dosya yükleme/okuma SHA-256 doğrulaması. Genel File Hub indeksine açık kişisel içerik gönderilmez. AES-GCM anahtarı mevcut File Hub OAuth anahtarından ayrı HKDF alanıyla türetilir; anahtar rotasyonunda ERP R2 özel kurtarma kopyası korunur. Eski evraklar taşınmaz. Atama yoksa özel ERP arşivi açıkça gösterilir; hatalı atamada sessiz fallback yok. Eski doğrudan mali hareket yazmaları kapatılır. Dosya seçimi yazmaz; Kaydet gerçek işlem. Ortak R02–R04 CSS ayrı dosyada. CI/Cloudflare ve yetkili gerçek fiziksel sağlayıcı/kullanıcı kabulü ayrı doğrulanır; tüm büyük API/CSS ayrıştırmasının tamamlandığı iddia edilmez.
+
 ## 07.12.2026 — İK kalıcı ücret kaynağı ve tarihsel dönem ayrımı
 Personel Kartı ve Ücret/Yan Haklar aynı kalıcı planı okur. Bordro/Mesailer seçili dönem projeksiyonunu okur; açık ayda geçerli değişiklik yansır, ödenmiş/kilitli kayıt korunur. Ödeme tipi tek ana alan, banka/elden hesaplanan plan; referans+EK bir kez hesaplanır. Personel kartı yazımları tek D1 batch; sunucu makbuzu ile kalıcı özet hemen yenilenir, eski yanıt yeni kartı ezmez. Geçerlilik tarihi açık görünür, kapalı döneme ücret değişikliği engellenir. Canlı kayıt performansı ve kullanıcı ekran kabulü ayrıca doğrulanır.
 

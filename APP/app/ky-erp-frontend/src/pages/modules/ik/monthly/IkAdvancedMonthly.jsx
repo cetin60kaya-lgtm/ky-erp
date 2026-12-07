@@ -49,6 +49,7 @@ import { expandAccountantPayrollFiles } from "./ikPayrollZip";
 import { splitManualBankPayment } from "./ikPayrollManualBank";
 import "./ik.advanced.css";
 import "./ik.monthly.pro.css";
+import "./ik.monthly.shared.css";
 import { readIkPayrollAfterPeriod } from "./ikSaveReceipt.js";
 import { mergeConfirmedMasterCard } from "./ikMasterCard.js";
 

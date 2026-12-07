@@ -1,7 +1,7 @@
 import { normalizeIkPrivateRoot } from "./ik-private-archive-core.ts";
 export async function readIkPersonnelBinding(db:D1Database,companyId:string){
  const rows=await db.prepare(`SELECT b.storage_connection_id,b.read_enabled,b.write_enabled,b.root_path,c.provider_type,c.sync_mode,c.is_active
-   FROM file_hub_bindings b JOIN file_hub_connections c ON c.id=b.storage_connection_id AND c.main_company_slug=b.main_company_slug
+   FROM file_hub_bindings b LEFT JOIN file_hub_connections c ON c.id=b.storage_connection_id AND c.main_company_slug=b.main_company_slug
    WHERE b.main_company_slug=? AND b.module_code='IK' AND b.purpose_code='PERSONNEL_DOCUMENT'
    ORDER BY b.is_default DESC LIMIT 2`).bind(companyId).all<Record<string,unknown>>();
  if(!rows.results.length)return {state:"BINDING_MISSING" as const};
