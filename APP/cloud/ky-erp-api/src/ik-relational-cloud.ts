@@ -496,6 +496,12 @@ async function getMonthlyById(c: Context<AppEnv>) {
   return row ? okData(c, mapMonthly(row)) : error(c, 404, "NOT_FOUND", "Aylık personel bulunamadı.");
 }
 
+export function calculatePermanentPaymentPlan(salaryValue: unknown, roadValue: unknown, extraValue: unknown, hasReference: boolean, paymentType: unknown, bankPlan: unknown) {
+  const total = Math.max(0, Math.round((number(salaryValue) + number(roadValue) + (hasReference ? 0 : Math.max(0, number(extraValue)))) * 100) / 100);
+  const split = paymentSplitByTypeAndSource(paymentType, total, bankPlan);
+  return { bank: split.bank, cash: split.cash, paymentType: split.mode === "ELDEN" ? "Elden" : split.mode === "BANKA" ? "Banka" : "Banka + Elden" };
+}
+
 function monthlyValues(body: Row, current: Row = {}) {
   const salary = number(body.salary ?? current.salary);
   const road = number(body.roadAllowance ?? body.road_allowance ?? current.road_allowance);
@@ -504,13 +510,7 @@ function monthlyValues(body: Row, current: Row = {}) {
     text(body.bankPaymentType ?? body.paymentChannel ?? current.bank_payment_type) ||
     "Banka + Elden";
   const enteredBank = Math.max(0, number(body.bankAmount ?? current.bank_amount));
-  const extra = text(body.baseEmployeeId) ? 0 : Math.max(0, number(body.extraPaymentAmount));
-  const total = Math.max(0, Math.round((salary + road + extra) * 100) / 100);
-  const paymentUpper = upper(requestedPayment);
-  const cashOnly = paymentUpper.includes("ELDEN") && !paymentUpper.includes("BANKA");
-  const bankOnly = paymentUpper.includes("BANKA") && !paymentUpper.includes("ELDEN");
-  const bank = cashOnly ? 0 : bankOnly ? total : Math.min(total, enteredBank);
-  const cash = bankOnly ? 0 : Math.max(0, total - bank);
+  const plan = calculatePermanentPaymentPlan(salary, road, body.extraPaymentAmount, Boolean(text(body.baseEmployeeId)), requestedPayment, enteredBank);
   return {
     code: text(body.code ?? body.personnelCode ?? current.code),
     fullName: text(body.fullName ?? body.adSoyad ?? current.full_name).replace(/\s+/g, " "),
@@ -522,9 +522,9 @@ function monthlyValues(body: Row, current: Row = {}) {
     hireDate: hrDateOnly(body.hireDate ?? body.startDate ?? current.hire_date) || null,
     salary,
     roadAllowance: road,
-    bankPaymentType: cashOnly ? "Elden" : bankOnly ? "Banka" : "Banka + Elden",
-    bankAmount: bank,
-    cashAmount: cash,
+    bankPaymentType: plan.paymentType,
+    bankAmount: plan.bank,
+    cashAmount: plan.cash,
     overtimeHourlyBase: number(body.overtimeHourlyBase ?? body.overtimeBaseHours ?? current.overtime_hourly_base) || 225,
     annualLeaveEntitlement: number(body.annualLeaveEntitlement ?? current.annual_leave_entitlement) || 14,
     annualLeaveCarryover: number(body.annualLeaveCarryover ?? current.annual_leave_carryover),
@@ -1786,7 +1786,7 @@ async function savePersonCard(c: Context<AppEnv>) {
   if (baseEmployee && Math.abs(Math.round((referenceSalary + extraPaymentAmount - actualSalary) * 100)) > 1) {
     return error(c, 409, "REFERENCE_EXTRA_TOTAL_MISMATCH", "Referanslı personelde gerçek maaş, referans maaş + sabit EK tutarına eşit olmalıdır.");
   }
-  const legalTypeRaw = upper(body.legalDeductionType ?? currentCard?.legal_deduction_type);
+  const legalTypeRaw = upper(body.legalDeductionType ?? (text(currentCard?.legal_deduction_type) || (flag(currentCard?.garnishment_active) || number(currentCard?.garnishment_amount) > 0 ? "ICRA" : "YOK")));
   const legalType = legalTypeRaw === "HACIZ" ? "HACIZ" : legalTypeRaw === "ICRA" ? "ICRA" : "YOK";
   const legalAmount = legalType === "YOK" ? 0 : number(body.garnishmentAmount ?? currentCard?.garnishment_amount);
   const legalSource = upper(body.garnishmentSource ?? currentCard?.garnishment_source) === "ELDEN" ? "ELDEN" : "BANKA";
@@ -1893,7 +1893,7 @@ async function savePersonCard(c: Context<AppEnv>) {
     );
   }
   await c.env.DB.batch(profileStatements);
-  await updateMonthlyEmployeeFromCard(c, employeeId, companyId, body, current);
+  await updateMonthlyEmployeeFromCard(c, employeeId, companyId, { ...body, baseEmployeeId, extraPaymentAmount }, current);
 
   const updatedEmployee = await first(c, "SELECT * FROM hr_monthly_employees WHERE id=? AND main_company_id=? LIMIT 1", [employeeId, companyId]);
   const updatedCard = await first(c, "SELECT * FROM ik_person_card_settings WHERE employee_id=? AND main_company_id=? LIMIT 1", [employeeId, companyId]);
@@ -2180,8 +2180,12 @@ async function saveAdvancedBulkCompensation(c: Context<AppEnv>) {
   }
 
   const placeholders = employeeIds.map(() => "?").join(",");
-  const rows = await all(c, `SELECT id,full_name,code,salary,road_allowance,bank_payment_type,bank_amount,cash_amount
-    FROM hr_monthly_employees WHERE main_company_id=? AND id IN (${placeholders})`, [companyId, ...employeeIds]);
+  const rows = await all(c, `SELECT e.id,e.full_name,e.code,e.salary,e.road_allowance,e.bank_payment_type,e.bank_amount,e.cash_amount,
+    s.base_employee_id,s.extra_payment_amount,r.salary AS reference_salary
+    FROM hr_monthly_employees e
+    LEFT JOIN ik_person_card_settings s ON s.employee_id=e.id AND s.main_company_id=e.main_company_id
+    LEFT JOIN hr_monthly_employees r ON r.id=s.base_employee_id AND r.main_company_id=e.main_company_id
+    WHERE e.main_company_id=? AND e.id IN (${placeholders})`, [companyId, ...employeeIds]);
   if (rows.length !== employeeIds.length) return error(c, 400, "INVALID_EMPLOYEE", "Seçimde başka firmaya ait veya bulunamayan personel var.");
 
   const note = text(body.note) || (action === "SALARY_PERCENT"
@@ -2203,9 +2207,15 @@ async function saveAdvancedBulkCompensation(c: Context<AppEnv>) {
     const after = action === "SALARY_PERCENT" ? nextSalary : nextRoad;
     if (Math.abs(after - before) <= 0.001) continue;
 
+    const hasReference = Boolean(text(row.base_employee_id));
+    // Linked salary-percentage policy is unchanged; road-only changes use effective reference pay.
+    const planSalary = hasReference && action !== "SALARY_PERCENT"
+      ? resolveReferencePay(nextSalary, row.reference_salary, row.extra_payment_amount, true).actualSalary
+      : nextSalary;
+    const plan = calculatePermanentPaymentPlan(planSalary, nextRoad, row.extra_payment_amount, hasReference, row.bank_payment_type, row.bank_amount);
     statements.push(
-      c.env.DB.prepare("UPDATE hr_monthly_employees SET salary=?,road_allowance=?,updated_at=? WHERE id=? AND main_company_id=?")
-        .bind(nextSalary, nextRoad, timestamp, text(row.id), companyId),
+      c.env.DB.prepare("UPDATE hr_monthly_employees SET salary=?,road_allowance=?,bank_amount=?,cash_amount=?,updated_at=? WHERE id=? AND main_company_id=?")
+        .bind(nextSalary, nextRoad, plan.bank, plan.cash, timestamp, text(row.id), companyId),
       c.env.DB.prepare(`INSERT INTO ik_employee_change_history
         (id,main_company_id,employee_id,change_type,field_name,old_value,new_value,effective_date,note,actor_user_id,created_at)
         VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
@@ -2214,8 +2224,17 @@ async function saveAdvancedBulkCompensation(c: Context<AppEnv>) {
         (id,employee_id,salary,road_allowance,bank_payment_type,bank_amount,cash_amount,contract_type,contract_start,contract_end,effective_date,note,created_at)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
         .bind(crypto.randomUUID(), text(row.id), nextSalary, nextRoad, text(row.bank_payment_type) || "BANKA_ELDEN",
-          number(row.bank_amount), number(row.cash_amount), "Toplu ücret değişikliği", effectiveDate, null, effectiveDate, note, timestamp),
+          plan.bank, plan.cash, "Toplu ücret değişikliği", effectiveDate, null, effectiveDate, note, timestamp),
     );
+    for (const [planField, oldAmount, newAmount] of [
+      ["bankAmount", number(row.bank_amount), plan.bank],
+      ["cashAmount", number(row.cash_amount), plan.cash],
+    ] as const) {
+      if (Math.abs(newAmount - oldAmount) < 0.005) continue;
+      statements.push(c.env.DB.prepare(`INSERT INTO ik_employee_change_history
+        (id,main_company_id,employee_id,change_type,field_name,old_value,new_value,effective_date,note,actor_user_id,created_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)`).bind(crypto.randomUUID(), companyId, text(row.id), "COMPENSATION", planField, text(oldAmount), text(newAmount), effectiveDate, note, text(body.userId || body.userName) || "IK", timestamp));
+    }
     preview.push({
       employeeId: text(row.id), fullName: text(row.full_name), code: text(row.code),
       field, before, after, difference: Math.round((after - before) * 100) / 100,
