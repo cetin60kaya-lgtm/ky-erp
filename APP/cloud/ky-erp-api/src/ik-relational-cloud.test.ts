@@ -17,6 +17,7 @@ import {
   calculatePayrollAmounts,
   resolveReferencePay,
   resolveMonthlyExtra,
+  resolveMonthlyPaymentSource,
   validatePayrollBatchTransition,
 } from "./ik-relational-cloud.ts";
 
@@ -336,4 +337,12 @@ test("card version guard aborts the transaction for stale, missing and foreign t
   db.exec("INSERT INTO history VALUES('confirmed'); COMMIT");
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM history").get()?.n,1);
  } finally { db.close(); }
+});
+
+ test("open monthly payment channel follows the effective card unless a different channel is explicitly confirmed", () => {
+  assert.deepEqual(resolveMonthlyPaymentSource("Elden", 0, {paymentType:"BANKA_ELDEN", bankPlan:22000}), {paymentType:"Elden",bankPlan:0,source:"PERIOD_PLAN",reviewRequired:true});
+  assert.deepEqual(resolveMonthlyPaymentSource("Elden", 0, {paymentType:"BANKA_ELDEN", bankPlan:22000,paymentChannelConfirmed:true}), {paymentType:"BANKA_ELDEN",bankPlan:22000,source:"MONTH_OVERRIDE",reviewRequired:false});
+  assert.deepEqual(resolveMonthlyPaymentSource("Elden", 0, null), {paymentType:"Elden",bankPlan:0,source:"PERIOD_PLAN",reviewRequired:false});
+  assert.deepEqual(resolveMonthlyPaymentSource("Banka + Elden", 20000, {paymentType:"BANKA_ELDEN",bankPlan:19000}), {paymentType:"BANKA_ELDEN",bankPlan:19000,source:"MONTH_OVERRIDE",reviewRequired:false});
+  assert.equal(resolveMonthlyPaymentSource("Banka",50000,{paymentType:"Elden",bankPlan:0}).reviewRequired,true);
 });

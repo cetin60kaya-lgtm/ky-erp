@@ -419,3 +419,10 @@ test("personnel payment plan updates immediately and preserves one calculated re
   assert.ok(monthly.includes('paymentSource === "MONTH_OVERRIDE"'));
   assert.match(css,/ik-profile-period-money/);
 });
+
+ test("unconfirmed legacy payment channel cannot be treated as ready or printed", () => {
+  assert.match(monthly,/!payrollRows\.some\(row => row\.saved\?\.paymentReviewRequired\)/);
+  assert.match(monthly,/targetRows\.some\(row => row\.saved\?\.paymentReviewRequired\)/);
+  assert.match(monthly,/paymentChannelConfirmed,/);
+  assert.match(monthly,/Dönemsel Personel Ödeme Planını Kullan/);
+});

@@ -280,6 +280,22 @@ function paymentSplitByTypeAndSource(paymentTypeValue: unknown, netValue: unknow
   return { bank, cash: Math.max(Math.round((net - bank) * 100) / 100, 0), mode: "BANKA_ELDEN" };
 }
 
+// A legacy final-control log is not proof that a different payment channel
+// was deliberately approved. Open periods default to the effective personnel
+// channel; keep the old audit and require a fresh review before any output.
+export function resolveMonthlyPaymentSource(periodType: unknown, periodBank: unknown, monthPlan: Row | null) {
+  const mode = (value: unknown) => paymentSplitByTypeAndSource(value, 0, 0).mode;
+  const differs = Boolean(monthPlan && mode(monthPlan.paymentType) !== mode(periodType));
+  const reviewRequired = differs && monthPlan?.paymentChannelConfirmed !== true;
+  const useMonthPlan = Boolean(monthPlan && !reviewRequired);
+  return {
+    paymentType: useMonthPlan ? text(monthPlan?.paymentType) || text(periodType) : text(periodType),
+    bankPlan: useMonthPlan ? number(monthPlan?.bankPlan) : number(periodBank),
+    source: useMonthPlan ? "MONTH_OVERRIDE" : "PERIOD_PLAN",
+    reviewRequired,
+  };
+}
+
 function overtimeMetaFromNote(value: unknown) {
   const raw = text(value);
   const match = raw.match(/^\[OT:(1\.5|2):(WEEKDAY_50|WEEKEND_100)\]\s*/i);
@@ -1752,8 +1768,8 @@ async function advancedPayroll(c: Context<AppEnv>, selectedYear?: number, select
       salary: currentSalary, road: currentRoad, extra: currentExtra,
       overtime, advance, deduction, garnishment,
     }).net;
-    const paymentType = text(monthPlan?.paymentType) || text(employee.paymentType);
-    const bankPlan = monthPlan ? number(monthPlan.bankPlan) : number(employee.bankAmount);
+    const paymentSource = resolveMonthlyPaymentSource(employee.paymentType, employee.bankAmount, monthPlan);
+    const { paymentType, bankPlan } = paymentSource;
     const monthPayment = paymentSplitByTypeAndSource(paymentType, currentNet, bankPlan, bankDeductions);
     const currentFinal = {
       salaryPay: currentSalary, roadPay: currentRoad, overtimeAmount: overtime, premiumAmount: currentExtra,
@@ -1764,18 +1780,20 @@ async function advancedPayroll(c: Context<AppEnv>, selectedYear?: number, select
     // In an open period the projection follows the latest source records immediately.
     const frozen = Boolean(hasSavedFinal && (closedPeriod || savedStatus === "PAID"));
     const final = frozen ? savedFinal! : currentFinal;
-    const sourceChangedSinceSave = Boolean(savedFinal && !frozen && [
+    const sourceChangedSinceSave = Boolean(savedFinal && !frozen && (paymentSource.reviewRequired || [
       final.salaryPay - savedFinal.salaryPay, final.roadPay - savedFinal.roadPay,
       final.premiumAmount - savedFinal.premiumAmount, final.overtimeAmount - savedFinal.overtimeAmount,
       final.advanceAmount - savedFinal.advanceAmount, final.deductionAmount - savedFinal.deductionAmount,
       final.garnishmentAmount - savedFinal.garnishmentAmount, final.bank - savedFinal.bank,
       final.cash - savedFinal.cash,
-    ].some((value) => Math.abs(value) > 0.01));
+    ].some((value) => Math.abs(value) > 0.01)));
     return {
       employeeId: employee.id, code: employee.code, fullName: employee.fullName, department: employee.department,
       system: systemFinal, final, status: hasSavedFinal ? savedStatus : "SYSTEM",
       paymentType, bankPlan, sourceChangedSinceSave, frozen,
-      paymentSource: frozen ? "FROZEN" : monthPlan ? "MONTH_OVERRIDE" : "PERIOD_PLAN",
+      paymentSource: frozen ? "FROZEN" : paymentSource.source,
+      periodPaymentType: text(employee.paymentType),
+      paymentReviewRequired: !frozen && paymentSource.reviewRequired,
       allowMonthlyZeroExtra: Boolean(monthlyOverride && latestMonthPlan?.allowMonthlyZeroExtra === true),
       payrollVersion: text(row?.updatedAt),
     };
@@ -2754,6 +2772,7 @@ async function saveAdvancedPayrollFinalControl(c: Context<AppEnv>) {
     sourceDeletedIds,
     legalTypeUpdateIds,
     paymentType: resolvedPaymentType,
+    paymentChannelConfirmed: body.paymentChannelConfirmed === true,
     bankPlan,
     cashPlan,
     bankDeductionsBefore: currentBankDeductions,
