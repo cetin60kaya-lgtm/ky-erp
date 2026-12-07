@@ -9,7 +9,7 @@ const path=k=>"/e-belge/visual-profiles/isnet/"+k;
 const tenantQuery=slug=>"?mainCompanySlug="+encodeURIComponent(slug);
 function syntheticDraft(kind,p,scenario){
  const issueDate=new Date().toLocaleDateString("sv-SE",{timeZone:"Europe/Istanbul"});
- return {kind,payload:{partyTaxNo:p.recipientTaxNo,scenario,issueDate,currency:"TRY",note:"ŞABLON KABUL ÖRNEĞİ — GÖNDERİLMEYECEK",dispatchDate:issueDate,dispatchTime:"12:00",plate:"",driver:"",deliveryAddress:"",lines:[{description:"ÖRNEK MAL / HİZMET",quantity:"100.000",unit:"C62",price:"14.0000",net:"1400.00",vat:"280.00",vatRate:"20.00",discountRate:"0.00"}],net:"1400.00",vat:"280.00",total:"1680.00"}}
+ return {kind,payload:{partyTaxNo:p.recipientTaxNo,scenario,issueDate,currency:"TRY",note:"ŞABLON KABUL ÖRNEĞİ — GÖNDERİLMEYECEK",dispatchDate:issueDate,dispatchTime:"12:00",plate:"",driver:"",deliveryAddress:"",lines:[{description:"ÖRNEK MAL / HİZMET",quantity:"100.000",unit:"C62",price:kind==="INVOICE"?"14.0000":"0.0000",net:kind==="INVOICE"?"1400.00":"0.00",vat:kind==="INVOICE"?"280.00":"0.00",vatRate:kind==="INVOICE"?"20.00":"0.00",discountRate:"0.00"}],net:kind==="INVOICE"?"1400.00":"0.00",vat:kind==="INVOICE"?"280.00":"0.00",total:kind==="INVOICE"?"1680.00":"0.00"}}
 }
 export default function IsnetCompanyTemplateStudio({slug}){
  const [kind,setKind]=useState("INVOICE");
