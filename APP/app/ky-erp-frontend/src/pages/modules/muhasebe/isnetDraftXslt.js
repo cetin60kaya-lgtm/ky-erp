@@ -24,7 +24,8 @@ function safeTemplate(doc){
   if(n.namespaceURI===X){
    assert(xTags.has(n.localName)&&!n.hasAttribute("extension-element-prefixes"),"Şablon desteklenmeyen XSLT işlemi içeriyor.");
    for(const a of Array.from(n.attributes)){
-    assert(!blockedExpr.test(a.value)&&a.localName!=="disable-output-escaping","Şablonda dış kaynak veya güvenli olmayan işlem var.");
+    if(a.localName==="disable-output-escaping"){n.removeAttributeNode(a);continue}
+    assert(!blockedExpr.test(a.value),"Şablonda dış kaynak veya güvenli olmayan işlem var.");
    }
    if(n.localName==="attribute")assert(n.getAttribute("name")==="style","Şablonda dinamik güvenli olmayan özellik var.");
    if(n.localName==="output"){for(const k of ["doctype-public","doctype-system","use-character-maps"])n.removeAttribute(k);n.setAttribute("method","html")}
