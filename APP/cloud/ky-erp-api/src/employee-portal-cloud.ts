@@ -298,8 +298,10 @@ export function registerEmployeePortalRoutes(app:any) {
   app.get("/api/employee-portal/account",async(c:any)=>{
     if(!(await ready(c)))return err(c,503,"PERSONNEL_SCHEMA_NOT_READY","0060 personel erisim semasi gerekli.");
     const ctx=await ownAccount(c);if(!ctx)return err(c,403,"PERSONNEL_ACCOUNT_REQUIRED","Personel hesabi bulunamadi.");
-    const devices=await c.env.DB.prepare("SELECT id,kind,label,status,created_at,approved_at,revoked_at FROM ky_employee_portal_devices WHERE account_user_id=? ORDER BY created_at DESC").bind(ctx.user.id).all();
-    return ok(c,{userId:ctx.user.id,companySlug:ctx.account.main_company_slug,occupation:ctx.account.occupation,accountApproved:Boolean(ctx.account.activated_at),mobileEnabled:Boolean(ctx.account.mobile_enabled),workplaceEnabled:Boolean(ctx.account.workplace_enabled),devices:devices.results||[]});
+    const devices=await c.env.DB.prepare("SELECT id,kind,label,status,created_at,approved_at,revoked_at FROM ky_employee_portal_devices WHERE account_user_id=? AND main_company_slug=? ORDER BY created_at DESC").bind(ctx.user.id,ctx.account.main_company_slug).all();
+    const company=await c.env.DB.prepare("SELECT name FROM main_companies WHERE slug=? AND COALESCE(is_active,1)<>0 LIMIT 1").bind(ctx.account.main_company_slug).first();
+    if(!company)return err(c,403,"COMPANY_INACTIVE","Firma erişimi kapalı.");
+    return ok(c,{userId:ctx.user.id,companySlug:ctx.account.main_company_slug,companyName:text(company.name),occupation:ctx.account.occupation,accountApproved:Boolean(ctx.account.activated_at),mobileEnabled:Boolean(ctx.account.mobile_enabled),workplaceEnabled:Boolean(ctx.account.workplace_enabled),devices:devices.results||[]});
   });
   app.post("/api/employee-portal/devices/register",async(c:any)=>{
     if(!(await ready(c)))return err(c,503,"PERSONNEL_SCHEMA_NOT_READY","0060 personel erisim semasi gerekli.");
@@ -348,8 +350,8 @@ export function registerEmployeePortalRoutes(app:any) {
     if(!(await ready(c)))return err(c,503,"PERSONNEL_SCHEMA_NOT_READY","0060 semasi gerekli.");
     const actor=await manager(c,c.req.query("companySlug"),true);if(!actor)return err(c,403,"COMPANY_ADMIN_REQUIRED","Firma sahibi veya yetkili firma yoneticisi gerekli.");
     const rows=await c.env.DB.prepare("SELECT e.id,e.code,e.full_name,e.department,e.title,e.status,a.auth_user_id,a.username_local,a.occupation,a.machine_id,a.mobile_enabled,a.workplace_enabled,a.activated_at,a.is_active,u.is_active AS login_active FROM hr_monthly_employees e LEFT JOIN ky_employee_portal_accounts a ON a.employee_id=e.id AND a.main_company_slug=e.main_company_id LEFT JOIN auth_users u ON u.id=a.auth_user_id WHERE e.main_company_id=? ORDER BY e.full_name COLLATE NOCASE").bind(actor.company).all();
-    const pending=await c.env.DB.prepare("SELECT d.id,d.account_user_id,d.kind,d.label,d.status,d.created_at,a.employee_id,e.full_name FROM ky_employee_portal_devices d JOIN ky_employee_portal_accounts a ON a.auth_user_id=d.account_user_id JOIN hr_monthly_employees e ON e.id=a.employee_id WHERE d.main_company_slug=? AND d.status='PENDING' ORDER BY d.created_at DESC").bind(actor.company).all();
-    const approved=await c.env.DB.prepare("SELECT d.id,d.kind,d.label,d.created_at,d.approved_at,d.account_user_id,e.full_name FROM ky_employee_portal_devices d JOIN ky_employee_portal_accounts a ON a.auth_user_id=d.account_user_id JOIN hr_monthly_employees e ON e.id=a.employee_id AND e.main_company_id=a.main_company_slug WHERE d.main_company_slug=? AND d.status='APPROVED' ORDER BY d.approved_at DESC LIMIT 100").bind(actor.company).all();
+    const pending=await c.env.DB.prepare("SELECT d.id,d.account_user_id,d.kind,d.label,d.status,d.created_at,a.employee_id,a.occupation,a.activated_at AS account_approved_at,e.full_name FROM ky_employee_portal_devices d JOIN ky_employee_portal_accounts a ON a.auth_user_id=d.account_user_id AND a.main_company_slug=d.main_company_slug JOIN hr_monthly_employees e ON e.id=a.employee_id AND e.main_company_id=a.main_company_slug WHERE d.main_company_slug=? AND d.status='PENDING' ORDER BY d.created_at DESC").bind(actor.company).all();
+    const approved=await c.env.DB.prepare("SELECT d.id,d.kind,d.label,d.created_at,d.approved_at,d.account_user_id,e.full_name FROM ky_employee_portal_devices d JOIN ky_employee_portal_accounts a ON a.auth_user_id=d.account_user_id AND a.main_company_slug=d.main_company_slug JOIN hr_monthly_employees e ON e.id=a.employee_id AND e.main_company_id=a.main_company_slug WHERE d.main_company_slug=? AND d.status='APPROVED' ORDER BY d.approved_at DESC LIMIT 100").bind(actor.company).all();
     return ok(c,{companySlug:actor.company,employees:(rows.results||[]).map((x:any)=>({employeeId:x.id,code:x.code,fullName:x.full_name,department:x.department,title:x.title,status:x.status,accountUserId:x.auth_user_id||"",username:x.username_local||"",occupation:x.occupation||"",machineId:x.machine_id||"",mobileEnabled:Boolean(x.mobile_enabled),workplaceEnabled:Boolean(x.workplace_enabled),approved:Boolean(x.activated_at),active:Boolean(x.is_active)&&Boolean(x.login_active)})),pendingDevices:pending.results||[],approvedDevices:approved.results||[]});
   });
   app.get("/api/employee-portal/admin/machines",async(c:any)=>{
@@ -414,7 +416,7 @@ export function registerEmployeePortalRoutes(app:any) {
       if(!text(target.activated_at))return err(c,409,"ACCOUNT_STATE_CHANGED","Hesap zaten onaysiz.");
       await c.env.DB.batch([
         c.env.DB.prepare("UPDATE ky_employee_portal_accounts SET activated_at=NULL,approved_by_user_id=NULL,updated_at=? WHERE id=? AND main_company_slug=?").bind(timestamp,target.id,actor.company),
-        c.env.DB.prepare("UPDATE ky_employee_portal_devices SET status='REVOKED',revoked_at=?,updated_at=? WHERE account_user_id=? AND main_company_slug=? AND status='APPROVED'").bind(timestamp,timestamp,target.auth_user_id,actor.company),
+        c.env.DB.prepare("UPDATE ky_employee_portal_devices SET status='REVOKED',revoked_at=?,updated_at=? WHERE account_user_id=? AND main_company_slug=? AND status IN ('PENDING','APPROVED')").bind(timestamp,timestamp,target.auth_user_id,actor.company),
         c.env.DB.prepare("UPDATE auth_sessions SET revoked_at=COALESCE(revoked_at,?) WHERE user_id=? AND revoked_at IS NULL").bind(timestamp,target.auth_user_id),
         auditStatement(c,actor.user.id,target.auth_user_id,actor.company,"PERSONNEL_ACCOUNT_APPROVAL_REVOKED"),
       ]);
@@ -441,7 +443,7 @@ export function registerEmployeePortalRoutes(app:any) {
       c.env.DB.prepare("UPDATE auth_users SET is_active=?,updated_at=? WHERE id=?").bind(active,timestamp,target.auth_user_id),
       ...(active?[]:[
         c.env.DB.prepare("UPDATE auth_sessions SET revoked_at=COALESCE(revoked_at,?) WHERE user_id=? AND revoked_at IS NULL").bind(timestamp,target.auth_user_id),
-        c.env.DB.prepare("UPDATE ky_employee_portal_devices SET status='REVOKED',revoked_at=?,updated_at=? WHERE account_user_id=? AND main_company_slug=? AND status='APPROVED'").bind(timestamp,timestamp,target.auth_user_id,actor.company),
+        c.env.DB.prepare("UPDATE ky_employee_portal_devices SET status='REVOKED',revoked_at=?,updated_at=? WHERE account_user_id=? AND main_company_slug=? AND status IN ('PENDING','APPROVED')").bind(timestamp,timestamp,target.auth_user_id,actor.company),
         c.env.DB.prepare("UPDATE ky_employee_portal_accounts SET activated_at=NULL,approved_by_user_id=NULL,updated_at=? WHERE id=? AND main_company_slug=?").bind(timestamp,target.id,actor.company),
       ]),
     ]);
@@ -464,16 +466,16 @@ export function registerEmployeePortalRoutes(app:any) {
   app.get("/api/employee-portal/admin/pending",async(c:any)=>{
     if(!(await ready(c)))return err(c,503,"PERSONNEL_SCHEMA_NOT_READY","0060 semasi gerekli.");
     const actor=await manager(c,c.req.query("companySlug"));if(!actor)return err(c,403,"DEVICE_APPROVER_REQUIRED","Cihaz onay yetkisi gerekli.");
-    const rows=await c.env.DB.prepare("SELECT d.id,d.kind,d.label,d.created_at,a.username_local,a.occupation,e.full_name FROM ky_employee_portal_devices d JOIN ky_employee_portal_accounts a ON a.auth_user_id=d.account_user_id JOIN hr_monthly_employees e ON e.id=a.employee_id AND e.main_company_id=a.main_company_slug WHERE d.main_company_slug=? AND d.status='PENDING' ORDER BY d.created_at DESC").bind(actor.company).all();
+    const rows=await c.env.DB.prepare("SELECT d.id,d.kind,d.label,d.created_at,a.username_local,a.occupation,a.activated_at AS account_approved_at,e.full_name FROM ky_employee_portal_devices d JOIN ky_employee_portal_accounts a ON a.auth_user_id=d.account_user_id AND a.main_company_slug=d.main_company_slug JOIN hr_monthly_employees e ON e.id=a.employee_id AND e.main_company_id=a.main_company_slug WHERE d.main_company_slug=? AND d.status='PENDING' ORDER BY d.created_at DESC").bind(actor.company).all();
     return ok(c,rows.results||[]);
   });
   app.post("/api/employee-portal/admin/devices/:id/decision",async(c:any)=>{
     if(!(await ready(c)))return err(c,503,"PERSONNEL_SCHEMA_NOT_READY","0060 semasi gerekli.");
     const body=await bodyOf(c),actor=await manager(c,body.companySlug);if(!actor)return err(c,403,"DEVICE_APPROVER_REQUIRED","Cihaz onay yetkisi gerekli.");
     const decision=roleOf(body.decision);if(!["APPROVE","DENY","REVOKE"].includes(decision))return err(c,400,"DEVICE_DECISION_INVALID","Onay, ret veya iptal secilmeli.");
-    const device=await c.env.DB.prepare("SELECT d.*,a.is_active AS account_active,a.mobile_enabled,a.workplace_enabled FROM ky_employee_portal_devices d JOIN ky_employee_portal_accounts a ON a.auth_user_id=d.account_user_id AND a.main_company_slug=d.main_company_slug WHERE d.id=? AND d.main_company_slug=? LIMIT 1").bind(c.req.param("id"),actor.company).first();
+    const device=await c.env.DB.prepare("SELECT d.*,a.is_active AS account_active,a.mobile_enabled,a.workplace_enabled,e.status AS employee_status,u.is_active AS login_active FROM ky_employee_portal_devices d JOIN ky_employee_portal_accounts a ON a.auth_user_id=d.account_user_id AND a.main_company_slug=d.main_company_slug JOIN hr_monthly_employees e ON e.id=a.employee_id AND e.main_company_id=a.main_company_slug JOIN auth_users u ON u.id=a.auth_user_id WHERE d.id=? AND d.main_company_slug=? LIMIT 1").bind(c.req.param("id"),actor.company).first();
     if(!device)return err(c,404,"DEVICE_NOT_FOUND","Firma cihaz kaydi bulunamadi.");
-    if(decision==="APPROVE"&&!device.account_active)return err(c,409,"ACCOUNT_INACTIVE","Pasif personel cihazi onaylanamaz.");
+    if(decision==="APPROVE"&&(!Number(device.account_active)||!Number(device.login_active)||["PASIF","PASSIVE","INACTIVE","TERMINATED","AYRILDI"].includes(roleOf(device.employee_status))))return err(c,409,"ACCOUNT_INACTIVE","Pasif personel cihazi onaylanamaz.");
     if(decision==="APPROVE"&&((device.kind==="MOBILE"&&!device.mobile_enabled)||(device.kind==="WORKPLACE"&&!device.workplace_enabled)))return err(c,409,"DEVICE_KIND_BLOCKED","Personel kartinda bu cihaz turu acik degil.");
     const wanted=decision==="APPROVE"?"APPROVED":decision==="DENY"?"DENIED":"REVOKED";
     const expected=decision==="REVOKE"?"APPROVED":"PENDING",timestamp=nowIso();
