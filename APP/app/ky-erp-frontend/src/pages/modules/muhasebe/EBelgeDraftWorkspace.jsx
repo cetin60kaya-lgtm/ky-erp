@@ -53,6 +53,22 @@ export default function EBelgeDraftWorkspace({activeMainCompany,kind,family="ALL
  const selectCatalog=(item,useHistory=false)=>{if(busy||!item?.id||!item.description||catalogIndex<0||!form?.lines[catalogIndex]||form.lines[catalogIndex].sourceLineId)return;const i=catalogIndex;const patch=useHistory&&item.origin==="HISTORY"?historicalPricePatch(item,{currency:form.currency,issueDate:form.issueDate,line:form.lines[i],invoice},false):null;if(useHistory&&!patch){setCatalogError("Geçmiş fiyat ve KDV bu belgeye uygun değil.");return}setForm(f=>({...f,lines:f.lines.map((row,j)=>j===i?{...row,catalogId:item.id,description:item.description,unit:catalogUnit(item.unit),...(patch||{})}:row)}));setDirty(true);setPreview(false);setHistoryIndex(-1);resetCatalog();if(patch)setNotice("Geçmiş birim fiyat ve KDV taslağa aktarıldı. Güncel vergi oranını ve fiyatı kontrol edin.")};
  const createCatalogProduct=async({name,unit,vatRate})=>{const tenant=slug,i=catalogIndex;if(busy||!tenant||i<0||!form?.lines[i]||form.lines[i].sourceLineId)throw Error("Aktif belge kalemi doğrulanamadı.");const r=unwrap(await apiPost("/e-belge/operator-catalog/products",{mainCompanySlug:tenant,name,unit,vatRate}));if(scopeRef.current!==tenant||!validScope(r)||!String(r.item?.id||"").startsWith("PRODUCT:")||r.item.description!==name||catalogUnit(r.item.unit)!==unit||Number(r.item.defaultVatRate)!==Number(vatRate))throw Error("Ürün kayıt sonucu doğrulanamadı; tekrar oluşturmadan arayın.");selectCatalog(r.item);setNotice("Kalıcı ürün kartı oluşturuldu ve kaleme aktarıldı. Fiyat ve KDV'yi belge üzerinde kontrol edin.");};
  const manualCatalog=({description,unit})=>{if(busy||catalogIndex<0||!form?.lines[catalogIndex]||form.lines[catalogIndex].sourceLineId)return;const i=catalogIndex;setForm(f=>({...f,lines:f.lines.map((row,j)=>j===i?{...row,catalogId:"",description,unit}:row)}));setDirty(true);setPreview(false);setHistoryIndex(-1);resetCatalog();setNotice("Serbest kalem taslağa eklendi. Kalıcı ürün kartı oluşturulmadı.")};
+ const useExistingInvoiceScenario=async()=>{
+  if(!invoice||!slug||!form?.partyId||!form.issueDate||lock.current)return;
+  const tenant=slug,partyId=form.partyId,asOf=form.issueDate;
+  lock.current=true;setBusy(true);setError("");setNotice("");
+  try{
+   const r=unwrap(await apiGet("/e-belge/operator-invoice-scenario",{mainCompanySlug:tenant,partyId,asOf},{forceFresh:true}));
+   if(scopeRef.current!==tenant)return;
+   if(!validScope(r)||r.partyId!==partyId||r.asOf!==asOf)throw Error("Cari fatura düzeni kapsamı doğrulanamadı.");
+   if(r.status==="CONFLICT")throw Error("Cari için birden fazla etkin profil var; mevcut ayarları kontrol edin.");
+   if(r.status!=="FOUND"||!["TEMELFATURA","TICARIFATURA","EARSIVFATURA"].includes(r.scenario)||!["CUSTOMER_PROFILE","VERIFIED_HISTORY"].includes(r.source))throw Error("Doğrulanmış mevcut senaryo bulunamadı. Belge türünü kendiniz seçin.");
+   if(r.scenario==="EARSIVFATURA"&&family==="EINVOICE"){setNotice("Mevcut geçmiş e-Arşiv faturasıdır. e-Fatura senaryosu otomatik değiştirilmedi; e-Arşiv kabulü ayrı kontrol edilmelidir.");return}
+   setForm(current=>current&&current.partyId===partyId&&current.issueDate===asOf?{...current,scenario:r.scenario}:current);
+   setDirty(true);setPreview(false);
+   setNotice((r.source==="CUSTOMER_PROFILE"?"Kayıtlı cari profilindeki":"Doğrulanmış "+r.documentNo+" numaralı faturadaki")+" senaryo taslağa uygulandı. Güncel mükellef ve gönderim kontrolü ayrıca gereklidir.");
+  }catch(e){if(scopeRef.current===tenant)setError(e.message||"Mevcut fatura düzeni okunamadı.")}finally{lock.current=false;setBusy(false)}
+ };
  const update=(key,value)=>{setForm(f=>({...f,[key]:value}));setDirty(true);setPreview(false)};
  const changeLine=(i,key,value)=>{setForm(f=>({...f,lines:f.lines.map((l,j)=>j===i?{...l,[key]:value,...(key==="description"?{catalogId:""}:{}),...(key==="freeKind"&&value?{price:"0",vatRate:"0",discountRate:"0"}:{})}:l)}));setDirty(true);setPreview(false)};
  const start=(fromDispatch=false,directSource=null)=>{resetCatalog();resetSources();setSourceOpen(invoice&&fromDispatch===true);setForm(blank(kind));setSaved(null);setDraftId(crypto.randomUUID());setProvider(adapters.length===1?adapters[0].key:"");setPartyQuery("");setCompanies([]);setDirty(true);setPreview(false);setNotice("");setError("");if(directSource?.partyId&&directSource?.documentId)void loadDirectSource(directSource)};
@@ -120,6 +136,7 @@ export default function EBelgeDraftWorkspace({activeMainCompany,kind,family="ALL
 
    {field("Belge tarihi","issueDate","date")}
    <label>Belge senaryosu<select value={form.scenario} onChange={e=>update("scenario",e.target.value)}>{(invoice?["TEMELFATURA","TICARIFATURA","EARSIVFATURA"]:["TEMELIRSALIYE"]).map(s=><option key={s}>{s}</option>)}</select></label>
+   {invoice&&<button type="button" disabled={busy||!form.partyId||!form.issueDate} onClick={()=>void useExistingInvoiceScenario()}>Mevcut Fatura Düzenini Getir</button>}
    <label>Sağlayıcı (taslak bağlantısı)<select value={provider} disabled={Boolean(saved)} onChange={e=>{setProvider(e.target.value);setDirty(true)}}><option value="">Sonra doğrulanacak</option>{provider&&!adapters.some(a=>a.key===provider)&&<option>{provider}</option>}{adapters.map(a=><option key={a.key}>{a.key}</option>)}</select></label>
    {invoice?<label>Para birimi<select value={form.currency} onChange={e=>update("currency",e.target.value)}>{["TRY","USD","EUR","GBP"].map(c=><option key={c}>{c}</option>)}</select></label>:<>{field("Fiili sevk tarihi","dispatchDate","date")}<label>Sevk saati<div className="ebo-dispatch-clock"><input type="time" value={form.dispatchTime||""} onClick={()=>{if(!form.dispatchTime)update("dispatchTime",istanbulDispatchClock().time)}} onChange={e=>update("dispatchTime",e.target.value)}/><button type="button" onClick={()=>update("dispatchTime",istanbulDispatchClock().time)}>Şimdi</button></div></label>{field("Teslim adresi","deliveryAddress")}{field("Taşıyıcı","carrier")}{field("Sürücü","driver")}{field("Plaka","plate")}</>}
    </div>
