@@ -195,7 +195,7 @@ export function officeAutomationRange(now:number){
 }
 // Called only by the existing authorized leader heartbeat. A manual or scheduled
 // live job and its archive handoff cannot be overwritten. No send or ledger write.
-export async function maybeQueueOfficeScheduledRead(db:DB,tenant:string,archive:{state?:string;error?:string|null}|null,now=Date.now(),lease?:OfficeFence,directIntake=false){
+export async function maybeQueueOfficeScheduledRead(db:DB,tenant:string,archive:{state?:string;error?:string|null}|null,now=Date.now(),lease?:OfficeFence,directIntake=false,intakePaused=false){
  const config=await getOfficeAutomation(db,tenant);if(!config.enabled||!officeAutomationWeekday(now))return null;
  if(archive&&["QUEUED","RUNNING"].includes(archive.state||""))return null;
  const prior=await current(db,tenant);
@@ -205,5 +205,5 @@ export async function maybeQueueOfficeScheduledRead(db:DB,tenant:string,archive:
  }
  if(prior&&(active(prior.job,now)||now-prior.job.updatedAt<AUTO_INTERVAL))return null;
  const archiveBlocked=archive?.state==="REVIEW_REQUIRED"||archive?.state==="EXPIRED";
- return await queueOfficeReadJob(db,tenant,{...officeAutomationRange(now),autoArchive:config.autoArchive&&(directIntake||!archiveBlocked),directIntake},now);
+ return await queueOfficeReadJob(db,tenant,{...officeAutomationRange(now),autoArchive:config.autoArchive&&(directIntake||!archiveBlocked)&&!intakePaused,directIntake},now);
 }

@@ -300,6 +300,12 @@ async function createDocument(c:Context<AppEnv>,slug:string,p:Row,asset:Row){
  * Archive remains the existing separate per-file queue. No Drive scan on intake.
  * A partially committed source stays explicitly blocked from financial finalization.
  */
+// Never expose raw DB/provider messages in an operator receipt. The stage
+// distinguishes actual staging/registration faults from document identity.
+async function officeIntakeStage(code:string,run:()=>Promise<any>){
+ try{return await run()}catch(e){const v=e as {code?:string;message?:string};if(typeof v?.code==="string"&&/^(?:INTAKE|DOCUMENT|UBL|MAIL|ARCHIVE)_[A-Z0-9_]{1,60}$/.test(v.code))throw e;
+ throw Object.assign(Error(code),{code});}
+}
 async function stageOfficeOriginal(c:Context<AppEnv>,slug:string,ettn:string,no:string,ext:"XML"|"PDF",bytes:ArrayBuffer){
  const sha=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");
  const logicalKey="isnet-office-intake:"+ettn+":"+ext,storageKey="accounting-intake/"+slug+"/isnet-office/"+ettn+"/"+sha+"."+ext.toLowerCase(),fileName=no+"."+ext.toLowerCase(),mime=ext==="XML"?"application/xml":"application/pdf";
@@ -330,8 +336,8 @@ export async function ingestVerifiedOfficeEBelge(c:Context<AppEnv>,slug:string,i
   const digest=async(v:ArrayBuffer|Uint8Array)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",v)),b=>b.toString(16).padStart(2,"0")).join("");
   if(await digest(original.bytes)!==await digest(xml))throw Object.assign(Error("Existing original differs"),{code:"INTAKE_ORIGINAL_CONFLICT"});
  }else{
-  const asset=await stageOfficeOriginal(c,slug,identity.ettn,identity.no,"XML",xml);
-  const result=await createDocument(c,slug,p,asset);
+  const asset=await officeIntakeStage("INTAKE_STORAGE_FAILED",()=>stageOfficeOriginal(c,slug,identity.ettn,identity.no,"XML",xml));
+  const result=await officeIntakeStage("INTAKE_ERP_WRITE_FAILED",()=>createDocument(c,slug,p,asset));
   if(result.sourceConflict||!result.documentId)throw Object.assign(Error("Canonical identity review"),{code:"INTAKE_EXISTING_REVIEW"});
   doc=await c.env.DB.prepare("SELECT * FROM accounting_documents WHERE id=? AND main_company_slug=? AND deleted_at IS NULL").bind(result.documentId,slug).first<Row>();
   if(!doc||text(doc.xml_file_asset_id)!==asset.id)throw Object.assign(Error("Canonical XML link not verified"),{code:"INTAKE_PARTIAL_REVIEW"});

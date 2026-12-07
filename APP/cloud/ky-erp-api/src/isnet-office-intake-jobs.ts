@@ -7,13 +7,17 @@ import {verifyIsnetDownloadedFile} from "./isnet-file-validation.ts";
 type DB=Cloudflare.Env["DB"];
 type Entry={source:Source;ettn:string};
 type Identity=ReturnType<typeof validateOfficeArchiveXml>;
-type Job={id:string;queryId:string;from:string;to:string;taxHash:string;entries:Entry[];cursor:number;state:"QUEUED"|"RUNNING"|"COMPLETE"|"REVIEW_REQUIRED";expiresAt:number;updatedAt:number;registered:number;existing:number;pdf:number;pdfPending:number;failed:number;error?:string;failureCodes:Record<string,number>;claim?:{id:string;at:number}};
+type Job={id:string;queryId:string;from:string;to:string;taxHash:string;entries:Entry[];cursor:number;state:"QUEUED"|"RUNNING"|"COMPLETE"|"REVIEW_REQUIRED";expiresAt:number;updatedAt:number;registered:number;existing:number;pdf:number;pdfPending:number;failed:number;error?:string;failureCodes:Record<string,number>;lastFailure?:{code:string;count:number};haltReason?:string;claim?:{id:string;at:number}};
 type Saved={raw:string;job:Job};
 type Ingest=(input:{entry:Entry;identity:Identity;xml:ArrayBuffer;pdf:ArrayBuffer|null})=>Promise<{existing:boolean;pdf:boolean}>;
 const SCOPE="ISNET_OFFICE_INTAKE_V1",TTL=3*60*60*1000,CLAIM_TTL=5*60*1000;
 const key=(tenant:string)=>SCOPE+":"+tenant;
 const active=(j:Job,now:number)=>["QUEUED","RUNNING"].includes(j.state)&&j.expiresAt>now;
-function view(j:Job|null,now=Date.now()){return j?{id:j.id,queryId:j.queryId,from:j.from,to:j.to,state:["QUEUED","RUNNING"].includes(j.state)&&j.expiresAt<=now?"EXPIRED":j.state,total:j.entries.length,processed:j.cursor,registered:j.registered,existing:j.existing,pdf:j.pdf,pdfPending:j.pdfPending,failed:j.failed,error:j.error||null,failureCodes:j.failureCodes,updatedAt:j.updatedAt}:null}
+// Legacy full failures are also paused, without rewriting their receipt.
+export function officeIntakeAutoPaused(j:Pick<Job,"state"|"haltReason"|"failed"|"registered"|"existing"|"entries">|null){
+ return Boolean(j&&j.state==="REVIEW_REQUIRED"&&(j.haltReason||(j.entries.length>=3&&j.failed===j.entries.length&&j.registered+j.existing===0)));
+}
+function view(j:Job|null,now=Date.now()){return j?{id:j.id,queryId:j.queryId,from:j.from,to:j.to,state:["QUEUED","RUNNING"].includes(j.state)&&j.expiresAt<=now?"EXPIRED":j.state,total:j.entries.length,processed:j.cursor,remaining:j.entries.length-j.cursor,haltReason:j.haltReason||null,autoPaused:officeIntakeAutoPaused(j),preflightVerified:j.registered+j.existing>0,registered:j.registered,existing:j.existing,pdf:j.pdf,pdfPending:j.pdfPending,failed:j.failed,error:j.error||null,failureCodes:j.failureCodes,updatedAt:j.updatedAt}:null}
 async function stored(db:DB,tenant:string):Promise<Saved|null>{const row=await db.prepare("SELECT data FROM json_store WHERE id=? AND scope=? AND main_company_slug=?").bind(key(tenant),SCOPE,tenant).first<{data:string}>();return row?{raw:row.data,job:JSON.parse(row.data) as Job}:null}
 export async function getOfficeIntakeJob(db:DB,tenant:string,now=Date.now()){return view((await stored(db,tenant))?.job||null,now)}
 export async function isOfficeIntakeTask(db:DB,tenant:string,jobId:unknown){return typeof jobId==="string"&&(await stored(db,tenant))?.job.id===jobId}
@@ -38,8 +42,15 @@ export async function maybeQueueOfficeDirectIntake(db:DB,lease:OfficeFence,now=D
  else if(code==="INTAKE_JOB_ALREADY_RUNNING"){const actual=await stored(db,lease.tenant);if(actual?.job.queryId===c.id)await settleOfficeAutoArchive(db,lease,c.id,"QUEUED","",now);else await settleOfficeAutoArchive(db,lease,c.id,"WAITING",code,now)}
  else await settleOfficeAutoArchive(db,lease,c.id,"REVIEW",["INTAKE_JOB_LIMIT","READ_MANIFEST_REQUIRED","COMPANY_IDENTITY_CHANGED","SOURCE_IDENTITY_CONFLICT"].includes(code)?code:"INTAKE_STORAGE_UNAVAILABLE",now)}
 }
-function fail(j:Job,code:string){const safe=/^[A-Z][A-Z0-9_]{1,79}$/.test(code)?code:"INTAKE_DOCUMENT_REVIEW";j.failed++;j.failureCodes[safe]=(j.failureCodes[safe]||0)+1;j.error=safe}
-function advance(j:Job){j.cursor++;delete j.claim;j.state=j.cursor>=j.entries.length?(j.failed||j.pdfPending?"REVIEW_REQUIRED":"COMPLETE"):"RUNNING"}
+// Fail closed on uncertainty after a write; stop repeated identical failures
+// before exhausting the manifest. Individual unrelated issues remain isolated.
+function fail(j:Job,code:string){
+ const safe=/^[A-Z][A-Z0-9_]{1,79}$/.test(code)?code:"INTAKE_DOCUMENT_REVIEW";
+ j.failed++;j.failureCodes[safe]=(j.failureCodes[safe]||0)+1;j.error=safe;
+ j.lastFailure={code:safe,count:j.lastFailure?.code===safe?j.lastFailure.count+1:1};
+ if(["INTAKE_RESULT_UNCERTAIN","INTAKE_ERP_WRITE_FAILED","INTAKE_PARTIAL_REVIEW","INTAKE_DOCUMENT_REVIEW"].includes(safe)||j.lastFailure.count>=3)j.haltReason=safe;
+}
+function advance(j:Job){j.cursor++;delete j.claim;j.state=j.haltReason?"REVIEW_REQUIRED":j.cursor>=j.entries.length?(j.failed||j.pdfPending?"REVIEW_REQUIRED":"COMPLETE"):"RUNNING"}
 export async function officeIntakeTick(db:DB,lease:OfficeFence,now=Date.now()){
  const s=await stored(db,lease.tenant);if(!s)return {busy:false,task:null};const j=s.job;
  if(j.claim){if(now-j.claim.at>CLAIM_TTL){fail(j,"INTAKE_RESULT_UNCERTAIN");advance(j);await save(db,lease,s,now)}return {busy:true,task:null}}
@@ -64,7 +75,7 @@ export async function acceptOfficeIntakeDocument(db:DB,lease:OfficeFence,form:Fo
  }catch(e){fail(j,(e as Error).message);advance(j);if(!await save(db,lease,s,now))throw Error("INTAKE_CLAIM_UNAVAILABLE");return view(j,now)}
  j.claim={id:crypto.randomUUID(),at:now};if(!await save(db,lease,s,now))throw Error("INTAKE_CLAIM_UNAVAILABLE");
  const raw=JSON.stringify(j);
- try{const result=await ingest({entry,identity,xml,pdf});if(result.existing)j.existing++;else j.registered++;if(result.pdf)j.pdf++;else j.pdfPending++}
+ try{const result=await ingest({entry,identity,xml,pdf});if(result.existing)j.existing++;else j.registered++;if(result.pdf)j.pdf++;else j.pdfPending++;delete j.lastFailure}
  catch(e){const code=String((e as {code?:string})?.code||(e as Error).message||"INTAKE_DOCUMENT_REVIEW");fail(j,code)}
  advance(j);
  if(!await save(db,lease,{raw,job:j},Date.now()))throw Error("INTAKE_RESULT_UNCERTAIN");
