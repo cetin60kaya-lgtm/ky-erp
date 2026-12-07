@@ -445,3 +445,15 @@ test("personnel payment plan updates immediately and preserves one calculated re
   assert.match(css,/\.ik-dashboard-main\{display:grid/);
   assert.match(monthly,/aria-label="İzin personeli değiştir"/);
 });
+
+ test("two HR editing dialogs reserve a separate footer and avoid truncating names and payment totals", () => {
+  assert.match(monthly,/footer = null/);
+  assert.match(monthly,/ik-dialog-fixed-footer/);
+  assert.match(monthly,/ik-dialog-jump/);
+  assert.match(monthly,/ik-final-payment-hero/);
+  assert.match(monthly,/ik-final-footer/);
+  assert.match(monthly,/ik-permanent-card-disclosure/);
+  assert.match(css,/\.ik-final-payment-hero b\{[^}]*white-space:nowrap/);
+  assert.match(css,/\.payroll-person-rail-list button b\{white-space:normal;overflow:visible;text-overflow:clip/);
+  assert.match(css,/\.ik-dialog-fixed-footer\{flex:0 0 auto/);
+});
