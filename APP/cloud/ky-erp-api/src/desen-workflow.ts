@@ -1,5 +1,6 @@
 import {compactDesenModel} from "./desen-list-summary.ts";
 import {selectDesignCover,isDesignCover,latestDesignFile,technicalPreviewName,modelSourceCreation} from "./desen-cover-policy.ts";
+import {projectRevisionFiles,readRevisionRelations} from "./desen-model-file-revisions";
 import {matchesDesenIssue} from "./desen-issue-filter.ts";
 import {AREAS} from "./desen-placement-engine.ts";
 import {verifiedDesignImageSignature} from "./desen-source-health-core.ts";
@@ -228,6 +229,7 @@ function canonicalModelPayload(id: string, data: Row, slug: string): Row {
     .filter(Boolean);
   const raw = {
     ...objectOf(data.raw),
+    ...(view.metadata?.model360CoverManaged===true?{model360CoverManaged:true,model360ApprovedCoverId:text(view.metadata.model360ApprovedCoverId),mainImage:view.mainImage||null}:{}),
     workflowModelId: id,
     modelName: view.modelName,
     modelCode: view.modelCode,
@@ -315,9 +317,9 @@ async function upsertCanonicalModel(c: Context<AppEnv>, id: string, data: Row, s
     );
     if (entries.length) {
       await c.env.DB.prepare(
-        `UPDATE model_records SET ${entries.map(([key]) => `${quoteIdentifier(key)} = ?`).join(", ")}
+        `UPDATE model_records SET ${entries.map(([key]) => key === "image_url" ? "image_url=CASE WHEN json_extract(CASE WHEN json_valid(raw) THEN raw ELSE '{}' END,'$.model360CoverManaged')=1 THEN image_url ELSE ? END" : key === "raw" ? "raw=CASE WHEN json_extract(CASE WHEN json_valid(raw) THEN raw ELSE '{}' END,'$.model360CoverManaged')=1 THEN json_set(?,'$.model360CoverManaged',1,'$.model360ApprovedCoverId',json_extract(raw,'$.model360ApprovedCoverId'),'$.mainImage',json_extract(raw,'$.mainImage'),'$.imageUrl',COALESCE(image_url,''),'$.thumbnailUrl',COALESCE(image_url,'')) ELSE ? END" : `${quoteIdentifier(key)} = ?`).join(", ")}
           WHERE id = ? AND main_company_slug = ?`,
-      ).bind(...entries.map(([, value]) => databaseValue(value)), id, slug).run();
+      ).bind(...entries.flatMap(([key,value])=>key==="raw"?[databaseValue(value),databaseValue(value)]:[databaseValue(value)]), id, slug).run();
     }
     return canonicalModelRow(c, id, slug);
   }
@@ -333,14 +335,15 @@ async function upsertCanonicalModel(c: Context<AppEnv>, id: string, data: Row, s
 
 async function listWorkflowModels(c: Context<AppEnv>, slug: string): Promise<Row[]> {
   // List reads never create, restore or update canonical models, even on a transient D1 failure.
-  const [workflowData,canonicalRows]=await Promise.all([storeList(c,MODEL_SCOPE,slug),canonicalModelRows(c,slug)]);
+  const [workflowData,canonicalRows,revisionRows]=await Promise.all([storeList(c,MODEL_SCOPE,slug),canonicalModelRows(c,slug),readRevisionRelations(c,slug)]);
+  const revisionsById=new Map<string,Row[]>();for(const r of revisionRows){const key=text(r.entity_id);if(!revisionsById.has(key))revisionsById.set(key,[]);revisionsById.get(key)!.push(r);}
   const workflowModels=workflowData.map(modelView);
   const workflowById = new Map(workflowModels.map((row) => [text(row.id), row]));
   const rows = canonicalRows.map((row) => {
     const canonical = canonicalRecordView(row);
     const workflow = workflowById.get(text(canonical.id));
-    if (!workflow) return canonical;
-    return modelView({
+    if (!workflow) return modelView(projectRevisionFiles(canonical,revisionsById.get(text(canonical.id))||[]));
+    return modelView(projectRevisionFiles({
       ...workflow,
       ...canonical,
       operations: workflow.operations,
@@ -349,7 +352,7 @@ async function listWorkflowModels(c: Context<AppEnv>, slug: string): Promise<Row
       mainImage: workflow.mainImage || canonical.mainImage,
       status: workflow.status || canonical.status,
       sourceType: workflow.sourceType || canonical.sourceType,
-    });
+    },revisionsById.get(text(canonical.id))||[]));
   });
   // One tenant-scoped aggregate, not one provider call per model. Never mutate source dates.
   const facts=await c.env.DB.prepare(`SELECT r.entity_id,
@@ -541,17 +544,13 @@ async function getModel(
   id: string,
   slug: string,
 ): Promise<Row | null> {
-  const workflowRow = await storeGet(c, MODEL_SCOPE, id, slug);
-  const canonicalRow = await canonicalModelRow(c, id, slug).catch(() => null);
+  const [workflowRow,canonicalRow,revisions]=await Promise.all([storeGet(c,MODEL_SCOPE,id,slug),canonicalModelRow(c,id,slug),readRevisionRelations(c,slug,id)]);
   if (!workflowRow && !canonicalRow) return null;
-  if (!workflowRow && canonicalRow) return canonicalRecordView(canonicalRow);
+  if (!workflowRow && canonicalRow) return modelView(projectRevisionFiles(canonicalRecordView(canonicalRow),revisions));
   const workflow = modelView(workflowRow || {});
-  if (!canonicalRow) {
-    await upsertCanonicalModel(c, id, workflow, slug);
-    return workflow;
-  }
+  if (!canonicalRow) return null;
   const canonical = canonicalRecordView(canonicalRow);
-  return modelView({
+  return modelView(projectRevisionFiles({
     ...workflow,
     ...canonical,
     operations: workflow.operations,
@@ -560,7 +559,7 @@ async function getModel(
     mainImage: workflow.mainImage || canonical.mainImage,
     status: workflow.status || canonical.status,
     sourceType: workflow.sourceType || canonical.sourceType,
-  });
+  },revisions));
 }
 
 async function saveModel(
@@ -569,7 +568,7 @@ async function saveModel(
   data: Row,
   slug: string,
 ): Promise<Row> {
-  const current = await storeGet(c, MODEL_SCOPE, id, slug);
+  const [current,revisions]=await Promise.all([storeGet(c,MODEL_SCOPE,id,slug),readRevisionRelations(c,slug,id)]);
   const operations = (
     Array.isArray(data.operations)
       ? data.operations
@@ -581,14 +580,14 @@ async function saveModel(
     c,
     MODEL_SCOPE,
     id,
-    {
+    projectRevisionFiles({
       ...current,
       ...data,
       id,
       operations,
       files: Array.isArray(data.files) ? data.files.map(fileView) : current?.files || [],
       createdAt: current?.createdAt || data.createdAt || nowIso(),
-    },
+    },revisions),
     slug,
   );
   const view = modelView(saved);
