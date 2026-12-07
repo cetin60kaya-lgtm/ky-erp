@@ -1,4 +1,6 @@
 // @ts-nocheck
+import {DESIGN_PREVIEW_FOLDER,designPreviewName,type ReadyDrivePreview} from "./desen-drive-ready-preview.ts";
+import {pngCanvasInfo,psdSha256,PSD_PREVIEW_MAX_BYTES} from "./file-hub-psd-proof.ts";
 import {technicalPreviewName} from "./desen-cover-policy.ts";
 import {verifiedDesignImageSignature} from "./desen-source-health-core.ts";
 import {reconcileExistingScopeXml,selectScopeXmlCandidate,readScopeXmlDriveEvidence,finishScopeXmlEvidence} from "./isnet-scope-xml-link.ts";
@@ -2188,4 +2190,38 @@ export async function readVerifiedCloudDesignImage(c:Context<AppEnv>,slug:string
   const current=await c.env.DB.prepare("SELECT 1 ok FROM file_hub_locations l JOIN file_hub_assets a ON a.id=l.file_asset_id AND a.main_company_slug=l.main_company_slug WHERE l.main_company_slug=? AND l.file_asset_id=? AND l.storage_connection_id=? AND l.provider_file_id=? AND l.provider_modified_at=? AND l.is_available=1 AND a.status='AVAILABLE'").bind(slug,assetId,row.storage_connection_id,fileId,row.provider_modified_at).first();
   if(!current)return null;
   return {bytes,mime};
+}
+
+// Authorized existing sidecar; no conversion, agent, public sharing or PSD download.
+export async function readReadyDesignDrivePng(c:Context<AppEnv>,slug:string,row:Row,expected?:ReadyDrivePreview){
+ const name=designPreviewName(row.file_name);
+ if(!name||text(row.relation_type)!=="OUTGOING_DESIGN")throw Error("READY_PNG_SOURCE_INVALID");
+ const source=await readDesenArchiveDriveProof(c,slug,{...row,provider_sha256:row.publication_sha256},"OUTGOING_DESIGN");
+ const {accessToken}=await connectionAccount(c,slug,text(row.storage_connection_id));
+ const fields="id,name,parents,trashed,mimeType,modifiedTime,sha256Checksum,size";
+ const fileMeta=async(id:string)=>providerJson("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(id)+"?fields="+fields+"&supportsAllDrives=true",accessToken);
+ const sourceMeta=await fileMeta(source.providerFileId);
+ if(sourceMeta.trashed!==false||text(sourceMeta.sha256Checksum).toLowerCase()!==source.sha256||text(sourceMeta.modifiedTime)!==source.providerModifiedAt||!Array.isArray(sourceMeta.parents)||sourceMeta.parents.length!==1||text(sourceMeta.name)!==text(row.file_name))throw Error("READY_PNG_SOURCE_CHANGED");
+ const quote=(v:string)=>v.replace(/\\/g,"\\\\").replace(/'/g,"\\'");
+ async function uniqueChild(parent:string,name:string,mime:string){
+   const params=new URLSearchParams({q:"'"+quote(parent)+"' in parents and trashed=false and name='"+quote(name)+"'",fields:"nextPageToken,files("+fields+")",pageSize:"100",supportsAllDrives:"true",includeItemsFromAllDrives:"true"});
+   const data=await providerJson("https://www.googleapis.com/drive/v3/files?"+params,accessToken);
+   const items=Array.isArray(data.files)?data.files:[];
+   if(items.length!==1||data.nextPageToken)throw Error("READY_PNG_MISSING_OR_AMBIGUOUS");
+   const item=items[0];if(item.name!==name||item.mimeType!==mime||item.trashed!==false||!Array.isArray(item.parents)||item.parents.length!==1||item.parents[0]!==parent)throw Error("READY_PNG_LOCATION_INVALID");
+   return item;
+ }
+ const folder=await uniqueChild(text(sourceMeta.parents[0]),DESIGN_PREVIEW_FOLDER,"application/vnd.google-apps.folder");
+ const png=await uniqueChild(text(folder.id),name,"image/png");
+ const proof:ReadyDrivePreview={version:1,sourceSha256:source.sha256,sourceFileId:source.providerFileId,sourceModifiedAt:source.providerModifiedAt,connectionId:text(row.storage_connection_id),previewFileId:text(png.id),previewFolderId:text(folder.id),previewSha256:text(png.sha256Checksum).toLowerCase(),previewModifiedAt:text(png.modifiedTime),bytes:Number(png.size),name};
+ if(!/^[a-f0-9]{64}$/.test(proof.previewSha256)||!Number.isSafeInteger(proof.bytes)||proof.bytes<33||proof.bytes>PSD_PREVIEW_MAX_BYTES||!Number.isFinite(Date.parse(proof.previewModifiedAt))||Date.parse(proof.previewModifiedAt)<Date.parse(proof.sourceModifiedAt))throw Error("READY_PNG_REVISION_INVALID");
+ if(expected&&JSON.stringify(proof)!==JSON.stringify(expected))throw Error("READY_PNG_CHANGED");
+ const response=await fetch("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(proof.previewFileId)+"?alt=media&supportsAllDrives=true",{headers:{Authorization:"Bearer "+accessToken},signal:AbortSignal.timeout(20000)});
+ if(!response.ok||!response.body)throw Error("READY_PNG_READ_FAILED");
+ const reader=response.body.getReader(),bytes=new Uint8Array(proof.bytes);let offset=0;
+ try{while(true){const {done,value}=await reader.read();if(done)break;if(offset+value.byteLength>bytes.length)throw Error("READY_PNG_SIZE_CHANGED");bytes.set(value,offset);offset+=value.byteLength;}}finally{await reader.cancel().catch(()=>{});}
+ if(offset!==bytes.length||!pngCanvasInfo(bytes)||await psdSha256(bytes.buffer)!==proof.previewSha256)throw Error("READY_PNG_BYTES_INVALID");
+ const [finalSource,finalPng]=await Promise.all([fileMeta(proof.sourceFileId),fileMeta(proof.previewFileId)]);
+ if(finalSource.trashed!==false||text(finalSource.sha256Checksum).toLowerCase()!==proof.sourceSha256||text(finalSource.modifiedTime)!==proof.sourceModifiedAt||JSON.stringify(finalSource.parents)!==JSON.stringify(sourceMeta.parents)||finalSource.name!==sourceMeta.name||finalPng.trashed!==false||text(finalPng.sha256Checksum).toLowerCase()!==proof.previewSha256||text(finalPng.modifiedTime)!==proof.previewModifiedAt||Number(finalPng.size)!==proof.bytes||finalPng.name!==name||JSON.stringify(finalPng.parents)!==JSON.stringify(png.parents))throw Error("READY_PNG_CHANGED");
+ return {proof,bytes};
 }
