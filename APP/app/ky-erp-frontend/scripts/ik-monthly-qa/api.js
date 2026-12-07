@@ -29,3 +29,5 @@ export async function saveIkAdvancedBulkCompensation(){qa.unexpected.push("saveI
 export async function previewIkAdvancedSgk(){qa.unexpected.push("previewIkAdvancedSgk");throw Error("Unexpected synthetic write: previewIkAdvancedSgk")}
 export async function confirmIkAdvancedSgk(){qa.unexpected.push("confirmIkAdvancedSgk");throw Error("Unexpected synthetic write: confirmIkAdvancedSgk")}
 export async function updateIkAdvancedFinanceMovement(){qa.unexpected.push("updateIkAdvancedFinanceMovement");throw Error("Unexpected synthetic write: updateIkAdvancedFinanceMovement")}
+
+export async function createIkAdvancedPerson(){qa.unexpected.push("createIkAdvancedPerson");throw Error("Unexpected synthetic write: createIkAdvancedPerson")}

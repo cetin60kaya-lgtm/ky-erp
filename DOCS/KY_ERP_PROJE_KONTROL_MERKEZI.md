@@ -1,5 +1,8 @@
 # KY ERP — PROJE KONTROL MERKEZİ
 
+## 08.12.2026 — İK Aylık R05 kabul ve servis ayrımı
+R04 Pages/Worker yayınlandı. R05: evrak servisi ve 13-probe senkron servisi ayrı modüller; D1 yanıt belirsizse R2 kurtarma kopyası tutulur, yeni kopyaların SHA-256 okuma kontrolü yapılır. Eski aynı CSS kaynağı canonical aylık stiline yönlenir. Gerçek Chromium ile localhost sentetik İK denetimi, mevcut canonical CI içinde masaüstü/mobil yedi ekran, dört personel sekmesi, temsilci modal ve evrak kaydet/yenile/indir kontrolü. Canlı kullanıcı oturumu, gerçek Google Drive yazımı, tüm bireysel butonlar ve kalan büyük API/CSS iç bölümlerin tam ayrıştırması ayrı kabul kapsamıdır. Sentetik test gerçek fiziksel provider PASS değildir.
+
 ## 08.12.2026 — İK Aylık R04 özel evrak ve son temizlik
 R03 üzerine: personel evrakı için özel IK/PERSONNEL_DOCUMENT Google Drive ataması, gerçek klasör doğrulaması ve şifreli dosya yükleme/okuma SHA-256 doğrulaması. Genel File Hub indeksine açık kişisel içerik gönderilmez. AES-GCM anahtarı mevcut File Hub OAuth anahtarından ayrı HKDF alanıyla türetilir; anahtar rotasyonunda ERP R2 özel kurtarma kopyası korunur. Eski evraklar taşınmaz. Atama yoksa özel ERP arşivi açıkça gösterilir; hatalı atamada sessiz fallback yok. Eski doğrudan mali hareket yazmaları kapatılır. Dosya seçimi yazmaz; Kaydet gerçek işlem. Ortak R02–R04 CSS ayrı dosyada. CI/Cloudflare ve yetkili gerçek fiziksel sağlayıcı/kullanıcı kabulü ayrı doğrulanır; tüm büyük API/CSS ayrıştırmasının tamamlandığı iddia edilmez.
 
