@@ -3,6 +3,8 @@ import type { Context, Hono } from "hono";
 import * as XLSX from "xlsx";
 import { sgkDetectLayout, sgkOfficialRowError, sgkStrictAmount } from "./ik-sgk-flexible-columns.ts";
 import { getAuthenticatedUser } from "./auth-cloud.ts";
+import { financePeriodGuard, financeSnapshotGuard, isIkGuardConflict, financeMutationAuditId } from "./ik-monthly-write-guards.ts";
+import { readIkPersonnelStorageReadiness } from "./ik-monthly-file-hub.ts";
 import { calculatePayrollAmounts as corePayrollAmounts, resolveReferencePay as coreReferencePay, splitPayment as coreSplitPayment } from "../../../shared/ik-payroll-core.mjs";
 
 type Bindings = Cloudflare.Env;
@@ -457,7 +459,7 @@ function ikAuditStatement(c: Context<AppEnv>, input: Row) {
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
     .bind(
-      crypto.randomUUID(),
+      text(input.id) || crypto.randomUUID(),
       canonicalHrCompanyId(input.mainCompanyId),
       text(input.period),
       text(input.employeeId) || null,
@@ -1027,6 +1029,11 @@ async function saveAdvancedFinance(c: Context<AppEnv>) {
   const status = text(body.status) || "APPROVED";
   const multiplier = overtimeMultiplierValue(body.overtimeMultiplier);
   const statements: D1PreparedStatement[] = [];
+  const clientMutationId = text(body.clientMutationId);
+  if (clientMutationId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(clientMutationId)) return error(c,400,"IK_MUTATION_ID_INVALID","Geçersiz işlem kimliği.");
+  const auditId = clientMutationId ? await financeMutationAuditId(companyId,clientMutationId) : crypto.randomUUID();
+  const alreadyRecorded = () => first(c,"SELECT id FROM hr_monthly_audit_logs WHERE id=? AND main_company_id=?",[auditId,companyId]);
+  if (await alreadyRecorded()) return error(c,409,"IK_MUTATION_ALREADY_RECORDED","Bu hareket işlemi daha önce kaydedildi. Tekrar göndermeyin; listeyi yenileyin.");
 
   for (const employeeId of employeeIds) {
     const absence: AbsenceDeductionResult | null = isAbsence
@@ -1050,6 +1057,7 @@ async function saveAdvancedFinance(c: Context<AppEnv>) {
   }
   const savedCount = statements.length;
   statements.push(ikAuditStatement(c, {
+    id: auditId,
     mainCompanyId: companyId,
     period: date.slice(0, 7),
     employeeId: employeeIds.length === 1 ? employeeIds[0] : undefined,
@@ -1058,7 +1066,13 @@ async function saveAdvancedFinance(c: Context<AppEnv>) {
     summary: `${adjustmentType} kaydı eklendi.`,
     details: { employeeIds, adjustmentType, date, hourOrDay, amount, paymentMethod, payrollEffect },
   }));
-  await c.env.DB.batch(statements);
+  statements.unshift(financePeriodGuard(c.env.DB,companyId,date,employeeIds));
+  try { await c.env.DB.batch(statements); }
+  catch (cause) {
+    if (await alreadyRecorded()) return error(c,409,"IK_MUTATION_ALREADY_RECORDED","Bu hareket işlemi daha önce kaydedildi. Listeyi yenileyin.");
+    if (isIkGuardConflict(cause)) return error(c,409,"IK_FINANCE_PERIOD_CHANGED","Dönem veya ödeme durumu değişti. Hiçbir hareket yazılmadı; listeyi yenileyin.");
+    throw cause;
+  }
   return okData(c, { savedCount, employeeIds, adjustmentType, overtimeMultiplier: isOvertime ? multiplier : undefined });
 }
 
@@ -1125,14 +1139,20 @@ async function updateAdvancedFinance(c: Context<AppEnv>) {
     payroll_effect:isOvertime || isAbsence ? "Bordroya yansir" : text(body.payrollEffect || current.payroll_effect),
     note, status:text(body.status || current.status),
   };
-  await c.env.DB.batch([
+  try { await c.env.DB.batch([
+    financeSnapshotGuard(c.env.DB,companyId,current),
+    financePeriodGuard(c.env.DB,companyId,sourceDate,[text(current.employee_id)]),
+    financePeriodGuard(c.env.DB,companyId,targetDate,[employeeId]),
     c.env.DB.prepare("UPDATE hr_monthly_adjustments_v2 SET employee_id=?,date=?,adjustment_type=?,hour_or_day=?,amount=?,payment_method=?,payroll_effect=?,note=?,status=? WHERE id=?")
       .bind(next.employee_id,next.date,next.adjustment_type,next.hour_or_day,next.amount,next.payment_method,next.payroll_effect,next.note,next.status,id),
     ikAuditStatement(c, {
       mainCompanyId:companyId,period:targetDate.slice(0,7),employeeId,entityType:"HAREKET",
       action:"FINANCE_UPDATE",summary:`${adjustmentType} kaydı düzenlendi.`,details:{id,before:mapAdjustment(current),after:mapAdjustment(next)},
     }),
-  ]);
+  ]); } catch (cause) {
+    if (isIkGuardConflict(cause)) return error(c,409,"IK_FINANCE_SOURCE_CHANGED","Hareket veya dönem başka oturumda değişti. Kayıt yazılmadı; listeyi yenileyin.");
+    throw cause;
+  }
   const saved = await first(c, "SELECT * FROM hr_monthly_adjustments_v2 WHERE id=?", [id]);
   if (!saved) return error(c,409,"FINANCE_READBACK_MISSING","Hareket kaydı doğrulanamadı. Listeyi yenileyin.");
   return okData(c,mapAdjustment(saved));
@@ -1142,14 +1162,16 @@ async function deleteAdvancedFinance(c: Context<AppEnv>) {
   const body = await bodyOf(c);
   const id = text(body.id);
   const companyId = companyIdOf(c, body);
-  const current = await first(c, "SELECT a.id,a.employee_id,a.adjustment_type,a.amount,a.payment_method,a.payroll_effect,a.note,a.date FROM hr_monthly_adjustments_v2 a JOIN hr_monthly_employees e ON e.id=a.employee_id WHERE a.id=? AND e.main_company_id=?", [id, companyId]);
+  const current = await first(c, "SELECT a.* FROM hr_monthly_adjustments_v2 a JOIN hr_monthly_employees e ON e.id=a.employee_id WHERE a.id=? AND e.main_company_id=?", [id, companyId]);
   if (!current) return error(c, 404, "NOT_FOUND", "Mesai/avans/kesinti kaydı bulunamadı.");
   const deleteDate = hrDateOnly(current.date);
   const deleteLock = await rejectAdvancedPeriodLocked(c, companyId, number(deleteDate.slice(0, 4)), number(deleteDate.slice(5, 7)));
   if (deleteLock) return deleteLock;
   const paidFinance = await rejectIkPaidFinance(c, companyId, [text(current.employee_id)], deleteDate);
   if (paidFinance) return paidFinance;
-  await c.env.DB.batch([
+  try { await c.env.DB.batch([
+    financeSnapshotGuard(c.env.DB,companyId,current),
+    financePeriodGuard(c.env.DB,companyId,deleteDate,[text(current.employee_id)]),
     c.env.DB.prepare("DELETE FROM hr_monthly_adjustments_v2 WHERE id=?").bind(id),
     ikAuditStatement(c, {
     mainCompanyId: companyId,
@@ -1160,7 +1182,10 @@ async function deleteAdvancedFinance(c: Context<AppEnv>) {
     summary: `${text(current.adjustment_type)} kaydı silindi.`,
     details: { id, adjustmentType: text(current.adjustment_type), amount: number(current.amount), date: deleteDate },
     }),
-  ]);
+  ]); } catch (cause) {
+    if (isIkGuardConflict(cause)) return error(c,409,"IK_FINANCE_SOURCE_CHANGED","Hareket veya dönem değişti; silme yapılmadı. Listeyi yenileyin.");
+    throw cause;
+  }
   return okData(c, { id, deleted: true });
 }
 
@@ -1339,19 +1364,16 @@ async function advancedSyncState(c: Context<AppEnv>) {
   ];
   const parts: string[] = [];
   let updatedAt = "";
-  const results = await Promise.allSettled(probes.map(probe => first(c, probe.sql, probe.values)));
-  for (const [index, probe] of probes.entries()) {
-    try {
-      const result = results[index];
-      if (result.status !== "fulfilled") throw result.reason;
-      const row = result.value;
-      const stamp = text(row?.stamp);
-      const count = number(row?.count);
-      parts.push(`${probe.key}:${stamp}:${count}`);
-      if (stamp > updatedAt) updatedAt = stamp;
-    } catch {
-      parts.push(`${probe.key}::0`);
-    }
+  // One D1 read request; every probe must be valid.
+  const versionSql = probes.map(probe => `SELECT '${probe.key}' AS probe_key, p.* FROM (${probe.sql}) p`).join(" UNION ALL ");
+  const result = await all(c,versionSql,probes.flatMap(probe=>probe.values));
+  const byKey = new Map(result.map(row=>[text(row.probe_key),row]));
+  for (const probe of probes) {
+    const row = byKey.get(probe.key);
+    if (!row) throw new Error("IK_SYNC_PROBE_MISSING");
+    const stamp = text(row.stamp), count = number(row.count);
+    parts.push(`${probe.key}:${stamp}:${count}`);
+    if (stamp > updatedAt) updatedAt = stamp;
   }
   return okData(c, { mainCompanyId: companyId, version: parts.join("|"), updatedAt });
 }
@@ -1661,6 +1683,7 @@ async function advancedMonth(c: Context<AppEnv>) {
   const employeesWithSgk = mergedEmployees.map(withOfficialSgk);
   const masterEmployeesWithSgk = masterEmployees.map(withOfficialSgk);
   const closeRow = closeRows[0] || {};
+  const fileHubPersonnelStorage = await readIkPersonnelStorageReadiness(c.env.DB,companyId).catch(()=>({state:"UNKNOWN",providerVerified:false}));
   let checks: Row[] = [];
   try {
     const parsed = JSON.parse(text(latestCloseChecks[0]?.details_json) || "{}") as Row;
@@ -1686,6 +1709,7 @@ async function advancedMonth(c: Context<AppEnv>) {
       .map((row) => ({ id: text(row.id), employeeId: text(row.employee_id), salary: number(row.salary), roadAllowance: number(row.road_allowance), bankAmount: number(row.bank_amount), cashAmount: number(row.cash_amount), paymentType: text(row.bank_payment_type), startDate: hrDateOnly(row.contract_start || row.effective_date), endDate: hrDateOnly(row.contract_end), note: text(row.note) })),
     sgkImport: sgkImport ? { id: text(sgkImport.id), fileName: text(sgkImport.file_name), versionNo: number(sgkImport.version_no) || 1, status: text(sgkImport.status) || "CONFIRMED", createdAt: sgkImport.created_at } : null,
     sgkRows,
+    fileHubPersonnelStorage,
     resolvedDays: [],
     checks,
     close: { isLocked: flag(closeRow.is_locked), lockedAt: closeRow.locked_at || null },
@@ -3529,7 +3553,8 @@ async function runAdvancedCloseCheck(c: Context<AppEnv>) {
 async function auditLogs(c: Context<AppEnv>) {
   const companyId = companyIdOf(c);
   const limit = Math.min(Math.max(number(c.req.query("limit")) || 200, 1), 500);
-  const rows = await all(c, "SELECT * FROM hr_monthly_audit_logs WHERE main_company_id=? ORDER BY created_at DESC LIMIT ?", [companyId, limit]);
+  const period = text(c.req.query("period"));
+  const rows = await all(c, "SELECT * FROM hr_monthly_audit_logs WHERE main_company_id=? AND (?='' OR period=?) ORDER BY created_at DESC LIMIT ?", [companyId, period, period, limit]);
   return okList(c, rows.map((row) => ({ id: text(row.id), mainCompanyId: companyId, period: text(row.period), employeeId: text(row.employee_id), entityType: text(row.entity_type), action: text(row.action), summary: text(row.summary), details: (() => { try { return JSON.parse(text(row.details_json) || "{}"); } catch { return {}; } })(), createdAt: row.created_at })));
 }
 

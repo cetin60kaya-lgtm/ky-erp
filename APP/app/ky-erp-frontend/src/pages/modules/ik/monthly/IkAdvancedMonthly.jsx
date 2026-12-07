@@ -1221,6 +1221,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     const multiplier = normalizeOvertimeMultiplier(row?.overtimeMultiplier || (upper(row?.note).includes("X2") ? 2 : 1.5));
     setModalDraft({
       id: row?.id || "",
+      clientMutationId: crypto.randomUUID(),
       employeeId: employee?.id || "",
       employeeIds: normalized === "Toplu avans" ? (row?.employeeIds || (employee?.id ? [employee.id] : [])) : undefined,
       adjustmentType: normalized,
@@ -1936,6 +1937,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       const payload = {
         mainCompanyId: companyId,
         id: draft.id || undefined,
+        clientMutationId: draft.clientMutationId,
         adjustmentType: draft.adjustmentType,
         date: draft.date,
         hourOrDay: draft.hourOrDay,
