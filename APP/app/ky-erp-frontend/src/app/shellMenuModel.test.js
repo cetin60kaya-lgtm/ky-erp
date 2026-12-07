@@ -78,4 +78,6 @@ test("e-Belge tek işlem merkezi; gelen, giden ve taslaklar kendi belge türü a
  const visible=sections.flatMap(s=>s.tabs.map(t=>t[0]));
  for(const key of ["eslestirmeler","onay-sorunlar","muhasebe-onayi","eksik-orijinaller"]){assert.ok(registered.includes(key));assert.ok(!visible.includes(key))}
  assert.ok(visible.includes("entegrasyonlar"));
+ assert.ok(sections.find(s=>s.label==="Diğer İşlemler").tabs.some(t=>t[0]==="gorsel-sablonlar"&&t[1]==="Belge Şablonları"));
+ assert.ok(!module.hiddenTabs.some(t=>t[0]==="gorsel-sablonlar"));
 });
