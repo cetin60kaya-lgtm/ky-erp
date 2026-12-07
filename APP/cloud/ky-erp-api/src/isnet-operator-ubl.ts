@@ -12,7 +12,7 @@ const optional=(v:unknown,max:number,name:string)=>v===undefined||v===""?"":clea
 const c=(n:string,v:string,attrs="")=>"<cbc:"+n+attrs+">"+esc(v)+"</cbc:"+n+">";
 const a=(n:string,inside:string)=>"<cac:"+n+">"+inside+"</cac:"+n+">";
 type Address={street:string;buildingNumber:string;district:string;city:string;postalCode:string;country:string};
-type Party={id:string;taxNo:string;name:string;taxOffice:string;address:Address};
+type Party={id:string;taxNo:string;name:string;taxOffice:string;address:Address;firstName?:string;familyName?:string};
 type Exemption={lineIndex:number;code:string;reason:string;approved:true;approvalRef:string};
 type SourceRef={documentNo:string;issueDate:string;ettn?:string};
 type Shipment={value:string;currency:"TRY";driverFirstName:string;driverLastName:string;driverNationalityId:string;deliveryAddress:Address;plate:string};
@@ -30,12 +30,17 @@ function address(v:Address){
  if(v.country!=="Türkiye")throw Error("UBL_DOMESTIC_ONLY");
  return c("StreetName",clean(v.street,250,"street"))+c("BuildingNumber",clean(v.buildingNumber,30,"buildingNumber"))+c("CitySubdivisionName",clean(v.district,100,"district"))+c("CityName",clean(v.city,100,"city"))+c("PostalZone",pc)+a("Country",c("Name",v.country));
 }
+function partyIdentity(v:Party){
+ if(!v||!/^\d{10,11}$/.test(v.taxNo))throw Error("UBL_PARTY_TAX_ID_REQUIRED");
+ return a("PartyIdentification",c("ID",v.taxNo,v.taxNo.length===11?' schemeID="TCKN"':' schemeID="VKN"'));
+}
 function party(v:Party){
- if(!v||!/^\d{10}$/.test(v.taxNo))throw Error("UBL_COMPANY_VKN_REQUIRED");
- return a("PartyIdentification",c("ID",v.taxNo,' schemeID="VKN"'))+a("PartyName",c("Name",clean(v.name,300,"partyName")))+a("PostalAddress",address(v.address))+a("PartyTaxScheme",a("TaxScheme",c("Name",clean(v.taxOffice,100,"taxOffice"))));
+ const identity=partyIdentity(v);
+ const person=v.taxNo.length===11?a("Person",c("FirstName",clean(v.firstName,100,"firstName"))+c("FamilyName",clean(v.familyName,100,"familyName"))):"";
+ return identity+a("PartyName",c("Name",clean(v.name,300,"partyName")))+a("PostalAddress",address(v.address))+a("PartyTaxScheme",a("TaxScheme",c("Name",clean(v.taxOffice,100,"taxOffice"))))+person;
 }
 function signature(v:Party){
- return a("Signature",c("ID",v.taxNo,' schemeID="VKN_TCKN"')+a("SignatoryParty",a("PartyIdentification",c("ID",v.taxNo,' schemeID="VKN"'))+a("PostalAddress",address(v.address)))+a("DigitalSignatureAttachment",a("ExternalReference",c("URI","#Signature"))));
+ return a("Signature",c("ID",v.taxNo,' schemeID="VKN_TCKN"')+a("SignatoryParty",partyIdentity(v)+a("PostalAddress",address(v.address)))+a("DigitalSignatureAttachment",a("ExternalReference",c("URI","#Signature"))));
 }
 type TaxRow={net:bigint;vat:bigint;rate:string;code?:string;reason?:string};
 function tax(rows:TaxRow[]){
