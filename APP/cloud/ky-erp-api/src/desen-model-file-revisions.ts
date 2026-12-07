@@ -2,11 +2,12 @@
 import type { Context } from "hono";
 import { readDesenArchiveDriveProof, readVerifiedCloudDesignImage } from "./file-hub-cloud-oauth";
 import { isDesignCover } from "./desen-cover-policy";
+import { viewerPsdProof } from "./file-hub-psd-proof.ts";
 type Env={Bindings:Cloudflare.Env;Variables:{requestId:string}};
 type Row=Record<string,any>;
 const t=(v:unknown)=>String(v??"").trim();
 const obj=(v:unknown):Row=>{try{const x=typeof v==="string"?JSON.parse(v):v;return x&&typeof x==="object"&&!Array.isArray(x)?x as Row:{}}catch{return {}}};
-const fail=(code:string,message:string,status=409):never=>{throw Object.assign(Error(message),{code,status})};
+function fail(code:string,message:string,status=409):never{throw Object.assign(Error(message),{code,status})}
 export const DESIGN_REVISION_ROLES=["MODEL_IMAGE","REVISION_IMAGE","MODEL_SOURCE","SOURCE_PSD","SOURCE_AI","SOURCE_FILE","PLACEMENT","PLACEMENT_PDF","OUTGOING_DESIGN"];
 export const revisionRole=(role:string)=>["MODEL_IMAGE","REVISION_IMAGE"].includes(role)?"MODEL_IMAGE":["MODEL_SOURCE","SOURCE_PSD","SOURCE_AI","SOURCE_FILE"].includes(role)?"MODEL_SOURCE":["PLACEMENT","PLACEMENT_PDF"].includes(role)?"PLACEMENT":role;
 const hash=(v:unknown)=>/^[a-f0-9]{64}$/i.test(t(v))?t(v).toLowerCase():"";
@@ -83,13 +84,12 @@ export async function mutateDesignRevision(c:Context<Env>,slug:string,modelId:st
   const locations=(await c.env.DB.prepare("SELECT * FROM file_hub_locations WHERE main_company_slug=? AND file_asset_id=? AND is_available=1 LIMIT 2").bind(slug,target.asset_id).all<Row>()).results||[];
   if(target.status!=="AVAILABLE"||locations.length!==1)fail("REVISION_SOURCE_UNAVAILABLE","Tekil Drive kaynağı bulunamadı.");
   location=locations[0];const sha=hash(obj(target.asset_metadata).providerSha256);
-  if(!sha)fail("REVISION_HASH_REQUIRED","Drive kaynak parmak izi eksik. File Hub kaydını güncelleyin.");
-  proof=await readDesenArchiveDriveProof(c,slug,{...location,file_name:target.file_name,size_bytes:target.size_bytes,provider_sha256:sha},info.role);
+  proof=await readDesenArchiveDriveProof(c,slug,{...location,file_name:target.file_name,size_bytes:target.size_bytes,provider_sha256:sha},info.role,false,true);
   if(info.role==="MODEL_IMAGE"&&action==="APPROVE"){
    const cover={id:target.asset_id,fileName:target.file_name,role:"MODEL_IMAGE",sourceRelativePath:location.relative_path,contentType:target.mime_type,previewUrl:urlFor(target.asset_id)};
    if(!isDesignCover(cover)||!await readVerifiedCloudDesignImage(c,slug,target.asset_id))fail("REVISION_COVER_INVALID","Ana görselin gerçek RGB kaynağı doğrulanamadı.");
   }
-  if(action==="APPROVE"&&["PSD","PSB"].includes(t(target.extension).toUpperCase())&&(target.preview_status!=="READY"||!target.preview_storage_key))fail("REVISION_PREVIEW_REQUIRED","Önce gerçek kalıp önizlemesini hazırlayın.");
+  if(action==="APPROVE"&&["PSD","PSB"].includes(t(target.extension).toUpperCase())){const preview=viewerPsdProof({...target,main_company_slug:slug,publication_sha256:proof!.sha256,provider_file_id:location.provider_file_id,storage_connection_id:location.storage_connection_id,provider_modified_at:location.provider_modified_at});const stored=preview?await c.env.FILES.head(t(target.preview_storage_key)):null;if(!preview||!stored||stored.size!==preview.bytes)fail("REVISION_PREVIEW_REQUIRED","Önce kaynak sürümü doğrulanmış tam PNG önizlemesini hazırlayın.");}
  }
  const active=group.find(r=>revisionInfo(r,model!,workflow).state==="APPROVED");
  const fileId=t(target.asset_id),stamp=new Date().toISOString(),eventId=crypto.randomUUID();
@@ -139,8 +139,13 @@ export async function mutateDesignRevision(c:Context<Env>,slug:string,modelId:st
  const fence=" AND EXISTS(SELECT 1 FROM file_hub_events WHERE id=? AND main_company_slug=?)";
  const statements=[event,...[...changes].map(([id,meta])=>db.prepare("UPDATE file_hub_relations SET metadata=?,updated_at=? WHERE id=? AND main_company_slug=? AND entity_id=?"+fence).bind(JSON.stringify(meta),stamp,id,slug,modelId,eventId,slug)),
  db.prepare("UPDATE json_store SET data=?,updated_at=? WHERE id=? AND main_company_slug=?"+fence).bind(JSON.stringify({...next,updatedAt:stamp}),stamp,snapshot.id,slug,eventId,slug)];
+ if(proof&&!hash(obj(target.asset_metadata).providerSha256))statements.push(db.prepare("UPDATE file_hub_assets SET metadata=json_set(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,'$.providerSha256',?),updated_at=? WHERE id=? AND main_company_slug=?"+fence).bind(proof.sha256,stamp,fileId,slug,eventId,slug));
  if(coverManaged)statements.push(db.prepare("UPDATE model_records SET image_url=?,raw=?,updated_at=? WHERE id=? AND main_company_slug=? AND deleted_at IS NULL"+fence).bind(image||null,JSON.stringify(raw),stamp,modelId,slug,eventId,slug));
  const result=await db.batch(statements);
  if(result.some(x=>Number(x.meta?.changes||0)!==1))fail("REVISION_STALE","Model veya kaynak değişti. Listeyi yenileyip tekrar kontrol edin.");
- return {relationId,groupId,state:obj(changes.get(relationId)?.designRevision).state,eventId};
+ const expectedState=obj(changes.get(relationId)?.designRevision).state;
+ const readback=await db.prepare("SELECT json_extract(metadata,'$.designRevision.state') state,json_extract(metadata,'$.designRevision.groupId') group_id FROM file_hub_relations WHERE id=? AND main_company_slug=? AND entity_id=?").bind(relationId,slug,modelId).first<Row>();
+ if(readback?.state!==expectedState||readback?.group_id!==groupId)fail("REVISION_READBACK_CHANGED","Sonuç yeniden doğrulanamadı; listeyi yenileyin.");
+ if(coverManaged){const verified=await db.prepare("SELECT image_url FROM model_records WHERE main_company_slug=? AND id=? AND deleted_at IS NULL").bind(slug,modelId).first<Row>();if(t(verified?.image_url)!==image)fail("REVISION_COVER_READBACK_CHANGED","Ana görsel değişti; listeyi yenileyin.");}
+ return {relationId,groupId,state:expectedState,eventId};
 }
