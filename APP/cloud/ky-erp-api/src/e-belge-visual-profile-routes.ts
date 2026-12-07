@@ -1,4 +1,5 @@
 import type { Context, Hono } from "hono";
+import {registerIsnetCompanyTemplateRoutes} from "./isnet-company-template";
 import { getAuthenticatedUser } from "./auth-cloud";
 import { accountingAccess, accountingTenantReadAllowed, accountingTenantCandidates } from "./accounting-access-policy";
 import { inspectUblVisual, visualLayout, visualOutputFormat, visualProfileKey } from "./e-belge-visual-profile-core";
@@ -55,6 +56,7 @@ async function sha(bytes:Uint8Array) {
  return [...new Uint8Array(hash)].map(x=>x.toString(16).padStart(2,"0")).join("");
 }
 export function registerEBelgeVisualProfileRoutes(app:Hono<AppEnv>){
+ registerIsnetCompanyTemplateRoutes(app);
  app.get("/api/e-belge/visual-profiles",async c=>{
   const permit=await authorize(c,"GET");
   if(!permit.allowed)return c.json(fail("FORBIDDEN","Bu firmanın görsel şablonları için yetki yok."),403);

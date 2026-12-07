@@ -17,9 +17,11 @@ const xTags=new Set("stylesheet transform template apply-templates attribute cal
 const attrs=new Set("align alt border cellpadding cellspacing class colspan rowspan height href id src style table-layout target type valign width".split(" "));
 const badStyle=/url\s*\(|@import|expression\s*\(|\\|behavior\s*:|-moz-binding/i;
 const blockedExpr=/\b(?:document|doc|collection|uri-collection|unparsed-text(?:-available|-lines)?|json-doc|transform|evaluate|system-property|function-lookup|environment-variable|available-environment-variables)\s*\(/i;
-function safeTemplate(doc){
+function safeTemplate(doc,settings={}){
  const root=doc.documentElement;assert(root.namespaceURI===X&&["stylesheet","transform"].includes(root.localName),"Özgün XSLT şablonu bulunamadı.");
  const nodes=Array.from(root.getElementsByTagName("*"));assert(nodes.length<=30000,"Şablon çok büyük.");
+ const logos=nodes.filter(n=>!n.namespaceURI&&n.localName==="img"&&n.getAttribute("alt")==="E-Fatura Logo"&&safeImage(n.getAttribute("src")||""));
+ if(settings.logo){assert(safeImage(settings.logo)&&logos.length===2,"Firma logosunun konumu doğrulanamadı.");logos[1].setAttribute("src",settings.logo);}
  for(const n of [root,...nodes]){
   if(n.namespaceURI===X){
    assert(xTags.has(n.localName)&&!n.hasAttribute("extension-element-prefixes"),"Şablon desteklenmeyen XSLT işlemi içeriyor.");
@@ -65,17 +67,17 @@ export function invoiceAmounts(p){
  assert(net===toCents(p.net)&&vat===toCents(p.vat)&&net+vat===toCents(p.total),"Sunucu toplamı ile taslak toplamı uyuşmuyor.");
  return {lines,gross,net,vat,groups:[...groups.values()]}
 }
-export function prepareIsnetDraftVisual(raw,draft,source,refs=[]){
+export function prepareIsnetDraftVisual(raw,draft,source,refs=[],recipient=null){
  const s=parse(raw),old=s.documentElement,p=draft?.payload,inv=draft?.kind==="INVOICE",root=inv?"Invoice":"DespatchAdvice";
  assert(p&&["INVOICE","DISPATCH"].includes(draft.kind)&&Array.isArray(p.lines)&&p.lines.length>0&&p.lines.length<=200,"Kayıtlı taslak gerekli.");
  assert(old.namespaceURI===U+root+"-2"&&old.localName===root,"İşNet XML belge türü uyuşmuyor.");
- assert(get(old,C,"ID")===source.documentNo&&get(old,C,"UUID").toLowerCase()===clean(source.ettn).toLowerCase()&&get(old,C,"IssueDate")===source.issueDate&&get(old,C,"ProfileID")===p.scenario,"Özgün XML belge kimliği/senaryosu uyuşmuyor.");
+ assert(get(old,C,"ID")===source.documentNo&&get(old,C,"UUID").toLowerCase()===clean(source.ettn).toLowerCase()&&get(old,C,"IssueDate")===source.issueDate&&(recipient||get(old,C,"ProfileID")===p.scenario),"Özgün XML belge kimliği/senaryosu uyuşmuyor.");
  const sn=inv?"AccountingSupplierParty":"DespatchSupplierParty",rn=inv?"AccountingCustomerParty":"DeliveryCustomerParty",sender=direct(direct(old,A,sn),A,"Party"),receiver=direct(direct(old,A,rn),A,"Party");
- assert(taxIds(sender).length===1&&taxIds(sender)[0]===source.issuerTaxNo&&taxIds(receiver).length===1&&taxIds(receiver)[0]===source.recipientTaxNo&&clean(p.partyTaxNo)===source.recipientTaxNo,"Özgün XML firma/cari kimliği uyuşmuyor.");
+ assert(taxIds(sender).length===1&&taxIds(sender)[0]===source.issuerTaxNo&&taxIds(receiver).length===1&&taxIds(receiver)[0]===source.recipientTaxNo&&clean(p.partyTaxNo)===(recipient?clean(recipient.taxNo):source.recipientTaxNo),"Özgün XML firma/cari kimliği uyuşmuyor.");
  const embedded=Array.from(old.children).filter(n=>n.namespaceURI===A&&n.localName==="AdditionalDocumentReference").map(n=>direct(direct(n,A,"Attachment"),C,"EmbeddedDocumentBinaryObject")).filter(n=>n&&n.getAttribute("mimeCode")==="application/xml");
  assert(embedded.length===1,"Belgede tek özgün XSLT bulunamadı.");
  const bytes=Uint8Array.from(atob(embedded[0].textContent.replace(/\s/g,"")),c=>c.charCodeAt(0));
- const stylesheet=safeTemplate(parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes),2*1024*1024));
+ const stylesheet=safeTemplate(parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes),2*1024*1024),source.settings||{});
  const d=document.implementation.createDocument(U+root+"-2",root,null),o=d.documentElement;
  o.setAttributeNS("http://www.w3.org/2000/xmlns/","xmlns:cbc",C);o.setAttributeNS("http://www.w3.org/2000/xmlns/","xmlns:cac",A);
  const a=(parent,name)=>parent.appendChild(d.createElementNS(A,"cac:"+name));
@@ -85,12 +87,27 @@ export function prepareIsnetDraftVisual(raw,draft,source,refs=[]){
  for(const [k,v] of [["UBLVersionID","2.1"],["CustomizationID",get(old,C,"CustomizationID")],["ProfileID",p.scenario],["ID","TASLAK"],["CopyIndicator","false"],["UUID",""],["IssueDate",p.issueDate],[inv?"InvoiceTypeCode":"DespatchAdviceTypeCode",inv?"SATIS":"SEVK"]])c(o,k,v);
  if(!inv)c(o,"IssueTime",clean(p.dispatchTime)+":00");
  c(o,"Note","TASLAK - RESMİ BELGE DEĞİLDİR. Gönderim yapılmamıştır.");
+ assert(![p.note,source.settings?.footer,...p.lines.map(l=>l.note)].some(v=>/\[BANKA\]/i.test(clean(v))),"Banka bilgisi belge notuna değil, onaylı firma şablonuna girilmelidir.");
  if(p.note)c(o,"Note",p.note);
+ if(source.settings?.footer)c(o,"Note",source.settings.footer);
+ if(!inv)for(const bank of source.settings?.banks||[])c(o,"Note","[BANKA]"+bank.iban+"|"+bank.currency+"|"+bank.name);
  if(inv)c(o,"DocumentCurrencyCode",cur);c(o,"LineCountNumeric",p.lines.length);
  const sourceIds=[...new Set(p.lines.map(l=>l.sourceDocumentId).filter(Boolean))];
  assert(sourceIds.length===refs.length&&sourceIds.every(id=>refs.some(r=>r.id===id&&r.documentNo&&r.issueDate)),"Kaynak irsaliye bağlantısı önizlemede doğrulanamadı.");
  for(const ref of refs){if(inv){const t=a(o,"DespatchDocumentReference");c(t,"ID",ref.documentNo);c(t,"IssueDate",ref.issueDate)}else c(o,"Note","Kaynak müşteri irsaliyesi: "+ref.documentNo+" / "+ref.issueDate)}
- for(const [key,party] of [[sn,sender],[rn,receiver]]){const next=a(a(o,key),"Party");for(const n of Array.from(party.children))if(n.namespaceURI===A&&partyTags.has(n.localName)||n.namespaceURI===C&&partyTags.has(n.localName))next.appendChild(d.importNode(n,true))}
+ for(const [key,party] of [[sn,sender],[rn,receiver]]){
+  const next=a(a(o,key),"Party");
+  if(key===rn&&recipient){
+   assert(/^\d{10,11}$/.test(clean(recipient.taxNo))&&clean(recipient.name),"Güncel cari kimliği eksik.");
+   c(a(next,"PartyIdentification"),"ID",recipient.taxNo,{schemeID:recipient.taxNo.length===11?"TCKN":"VKN"});
+   c(a(next,"PartyName"),"Name",recipient.name);
+   if(recipient.address)c(a(next,"PostalAddress"),"StreetName",recipient.address);
+   if(recipient.taxOffice)c(a(a(next,"PartyTaxScheme"),"TaxScheme"),"Name",recipient.taxOffice);
+   if(recipient.phone||recipient.email){const contact=a(next,"Contact");if(recipient.phone)c(contact,"Telephone",recipient.phone);if(recipient.email)c(contact,"ElectronicMail",recipient.email)}
+  }else for(const n of Array.from(party.children))if(n.namespaceURI===A&&partyTags.has(n.localName)||n.namespaceURI===C&&partyTags.has(n.localName))next.appendChild(d.importNode(n,true))
+ }
+ // Only approved issuer payment destinations, never sample document bank accounts.
+ if(inv)for(const bank of source.settings?.banks||[]){const means=a(o,"PaymentMeans");c(means,"PaymentMeansCode","30");const account=a(means,"PayeeFinancialAccount");c(account,"ID",bank.iban);c(account,"CurrencyCode",bank.currency);c(account,"PaymentNote",bank.name);}
  const tax=(parent,rows)=>{const t=a(parent,"TaxTotal");m(t,"TaxAmount",cents(rows.reduce((n,row)=>n+row.vat,0n)));for(const row of rows){const x=a(t,"TaxSubtotal");m(x,"TaxableAmount",cents(row.net));m(x,"TaxAmount",cents(row.vat));c(x,"Percent",row.rate);const sc=a(a(x,"TaxCategory"),"TaxScheme");c(sc,"Name","KDV");c(sc,"TaxTypeCode","0015")}};
  const totals=inv?invoiceAmounts(p):null;
  if(inv){
@@ -110,8 +127,8 @@ export function prepareIsnetDraftVisual(raw,draft,source,refs=[]){
  }
  return {document:d,stylesheet}
 }
-export async function renderIsnetDraftVisual(raw,draft,source,refs=[]){
- const {document:doc,stylesheet}=prepareIsnetDraftVisual(raw,draft,source,refs);
+export async function renderIsnetDraftVisual(raw,draft,source,refs=[],recipient=null){
+ const {document:doc,stylesheet}=prepareIsnetDraftVisual(raw,draft,source,refs,recipient);
  // Chrome's native XSLT is not a dependency. Pinned, locally bundled processor; no CDN.
  const {XSLTProcessor}=await import("@tradik/xslt-processor");
  const engine=new XSLTProcessor({xsltVersion:"1.0",maxTemplateDepth:128});

@@ -1239,7 +1239,7 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
     {view === "receive" && <EBelgeReceiveWorkspace key={mainCompanySlug} activeMainCompany={activeMainCompany} openModule={openModule} />}
     {["invoice-drafts", "dispatch-drafts", "archive-drafts"].includes(view) && <EBelgeDraftWorkspace key={mainCompanySlug+":"+view} activeMainCompany={activeMainCompany} kind={view==="dispatch-drafts"?"DISPATCH":"INVOICE"} family={view==="archive-drafts"?"ARCHIVE":view==="invoice-drafts"?"EINVOICE":"ALL"} actionContext={moduleActionContext} />}
     {view === "workflow" && <InvoiceDispatchControlWorkspace activeMainCompany={activeMainCompany} onOpenDocument={(documentId) => { setAutoPdfDocumentId(String(documentId)); setSelectedId(String(documentId)); }} />}
-    {view === "visual-templates" && <VisualProfileStudio key={activeMainCompany?.slug||activeMainCompany?.id||"no-company"} standalone />}
+    {view === "visual-templates" && <VisualProfileStudio key={activeMainCompany?.slug||activeMainCompany?.id||"no-company"} mainCompanySlug={mainCompanySlug} standalone />}
 
     {view === "integrations" && <>
       <EBelgeAdapterManager key={mainCompanySlug} activeMainCompany={activeMainCompany} openModule={openModule} providerStatuses={providers} onRefreshStatuses={loadIntegrations} />

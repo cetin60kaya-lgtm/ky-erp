@@ -1,3 +1,4 @@
+import {activeIsnetTemplate} from "./isnet-company-template";
 import type {Context,Hono} from "hono";
 import {getAuthenticatedUser} from "./auth-cloud";
 import {accountingAccess,accountingTenantReadAllowed} from "./accounting-access-policy";
@@ -171,7 +172,8 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
       if(!/^\d{10,11}$/.test(issuer)||!/^\d{10,11}$/.test(recipient))return c.json(err("SOURCE_IDENTITY_REQUIRED","Firma veya cari vergi kimliği doğrulanamadı."),409);
       const meta="CASE WHEN json_valid(d.raw_metadata) THEN d.raw_metadata ELSE '{}' END";
       const family=draft.kind==="DISPATCH"?"(d.document_type LIKE '%IRSALIYE%' OR d.document_type LIKE '%DISPATCH%' OR d.document_type LIKE '%DESPATCH%')":"(d.document_type LIKE '%FATURA%' OR d.document_type LIKE '%INVOICE%' OR d.document_type LIKE '%ARSIV%')";
-      const row=await c.env.DB.prepare(`SELECT d.id,d.document_no,d.issue_date,d.uuid,d.xml_file_asset_id,d.pdf_file_asset_id FROM accounting_documents d
+      const profile=await activeIsnetTemplate(c,a.tenant,issuer,draft.kind);
+      const row=profile?null:await c.env.DB.prepare(`SELECT d.id,d.document_no,d.issue_date,d.uuid,d.xml_file_asset_id,d.pdf_file_asset_id FROM accounting_documents d
         JOIN file_hub_assets x ON x.id=d.xml_file_asset_id AND x.main_company_slug=d.main_company_slug AND UPPER(x.extension)='XML' AND x.status='AVAILABLE'
         JOIN file_hub_assets p ON p.id=d.pdf_file_asset_id AND p.main_company_slug=d.main_company_slug AND UPPER(p.extension)='PDF' AND p.status='AVAILABLE'
         WHERE d.main_company_slug=? AND d.party_company_id=? AND d.direction='OUTGOING' AND d.deleted_at IS NULL
@@ -190,8 +192,10 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
         AND UPPER(COALESCE(d.status,'')) NOT IN ('CANCELLED','CANCELED','REJECTED','IPTAL','REDDEDILDI')
         AND d.id IN (${linkedIds.map(()=>"?").join(",")})`).bind(a.tenant,company!.id,draft.kind==="INVOICE"?"OUTGOING":"INCOMING",draft.payload.issueDate,...linkedIds).all<Row>()).results||[]:[];
       if(refs.length!==linkedIds.length)return c.json(err("VISUAL_SOURCE_LINK_INVALID","Bağlı irsaliye referansı doğrulanamadı."),409);
+      const currentParty=profile?await c.env.DB.prepare("SELECT name,tax_no,address,tax_office,phone,email FROM companies WHERE main_company_slug=? AND id=? AND deleted_at IS NULL AND is_active=1 LIMIT 1").bind(a.tenant,company!.id).first<Row>():null;
+      if(profile&&(!currentParty||clean(currentParty.tax_no)!==recipient||clean(draft.payload.partyTaxNo)!==recipient))return c.json(err("SOURCE_PARTY_CHANGED","Cari vergi kimliği değişmiş; taslağı yeniden kaydedin."),409);
       c.header("Cache-Control","private, no-store");
-      return c.json({ok:true,data:{mainCompanySlug:a.tenant,draftId,version:draft.version,kind:draft.kind,partyId:draft.party_company_id,sourceRefs:refs,source:row?{documentId:row.id,documentNo:row.document_no,issueDate:row.issue_date,ettn:row.uuid,issuerTaxNo:issuer,recipientTaxNo:recipient,xmlAssetId:row.xml_file_asset_id,pdfAssetId:row.pdf_file_asset_id}:null}});
+      return c.json({ok:true,data:{mainCompanySlug:a.tenant,draftId,version:draft.version,kind:draft.kind,partyId:draft.party_company_id,sourceRefs:refs,profile,recipient:currentParty?{name:currentParty.name,taxNo:recipient,address:currentParty.address,taxOffice:currentParty.tax_office,phone:currentParty.phone,email:currentParty.email}:null,source:row?{documentId:row.id,documentNo:row.document_no,issueDate:row.issue_date,ettn:row.uuid,issuerTaxNo:issuer,recipientTaxNo:recipient,xmlAssetId:row.xml_file_asset_id,pdfAssetId:row.pdf_file_asset_id}:null}});
     }catch{return c.json(err("VISUAL_SOURCE_UNAVAILABLE","İşNet özgün belge kaynağı okunamadı."),503)}
   });
   app.get("/api/e-belge/operator-dispatch-defaults",async c=>{

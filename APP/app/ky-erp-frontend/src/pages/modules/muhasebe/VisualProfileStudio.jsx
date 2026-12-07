@@ -1,3 +1,4 @@
+import IsnetCompanyTemplateStudio from "./IsnetCompanyTemplateStudio";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   getEBelgeVisualProfiles, uploadEBelgeVisualExample, updateEBelgeVisualProfile,
@@ -32,7 +33,7 @@ const download=(blob,name)=>{
  a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();
  setTimeout(()=>URL.revokeObjectURL(url),12000);
 };
-export default function VisualProfileStudio({standalone=false}){
+export default function VisualProfileStudio({standalone=false,mainCompanySlug=""}){
  const [profiles,setProfiles]=useState([]);
  const [xml,setXml]=useState(null),[xmlText,setXmlText]=useState("");
  const [savedReferenceBlob,setSavedReferenceBlob]=useState(null);
@@ -177,6 +178,7 @@ export default function VisualProfileStudio({standalone=false}){
  return <details className="eb-visual-studio" open={standalone}>
   <summary><strong>Firma Bazlı Belge Şablonları</strong><span>Referans seç · Önizle ve karşılaştır · Onayla</span></summary>
   <div className="eb-visual-content">
+   <IsnetCompanyTemplateStudio slug={mainCompanySlug}/>
    <div className="eb-visual-steps" aria-label="Şablon çalışma sırası"><span>1. Orijinal XML ve referans</span><span>2. Görsel karşılaştırma</span><span>3. Firma / belge türü onayı</span></div>
    <div className="eb-visual-intro">
     <strong>Tek kaynak XML.</strong> Firma ve belge türüne göre görsel şablon kaydedilir. Referans eski belgeye ait olduğu için eski QR, fatura numarası ve tutar yeni belgeye kopyalanmaz. Çıktı yalnız seçili XML'den hazırlanır.
