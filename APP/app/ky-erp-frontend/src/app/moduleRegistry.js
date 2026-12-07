@@ -216,26 +216,20 @@ function withOperationalGroups(module) {
     };
   }
   if (module.key === "e-belge") {
-    const legacyGroups=[
-        { label: "Günlük İşlemler", tabs: [["genel-bakis", "Genel Bakış", "dashboard"], ["olustur", "e-Belge Oluştur", "dosya"], ["belgeleri-al", "Belge Aktarımı", "upload"], ["belge-havuzu", "Belge Havuzu", "upload"], ["is-akislari", "Sevk ve Faturalandırma", "file-check"]] },
-        { label: "Faturalar", tabs: [["gelen-faturalar", "Gelen Faturalar", "dosya"], ["okunmamis-faturalar", "Okunmamış Faturalar", "dosya"], ["giden-faturalar", "Giden Faturalar", "dosya"], ["earchive-out", "Giden e-Arşiv", "dosya"]] },
-        { label: "İrsaliyeler", tabs: [["gelen-irsaliyeler", "Gelen İrsaliyeler", "dosya"], ["okunmamis-irsaliyeler", "Okunmamış İrsaliyeler", "dosya"], ["giden-irsaliyeler", "Giden İrsaliyeler", "dosya"]] },
-        { label: "Taslaklar & Akıllı İşlem", tabs: [["fatura-taslaklari", "Fatura Taslakları", "dosya"], ["irsaliye-taslaklari", "İrsaliye Taslakları", "dosya"], ["earchive-drafts", "e-Arşiv Taslakları", "dosya"], ["ai-center", "Akıllı İşlem Merkezi", "dashboard"]] },
-        { label: "Kontrol & Onay", tabs: [["eslestirmeler", "Belge Eşleştirme", "file-check"], ["onay-sorunlar", "Belge Kontrol ve Onay", "uyari"], ["muhasebe-onayi", "Muhasebe Onayı Bekleyenler", "file-check"], ["eksik-orijinaller", "Eksik XML / PDF", "uyari"]] },
-        { label: "Dosya, Arşiv & Başvuru", tabs: [["dosya-kutusu", "Dosya Kutusu", "dosya"], ["arsiv-cikti", "Belge Arşivi ve Çıktılar", "dosya"], ["reports", "Raporlar", "raporlar"], ["directory", "Cari / Ürün / Adres", "firma-kartlari"]] },
-        { label: "Servis Kabulü & Ayarlar", tabs: [["entegrasyonlar", "Entegrasyon Yönetimi", "ayarlar"], ["gorsel-sablonlar", "Belge Şablonları", "dosya"], ["other-docs", "Diğer e-Belgeler", "dosya"], ["responses", "Belge Yanıtları", "dosya"], ["send-queue", "Gönderim Takibi", "dosya"], ["earchive-cancel", "İptal ve İtirazlar", "uyari"]] },
-    ];
     const groups=[
-      {label:"Günlük İşlemler",tabs:[["genel-bakis","Genel Bakış","dashboard"],["belge-havuzu","İşlem Merkezi","file-check"],["olustur","e-Belge Oluştur","dosya"]]},
-      {label:"e-Fatura",tabs:[["gelen-faturalar","Gelen Faturalar","dosya"],["giden-faturalar","Giden Faturalar","dosya"],["fatura-taslaklari","Fatura Taslakları","dosya"]]},
-      {label:"e-İrsaliye",tabs:[["gelen-irsaliyeler","Gelen İrsaliyeler","dosya"],["giden-irsaliyeler","Giden İrsaliyeler","dosya"],["irsaliye-taslaklari","İrsaliye Taslakları","dosya"]]},
+      {label:"Günlük İşlemler",tabs:[["genel-bakis","Genel Bakış","dashboard"],["belge-havuzu","İşlem Merkezi","file-check"],["olustur","e-Belge Oluştur","dosya"],["ai-center","Akıllı İşlem Merkezi","dashboard"]]},
+      {label:"e-Fatura",tabs:[["gelen-faturalar","Gelen Faturalar","dosya"],["okunmamis-faturalar","Okunmamış Faturalar","dosya"],["giden-faturalar","Giden Faturalar","dosya"],["fatura-taslaklari","Fatura Taslakları","dosya"]]},
+      {label:"e-İrsaliye",tabs:[["gelen-irsaliyeler","Gelen İrsaliyeler","dosya"],["okunmamis-irsaliyeler","Okunmamış İrsaliyeler","dosya"],["giden-irsaliyeler","Giden İrsaliyeler","dosya"],["irsaliye-taslaklari","İrsaliye Taslakları","dosya"]]},
       {label:"e-Arşiv",tabs:[["earchive-out","Giden e-Arşiv","dosya"],["earchive-drafts","e-Arşiv Taslakları","dosya"]]},
-      {label:"Belge Aktarımı",tabs:[["belgeleri-al","Belge Aktarımı","upload"]]},
+      {label:"Belge Aktarımı",tabs:[["belgeleri-al","Belge Aktarımı","upload"],["dosya-kutusu","Dosya Kutusu","dosya"]]},
+      {label:"Kontrol ve Onay",tabs:[["eslestirmeler","Belge Eşleştirme","file-check"],["onay-sorunlar","Belge Kontrol ve Onay","uyari"],["muhasebe-onayi","Muhasebe Onayı Bekleyenler","file-check"],["eksik-orijinaller","Eksik XML / PDF","uyari"]]},
       {label:"Arşiv ve Raporlar",tabs:[["arsiv-cikti","Belge Arşivi ve Çıktılar","dosya"],["reports","Raporlar","raporlar"]]},
-      {label:"Diğer İşlemler",tabs:[["is-akislari","Sevk ve Faturalandırma","file-check"],["entegrasyonlar","Entegrasyon Yönetimi","ayarlar"]]},
+      {label:"Diğer İşlemler",tabs:[["is-akislari","Sevk ve Faturalandırma","file-check"],["entegrasyonlar","Entegrasyon Yönetimi","ayarlar"],["gorsel-sablonlar","Belge Şablonları","dosya"],["directory","Cari / Ürün / Adres","firma-kartlari"]]},
+      {label:"Servis Durumu ve Kabul",tabs:[["send-queue","Gönderim Takibi","dosya"],["responses","Belge Yanıtları","dosya"],["earchive-cancel","İptal ve İtirazlar","uyari"],["other-docs","Diğer e-Belgeler","dosya"]]},
     ];
-    const visible=new Set(groups.flatMap(g=>g.tabs.map(t=>t[0])));
-    return {...module,label:"e-Belge Merkezi",groups,hiddenTabs:legacyGroups.flatMap(g=>g.tabs).filter(t=>!visible.has(t[0]))};
+    // All registered e-Belge routes have a visible entry. Service readiness and permissions
+    // remain enforced by the existing screens and API; a menu entry is not send approval.
+    return {...module,label:"e-Belge Merkezi",groups,hiddenTabs:[]};
   }
   if (module.key === "asistan") return { ...module, label: "Asistan" };
   return module;
