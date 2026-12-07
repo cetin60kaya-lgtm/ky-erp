@@ -28,20 +28,25 @@ export function projectRevisionFiles(model:Row,relations:Row[]){
  const managed=relations.filter(r=>validState(obj(obj(r.metadata).designRevision).state));
  if(!managed.length)return model;
  const byAsset=new Map(managed.map(r=>[t(r.file_asset_id),obj(obj(r.metadata).designRevision)]));
+ const approvedByGroup=new Map(managed.filter(r=>obj(obj(r.metadata).designRevision).state==="APPROVED").map(r=>[revisionRole(t(r.relation_type))+"|"+t(obj(obj(r.metadata).designRevision).groupId),t(r.file_asset_id)]));
  const approvedCover=managed.find(r=>revisionRole(t(r.relation_type))==="MODEL_IMAGE"&&obj(obj(r.metadata).designRevision).state==="APPROVED");
  const coverTouched=Boolean(approvedCover)||managed.some(r=>revisionRole(t(r.relation_type))==="MODEL_IMAGE"&&obj(obj(r.metadata).designRevision).coverSelectionManaged===true);
- const files=(Array.isArray(model.files)?model.files:[]).filter((f:Row)=>byAsset.get(assetOf(f))?.state!=="DETACHED").map((f:Row)=>{
+ const originalFiles=Array.isArray(model.files)?[...model.files]:[];
+ for(const relation of managed){const id=t(relation.file_asset_id),role=revisionRole(t(relation.relation_type));if(!originalFiles.some(f=>assetOf(f)===id)&&relation.file_name&&obj(obj(relation.metadata).designRevision).state!=="DETACHED")originalFiles.push({id,fileHubAssetId:id,fileName:relation.file_name,role:role==="PLACEMENT"?"PLACEMENT_PDF":role,contentType:relation.mime_type,previewUrl:urlFor(id),sourceRelativePath:relation.relative_path||"",createdAt:relation.created_at,sourceSha256:obj(obj(relation.metadata).designRevision).sha256,fileHubManaged:true});}
+ const files=originalFiles.filter((f:Row)=>byAsset.get(assetOf(f))?.state!=="DETACHED").map((f:Row)=>{
   const rev=byAsset.get(assetOf(f));return {...f,...(rev?{revisionState:rev.state,revisionGroupId:rev.groupId}:{}),...(coverTouched&&["MODEL_IMAGE","REVISION_IMAGE"].includes(f.role)?{role:assetOf(f)===t(approvedCover?.file_asset_id)?"MODEL_IMAGE":"REVISION_IMAGE"}:{})};
  });
  const operations=(Array.isArray(model.operations)?model.operations:[]).map((o:Row)=>{
-  if(byAsset.get(t(o.placementFileId))?.state!=="DETACHED")return o;
-  return {...o,placementFileId:"",placementStatus:"WAITING",productionReady:false,manualPlacementConfirmed:false};
+  const rev=byAsset.get(t(o.placementFileId));
+  if(!rev||!["DETACHED","HISTORY"].includes(t(rev.state)))return o;
+  const replacement=approvedByGroup.get("PLACEMENT|"+t(rev.groupId))||"";
+  return {...o,placementFileId:replacement,placementStatus:"WAITING",productionReady:false,manualPlacementConfirmed:false};
  });
  return {...model,files,operations,...(coverTouched?{mainImage:approvedCover?files.find((f:Row)=>assetOf(f)===t(approvedCover.file_asset_id))||null:null,metadata:{...obj(model.metadata),model360CoverManaged:true,model360ApprovedCoverId:t(approvedCover?.file_asset_id)}}:{})};
 }
 export async function readRevisionRelations(c:Context<Env>,slug:string,modelId?:string){
- const rows=await c.env.DB.prepare(`SELECT entity_id,file_asset_id,relation_type,metadata FROM file_hub_relations
- WHERE main_company_slug=? AND entity_type='MODEL' AND (?='' OR entity_id=?) AND json_valid(metadata) AND json_extract(metadata,'$.designRevision.state') IS NOT NULL`).bind(slug,modelId||"",modelId||"").all<Row>();
+ const rows=await c.env.DB.prepare(`SELECT r.entity_id,r.file_asset_id,r.relation_type,r.metadata,a.file_name,a.mime_type,a.created_at,(SELECT l.relative_path FROM file_hub_locations l WHERE l.main_company_slug=r.main_company_slug AND l.file_asset_id=r.file_asset_id AND l.is_available=1 LIMIT 1) relative_path FROM file_hub_relations r JOIN file_hub_assets a ON a.id=r.file_asset_id AND a.main_company_slug=r.main_company_slug
+ WHERE r.main_company_slug=? AND r.entity_type='MODEL' AND (?='' OR r.entity_id=?) AND json_valid(r.metadata) AND json_extract(r.metadata,'$.designRevision.state') IS NOT NULL`).bind(slug,modelId||"",modelId||"").all<Row>();
  return rows.results||[];
 }
 // The caller has already checked DESEN edit permission. No caller-supplied proof or file path is trusted.
