@@ -293,13 +293,14 @@ export default function ModelFilesPanel({ modelId, modelName = "", activeMainCom
     finally{if(currentFolderScope.current===scope)setPreviewBusy("");}
   }
   async function prepareStaffPreview(file){
-    if(previewBusy||readOnly||!isPsdFile(file))return;
+    if(previewBusy||readOnly||!isPsdFile(file)||file.role!=="OUTGOING_DESIGN")return;
+    if(!window.confirm("Giden Desenler / PSD Önizleme klasöründeki aynı adlı PNG, bu PSD’nin güncel tam tuval görüntüsü mü?"))return;
     const scope=folderScope;setPreviewBusy(file.id);setError("");setNotice("");
     try{
-      const path="/file-hub/files/"+encodeURIComponent(file.id)+"/preview/request";
-      const result=await apiFetch(path,{method:"POST",params:{...query,verified:"1"},timeoutMs:15000});
+      const result=await apiFetch("/desen/bridge/ready-png",{method:"POST",body:{mainCompanySlug:slug,modelId,assetId:file.id,confirmedContent:true},timeoutMs:45000});
       if(currentFolderScope.current!==scope)return;
-      setNotice(result?.data?.status==="READY"?"Kaynak sürümüne bağlı PNG hazır. Personel yayın yetkisi ayrı kontrol edilir.":"Tam tuval PNG hazırlama sırasına alındı. Bu işlem tek başına personel yayını yapmaz.");
+      if(result?.data?.linked!==true)throw Error("Hazır PNG ilişkisi doğrulanamadı.");
+      setNotice("Hazır PNG bağlandı: "+result.data.name+". Personel yalnız bu görseli açabilir.");
     }catch(e){if(currentFolderScope.current===scope)setError(e?.message||"Önizleme kuyruğu doğrulanamadı.");}
     finally{if(currentFolderScope.current===scope)setPreviewBusy("");}
   }
@@ -442,7 +443,7 @@ export default function ModelFilesPanel({ modelId, modelName = "", activeMainCom
                 <div className="ky-file-card-actions">{visual&&!detached&&<button type="button" disabled={Boolean(previewBusy)} onClick={()=>openPreview(f)}><Eye size={14}/>{previewBusy===f.id?"Açılıyor…":"Önizle"}</button>}
                 {canManage&&["CANDIDATE","HISTORY"].includes(state)&&<button type="button" className="ky-file-approve" disabled={Boolean(revisionBusy)} onClick={()=>{setRevisionDialog({file:f,action:"APPROVE"});setComparisonTarget("");}}><CheckCircle2 size={14}/>Onayla</button>}
                 {canManage&&detached&&<button type="button" disabled={Boolean(revisionBusy)} onClick={()=>revisionAction(f,"RESTORE")}>Geri al</button>}
-                {canManage&&!detached&&<details className="ky-file-more"><summary aria-label="Dosya işlemleri"><MoreHorizontal size={19}/></summary><div><button type="button" disabled={busy||incoming.length>0} onClick={()=>chooseCategory(code,f)}>Revize ekle</button>{state==="CANDIDATE"&&!f.revision.managed&&candidatesFor(f).length>0&&code!=="MODEL_IMAGE"&&<button type="button" onClick={()=>{setRevisionDialog({file:f,action:"GROUP"});setComparisonTarget("");}}>Önceki sürüme bağla</button>}{visual&&candidatesFor(f).some(x=>["psd","psb","pdf","jpg","jpeg","png","webp"].includes(extension(x)))&&<button type="button" onClick={()=>{setRevisionDialog({file:f,action:"COMPARE"});setComparisonTarget("");}}>Karşılaştır</button>}{isPsdFile(f)?<><button type="button" disabled={Boolean(previewBusy)} onClick={()=>downloadPreviewFile(f)}>Önizleme indir</button><button type="button" disabled={Boolean(previewBusy)} onClick={()=>prepareStaffPreview(f)}>Tam PNG hazırla</button></>:<button type="button" onClick={()=>openFile(f)}>İndir</button>}<button type="button" className="ky-file-danger" onClick={()=>{setRevisionDialog({file:f,action:"DETACH"});setComparisonTarget("");}}>Bağlantıyı kaldır</button></div></details>}
+                {canManage&&!detached&&<details className="ky-file-more"><summary aria-label="Dosya işlemleri"><MoreHorizontal size={19}/></summary><div><button type="button" disabled={busy||incoming.length>0} onClick={()=>chooseCategory(code,f)}>Revize ekle</button>{state==="CANDIDATE"&&!f.revision.managed&&candidatesFor(f).length>0&&code!=="MODEL_IMAGE"&&<button type="button" onClick={()=>{setRevisionDialog({file:f,action:"GROUP"});setComparisonTarget("");}}>Önceki sürüme bağla</button>}{visual&&candidatesFor(f).some(x=>["psd","psb","pdf","jpg","jpeg","png","webp"].includes(extension(x)))&&<button type="button" onClick={()=>{setRevisionDialog({file:f,action:"COMPARE"});setComparisonTarget("");}}>Karşılaştır</button>}{isPsdFile(f)?<><button type="button" disabled={Boolean(previewBusy)} onClick={()=>downloadPreviewFile(f)}>Önizleme indir</button>{f.role==="OUTGOING_DESIGN"&&<button type="button" disabled={Boolean(previewBusy)} onClick={()=>prepareStaffPreview(f)}>Hazır PNG bağla</button>}</>:<button type="button" onClick={()=>openFile(f)}>İndir</button>}<button type="button" className="ky-file-danger" onClick={()=>{setRevisionDialog({file:f,action:"DETACH"});setComparisonTarget("");}}>Bağlantıyı kaldır</button></div></details>}
                 {!canManage&&!detached&&<button type="button" disabled={Boolean(previewBusy)} onClick={()=>isPsdFile(f)?downloadPreviewFile(f):openFile(f)}>{isPsdFile(f)?"Önizleme indir":"İndir"}</button>}</div>
               </li>;
             })}</ul>
