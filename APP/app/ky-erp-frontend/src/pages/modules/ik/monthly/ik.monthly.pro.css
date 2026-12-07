@@ -2905,3 +2905,81 @@
 
 .ik-monthly-pro .ik-roster-footer{display:flex;justify-content:space-between;gap:8px;align-items:center;padding:10px;border-top:1px solid #dce5ee;font-size:12px;color:#526579}
 .ik-monthly-pro #ik-person-profile,.ik-monthly-pro #ik-leave-profile{scroll-margin-top:12px}
+
+/* IK two-dialog acceptance: scoped, predictable sizing and non-overlapping footer. */
+.modal-bg:has(.personnel-card-dialog),.modal-bg:has(.prepayroll-dialog){padding:12px}
+.modal-bg .modal.wide.personnel-card-dialog,.modal-bg .modal.wide.prepayroll-dialog{
+  width:min(1600px,calc(100vw - 24px));max-width:100%;height:calc(100dvh - 24px);max-height:calc(100dvh - 24px);
+  min-width:0;min-height:0;box-sizing:border-box;border-radius:14px;resize:none;font-size:13px;
+}
+.modal-bg :is(.personnel-card-dialog,.prepayroll-dialog) .mh{min-height:58px;padding:10px 16px;gap:12px;background:#fff}
+.modal-bg :is(.personnel-card-dialog,.prepayroll-dialog) .mh b{font-size:20px;line-height:1.25}
+.modal-bg :is(.personnel-card-dialog,.prepayroll-dialog) .mh small{font-size:12px;line-height:1.4}
+.modal-bg :is(.personnel-card-dialog,.prepayroll-dialog) .mb{padding:12px;min-height:0}
+.modal-bg .personnel-card-dialog .mb{display:block;overflow-y:auto;overflow-x:hidden;scroll-padding-top:60px}
+.modal-bg .ik-dialog-fixed-footer{flex:0 0 auto;border-top:1px solid #d9e2ec;background:#fff;padding:10px 16px;min-width:0;box-sizing:border-box}
+.modal-bg .ik-dialog-fixed-footer .mf{position:static;margin:0;padding:0;background:transparent;border:0;gap:10px}
+.modal-bg :is(.personnel-card-dialog,.prepayroll-dialog) .btn{min-height:36px;height:auto;padding:7px 11px;font-size:13px;line-height:1.3;white-space:normal}
+.modal-bg :is(.personnel-card-dialog,.prepayroll-dialog) :is(input,select){width:100%;min-height:36px;height:36px;font-size:14px;padding:6px 9px;box-sizing:border-box}
+.modal-bg :is(.personnel-card-dialog,.prepayroll-dialog) .form label{font-size:12px;line-height:1.35;font-weight:700;margin-bottom:4px}
+.modal-bg :is(.personnel-card-dialog,.prepayroll-dialog) .modal-section{padding:14px;min-height:0;min-width:0;border:1px solid #dce5ee;background:#fff;border-radius:10px}
+.modal-bg :is(.personnel-card-dialog,.prepayroll-dialog) .modal-section h3{font-size:16px;line-height:1.35;margin:0 0 12px;padding-bottom:8px}
+.modal-bg :is(.personnel-card-dialog,.prepayroll-dialog) .person-modal-nav{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:8px;align-items:end;margin-bottom:10px;padding:10px;background:#f4f7fb}
+.modal-bg :is(.personnel-card-dialog,.prepayroll-dialog) .person-modal-nav label>span,.modal-bg :is(.personnel-card-dialog,.prepayroll-dialog) .person-modal-nav small{font-size:12px}
+.modal-bg :is(.personnel-card-dialog,.prepayroll-dialog) .person-modal-nav select{font-size:14px;font-weight:700}
+.modal-bg :is(.personnel-card-dialog,.prepayroll-dialog) .person-modal-nav small{grid-column:1/-1}
+.modal-bg .personnel-card-dialog .ik-dialog-jump{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;gap:7px;background:#fff;border-bottom:1px solid #dce5ee;padding:8px 0;margin-bottom:10px}
+.modal-bg .personnel-card-dialog .ik-dialog-jump .btn{background:#f1f5fa;color:#20486f;border-color:#d8e4ef}
+.modal-bg .personnel-card-dialog .ik-card-payment-section{margin-bottom:12px}
+.modal-bg .personnel-card-dialog .ik-card-payment-totals{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:12px}
+.modal-bg .personnel-card-dialog .ik-card-payment-totals span{display:grid;gap:6px;padding:12px;font-size:12px;background:#f1f5fa}
+.modal-bg .personnel-card-dialog .ik-card-payment-totals span:first-child{background:#e8f6ef;color:#175a38}
+.modal-bg .personnel-card-dialog .ik-card-payment-totals b{font-size:20px;line-height:1.25;font-variant-numeric:tabular-nums;white-space:nowrap}
+.modal-bg .personnel-card-dialog .ik-card-payment-section .form{grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:12px}
+.modal-bg .personnel-card-dialog .ik-card-identity-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}
+.modal-bg .personnel-card-dialog .ik-card-identity-grid .form{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.modal-bg .personnel-card-dialog .ik-card-identity-grid .form .half{grid-column:auto}
+.modal-bg .personnel-card-dialog .ik-card-identity-grid .form .wide{grid-column:1/-1}
+.modal-bg .personnel-card-dialog .ik-card-identity-grid #ik-card-identity .form>.half:first-child{grid-column:1/-1}
+.modal-bg .personnel-card-dialog .inline-action-field{display:flex;gap:6px;align-items:center}
+.modal-bg .personnel-card-dialog .inline-action-field input{flex:1;min-width:0}
+.modal-bg .personnel-card-dialog .inline-action-field .btn{flex:none}
+.modal-bg .personnel-card-dialog .ik-admin-summary,.modal-bg .prepayroll-dialog .ik-permanent-card-disclosure>summary{cursor:pointer;padding:10px;font-size:13px;font-weight:700;color:#355471}
+.modal-bg .personnel-card-dialog .admin-personnel-box{margin:12px 0}
+.modal-bg .prepayroll-dialog .mb{overflow:hidden;display:flex}
+.modal-bg .prepayroll-dialog .payroll-final-layout{display:grid;grid-template-columns:minmax(260px,25%) minmax(0,1fr);gap:12px;height:100%;min-height:0;overflow:hidden}
+.modal-bg .prepayroll-dialog .payroll-person-rail{height:100%;max-height:none;margin:0;min-height:0}
+.modal-bg .prepayroll-dialog .payroll-person-rail-list{display:grid;grid-template-columns:1fr;align-content:start;gap:5px;overflow-y:auto;min-height:0}
+.modal-bg .prepayroll-dialog .payroll-person-rail-list button{display:grid;grid-template-columns:minmax(0,1fr);gap:3px;padding:9px;min-height:62px}
+.modal-bg .prepayroll-dialog .payroll-person-rail-list button b{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;font-size:13px;line-height:1.35}
+.modal-bg .prepayroll-dialog .payroll-person-rail-list button small,.modal-bg .prepayroll-dialog .payroll-person-rail-list button em{font-size:11px;white-space:normal}
+.modal-bg .prepayroll-dialog .payroll-person-rail-list button em{justify-self:start;padding:2px 5px;background:#eef3f8}
+.modal-bg .prepayroll-dialog .payroll-final-main{height:100%;overflow-y:auto;overflow-x:hidden;min-width:0;min-height:0;padding:0 6px 12px 0;container:ik-payroll-main / inline-size}
+.modal-bg .prepayroll-dialog .person-modal-nav{position:sticky;top:0;z-index:8}
+.modal-bg .prepayroll-dialog .final-manual-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+.modal-bg .prepayroll-dialog .final-manual-grid>.modal-section:last-child{grid-column:1}
+.modal-bg .prepayroll-dialog .final-manual-card .form{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,185px),1fr));gap:10px}
+.modal-bg .prepayroll-dialog .final-manual-card .form .wide{grid-column:1/-1}
+.modal-bg .prepayroll-dialog .final-manual-card .form .half{grid-column:auto}
+.modal-bg .prepayroll-dialog .payroll-advanced-fields{min-width:0}
+.modal-bg .prepayroll-dialog .payroll-advanced-fields summary{font-size:13px;font-weight:700;padding:8px 0;cursor:pointer}
+.modal-bg .prepayroll-dialog .ik-final-payment-hero{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:10px}
+.modal-bg .prepayroll-dialog .ik-final-payment-hero>div{display:grid;gap:5px;border:1px solid #dce5ee;background:#f3f6fa;border-radius:9px;padding:12px;min-width:0}
+.modal-bg .prepayroll-dialog .ik-final-payment-hero>div:first-child{background:#e8f6ef;border-color:#c4e3d1;color:#175a38}
+.modal-bg .prepayroll-dialog .ik-final-payment-hero b{font-size:clamp(16px,1.4vw,24px);font-variant-numeric:tabular-nums;white-space:nowrap;overflow-wrap:normal}
+.modal-bg .prepayroll-dialog .ik-final-payment-hero span{font-size:12px}
+.modal-bg .prepayroll-dialog .ik-final-result-lines{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,128px),1fr));gap:6px}
+.modal-bg .prepayroll-dialog .ik-final-result-lines>div{padding:7px;min-height:48px}
+.modal-bg .prepayroll-dialog .ik-final-result-lines b{font-size:14px;white-space:nowrap;overflow-wrap:normal;font-variant-numeric:tabular-nums}
+.modal-bg .prepayroll-dialog .ik-final-result-lines span{font-size:11px}
+.modal-bg .prepayroll-dialog .ik-permanent-card-disclosure{margin-top:10px;border:1px solid #dbe4ed;border-radius:8px}
+.modal-bg .prepayroll-dialog .ik-final-footer{display:flex;align-items:center;gap:12px;justify-content:space-between;flex-wrap:wrap}
+.modal-bg .prepayroll-dialog .ik-final-footer-total{display:grid;gap:3px;flex:none}
+.modal-bg .prepayroll-dialog .ik-final-footer-total span{font-size:11px;color:#526579}
+.modal-bg .prepayroll-dialog .ik-final-footer-total strong{font-size:18px;white-space:nowrap;color:#175a38}
+.modal-bg .prepayroll-dialog .ik-final-footer-status{flex:1;min-width:120px;font-size:12px;color:#526579;overflow-wrap:anywhere}
+.modal-bg .prepayroll-dialog .ik-final-footer-actions{display:flex;gap:8px;flex-wrap:wrap}
+@container ik-payroll-main (max-width:580px){.modal-bg .prepayroll-dialog .ik-final-payment-hero{grid-template-columns:1fr 1fr}.modal-bg .prepayroll-dialog .ik-final-payment-hero>div:first-child{grid-column:1/-1}}
+@media(max-width:1000px){.modal-bg .prepayroll-dialog .payroll-final-layout{grid-template-columns:minmax(220px,30%) minmax(0,1fr)}.modal-bg .personnel-card-dialog .ik-card-identity-grid{grid-template-columns:1fr}}
+@media(max-width:760px){.modal-bg .modal.wide.personnel-card-dialog,.modal-bg .modal.wide.prepayroll-dialog{width:calc(100vw - 16px);height:calc(100dvh - 16px);max-height:calc(100dvh - 16px)}.modal-bg .prepayroll-dialog .payroll-final-layout{grid-template-columns:1fr;grid-template-rows:minmax(90px,23%) minmax(0,1fr)}.modal-bg .prepayroll-dialog .payroll-person-rail-list{grid-template-columns:repeat(2,minmax(0,1fr))}.modal-bg .prepayroll-dialog .payroll-person-rail-head small{display:none}.modal-bg :is(.personnel-card-dialog,.prepayroll-dialog) .person-modal-nav{grid-template-columns:1fr 1fr auto}.modal-bg :is(.personnel-card-dialog,.prepayroll-dialog) .person-modal-nav label{grid-column:1/-1;grid-row:1}.modal-bg .personnel-card-dialog .ik-card-payment-totals{grid-template-columns:1fr 1fr}.modal-bg .personnel-card-dialog .ik-card-payment-totals span:first-child{grid-column:1/-1}.modal-bg .personnel-card-dialog .ik-card-payment-totals b{font-size:17px}}
+@media(max-width:440px){.modal-bg .personnel-card-dialog .ik-card-identity-grid .form{grid-template-columns:1fr}.modal-bg .prepayroll-dialog .ik-final-footer-actions{width:100%}.modal-bg .prepayroll-dialog .ik-final-footer-actions .primary{flex:1}.modal-bg .prepayroll-dialog .payroll-person-rail-list{grid-template-columns:1fr}}
