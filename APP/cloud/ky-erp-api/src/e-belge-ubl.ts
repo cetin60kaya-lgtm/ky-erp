@@ -162,7 +162,7 @@ export function parseCanonicalEBelgeUbl(xml: string, directionInput: string): Ro
   const u="urn:oasis:names:specification:ubl:schema:xsd:",a=u+"CommonAggregateComponents-2",b=u+"CommonBasicComponents-2";
   const invoice = root.local==="Invoice"&&(root.uri===u+"Invoice-2"||root.uri==="");
   const dispatch = root.local==="DespatchAdvice"&&(root.uri===u+"DespatchAdvice-2"||root.uri==="");
-  const rootValue=(name:string)=>{const ns=root.children.filter((n:Row)=>n.uri===b&&n.local===name);return ns.length===1&&!ns[0].children.length?text(ns[0].text):""};
+  const rootValue=(name:string)=>{const ns=root.children.filter((n:Row)=>n.local===name&&(n.uri===b||(root.uri===""&&n.uri==="")));return ns.length===1&&!ns[0].children.length?text(ns[0].text):""};
   const taxIdentity=(name:string)=>{const ps=root.children.filter((n:Row)=>n.uri===a&&n.local===name).flatMap((n:Row)=>n.children.filter((p:Row)=>p.uri===a&&p.local==="Party"));if(ps.length!==1)return "";const ids=ps[0].children.filter((n:Row)=>n.uri===a&&n.local==="PartyIdentification").flatMap((n:Row)=>n.children.filter((v:Row)=>v.uri===b&&v.local==="ID"));const typed=ids.filter((v:Row)=>["VKN","TCKN"].includes(v.attrs.schemeID));const selected=typed.length?typed:ids.filter((v:Row)=>!v.attrs.schemeID);if(selected.length!==1||selected[0].children.length)return "";const id=text(selected[0].text),scheme=selected[0].attrs.schemeID;return (scheme==="TCKN"?/^\d{11}$/:scheme==="VKN"?/^\d{10}$/:/^\d{10,11}$/).test(id)?id:""};
   if (!invoice && !dispatch) {
     throw Object.assign(new Error("Dosya UBL-TR fatura/irsaliye olarak tanınmadı."), {
