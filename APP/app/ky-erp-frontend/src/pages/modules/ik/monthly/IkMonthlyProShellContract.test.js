@@ -417,7 +417,7 @@ test("personnel payment plan updates immediately and preserves one calculated re
   assert.ok(shell.includes('page === "ozet" && <nav'));
   assert.ok(shell.includes('page === "ozet" && <div className="ik-pro-overview-strip"'));
   assert.ok(monthly.includes('paymentSource === "MONTH_OVERRIDE"'));
-  assert.match(css,/ik-profile-period-money/);
+  assert.match(css,/ik-explain-money/);
 });
 
  test("unconfirmed legacy payment channel cannot be treated as ready or printed", () => {
@@ -425,4 +425,13 @@ test("personnel payment plan updates immediately and preserves one calculated re
   assert.match(monthly,/targetRows\.some\(row => row\.saved\?\.paymentReviewRequired\)/);
   assert.match(monthly,/paymentChannelConfirmed,/);
   assert.match(monthly,/Dönemsel Personel Ödeme Planını Kullan/);
+});
+
+ test("employee explanation uses the canonical payroll row in card and single-person dialog", () => {
+  assert.match(monthly,/function EmployeePaymentExplanation\(/);
+  assert.match(monthly,/const slip = payrollPresentation\(row\)/);
+  assert.match(monthly,/modal === "personelMaasAciklama"/);
+  assert.match(monthly,/Personele Göster/);
+  assert.match(monthly,/const detailRows = historical \? \[\]/);
+  assert.match(css,/ik-explain-money/);
 });

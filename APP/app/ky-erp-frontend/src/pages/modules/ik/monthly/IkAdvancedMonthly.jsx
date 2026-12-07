@@ -3110,6 +3110,13 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
                 <div><span>Kart No</span><b>{profile.cardNo || "—"}</b><small>{profile.phone || "Telefon yok"}</small></div>
               </div>
 
+              {(() => {
+                const actual = payrollReady ? payrollRows.find((row) => row.employee.id === profile.id) : null;
+                return <><EmployeePaymentExplanation row={actual} periodName={MONTHS[month-1] + " " + year} movements={periodMovements} onExplain={() => {setModalDraft({employeeId:profile.id});setModal("personelMaasAciklama");}} onReview={() => openPayroll(actual)} />
+                  {actual && (<div className="ik-payment-source-note">Ödeme kaynağı: {actual.paidLocked ? "Kilitli / ödenmiş kayıt" : actual.saved?.paymentSource === "MONTH_OVERRIDE" ? "Bu aya özel kayıt" : "Dönemsel personel planı"} · {actual.paidLocked ? "Geçmiş kayıt korunur" : `Dönemsel: ${paymentLabel(actual.employee)} · Güncel kart: ${paymentLabel(profile)}`}{!actual.paidLocked && (actual.saved?.paymentReviewRequired || (actual.saved?.paymentSource === "MONTH_OVERRIDE" && paymentLabel(actual.employee) !== paymentLabel({paymentType:actual.saved.paymentType}))) && <div className="warnline warn">Eski aylık kayıt ile dönemsel ödeme planı farklı; Son Kontrol gerekli. <button className="btn" onClick={() => openPayroll(actual)}>Aylık ödeme kontrolü</button></div>}</div>)}
+                </>;
+              })()}
+
               <div className="ik-master-plan-heading"><b>Kalıcı ücret ve ödeme planı</b><small>Seçili aydan bağımsız ana kayıt</small></div>
               <div className="ik-pro-finance-snapshot">
                 <div><span>Ana Maaş</span><b>{money(profile.effectiveBaseSalary ?? payrollCompensation(profile, rawMasterEmployees).salary)}</b></div>
@@ -3120,31 +3127,6 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
                 <div><span>Sabit Hakediş</span><b>{money(profile.fixedEntitlement ?? (num(profile.bankAmount)+num(profile.cashAmount)))}</b></div>
               </div>
 
-              {payrollReady && (() => {
-                const actual = payrollRows.find((row) => row.employee.id === profile.id);
-                if (!actual) return <div className="warnline">Seçili ay için personelin hazırlanmış bordrosu bulunmuyor.</div>;
-                const slip = payrollPresentation(actual);
-                return <div className="card">
-                  <div className="ch"><div><b>Aylık Maaş ve Ödeme Detayı · {MONTHS[month-1]} {year}</b><span>Kalıcı personel kartı değil; seçilen ayın salt okunur gerçek bordro hesabı. Çıktı ile aynı veriyi kullanır.</span></div></div>
-                  <div className="ik-profile-period-money">
-                    <div><span>Maaş</span><b>{money(actual.salary)}</b></div>
-                    <div><span>Yol</span><b>{money(actual.road)}</b></div>
-                    <div><span>EK</span><b>{money(actual.extra)}</b></div>
-                    <div><span>Mesai</span><b>{money(actual.overtime)}</b></div>
-                    <div><span>Hak Ediş</span><b>{money(actual.hakedis)}</b></div>
-                    <div><span>Avans</span><b>-{money(actual.advance)}</b></div>
-                    <div><span>Özel Kesinti</span><b>-{money(actual.deduction)}</b></div>
-                    <div><span>İcra / Haciz</span><b>-{money(actual.garnishment)}</b></div>
-                    <div><span>Net Ödeme</span><b>{money(actual.net)}</b></div>
-                    <div><span>Bankaya Ödenecek</span><b>{money(actual.bank)}</b></div>
-                    <div><span>Elden Ödenecek</span><b>{money(actual.cash)}</b></div>
-                  </div>
-                  <div className="ik-payment-source-note">Ödeme kaynağı: {actual.paidLocked ? "Kilitli / ödenmiş kayıt" : actual.saved?.paymentSource === "MONTH_OVERRIDE" ? "Bu aya özel kayıt" : "Dönemsel personel planı"} · {actual.paidLocked ? "Geçmiş kayıt korunur" : `Dönemsel: ${paymentLabel(actual.employee)} · Güncel kart: ${paymentLabel(profile)}`}{!actual.paidLocked && (actual.saved?.paymentReviewRequired || (actual.saved?.paymentSource === "MONTH_OVERRIDE" && paymentLabel(actual.employee) !== paymentLabel({paymentType:actual.saved.paymentType}))) && <div className="warnline warn">Eski aylık kayıt ile dönemsel ödeme planı farklı; Son Kontrol gerekli. <button className="btn" onClick={() => openPayroll(actual)}>Aylık ödeme kontrolü</button></div>}</div>
-                  <div className={`warnline ${slip.reconciled && !actual.saved?.paymentReviewRequired ? "ok" : "warn"}`}>{slip.reconciled && !actual.saved?.paymentReviewRequired
-                    ? "Banka + Elden = Net. EK ödeme nete bir kez dâhil."
-                    : "Bordro veya banka/elden farkı var. Tekli fişten önce Son Bordro Kontrolü gerekli."}</div>
-                </div>;
-              })()}
 
               <div className="ik-pro-profile-toolbar">
                 <button className="btn" onClick={() => openPerson(profile)}>Ücret Planı</button>
@@ -3562,6 +3544,7 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
                   <div className="payroll-row-menu">
                     <button className="btn primary" disabled={data.close?.isLocked} onClick={()=>openPayroll(row)}>Son Kontrol / Düzenle</button>
                     <button className="btn" onClick={()=>{setSelectedId(row.employee.id);setSearch(row.employee.code || row.employee.fullName);go("hareket");}}>Kaynak Hareketleri / Log</button>
+                    <button className="btn" onClick={()=>{setModalDraft({employeeId:row.employee.id});setModal("personelMaasAciklama");}}>Personele Göster</button>
                     <button className="btn" onClick={()=>{setSelectedId(row.employee.id);setModal("fis");}}>Fiş</button>
                   </div>
                 </details>
@@ -3596,6 +3579,10 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
 
   function renderModal() {
     if (!modal) return null;
+    if (modal === "personelMaasAciklama") {
+      const row = payrollReady ? payrollRows.find(item => item.employee.id === modalDraft.employeeId) : null;
+      return <Modal title="Personel Maaş Açıklaması" sub={MONTHS[month-1] + " " + year} size="wide ik-employee-explain-dialog" onClose={() => setModal(null)}><EmployeePaymentExplanation row={row} periodName={MONTHS[month-1] + " " + year} movements={periodMovements} /></Modal>;
+    }
     if (modal === "personel") {
       const personIndex = masterEmployees.findIndex((item) => item.id === modalDraft.id);
       const previousPerson = personIndex > 0 ? masterEmployees[personIndex - 1] : null;
@@ -4292,6 +4279,34 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
 }
 
 const IkOperationContext = React.createContext(false);
+
+function EmployeePaymentExplanation({ row, periodName, movements = [], onExplain, onReview }) {
+  if (!row) return <div className="ik-employee-explanation" role="status"><strong>Aylık maaş açıklaması</strong><p>Seçilen ayın doğrulanmış bordro hesabı henüz hazır değil. Kalıcı ücret planı, gerçekleşen aylık ödeme yerine gösterilmez.</p></div>;
+  const slip = payrollPresentation(row);
+  const verified = slip.reconciled && !row.saved?.paymentReviewRequired;
+  const paid = String(row.saved?.status || "").toUpperCase() === "PAID";
+  const historical = row.paidLocked;
+  const items = [
+    ["Ana maaş", slip.salary], ["Yol ücreti", slip.road], ["EK ödeme", slip.extra], ["Mesai", slip.overtime],
+  ];
+  const deductions = [["Avans", slip.advance], ["Özel kesinti", slip.deduction], ["İcra / haciz", slip.garnishment]];
+  const detailRows = historical ? [] : movements.filter(item => item.employeeId === row.employee.id && !upper(item.payrollEffect).includes("SADECE"));
+  return <section className="ik-employee-explanation" aria-label="Personel aylık maaş açıklaması">
+    <div className="ik-explain-heading"><div><span>PERSONEL MAAŞ AÇIKLAMASI · {periodName}</span><h2>{row.employee.fullName}</h2><p>{paid ? "Ödenmiş bordro kaydı" : historical ? "Kilitli dönem kaydı · ödeme durumu ayrı" : "Seçili aya ait bordro hesabı · ödeme yapıldığı anlamına gelmez"}</p></div>{onExplain && <button type="button" className="btn primary" onClick={onExplain}>Personele Göster</button>}</div>
+    <div className="ik-explain-money">
+      <div className="ik-explain-net"><span>{paid ? "Kayıtlı net ödeme" : "Net alacağınız"}</span><strong>{money(slip.fullNet)}</strong></div>
+      <div><span>{paid ? "Kayıtlı banka ödemesi" : "Bankaya ayrılan"}</span><strong>{money(slip.bank)}</strong></div>
+      <div><span>{paid ? "Kayıtlı elden ödeme" : "Elden ayrılan"}</span><strong>{money(slip.cash)}</strong></div>
+    </div>
+    <div className="ik-explain-columns">
+      <div><h3>Hakedişler</h3>{items.map(([label,value]) => <div className="ik-explain-line" key={label}><span>{label}</span><b>{money(value)}</b></div>)}<div className="ik-explain-line total"><span>Toplam hakediş</span><b>{money(slip.gross)}</b></div></div>
+      <div><h3>Kesintiler</h3>{deductions.map(([label,value]) => <div className="ik-explain-line" key={label}><span>{label}</span><b>{value ? "-" : ""}{money(value)}</b></div>)}<div className="ik-explain-line total"><span>Toplam kesinti</span><b>{money(slip.totalDeductions)}</b></div></div>
+    </div>
+    <div className="ik-explain-equation">Hakediş {money(slip.gross)} − Kesinti {money(slip.totalDeductions)} = Net {money(slip.fullNet)}</div>
+    {verified ? <p className="ik-explain-status">Banka + elden = net alacak. EK ödeme net tutara bir kez dahildir.</p> : <div className="warnline warn" role="alert">Ödeme veya kaynak kontrolü gerekli. Bu hesap kesin ödeme açıklaması olarak kullanılmamalıdır. {onReview && <button type="button" className="btn" onClick={onReview}>Son Kontrol</button>}</div>}
+    {detailRows.length > 0 && <details className="ik-explain-movements"><summary>Tarihli hareket ayrıntıları ({detailRows.length})</summary>{detailRows.map((item,index) => <div className="ik-explain-line" key={item.id || index}><span>{item.date || item.adjustmentDate} · {item.type || item.adjustmentType}{item.hourOrDay ? " · " + item.hourOrDay : ""}{item.note ? " · " + stripOvertimeMeta(item.note) : ""}</span><b>{money(item.amount)}</b></div>)}</details>}
+  </section>;
+}
 
 function Modal({ title, sub = "", size = "", children, onClose, scrollKey = "" }) {
   const operationBusy = React.useContext(IkOperationContext);

@@ -2820,3 +2820,27 @@
 .ik-monthly-pro .ik-pro-content .filters input,.ik-monthly-pro .ik-pro-content .filters select{font-size:13px}
 .ik-monthly-pro .ik-pro-content .btn{min-height:35px}
 @media(max-width:480px){.ik-monthly-pro .ik-workspace-launcher button small{padding-left:0}}
+
+/* One-person salary explanation, same layout in the card and centered dialog. */
+.ik-employee-explanation{border:1px solid #d5e0eb;background:#fff;border-radius:12px;padding:16px;margin:12px 0;color:#183049;font-size:14px}
+.ik-explain-heading{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.ik-explain-heading span{font-size:11px;letter-spacing:.035em;color:#526579;font-weight:700}
+.ik-explain-heading h2{font-size:22px;margin:5px 0;line-height:1.2}
+.ik-explain-heading p{font-size:12px;color:#526579;margin:0 0 12px}
+.ik-explain-money{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:12px 0 16px}
+.ik-explain-money>div{background:#f1f5fa;border:1px solid #dce5ef;padding:12px;border-radius:9px;min-width:0;display:grid;gap:7px}
+.ik-explain-money>div.ik-explain-net{background:#e8f6ef;border-color:#b8e2cc;color:#175a38}
+.ik-explain-money strong{font-size:clamp(17px,2vw,27px);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.ik-explain-money span{font-size:13px}
+.ik-explain-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.ik-explain-columns>div{border:1px solid #dce5ef;border-radius:9px;padding:12px;min-width:0}
+.ik-explain-columns h3{font-size:15px;margin:0 0 8px;color:#183049}
+.ik-explain-line{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid #e8eef4;align-items:baseline;font-size:13px}
+.ik-explain-line span{overflow-wrap:anywhere}.ik-explain-line b{flex:none;font-variant-numeric:tabular-nums}
+.ik-explain-line.total{border:0;font-weight:700;padding-top:12px}
+.ik-explain-equation{padding:12px 0 4px;font-size:14px;font-weight:700;line-height:1.5}
+.ik-explain-status{font-size:12px;color:#176342;margin:6px 0}
+.ik-explain-movements{padding:12px 0 0}.ik-explain-movements summary{cursor:pointer;font-weight:700}
+.modal-bg .modal.ik-employee-explain-dialog{width:min(900px,96vw);max-height:92vh}
+.modal-bg .ik-employee-explain-dialog .ik-employee-explanation{margin:0;border:0}
+@media(max-width:650px){.ik-explain-columns{grid-template-columns:1fr}.ik-explain-money{grid-template-columns:1fr 1fr}.ik-explain-money>div:first-child{grid-column:1/-1}.ik-employee-explanation{padding:12px}}
