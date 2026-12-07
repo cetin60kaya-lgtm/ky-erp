@@ -7,7 +7,7 @@ import {createEBelgeCatalogProduct} from "./e-belge-product-store";
 import {readSettings} from "./isnet-business-settings-cloud";
 import {dispatchDefaultsFromRecords} from "./e-belge-dispatch-defaults";
 import {searchOperatorItems,getCommercialHistory,recentPartySql} from "./e-belge-commercial-history";
-import {parseDirectCommand,resolveDirectFields,storedWorkflowFields} from "./e-belge-command-core";
+import {parseDirectCommand,resolveDirectFields,storedWorkflowFields,existingInvoiceScenario} from "./e-belge-command-core";
 import {checkCompanyAiAllowance,recordCompanyAiUsage} from "./company-billing-cloud";
 import {validateInterpretation} from "./e-belge-ai-intent";
 import {normalizeDraft,type DraftKind} from "./e-belge-draft-core";
@@ -155,6 +155,30 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
       const data=await getCommercialHistory(c,a.tenant,partyId,clean(c.req.query("catalogId")),clean(c.req.query("asOf")),clean(c.req.query("referenceModelId")),clean(c.req.query("candidateQuery")));
       c.header("Cache-Control","private, no-store");return c.json({ok:true,data:{mainCompanySlug:a.tenant,...data}});
     }catch{return c.json(err("COMMERCIAL_HISTORY_UNAVAILABLE","Cari/model ilişkisi veya fiyat geçmişi doğrulanamadı."),422)}
+  });
+  app.get("/api/e-belge/operator-invoice-scenario",async c=>{
+    const a=await operatorAccess(c,"GET");if(!a)return c.json(err("FORBIDDEN","Firma erişimi gerekli."),403);
+    const partyId=clean(c.req.query("partyId")),company=partyId?await party(c,a.tenant,partyId):null;
+    if(!company)return c.json(err("INVALID_PARTY","Aktif cari doğrulanamadı."),400);
+    const asOf=clean(c.req.query("asOf"));
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(asOf)||!Number.isFinite(Date.parse(asOf+"T00:00:00Z"))||new Date(asOf+"T00:00:00Z").toISOString().slice(0,10)!==asOf)return c.json(err("INVALID_DATE","Geçerli belge tarihi gerekli."),400);
+    try{
+      const profileKey="workflow-defaults:"+a.tenant;
+      const profileRow=await c.env.DB.prepare("SELECT data FROM json_store WHERE id=? AND scope='ISNET_BUSINESS_SETTINGS' AND main_company_slug=? AND file_name=?").bind(profileKey,a.tenant,profileKey).first<Row>();
+      const profile=profileRow?JSON.parse(profileRow.data):{};
+      const meta="CASE WHEN json_valid(d.raw_metadata) THEN d.raw_metadata ELSE '{}' END";
+      const taxNo=clean(company.tax_no);
+      const history=/^\d{10,11}$/.test(taxNo)?await c.env.DB.prepare(`SELECT json_extract(${meta},'$.profileId') AS scenario,d.document_no AS documentNo FROM accounting_documents d
+        WHERE d.main_company_slug=? AND d.party_company_id=? AND d.direction='OUTGOING' AND d.deleted_at IS NULL
+        AND COALESCE(d.record_scope,'OFFICIAL')='OFFICIAL' AND (d.document_type LIKE '%FATURA%' OR d.document_type LIKE '%INVOICE%' OR d.document_type LIKE '%ARSIV%')
+        AND d.xml_file_asset_id IS NOT NULL AND json_extract(${meta},'$.ublVerified')=1
+        AND json_extract(${meta},'$.customerTaxNo')=? AND json_extract(${meta},'$.invoiceTypeCode')='SATIS'
+        AND UPPER(COALESCE(d.status,'')) NOT IN ('CANCELLED','CANCELED','REJECTED','IPTAL','REDDEDILDI')
+        AND COALESCE(d.document_no,'')<>'' AND date(d.issue_date)<=date(?)
+        ORDER BY date(d.issue_date) DESC,d.document_no DESC,d.id DESC LIMIT 1`).bind(a.tenant,partyId,taxNo,asOf).first<{scenario:unknown;documentNo:unknown}>():null;
+      const result=existingInvoiceScenario(profile,partyId,history);
+      c.header("Cache-Control","private, no-store");return c.json({ok:true,data:{mainCompanySlug:a.tenant,partyId,asOf,...result}});
+    }catch{return c.json(err("INVOICE_SCENARIO_UNAVAILABLE","Mevcut fatura düzeni doğrulanamadı."),422)}
   });
   app.get("/api/e-belge/operator-dispatch-defaults",async c=>{
     const a=await operatorAccess(c,"GET");if(!a)return c.json(err("FORBIDDEN","Firma erişimi gerekli."),403);
