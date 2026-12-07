@@ -185,11 +185,11 @@ async function claimPsdPreview(c:Context<AppEnv>){
     }
   }
   const row=await c.env.DB.prepare(
-    "SELECT a.id FROM file_hub_assets a WHERE a.main_company_slug=? AND a.status='AVAILABLE' AND a.source_type='CLOUD_API' AND UPPER(a.extension) IN ('PSD','PSB') AND a.preview_status='PENDING' AND EXISTS(SELECT 1 FROM file_hub_relations r WHERE r.main_company_slug=a.main_company_slug AND r.file_asset_id=a.id AND r.entity_type='MODEL') ORDER BY a.updated_at LIMIT 1"
+    "SELECT a.id FROM file_hub_assets a WHERE a.main_company_slug=? AND a.status='AVAILABLE' AND a.source_type='CLOUD_API' AND UPPER(a.extension) IN ('PSD','PSB') AND a.preview_status='PENDING' AND COALESCE(json_extract(CASE WHEN json_valid(a.metadata) THEN a.metadata ELSE '{}' END,'$.psdStaffProofRequired'),0)<>1 AND EXISTS(SELECT 1 FROM file_hub_relations r WHERE r.main_company_slug=a.main_company_slug AND r.file_asset_id=a.id AND r.entity_type='MODEL') ORDER BY a.updated_at LIMIT 1"
   ).bind(slug).first<Row>();
   if(!row)return c.json({ok:true,data:{job:null}});
   const result=await c.env.DB.prepare(
-    "UPDATE file_hub_assets SET preview_status='PROCESSING',metadata=json_remove(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,'$.psdPreviewClaim','$.psdPreviewProof'),updated_at=? WHERE id=? AND main_company_slug=? AND preview_status='PENDING'"
+    "UPDATE file_hub_assets SET preview_status='PROCESSING',metadata=json_remove(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,'$.psdPreviewClaim','$.psdPreviewProof'),updated_at=? WHERE id=? AND main_company_slug=? AND preview_status='PENDING' AND COALESCE(json_extract(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,'$.psdStaffProofRequired'),0)<>1"
   ).bind(now(),row.id,slug).run();
   if(!result.meta?.changes)return c.json({ok:true,data:{job:null}});
   return c.json({ok:true,data:{job:{fileAssetId:text(row.id)}}});

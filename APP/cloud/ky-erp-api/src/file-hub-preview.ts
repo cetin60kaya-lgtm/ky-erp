@@ -100,8 +100,8 @@ export function registerFileHubPreviewRoutes(app: Hono<AppEnv>) {
       return c.json({ok:false,error:{code:"AGENT_SOURCE_REQUIRED",message:"Yerel dosya önizlemesi File Hub Agent üzerinden hazırlanmalıdır."}},409);
     }
     await c.env.DB.prepare(
-      "UPDATE file_hub_assets SET preview_status='PENDING',preview_storage_key=NULL,metadata=json_remove(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,'$.psdPreviewClaim','$.psdPreviewProof'),updated_at=? WHERE id=? AND main_company_slug=? AND preview_status NOT IN ('PENDING','PROCESSING')"
-    ).bind(new Date().toISOString(),id,slug).run();
+      "UPDATE file_hub_assets SET preview_status='PENDING',preview_storage_key=NULL,metadata=json_set(json_remove(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,'$.psdPreviewClaim','$.psdPreviewProof'),'$.psdStaffProofRequired',CASE WHEN ?=1 THEN 1 ELSE COALESCE(json_extract(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,'$.psdStaffProofRequired'),0) END),updated_at=? WHERE id=? AND main_company_slug=? AND preview_status NOT IN ('PENDING','PROCESSING')"
+    ).bind(requireProof?1:0,new Date().toISOString(),id,slug).run();
     return c.json({ok:true,data:{status:"PENDING"}},202);
   });
 

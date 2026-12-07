@@ -52,3 +52,5 @@
 @media(min-width:720px){.kd-view-card{grid-template-columns:repeat(3,minmax(0,1fr));}}
 @media(min-width:1000px){.kd-view-card{grid-template-columns:repeat(4,minmax(0,1fr));}}
 @media(max-width:390px){.ky-design-viewer{padding-left:12px;padding-right:12px}.kd-brand strong{font-size:20px}.kd-brand small{font-size:12px}.kd-view-card{gap:8px}.ky-design-viewer .kd-view-card .kd-catalog-card{padding:8px}}
+
+.kd-detail-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:16px 0 10px}.ky-design-viewer .kd-detail-tabs button{font-size:13px;padding:9px 4px;overflow-wrap:anywhere}.kd-detail-tabs button[aria-pressed=true]{background:#174FAE;color:#fff;border-color:#174FAE}

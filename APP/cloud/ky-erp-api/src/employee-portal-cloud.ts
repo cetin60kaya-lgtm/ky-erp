@@ -171,10 +171,18 @@ async function viewerContext(c:any){
   return {ctx,slug,model};
 }
 async function publishedViewerRows(c:any,scope:any,assetId=""){
-  const sql=`SELECT DISTINCT a.id asset_id,a.file_name,a.extension,a.size_bytes,a.main_company_slug,a.preview_status,a.preview_storage_key,a.metadata asset_metadata,r.relation_type,l.provider_modified_at,l.provider_file_id,l.storage_connection_id,l.relative_path,
+  const sql=`SELECT DISTINCT a.id asset_id,a.file_name,a.extension,a.size_bytes,a.main_company_slug,a.preview_status,a.preview_storage_key,a.metadata asset_metadata,r.metadata relation_metadata,r.relation_type,l.provider_modified_at,l.provider_file_id,l.storage_connection_id,l.relative_path,
     json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerProviderModifiedAt') publication_modified_at,
     json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerSha256') publication_sha256,
-    CASE WHEN ${reviewedArchiveImageSql} THEN 1 ELSE 0 END archive_image_reviewed
+    CASE WHEN ${reviewedArchiveImageSql} THEN 1 ELSE 0 END archive_image_reviewed,
+    (SELECT json_extract(ev.details,'$.review') FROM file_hub_events ev JOIN model_records em ON em.id=r.entity_id AND em.main_company_slug=r.main_company_slug AND em.deleted_at IS NULL
+      WHERE ev.id=json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerArchiveReviewId')
+      AND ev.main_company_slug=r.main_company_slug AND ev.file_asset_id=a.id AND ev.event_type='DESEN_ARCHIVE_OPERATOR_REVIEW' AND ev.actor_type='USER' AND json_valid(ev.details)
+      AND json_extract(ev.details,'$.proof.assetId')=a.id AND json_extract(ev.details,'$.proof.modelId')=r.entity_id
+      AND json_extract(ev.details,'$.proof.companyId')=COALESCE(NULLIF(em.company_id,''),em.customer_id,'')
+      AND (COALESCE(em.company_id,'')='' OR COALESCE(em.customer_id,'')='' OR em.company_id=em.customer_id)
+      AND json_extract(ev.details,'$.proof.role')=r.relation_type AND json_extract(ev.details,'$.proof.sha256')=json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerSha256')
+      AND json_extract(ev.details,'$.proof.providerFileId')=l.provider_file_id AND json_extract(ev.details,'$.proof.connectionId')=l.storage_connection_id AND json_extract(ev.details,'$.proof.providerModifiedAt')=l.provider_modified_at LIMIT 1) viewer_review
     FROM file_hub_relations r JOIN file_hub_assets a ON a.id=r.file_asset_id AND a.main_company_slug=r.main_company_slug
     JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1
     JOIN file_hub_connections sc ON sc.id=l.storage_connection_id AND sc.main_company_slug=l.main_company_slug AND sc.is_active=1 AND sc.provider_type='GOOGLE_DRIVE'

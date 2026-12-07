@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {fullCanvasKey,parsePsdClaim,parsePsdProof,pngCanvasInfo,psdSha256,viewerPsdProof} from "./file-hub-psd-proof.ts";
-import {viewerFileView} from "./desen-viewer-core.ts";
+import {viewerFileView,viewerSourceSizeAllowed} from "./desen-viewer-core.ts";
 const claim={version:1 as const,claimId:"d2d510f2-9466-4c92-91c3-8d99b6b207f1",sourceSha256:"a".repeat(64),providerFileId:"drive-file",connectionId:"conn-1",providerModifiedAt:"2026-12-06T01:00:00Z"};
 const proof={...claim,previewSha256:"b".repeat(64),bytes:1024,width:800,height:600};
 const row={asset_id:"asset-0001",main_company_slug:"tenant",extension:"PSD",file_name:"MODEL.psd",relation_type:"OUTGOING_DESIGN",size_bytes:600_000_000,publication_sha256:claim.sourceSha256,publication_modified_at:claim.providerModifiedAt,provider_modified_at:claim.providerModifiedAt,provider_file_id:claim.providerFileId,storage_connection_id:claim.connectionId,preview_status:"READY",asset_metadata:JSON.stringify({providerSha256:claim.sourceSha256,psdPreviewProof:proof}),preview_storage_key:fullCanvasKey("tenant","asset-0001",claim)};
@@ -29,4 +29,17 @@ test("PNG signature, IHDR and dimensions are checked independently",async()=>{
  v.setUint32(20,600);v.setUint32(12,0);assert.equal(pngCanvasInfo(bytes),null);
  assert.equal(pngCanvasInfo(new Uint8Array(5)),null);
  assert.match(await psdSha256(bytes.buffer),/^[a-f0-9]{64}$/);
+});
+
+test("reviewed PSD source limit is independent from ordinary file limits",()=>{
+ assert.equal(viewerSourceSizeAllowed("PSD",600_000_000),true);
+ assert.equal(viewerSourceSizeAllowed("PSB",1024*1024*1024),true);
+ assert.equal(viewerSourceSizeAllowed("PSD",1024*1024*1024+1),false);
+ assert.equal(viewerSourceSizeAllowed("PDF",600_000_000),false);
+});
+test("only exact source variants and reviewed public fields enter the DTO",()=>{
+ const file=viewerFileView({...row,relation_metadata:JSON.stringify({sha256:claim.sourceSha256,variants:[{boy:"33",printArea:"FRONT",privateData:"hidden"}]}),viewer_review:JSON.stringify({part:"BACK",boy:"43",designRevision:"R2",evidenceNote:"internal"})},"")!;
+ assert.deepEqual(file.variants,[{boy:"33",printArea:"FRONT",revision:""},{boy:"43",printArea:"BACK",revision:"R2"}]);
+ const stale=viewerFileView({...row,relation_metadata:JSON.stringify({sha256:"c".repeat(64),variants:[{boy:"33"}]})},"")!;
+ assert.equal(stale.variants,undefined);
 });

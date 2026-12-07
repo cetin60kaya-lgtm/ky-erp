@@ -6,7 +6,9 @@ import {designQrPath,designDeviceApproved,designRoleAllowed,createDesignImageGat
 import "./design-viewer.css";
 
 const labels={IMAGE:"Model görseli",ARCHIVE_IMAGE:"Onaylı arşiv görselleri",SOURCE:"Model klasörü / orijinal dosyalar",OUTGOING:"Giden desen / üretim PSD",PLACEMENT:"Yerleşim dosyaları"};
-const groups=["IMAGE","ARCHIVE_IMAGE","SOURCE","OUTGOING","PLACEMENT"];
+const detailTabs=[["general","Genel"],["placement","Yerleşim"],["outgoing","Giden kalıplar"]];
+const detailGroups={general:["IMAGE","ARCHIVE_IMAGE","SOURCE"],placement:["PLACEMENT"],outgoing:["OUTGOING"]};
+const areaNames={MODEL:"Model",FRONT:"Ön",BACK:"Arka",NECK:"Yaka",NECK_LABEL:"Ense etiketi",ARM:"Kol",LEFT_SLEEVE:"Sol kol",RIGHT_SLEEVE:"Sağ kol",LEFT_LEG:"Sol paça",RIGHT_LEG:"Sağ paça",POCKET:"Cep",COLLAR:"Yaka parçası",OTHER:"Diğer"};
 const fileGroup=file=>file.group==="DESIGN"?(file.role==="OUTGOING_DESIGN"||file.role==="RIP_PDF"?"OUTGOING":"SOURCE"):file.group;
 const prefix=id=>"employee-portal/design-viewer/"+encodeURIComponent(id);
 const servedExtension=file=>file.servedExtension||file.extension;
@@ -163,6 +165,7 @@ export default function DesignViewer({modelId}){
   const [account,setAccount]=useState(null),[device,setDevice]=useState(null),[model,setModel]=useState(null);
   const [loading,setLoading]=useState(false),[message,setMessage]=useState(""),[opened,setOpened]=useState(null),[zoom,setZoom]=useState(100);
   const [busyFile,setBusyFile]=useState("");
+  const [detailTab,setDetailTab]=useState("general");
   const [cover,setCover]=useState(null);
   const coverUrl=useRef(null);
   const urls=useRef(new Set()),request=useRef(null),fileRequest=useRef(null);
@@ -280,10 +283,11 @@ export default function DesignViewer({modelId}){
     {!approved&&!loading?<button type="button" className="kd-secondary" onClick={logout}>Yeniden giriş yap</button>:null}
     {model&&approved?<><h1>{model.modelName}</h1><p className="kd-sub">{[model.companyName,model.modelCode].filter(Boolean).join(" · ")}</p>
       {cover?<button className="kd-cover" type="button" onClick={()=>{clearOpened();setOpened(cover);setZoom(100);}}><img src={cover.url} alt={model.modelName+" model kartı"}/><span>Görseli büyüt</span></button>:null}
-      {groups.map(group=><section className="kd-card" key={group}>
+      <div className="kd-detail-tabs" aria-label="Model dosyaları">{detailTabs.map(([id,label])=><button type="button" key={id} aria-pressed={detailTab===id} onClick={()=>setDetailTab(id)}>{label}{id!=="general"?" ("+model.files.filter(f=>fileGroup(f)===(id==="placement"?"PLACEMENT":"OUTGOING")).length+")":""}</button>)}</div>
+      {detailGroups[detailTab].map(group=><section className="kd-card" key={group}>
         <h2>{labels[group]}</h2>
         {model.files.filter(f=>fileGroup(f)===group).map(file=><button className="kd-file" type="button" key={file.id} disabled={!!busyFile||!fileReady(file)} onClick={()=>openFile(file)}>
-          <span>{group==="IMAGE"?"▧":file.extension==="PDF"?"PDF":file.extension}</span><span>{file.name}<small>{busyFile===file.id?"Açılıyor…":isPsd(file)?fileReady(file)?"Tam tuval PNG · Görüntüle / indir":file.previewStatus==="FAILED"?"Desen birimi kontrol ediyor":"PNG önizlemesi hazırlanıyor":fileReady(file)?"Görüntüle / indir":"Güvenli önizleme gerekli"}</small>{file.modifiedAt?<small>Dosya güncelleme: {catalogDate(file.modifiedAt)}</small>:null}</span><b>›</b>
+          <span>{group==="IMAGE"?"▧":file.extension==="PDF"?"PDF":file.extension}</span><span>{file.name}{file.variants?.length?file.variants.map((v,i)=><small key={i}>{[areaNames[v.printArea]||v.printArea,v.boy||"Boy belirtilmemiş",v.revision?"Sürüm: "+v.revision:""].filter(Boolean).join(" · ")}</small>):group==="OUTGOING"||group==="PLACEMENT"?<small>Boy / bölge doğrulanmadı</small>:null}<small>{busyFile===file.id?"Açılıyor…":isPsd(file)?fileReady(file)?"Tam tuval PNG · Görüntüle / indir":file.previewStatus==="FAILED"?"Desen birimi kontrol ediyor":"PNG önizlemesi hazırlanıyor":fileReady(file)?"Görüntüle / indir":"Güvenli önizleme gerekli"}</small>{file.modifiedAt?<small>Dosya güncelleme: {catalogDate(file.modifiedAt)}</small>:null}</span><b>›</b>
         </button>)}
         {!model.files.some(f=>fileGroup(f)===group)?<p className="kd-sub">Onaylı dosya henüz yok.</p>:null}
       </section>)}</>:null}

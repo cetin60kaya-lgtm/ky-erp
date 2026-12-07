@@ -1,5 +1,5 @@
 // Shared viewer file contract. No private Drive IDs or URLs are returned.
-import {viewerPsdProof} from "./file-hub-psd-proof.ts";
+import {viewerPsdProof,psdMetadata} from "./file-hub-psd-proof.ts";
 type Row=Record<string,any>;
 const text=(v:unknown)=>v==null?"":String(v).trim();
 const upper=(v:unknown)=>text(v).toUpperCase();
@@ -23,8 +23,18 @@ export function viewerFileView(row:Row,canonicalImageUrl:unknown){
   if(group==="DESIGN"&&/^MODEL\.(?:JPE?G|PNG|WEBP)$/i.test(text(row.file_name)))return null;
   const psd=["PSD","PSB"].includes(extension),proof=psd?viewerPsdProof(row):null;
   const previewable=Boolean(proof)||["PDF","JPG","JPEG","PNG","WEBP"].includes(extension);
+  // Existing manually assigned variants are usable only for the same source
+  // hash. Otherwise rely on the independently reviewed publication event.
+  const meta=psdMetadata(row.relation_metadata),review=psdMetadata(row.viewer_review);
+  const rawVariants=meta.sha256===row.publication_sha256||meta.archiveSha256===row.publication_sha256?(Array.isArray(meta.variants)?meta.variants:[]):[];
+  const candidates=[...rawVariants,...(review.part?[{boy:review.boy,printArea:review.part,revision:review.designRevision}]:[])];
+  const variants=[...new Map(candidates.slice(0,32).map(v=>{
+    const safe=(x:unknown)=>text(x).slice(0,80);
+    const item={boy:safe(v?.boy),printArea:safe(v?.printArea),revision:safe(v?.revision)};
+    return [JSON.stringify(item),item] as const;
+  })).values()].filter(v=>v.boy||v.printArea||v.revision);
   return {id,name:text(row.file_name),group:extraImage?"ARCHIVE_IMAGE":group,role:upper(row.relation_type),extension,sizeBytes:Number(row.size_bytes||0),modifiedAt:text(row.publication_modified_at),
-    previewable,...(psd?{previewStatus:proof?"READY":(["PENDING","PROCESSING","FAILED"].includes(text(row.preview_status))?text(row.preview_status):"UNVERIFIED"),previewAvailable:Boolean(proof),servedExtension:proof?"PNG":"",previewBytes:proof?.bytes||0,displayFileName:proof?text(row.file_name).replace(/\.(?:psd|psb)$/i,"")+"_ONIZLEME.png":""}:{})};
+    previewable,...(variants.length?{variants}:{}),...(psd?{previewStatus:proof?"READY":(["PENDING","PROCESSING","FAILED"].includes(text(row.preview_status))?text(row.preview_status):"UNVERIFIED"),previewAvailable:Boolean(proof),servedExtension:proof?"PNG":"",previewBytes:proof?.bytes||0,displayFileName:proof?text(row.file_name).replace(/\.(?:psd|psb)$/i,"")+"_ONIZLEME.png":""}:{})};
 }
 export function viewerContentType(extension:unknown){
   return ({PDF:"application/pdf",JPG:"image/jpeg",JPEG:"image/jpeg",PNG:"image/png",WEBP:"image/webp"} as Record<string,string>)[upper(extension)]||"application/octet-stream";
@@ -33,6 +43,8 @@ export function viewerContentType(extension:unknown){
 // 50 MB decimal: shared download limit, no separate catalog/QR limit.
 export const VIEWER_MAX_BYTES=50_000_000;
 export const viewerSizeAllowed=(value:unknown)=>Number.isSafeInteger(Number(value))&&Number(value)>0&&Number(value)<=VIEWER_MAX_BYTES;
+// PSD source limit belongs to the streaming renderer, not to the staff PNG.
+export const viewerSourceSizeAllowed=(extension:unknown,value:unknown)=>["PSD","PSB"].includes(upper(extension))?Number.isSafeInteger(Number(value))&&Number(value)>0&&Number(value)<=1024*1024*1024:viewerSizeAllowed(value);
 
 // SQL fragment: only read in queries with scoped relation, asset and location aliases.
 export const reviewedArchiveImageSql = `EXISTS (
