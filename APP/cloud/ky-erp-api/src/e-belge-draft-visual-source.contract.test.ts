@@ -15,3 +15,11 @@ test("draft visual reference is a tenant, issuer, recipient, scenario and origin
  assert.match(section,/draft\.payload\.scenario,draft\.payload\.issueDate/);
  assert.doesNotMatch(section,/INSERT INTO|UPDATE accounting|DELETE FROM|\.run\(\)/);
 });
+
+test("draft list and visual source independent reads do not serialize unnecessarily",()=>{
+ const s=readFileSync(new URL("./e-belge-draft-routes.ts",import.meta.url),"utf8");
+ const visual=s.split('app.get("/api/e-belge/operator-draft-visual-source"')[1].split('app.get("/api/e-belge/operator-dispatch-defaults"')[0];
+ assert.ok(visual.includes("const [company,owner]=await Promise.all"));
+ assert.ok(visual.includes("const currentParty=profile?company:null;"));
+ assert.ok(s.includes("const [result,count]=await Promise.all"));
+});
