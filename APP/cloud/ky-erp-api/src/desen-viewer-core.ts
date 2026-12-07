@@ -1,5 +1,6 @@
 // Shared viewer file contract. No private Drive IDs or URLs are returned.
 import {viewerPsdProof,psdMetadata} from "./file-hub-psd-proof.ts";
+import {readyDrivePreview} from "./desen-drive-ready-preview.ts";
 type Row=Record<string,any>;
 const text=(v:unknown)=>v==null?"":String(v).trim();
 const upper=(v:unknown)=>text(v).toUpperCase();
@@ -21,8 +22,9 @@ export function viewerFileView(row:Row,canonicalImageUrl:unknown){
   const extension=upper(row.extension);
   // Source JPG duplicate is kept in Drive, not shown twice in the staff view.
   if(group==="DESIGN"&&/^MODEL\.(?:JPE?G|PNG|WEBP)$/i.test(text(row.file_name)))return null;
-  const psd=["PSD","PSB"].includes(extension),proof=psd?viewerPsdProof(row):null;
-  const previewable=Boolean(proof)||["PDF","JPG","JPEG","PNG","WEBP"].includes(extension);
+  const psd=["PSD","PSB"].includes(extension),drive=psd&&row.relation_type==="OUTGOING_DESIGN"?readyDrivePreview(row):null,proof=psd?viewerPsdProof(row):null;
+  const ready=drive||proof;
+  const previewable=Boolean(ready)||["PDF","JPG","JPEG","PNG","WEBP"].includes(extension);
   // Existing manually assigned variants are usable only for the same source
   // hash. Otherwise rely on the independently reviewed publication event.
   const meta=psdMetadata(row.relation_metadata),review=psdMetadata(row.viewer_review);
@@ -34,7 +36,7 @@ export function viewerFileView(row:Row,canonicalImageUrl:unknown){
     return [JSON.stringify(item),item] as const;
   })).values()].filter(v=>v.boy||v.printArea||v.revision);
   return {id,name:text(row.file_name),group:extraImage?"ARCHIVE_IMAGE":group,role:upper(row.relation_type),extension,sizeBytes:Number(row.size_bytes||0),modifiedAt:text(row.publication_modified_at),
-    previewable,...(variants.length?{variants}:{}),...(psd?{previewStatus:proof?"READY":(["PENDING","PROCESSING","FAILED"].includes(text(row.preview_status))?text(row.preview_status):"UNVERIFIED"),previewAvailable:Boolean(proof),servedExtension:proof?"PNG":"",previewBytes:proof?.bytes||0,displayFileName:proof?text(row.file_name).replace(/\.(?:psd|psb)$/i,"")+"_ONIZLEME.png":""}:{})};
+    previewable,...(variants.length?{variants}:{}),...(psd?{previewStatus:ready?"READY":"UNVERIFIED",previewAvailable:Boolean(ready),servedExtension:ready?"PNG":"",previewBytes:ready?.bytes||0,displayFileName:ready?text(row.file_name).replace(/\.(?:psd|psb)$/i,"")+"_ONIZLEME.png":""}:{})};
 }
 export function viewerContentType(extension:unknown){
   return ({PDF:"application/pdf",JPG:"image/jpeg",JPEG:"image/jpeg",PNG:"image/png",WEBP:"image/webp"} as Record<string,string>)[upper(extension)]||"application/octet-stream";

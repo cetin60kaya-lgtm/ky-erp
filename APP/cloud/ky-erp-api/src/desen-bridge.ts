@@ -5,7 +5,7 @@ import {checkCompanyAiAllowance,recordCompanyAiUsage} from "./company-billing-cl
 import {DESIGN_VISION_MODEL,designImageDataUri} from "./desen-vision-index.ts";
 import {readDesenSourceOverview,verifyDesenFolderCardSource} from "./desen-source-overview";
 import {canonicalModelKey} from "./canonical-model-identity";
-import {reviewDesenArchiveFile,linkDesenArchiveReviewed,publishDesenArchiveReviewed} from "./desen-archive-link";
+import {reviewDesenArchiveFile,linkDesenArchiveReviewed,publishDesenArchiveReviewed,bindReadyDesignPng} from "./desen-archive-link";
 import { readDesenArchivePreview } from "./desen-archive-preview";
 import type { Context, Hono } from "hono";
 import { getAuthenticatedUser } from "./auth-cloud";
@@ -368,6 +368,16 @@ function registerStd02BridgeRoutes(app:Hono<AppEnv>){
   });
 
 
+  app.post("/api/desen/bridge/ready-png",async c=>{
+    const body=await bodyOf(c),scope=await std02Scope(c,body);
+    if(!scope||!std02Permission(scope.user,"view")||!std02Permission(scope.user,"update"))return c.json(errorBody("DESEN_FORBIDDEN","Yetkili Desen oturumu gerekli."),403);
+    if(body.confirmedContent!==true)return c.json(errorBody("ARCHIVE_READY_PNG_CONFIRM_REQUIRED","PNG'nin güncel PSD'nin tam tuvali olduğunu doğrulayın."),400);
+    const model=await std02ModelRead(c,scope.slug,text(body.modelId));
+    if(!model)return c.json(errorBody("MODEL_NOT_FOUND","Model bulunamadı."),404);
+    c.header("Cache-Control","private, no-store");
+    try{return c.json({ok:true,data:await bindReadyDesignPng(c,scope.slug,text(scope.user.id),model,text(body.assetId))});}
+    catch{return c.json(errorBody("ARCHIVE_READY_PNG_UNVERIFIED","Önce PSD'nin personel yayınını doğrulayın. Giden Desenler / PSD Önizleme içinde aynı adlı, güncel, tek PNG (en çok 2400 px / 12 MB) bulunmalı."),409);}
+  });
   for(const action of ["archive-review","archive-bind","archive-publish"] as const){
     app.post("/api/desen/bridge/"+action,async c=>{
       const body=await bodyOf(c),scope=await std02Scope(c,body);

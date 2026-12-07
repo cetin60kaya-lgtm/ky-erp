@@ -6,7 +6,8 @@ import { getAuthenticatedUser } from "./auth-cloud";
 import { calculateStatutoryAnnualLeave, calculateAnnualLeaveBalance } from "./ik-relational-cloud";
 import { savePersonnelProductionEntry } from "./production-runtime-v2";
 import { viewerId, viewerOccupations, viewerFileView, viewerContentType, viewerSizeAllowed, reviewedArchiveImageSql } from "./desen-viewer-core.ts";
-import { streamPublishedDesignViewerFile } from "./file-hub-cloud-oauth";
+import { streamPublishedDesignViewerFile,readReadyDesignDrivePng } from "./file-hub-cloud-oauth";
+import {readyDrivePreview} from "./desen-drive-ready-preview.ts";
 import {viewerPsdProof,fullCanvasKey,pngCanvasInfo,psdSha256} from "./file-hub-psd-proof.ts";
 import { designPhotoSearchTerms } from "./desen-ai";
 
@@ -159,7 +160,18 @@ async function viewerAccount(c:any){
   if(!viewerOccupations.has(roleOf(ctx.account.occupation)))return {response:err(c,403,"DESIGN_VIEW_FORBIDDEN","Desen görüntüleme yetkiniz yok.")};
   const person=await c.env.DB.prepare("SELECT status FROM hr_monthly_employees WHERE id=? AND main_company_id=? LIMIT 1").bind(ctx.account.employee_id,ctx.account.main_company_slug).first();
   if(!person||["PASIF","PASSIVE","INACTIVE","TERMINATED","AYRILDI"].includes(roleOf(person.status)))return {response:err(c,403,"PERSONNEL_INACTIVE","Aktif personel kaydı gerekli.")};
+  if(!await viewerDeviceStillAllowed(c,ctx))return {response:err(c,403,"PERSONNEL_DEVICE_REQUIRED","Cihaz veya firma erişimi kapalı.")};
   return {ctx,slug:text(ctx.account.main_company_slug)};
+}
+// Fresh authorization before returning data after a slow provider read.
+async function viewerDeviceStillAllowed(c:any,ctx:any){
+ const row=await c.env.DB.prepare(`SELECT a.occupation,a.activated_at,a.mobile_enabled,a.workplace_enabled,d.kind,e.status employee_status FROM ky_employee_portal_accounts a
+ JOIN auth_users u ON u.id=a.auth_user_id AND u.is_active=1
+ JOIN main_companies m ON m.slug=a.main_company_slug AND COALESCE(m.is_active,1)<>0
+ JOIN hr_monthly_employees e ON e.id=a.employee_id AND e.main_company_id=a.main_company_slug
+ JOIN ky_employee_portal_devices d ON d.account_user_id=a.auth_user_id AND d.main_company_slug=a.main_company_slug
+ WHERE a.auth_user_id=? AND a.main_company_slug=? AND a.is_active=1 AND d.id=? AND d.status='APPROVED' AND d.revoked_at IS NULL LIMIT 1`).bind(ctx.user.id,ctx.account.main_company_slug,ctx.device.id).first();
+ return Boolean(row&&row.activated_at&&viewerOccupations.has(roleOf(row.occupation))&&!["PASIF","PASSIVE","INACTIVE","TERMINATED","AYRILDI"].includes(roleOf(row.employee_status))&&(row.kind==="MOBILE"?Number(row.mobile_enabled):row.kind==="WORKPLACE"&&Number(row.workplace_enabled)));
 }
 async function viewerContext(c:any){
   const base=await viewerAccount(c);if(base.response)return base;
@@ -295,6 +307,16 @@ function registerDesignViewerRoutes(app:any){
     const {row,file}=rows[0];
     // Staff must never receive the source Photoshop binary from the viewer.
     if(["PSD","PSB"].includes(file.extension)){
+      const ready=row.relation_type==="OUTGOING_DESIGN"?readyDrivePreview(row):null;
+      if(ready){
+        try{
+          const {bytes}=await readReadyDesignDrivePng(c,scope.slug,row,ready);
+          const latest=await publishedViewerRows(c,scope,id);
+          const current=latest.length===1?readyDrivePreview(latest[0].row):null;
+          if(!current||JSON.stringify(current)!==JSON.stringify(ready)||!await viewerDeviceStillAllowed(c,scope.ctx))throw Error("VIEWER_ACCESS_CHANGED");
+          return new Response(bytes,{headers:{"Content-Type":"image/png","Content-Disposition":"attachment; filename*=UTF-8''"+encodeURIComponent(ready.name),"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
+        }catch{return err(c,409,"VIEWER_READY_PNG_CHANGED","Hazır PNG değişmiş veya okunamıyor. DESEN biriminden güncel önizlemeyi isteyin.");}
+      }
       const proof=viewerPsdProof(row);
       if(!proof)return err(c,409,"VIEWER_PSD_PREVIEW_REQUIRED","Bu kalıbın doğrulanmış PNG önizlemesi henüz yayımlanmadı.");
       try{
@@ -304,13 +326,14 @@ function registerDesignViewerRoutes(app:any){
         if(bytes.byteLength!==proof.bytes||!canvas||canvas.width!==proof.width||canvas.height!==proof.height||await psdSha256(bytes)!==proof.previewSha256)throw Error("PREVIEW_BYTES_MISMATCH");
         // Recheck the current publication and source identity after the object read.
         const latest=await publishedViewerRows(c,scope,id);
-        if(latest.length!==1||viewerPsdProof(latest[0].row)?.claimId!==proof.claimId)throw Error("PREVIEW_PUBLICATION_CHANGED");
+        if(latest.length!==1||viewerPsdProof(latest[0].row)?.claimId!==proof.claimId||!await viewerDeviceStillAllowed(c,scope.ctx))throw Error("PREVIEW_PUBLICATION_CHANGED");
         return new Response(bytes,{headers:{"Content-Type":"image/png","Content-Disposition":"attachment; filename*=UTF-8''"+encodeURIComponent(file.displayFileName),"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
       }catch{return err(c,409,"VIEWER_PSD_PREVIEW_REQUIRED","Kalıp önizlemesi güncel kaynakla doğrulanamadı.");}
     }
     if(!viewerSizeAllowed(file.sizeBytes))return err(c,413,"VIEWER_FILE_TOO_LARGE","Dosya 50 MB sınırını aşıyor veya boyutu doğrulanamadı. PDF/JPG önizlemesini kullanın.");
     try{
       const body=await streamPublishedDesignViewerFile(c,scope.slug,row);
+      if(!await viewerDeviceStillAllowed(c,scope.ctx))return err(c,403,"PERSONNEL_DEVICE_REQUIRED","Cihaz erişimi kaldırıldı.");
       return new Response(body,{headers:{"Content-Type":viewerContentType(file.extension),"Content-Disposition":"attachment; filename*=UTF-8''"+encodeURIComponent(file.name),"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
     }catch{return err(c,409,"VIEWER_FILE_CHANGED_OR_UNAVAILABLE","Dosya değişmiş veya geçici olarak okunamıyor. Desen birimi güncel dosyayı doğrulamalı.");}
   });
@@ -381,7 +404,7 @@ export function registerEmployeePortalRoutes(app:any) {
     const actor=await manager(c,c.req.query("companySlug"),true);if(!actor)return err(c,403,"COMPANY_ADMIN_REQUIRED","Firma sahibi veya yetkili firma yoneticisi gerekli.");
     const rows=await c.env.DB.prepare("SELECT e.id,e.code,e.full_name,e.department,e.title,e.status,a.auth_user_id,a.username_local,a.occupation,a.machine_id,a.mobile_enabled,a.workplace_enabled,a.activated_at,a.is_active,u.is_active AS login_active FROM hr_monthly_employees e LEFT JOIN ky_employee_portal_accounts a ON a.employee_id=e.id AND a.main_company_slug=e.main_company_id LEFT JOIN auth_users u ON u.id=a.auth_user_id WHERE e.main_company_id=? ORDER BY e.full_name COLLATE NOCASE").bind(actor.company).all();
     const pending=await c.env.DB.prepare("SELECT d.id,d.account_user_id,d.kind,d.label,d.status,d.created_at,a.employee_id,a.occupation,a.activated_at AS account_approved_at,e.full_name FROM ky_employee_portal_devices d JOIN ky_employee_portal_accounts a ON a.auth_user_id=d.account_user_id AND a.main_company_slug=d.main_company_slug JOIN hr_monthly_employees e ON e.id=a.employee_id AND e.main_company_id=a.main_company_slug WHERE d.main_company_slug=? AND d.status='PENDING' ORDER BY d.created_at DESC").bind(actor.company).all();
-    const approved=await c.env.DB.prepare("SELECT d.id,d.kind,d.label,d.created_at,d.approved_at,d.account_user_id,e.full_name FROM ky_employee_portal_devices d JOIN ky_employee_portal_accounts a ON a.auth_user_id=d.account_user_id AND a.main_company_slug=d.main_company_slug JOIN hr_monthly_employees e ON e.id=a.employee_id AND e.main_company_id=a.main_company_slug WHERE d.main_company_slug=? AND d.status='APPROVED' ORDER BY d.approved_at DESC LIMIT 100").bind(actor.company).all();
+    const approved=await c.env.DB.prepare("SELECT d.id,d.kind,d.label,d.created_at,d.approved_at,d.last_seen_at,d.account_user_id,e.full_name FROM ky_employee_portal_devices d JOIN ky_employee_portal_accounts a ON a.auth_user_id=d.account_user_id AND a.main_company_slug=d.main_company_slug JOIN hr_monthly_employees e ON e.id=a.employee_id AND e.main_company_id=a.main_company_slug WHERE d.main_company_slug=? AND d.status='APPROVED' AND d.revoked_at IS NULL ORDER BY d.approved_at DESC").bind(actor.company).all();
     return ok(c,{companySlug:actor.company,employees:(rows.results||[]).map((x:any)=>({employeeId:x.id,code:x.code,fullName:x.full_name,department:x.department,title:x.title,status:x.status,accountUserId:x.auth_user_id||"",username:x.username_local||"",occupation:x.occupation||"",machineId:x.machine_id||"",mobileEnabled:Boolean(x.mobile_enabled),workplaceEnabled:Boolean(x.workplace_enabled),approved:Boolean(x.activated_at),active:Boolean(x.is_active)&&Boolean(x.login_active)})),pendingDevices:pending.results||[],approvedDevices:approved.results||[]});
   });
   app.get("/api/employee-portal/admin/machines",async(c:any)=>{
@@ -471,6 +494,8 @@ export function registerEmployeePortalRoutes(app:any) {
     await c.env.DB.batch([
       c.env.DB.prepare("UPDATE ky_employee_portal_accounts SET occupation=?,machine_id=?,mobile_enabled=?,workplace_enabled=?,is_active=?,updated_at=? WHERE id=? AND main_company_slug=?").bind(occupation,machineId,mobile,workplace,active,timestamp,target.id,actor.company),
       c.env.DB.prepare("UPDATE auth_users SET is_active=?,updated_at=? WHERE id=?").bind(active,timestamp,target.auth_user_id),
+      ...(!mobile?[c.env.DB.prepare("UPDATE ky_employee_portal_devices SET status='REVOKED',revoked_at=?,updated_at=? WHERE account_user_id=? AND main_company_slug=? AND kind='MOBILE' AND status IN ('PENDING','APPROVED')").bind(timestamp,timestamp,target.auth_user_id,actor.company)]:[]),
+      ...(!workplace?[c.env.DB.prepare("UPDATE ky_employee_portal_devices SET status='REVOKED',revoked_at=?,updated_at=? WHERE account_user_id=? AND main_company_slug=? AND kind='WORKPLACE' AND status IN ('PENDING','APPROVED')").bind(timestamp,timestamp,target.auth_user_id,actor.company)]:[]),
       ...(active?[]:[
         c.env.DB.prepare("UPDATE auth_sessions SET revoked_at=COALESCE(revoked_at,?) WHERE user_id=? AND revoked_at IS NULL").bind(timestamp,target.auth_user_id),
         c.env.DB.prepare("UPDATE ky_employee_portal_devices SET status='REVOKED',revoked_at=?,updated_at=? WHERE account_user_id=? AND main_company_slug=? AND status IN ('PENDING','APPROVED')").bind(timestamp,timestamp,target.auth_user_id,actor.company),

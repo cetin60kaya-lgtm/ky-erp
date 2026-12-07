@@ -1,7 +1,7 @@
 import {viewerFileGroup,viewerSourceSizeAllowed} from "./desen-viewer-core.ts";
-import {viewerPsdProof,fullCanvasKey} from "./file-hub-psd-proof.ts";
+import {readyDrivePreview} from "./desen-drive-ready-preview.ts";
 import type { Context } from "hono";
-import { readDesenArchiveDriveProof } from "./file-hub-cloud-oauth";
+import { readDesenArchiveDriveProof,readReadyDesignDrivePng } from "./file-hub-cloud-oauth";
 import { archiveCandidate, archiveId, archiveModelActive, archiveNameCandidate, archivePlacementCorrection, archiveRoleForPath, archiveSelectionNameAllowed, archiveSha, type Row } from "./desen-archive-preview-core.ts";
 import { archiveReviewFields,equalArchiveProof,INSERT_ARCHIVE_REVIEW_RELATIONS,PUBLISH_ARCHIVE_REVIEW_RELATIONS, CORRECT_ARCHIVE_PLACEMENT_RELATION } from "./desen-archive-link-core.ts";
 type Env={Bindings:Cloudflare.Env;Variables:{requestId:string}};
@@ -111,27 +111,30 @@ export async function publishDesenArchiveReviewed(c:Context<Env>,slug:string,act
    const r=await c.env.DB.prepare("SELECT id FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='MODEL' AND entity_id=? AND relation_type=? AND json_extract(metadata,'$.viewerPublished')=1 AND json_extract(metadata,'$.viewerSha256')=? AND json_extract(metadata,'$.viewerProviderModifiedAt')=? AND json_extract(metadata,'$.viewerProviderFileId')=? AND json_extract(metadata,'$.viewerStorageConnectionId')=?").bind(slug,p.assetId,text(model.id),p.role,p.sha256,p.providerModifiedAt,p.providerFileId,p.connectionId).first<Row>();
    if(!r)throw Error("ARCHIVE_PUBLICATION_READBACK_FAILED");
  }
- // Only the explicitly reviewed and published relation can request a
- // staff-safe derivative. This never creates another model or copies a PSD.
- let previewReady=0,previewPending=0;
- for(const p of approved){
-   if(!/\.(psd|psb)$/i.test(text(p.fileName)))continue;
-   const asset=await c.env.DB.prepare("SELECT preview_status,preview_storage_key,metadata asset_metadata,extension FROM file_hub_assets WHERE id=? AND main_company_slug=? AND status='AVAILABLE'").bind(p.assetId,slug).first<Row>();
-   const proof=asset&&viewerPsdProof({...asset,main_company_slug:slug,asset_id:p.assetId,publication_sha256:p.sha256,provider_file_id:p.providerFileId,storage_connection_id:p.connectionId,provider_modified_at:p.providerModifiedAt});
-   if(proof){
-     const object=await c.env.FILES.head(fullCanvasKey(slug,p.assetId,proof)).catch(()=>null);
-     if(object?.size===proof.bytes&&object.customMetadata?.previewSha256===proof.previewSha256&&object.customMetadata?.role==="PSD_FULL_CANVAS_V1"){previewReady++;continue;}
-   }
-   // In-flight work is not interrupted; only new verified jobs receive the
-   // staff-required flag, which prevents a legacy agent claiming them.
-   const queued=await c.env.DB.prepare(`UPDATE file_hub_assets SET preview_status='PENDING',preview_storage_key=NULL,metadata=json_set(json_remove(metadata,'$.psdPreviewClaim','$.psdPreviewProof'),'$.psdStaffProofRequired',1),updated_at=?
-     WHERE id=? AND main_company_slug=? AND status='AVAILABLE' AND UPPER(extension) IN ('PSD','PSB') AND source_type='CLOUD_API' AND json_valid(metadata) AND json_extract(metadata,'$.providerSha256')=?
-     AND preview_status NOT IN ('PENDING','PROCESSING')
-     AND EXISTS(SELECT 1 FROM file_hub_locations l WHERE l.file_asset_id=file_hub_assets.id AND l.main_company_slug=file_hub_assets.main_company_slug AND l.id=? AND l.is_available=1 AND l.provider_modified_at=? AND l.provider_file_id=? AND l.storage_connection_id=?)`)
-     .bind(new Date().toISOString(),p.assetId,slug,p.sha256,p.locationId,p.providerModifiedAt,p.providerFileId,p.connectionId).run();
-   // Publication already committed; report a pending derivative instead of
-   // pretending that a queued or unavailable preview is ready.
-   if(queued.meta?.changes||asset)previewPending++;
- }
- return {published:approved.length,previewReady,previewPending};
+ // Never start an agent or conversion when publishing a model.
+ return {published:approved.length,previewPending:approved.filter(p=>/\.(psd|psb)$/i.test(text(p.fileName))).length};
+}
+
+export async function bindReadyDesignPng(c:Context<Env>,slug:string,actor:string,model:Row,assetId:string){
+ if(!actor||!archiveId(assetId)||!archiveModelActive(model,text(model.company_id||model.customer_id)))throw Error("ARCHIVE_READY_PNG_SCOPE_INVALID");
+ const rows=(await c.env.DB.prepare(`SELECT r.id relation_id,r.updated_at relation_updated_at,r.metadata relation_metadata,r.relation_type,a.id asset_id,a.file_name,a.size_bytes,a.extension,l.provider_file_id,l.provider_modified_at,l.storage_connection_id,l.relative_path,
+ json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.viewerSha256') publication_sha256
+ FROM file_hub_relations r JOIN file_hub_assets a ON a.id=r.file_asset_id AND a.main_company_slug=r.main_company_slug AND a.status='AVAILABLE'
+ JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1
+ WHERE r.main_company_slug=? AND r.entity_type='MODEL' AND r.entity_id=? AND r.file_asset_id=? AND r.relation_type='OUTGOING_DESIGN' AND UPPER(a.extension) IN ('PSD','PSB')
+ AND json_valid(r.metadata) AND json_valid(a.metadata) AND json_extract(r.metadata,'$.viewerPublished')=1
+ AND json_extract(r.metadata,'$.viewerSha256')=json_extract(a.metadata,'$.providerSha256')
+ AND json_extract(r.metadata,'$.viewerProviderFileId')=l.provider_file_id AND json_extract(r.metadata,'$.viewerStorageConnectionId')=l.storage_connection_id AND json_extract(r.metadata,'$.viewerProviderModifiedAt')=l.provider_modified_at LIMIT 2`).bind(slug,text(model.id),assetId).all<Row>()).results||[];
+ if(rows.length!==1)throw Error("ARCHIVE_READY_PNG_PUBLISH_SOURCE_FIRST");
+ const row=rows[0],{proof}=await readReadyDesignDrivePng(c,slug,row);
+ const stamp=new Date().toISOString();
+ const result=await c.env.DB.prepare(`UPDATE file_hub_relations SET metadata=json_set(metadata,'$.viewerReadyPng',json(?)),updated_at=?
+ WHERE id=? AND main_company_slug=? AND entity_id=? AND updated_at=? AND json_extract(metadata,'$.viewerPublished')=1 AND json_extract(metadata,'$.viewerSha256')=?
+ AND EXISTS(SELECT 1 FROM file_hub_assets a JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1 WHERE a.id=file_hub_relations.file_asset_id AND a.main_company_slug=file_hub_relations.main_company_slug AND a.status='AVAILABLE' AND json_extract(a.metadata,'$.providerSha256')=? AND l.provider_file_id=? AND l.storage_connection_id=? AND l.provider_modified_at=?)
+ AND EXISTS(SELECT 1 FROM model_records m WHERE m.id=file_hub_relations.entity_id AND m.main_company_slug=file_hub_relations.main_company_slug AND m.deleted_at IS NULL AND coalesce(nullif(m.company_id,''),m.customer_id)=? AND upper(coalesce(m.status,'')) NOT IN ('ARCHIVE','ARCHIVED','CANCELLED','IPTAL'))`).bind(JSON.stringify(proof),stamp,row.relation_id,slug,text(model.id),row.relation_updated_at,proof.sourceSha256,proof.sourceSha256,proof.sourceFileId,proof.connectionId,proof.sourceModifiedAt,text(model.company_id||model.customer_id)).run();
+ if(Number(result.meta?.changes||0)!==1)throw Error("ARCHIVE_READY_PNG_CHANGED");
+ const saved=await c.env.DB.prepare("SELECT metadata relation_metadata FROM file_hub_relations WHERE id=? AND main_company_slug=? AND entity_id=?").bind(row.relation_id,slug,text(model.id)).first<Row>();
+ if(!saved||!readyDrivePreview({...row,...saved}))throw Error("ARCHIVE_READY_PNG_READBACK_FAILED");
+ await c.env.DB.prepare("INSERT INTO file_hub_events(id,main_company_slug,storage_connection_id,file_asset_id,event_type,actor_type,actor_id,details,created_at) VALUES(?,?,?,?,?,'USER',?,?,?)").bind(crypto.randomUUID(),slug,proof.connectionId,assetId,"DESEN_READY_PNG_LINKED",actor,JSON.stringify({modelId:text(model.id),proof}),stamp).run();
+ return {linked:true,name:proof.name,bytes:proof.bytes};
 }

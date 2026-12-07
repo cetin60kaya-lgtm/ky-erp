@@ -47,7 +47,7 @@ export default function DesenArchivePreview({activeMainCompany,models,onClose,in
     try{
       const payload=await apiPost("/desen/bridge/archive-publish",companyParams(activeMainCompany,{companyId:model.companyId,modelId,reviewIds:selected.map(id=>reviewed[id])}));
       if(!payload?.ok)throw Error("Mobil yayın doğrulanamadı.");
-      setPublished(prev=>[...new Set([...prev,...selected])]);setSelected([]);setNotice(payload.data.published+" dosyanın personel yayın yetkisi doğrulandı. "+(payload.data.previewReady||0)+" PSD önizlemesi hazır, "+(payload.data.previewPending||0)+" PSD önizlemesi bekliyor. Üretim başlangıcı oluşturulmadı.");
+      setPublished(prev=>[...new Set([...prev,...selected])]);setSelected([]);setNotice(payload.data.published+" dosyanın personel yayın yetkisi doğrulandı. PSD için Model 360 > Dosyalar > Hazır PNG bağla ile kayıtlı görseli eşleştirin. Dönüşüm başlatılmadı.");
     }catch(e){setError(e?.message||"Mobil yayın reddedildi.");}finally{setBusy(false);}
   }
   async function scan(offset=0){

@@ -1,3 +1,4 @@
+import {isDesignPreviewPath} from "./desen-drive-ready-preview.ts";
 import {technicalPreviewName} from "./desen-cover-policy.ts";
 /**
  * Drive dosyalarini canonical model kartina baglamak icin guvenli ve test edilebilir karar.
@@ -31,6 +32,8 @@ export function selectCloudModelBinding(
   relativePath: string,
   fileName: string,
 ): CloudModelBinding | null {
+  // A sidecar is not a model cover or a second outgoing source.
+  if(isDesignPreviewPath(relativePath))return null;
   const filePath = normalizeFileHubFolder(relativePath);
   const extension = String(fileName ?? "").split(".").pop()?.toUpperCase() ?? "";
   const modules = new Set(["DESEN", "DTF", "IMALAT"]);

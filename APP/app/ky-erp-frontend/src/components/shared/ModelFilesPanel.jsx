@@ -246,13 +246,14 @@ export default function ModelFilesPanel({ modelId, modelName = "", activeMainCom
     finally{if(currentFolderScope.current===scope)setPreviewBusy("");}
   }
   async function prepareStaffPreview(file){
-    if(previewBusy||readOnly||!isPsdFile(file))return;
+    if(previewBusy||readOnly||!isPsdFile(file)||file.role!=="OUTGOING_DESIGN")return;
+    if(!window.confirm("Giden Desenler / PSD Önizleme klasöründeki aynı adlı PNG, bu PSD’nin güncel tam tuval görüntüsü mü?"))return;
     const scope=folderScope;setPreviewBusy(file.id);setError("");setNotice("");
     try{
-      const path="/file-hub/files/"+encodeURIComponent(file.id)+"/preview/request";
-      const result=await apiFetch(path,{method:"POST",params:{...query,verified:"1"},timeoutMs:15000});
+      const result=await apiFetch("/desen/bridge/ready-png",{method:"POST",body:{mainCompanySlug:slug,modelId,assetId:file.id,confirmedContent:true},timeoutMs:45000});
       if(currentFolderScope.current!==scope)return;
-      setNotice(result?.data?.status==="READY"?"Kaynak sürümüne bağlı PNG hazır. Personel yayın yetkisi ayrı kontrol edilir.":"Tam tuval PNG hazırlama sırasına alındı. Bu işlem tek başına personel yayını yapmaz.");
+      if(result?.data?.linked!==true)throw Error("Hazır PNG ilişkisi doğrulanamadı.");
+      setNotice("Hazır PNG bağlandı: "+result.data.name+". Personel yalnız bu görseli açabilir.");
     }catch(e){if(currentFolderScope.current===scope)setError(e?.message||"Önizleme kuyruğu doğrulanamadı.");}
     finally{if(currentFolderScope.current===scope)setPreviewBusy("");}
   }
@@ -375,7 +376,7 @@ export default function ModelFilesPanel({ modelId, modelName = "", activeMainCom
             <ul className="ky-file-cards">{list.map((f)=><li key={f.id}>
               <div><span className="ky-file-kind">{extension(f).toUpperCase()}</span><strong title={f.fileName}>{f.fileName}</strong><small>{/İLAVE|ILAVE/i.test(f.fileName)?"İlave · ":/REV[İI]?Z|REV\d/i.test(f.fileName)?"Revize · ":""}{f.documentNo||""} {f.documentStatus||""}</small>
                 {(f.variants||[]).map((v,i)=><small key={i}>{v.boy||"Boy belirtilmedi"}{v.printArea?" · "+v.printArea:""}</small>)}
-              </div><div className="ky-file-card-actions">{["psd","psb","pdf","jpg","jpeg","png","webp"].includes(extension(f))?<button type="button" disabled={Boolean(previewBusy)} onClick={()=>openPreview(f)}>{previewBusy===f.id?"Açılıyor…":"Önizle"}</button>:null}{!readOnly&&isPsdFile(f)&&<button type="button" disabled={Boolean(previewBusy)} onClick={()=>prepareStaffPreview(f)}>Personel PNG hazırla</button>}{!isPsdFile(f)&&<button type="button" onClick={()=>openFile(f)}>İndir</button>}</div>
+              </div><div className="ky-file-card-actions">{["psd","psb","pdf","jpg","jpeg","png","webp"].includes(extension(f))?<button type="button" disabled={Boolean(previewBusy)} onClick={()=>openPreview(f)}>{previewBusy===f.id?"Açılıyor…":"Önizle"}</button>:null}{!readOnly&&isPsdFile(f)&&f.role==="OUTGOING_DESIGN"&&<button type="button" disabled={Boolean(previewBusy)} onClick={()=>prepareStaffPreview(f)}>Hazır PNG bağla</button>}{!isPsdFile(f)&&<button type="button" onClick={()=>openFile(f)}>İndir</button>}</div>
             </li>)}</ul>
           </section>;
         })}
