@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {readFileSync} from "node:fs";
+import { readIkContractFile as readFileSync } from "./ikContractSource.mjs";
 import { requireIkWriteReceipt, normalizeIkWriteError, readIkPayrollAfterPeriod } from "./ikSaveReceipt.js";
 const page=readFileSync(new URL("./IkAdvancedMonthly.jsx",import.meta.url),"utf8");
 test("İK kayıt onayı yenilemeden önce görünür, yenileme hatası kayıt hatası değildir",()=>{

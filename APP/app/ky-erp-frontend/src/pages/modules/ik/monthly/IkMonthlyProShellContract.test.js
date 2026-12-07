@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readIkContractFile as readFileSync } from "./ikContractSource.mjs";
 
 const monthly = readFileSync(new URL("./IkAdvancedMonthly.jsx", import.meta.url), "utf8");
 const app = readFileSync(new URL("../../../../AppV3.jsx", import.meta.url), "utf8");

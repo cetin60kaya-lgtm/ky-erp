@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readIkContractFile as readFileSync } from "./ikContractSource.mjs";
 const view=readFileSync(new URL("./IkAdvancedMonthly.jsx", import.meta.url),"utf8");
 const api=readFileSync(new URL("../../../../services/ik/monthlyApi.js", import.meta.url),"utf8");
 test("monthly payroll uses existing final-control editor for one-person-at-a-time setup",()=>{
