@@ -412,3 +412,10 @@ test("personnel payment plan updates immediately and preserves one calculated re
   assert.match(monthly, /await printPayrollReport\(groupRows\)/);
   assert.match(monthly, /await validatePayrollOutput\(groupRows\)/);
 });
+
+ test("workspace navigation is only on home and payment provenance is visible", () => {
+  assert.ok(shell.includes('page === "ozet" && <nav'));
+  assert.ok(shell.includes('page === "ozet" && <div className="ik-pro-overview-strip"'));
+  assert.ok(monthly.includes('paymentSource === "MONTH_OVERRIDE"'));
+  assert.match(css,/ik-profile-period-money/);
+});

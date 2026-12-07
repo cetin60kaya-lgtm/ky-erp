@@ -41,8 +41,8 @@ export default function IkMonthlyProShell({
       <header className="ik-pro-command">
         <div className="ik-pro-identity">
           <span className="ik-pro-kicker">{companyName || "KY ERP"}</span>
-          <h1>İK Aylık Yönetim Merkezi</h1>
-          <p>Maaş, hareket, izin, bordro, ödeme ve ay kapanışı tek kontrollü akışta.</p>
+          <h1>İK Aylık</h1>
+          <p>{page === "ozet" ? "Çalışma merkezi" : NAV_ITEMS.find(([key]) => key === page)?.[1]}</p>
         </div>
         <div className="ik-pro-period-panel">
           <div className="ik-pro-period-fields">
@@ -56,15 +56,15 @@ export default function IkMonthlyProShell({
         </div>
       </header>
 
-      <nav className="ik-pro-nav" aria-label="İK aylık bölümleri">
-        {NAV_ITEMS.map(([key, label]) => (
+      {page === "ozet" && <nav className="ik-pro-nav ik-workspace-launcher" aria-label="İK aylık bölümleri">
+        {NAV_ITEMS.filter(([key]) => key !== "ozet").map(([key, label]) => (
           <button type="button" key={key} className={page === key ? "active" : ""} aria-current={page === key ? "page" : undefined} onClick={() => onNavigate(key)}>
-            {label}
+            <span>{label}</span><small>{{personel:"Özlük ve ana kayıt",ucret:"Kalıcı maaş ve ödeme planı",hareket:"Mesai, avans, kesinti",izin:"Hakediş ve izin sicili",bordro:"Aylık hesap ve çıktılar",evrak:"Evrak, SGK ve kapanış"}[key]}</small>
           </button>
         ))}
-      </nav>
+      </nav>}
 
-      <div className="ik-pro-overview-strip">
+      {page === "ozet" && <div className="ik-pro-overview-strip">
         <div className="ik-pro-people">
           <span><b>{employeeCount}</b>Dönem personeli</span>
           <span><b>{sgkCount}</b>SGK'lı</span>
@@ -79,7 +79,7 @@ export default function IkMonthlyProShell({
             </div>
           ))}
         </div>
-      </div>
+      </div>}
 
       <div className="ik-pro-content">{children}</div>
     </div>

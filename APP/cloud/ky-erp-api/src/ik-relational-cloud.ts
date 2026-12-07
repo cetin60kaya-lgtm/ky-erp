@@ -1775,6 +1775,7 @@ async function advancedPayroll(c: Context<AppEnv>, selectedYear?: number, select
       employeeId: employee.id, code: employee.code, fullName: employee.fullName, department: employee.department,
       system: systemFinal, final, status: hasSavedFinal ? savedStatus : "SYSTEM",
       paymentType, bankPlan, sourceChangedSinceSave, frozen,
+      paymentSource: frozen ? "FROZEN" : monthPlan ? "MONTH_OVERRIDE" : "PERIOD_PLAN",
       allowMonthlyZeroExtra: Boolean(monthlyOverride && latestMonthPlan?.allowMonthlyZeroExtra === true),
       payrollVersion: text(row?.updatedAt),
     };
