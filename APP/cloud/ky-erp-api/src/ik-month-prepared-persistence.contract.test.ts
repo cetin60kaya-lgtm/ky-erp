@@ -36,7 +36,9 @@ test("IK main data remains visible while unverified period state never creates a
   const page = frontend("pages/modules/ik/monthly/IkAdvancedMonthly.jsx");
   assert.match(page, /Promise\.allSettled/);
   assert.match(page, /if \(resultState\.status !== "fulfilled"\) throw resultState\.reason/);
+  assert.ok(page.indexOf("setLoadedScope(requestKey);") < page.indexOf("await periodResults"), "verified roster must paint before payroll");
   assert.match(page, /periodStateFailed/);
+  assert.match(page, /const payrollReady = periodPrepared && !periodLoading/);
   assert.match(page, /const includePayroll = authoritativePrepared/);
   assert.match(page, /periodCheckFailed/);
   assert.match(page, /const payrollReady = periodPrepared/);
