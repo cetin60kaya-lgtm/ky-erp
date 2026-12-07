@@ -18,6 +18,7 @@ export function isDesignCover(file:Row|null|undefined){
 }
 export function selectDesignCover(model:Row){
  const files=Array.isArray(model.files)?model.files:[];
+ if(model.metadata?.model360CoverManaged===true||model.model360CoverManaged===true){const id=text(model.metadata?.model360ApprovedCoverId??model.model360ApprovedCoverId);return id?files.find(f=>text(f.fileHubAssetId||f.id)===id&&isDesignCover(f))||(text(model.mainImage?.fileHubAssetId||model.mainImage?.id)===id&&isDesignCover(model.mainImage)?model.mainImage:null):null;}
  return files.find(isDesignCover)||(isDesignCover(model.mainImage)?model.mainImage:null);
 }
 export function latestDesignFile(model:Row,files:Row[]){
