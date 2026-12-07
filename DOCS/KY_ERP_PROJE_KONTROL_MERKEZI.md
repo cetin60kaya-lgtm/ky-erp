@@ -1,5 +1,9 @@
 # KY ERP — PROJE KONTROL MERKEZİ
 
+## 07.12.2026 — KY DESEN tek model havuzu
+Kullanıcının onayladığı yeni kapsam: ortak DESEN hesabı ve imzalı onaylı cihaz aynı tenant'ın aktif canonical model_records listesini dosya yayını olmasa da görür. Diğer personel rollerinin önceki katalog kapsamı korunur. Ayrı model/DB/Drive kopyası yok. Dosyalar mevcut geçerli açık yayından veya yayın işareti olmayan güvenli canonical kapak/kanıtlı APPROVED revizyon/STD02 bağlantısından dinamik olarak gelir; Google Drive provider kimliği, SHA-256, tekil konum, rol ve canlı kaynak kontrolü korunur. Açık iptal (viewerPublished=0), geçersiz/eski yayın, aday/geçmiş/kaldırılmış revizyon, arşiv incelemesi bekleyen veya çok modele bağlı dosya otomatik açılmaz. Ham PSD değil doğrulanmış PNG. Model varsa dosya yok durumu ayrı gösterilir. Canlı D1'e toplu yayın yazımı yapılmaz. PAWAT ve gerçek telefon kabulü ayrıca doğrulanacak.
+
+
 ## 07.12.2026 — KY DESEN Android/iPhone responsive düzen
 Tek /mobile/desen girişinde ayrı belge sınıfıyla global Mobile overflow:hidden etkisi kaldırıldı; uzun katalog ve giriş formları doğal dikey kayar. 320/360 küçük ekran, 390–430 telefon, tablet ve yatay ekran CSS; safe-area, 44–48px dokunma hedefleri, üç hızlı işlem, dar ekranda tek sütun, kartta kısa bilgi/listede tarih, tam ekran görsel/PDF açma ve büyütme, iPadOS cihaz türü tespiti. Telefon yönetimi de dar ekranda tam ekran ve aynı kayıtlarla çalışır. Turnstile dar ekranda compact, genişte flexible. Desteklemeyen tarayıcıda kendi kamera uygulamasıyla resmi QR bağlantısı açılır; yeni QR kütüphanesi veya ayrı APK/DB eklenmez. İmzalı cihaz, firma kapsamı, mevcut oturum/şifre ve dosya yayın kuralları değişmez. Fiziksel Android ve iOS kabulü ayrıca gereklidir.
 
