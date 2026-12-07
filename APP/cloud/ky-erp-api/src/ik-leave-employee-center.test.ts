@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readIkContractFile as readFileSync } from "../../../app/ky-erp-frontend/src/pages/modules/ik/monthly/ikContractSource.mjs";
 import { calculateStatutoryAnnualLeave, calculateAnnualLeaveBalance, calculateAnnualLeaveRange, annualLeaveDaysForYear, leaveAdjustmentTotal } from "./ik-relational-cloud.ts";
 
 test("annual leave statutory entitlement follows Turkish tenure thresholds", () => {
