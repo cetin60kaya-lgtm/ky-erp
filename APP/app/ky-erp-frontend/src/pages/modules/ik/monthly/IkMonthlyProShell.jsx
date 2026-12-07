@@ -20,6 +20,8 @@ export default function IkMonthlyProShell({
   periodPrepared,
   isLocked,
   balanced,
+  scopeReady,
+  payrollVerified,
   issueCount,
   employeeCount,
   sgkCount,
@@ -27,7 +29,7 @@ export default function IkMonthlyProShell({
   companyName,
   children,
 }) {
-  const reviewDone = periodPrepared && balanced && issueCount === 0;
+  const reviewDone = scopeReady && payrollVerified && periodPrepared && balanced && issueCount === 0;
   const payrollReady = reviewDone && payrollCount > 0;
   const stages = [
     { label: "Dönem Hazırlığı", done: periodPrepared, active: !periodPrepared },
@@ -41,8 +43,8 @@ export default function IkMonthlyProShell({
       <header className="ik-pro-command">
         <div className="ik-pro-identity">
           <span className="ik-pro-kicker">{companyName || "KY ERP"}</span>
-          <h1>İK Aylık Yönetim Merkezi</h1>
-          <p>Maaş, hareket, izin, bordro, ödeme ve ay kapanışı tek kontrollü akışta.</p>
+          <h1>İK Aylık</h1>
+          <p>{page === "ozet" ? "Çalışma merkezi" : NAV_ITEMS.find(([key]) => key === page)?.[1]}</p>
         </div>
         <div className="ik-pro-period-panel">
           <div className="ik-pro-period-fields">
@@ -50,25 +52,25 @@ export default function IkMonthlyProShell({
             <label>Ay<select value={month} onChange={(event) => onPeriodChange(year, Number(event.target.value))}>{months.map((item, index) => <option key={item} value={index + 1}>{item}</option>)}</select></label>
           </div>
           <div className="ik-pro-status-row">
-            <span className={`ik-pro-pill ${isLocked ? "danger" : "neutral"}`}>{isLocked ? "Dönem Kapalı" : "Dönem Açık"}</span>
-            <span className={`ik-pro-pill ${balanced ? "success" : "warning"}`}>{balanced ? "Ödeme Dengeli" : "Ödeme Kontrolü"}</span>
+            <span className={`ik-pro-pill ${isLocked ? "danger" : "neutral"}`}>{!scopeReady ? "Doğrulanıyor" : isLocked ? "Dönem Kapalı" : "Dönem Açık"}</span>
+            <span className={`ik-pro-pill ${balanced ? "success" : "warning"}`}>{!payrollVerified ? "Bordro doğrulanmadı" : balanced ? "Ödeme Dengeli" : "Ödeme Kontrolü"}</span>
           </div>
         </div>
       </header>
 
-      <nav className="ik-pro-nav" aria-label="İK aylık bölümleri">
-        {NAV_ITEMS.map(([key, label]) => (
+      {page === "ozet" && <nav className="ik-pro-nav ik-workspace-launcher" aria-label="İK aylık bölümleri">
+        {NAV_ITEMS.filter(([key]) => key !== "ozet").map(([key, label]) => (
           <button type="button" key={key} className={page === key ? "active" : ""} aria-current={page === key ? "page" : undefined} onClick={() => onNavigate(key)}>
-            {label}
+            <span className="ik-launcher-title"><span className="ik-launcher-icon" aria-hidden="true">{{personel:"01",ucret:"02",hareket:"03",izin:"04",bordro:"05",evrak:"06"}[key]}</span>{label}<span className="ik-launcher-arrow" aria-hidden="true">›</span></span><small>{{personel:"Özlük ve ana kayıt",ucret:"Kalıcı maaş ve ödeme planı",hareket:"Mesai, avans, kesinti",izin:"Hakediş ve izin sicili",bordro:"Aylık hesap ve çıktılar",evrak:"Evrak, SGK ve kapanış"}[key]}</small>
           </button>
         ))}
-      </nav>
+      </nav>}
 
-      <div className="ik-pro-overview-strip">
+      {page === "ozet" && <div className="ik-pro-overview-strip">
         <div className="ik-pro-people">
-          <span><b>{employeeCount}</b>Dönem personeli</span>
-          <span><b>{sgkCount}</b>SGK'lı</span>
-          <span><b>{issueCount}</b>Açık kontrol</span>
+          <span><b>{scopeReady ? employeeCount : "—"}</b>Dönem personeli</span>
+          <span><b>{scopeReady ? sgkCount : "—"}</b>SGK'lı</span>
+          <span><b>{scopeReady ? issueCount : "—"}</b>Açık kontrol</span>
           <span><b>{payrollCount || "—"}</b>Bordro satırı</span>
         </div>
         <div className="ik-pro-flow" aria-label="Ay sonu ilerleme">
@@ -79,7 +81,7 @@ export default function IkMonthlyProShell({
             </div>
           ))}
         </div>
-      </div>
+      </div>}
 
       <div className="ik-pro-content">{children}</div>
     </div>
