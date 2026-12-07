@@ -16,7 +16,7 @@ test("yazma kilidi anlık, liste yükleme bağımsız; eski yanıt yeni kaydı e
  assert.match(page,/if \(busy \|\| operationRef.current\) return false/);
  assert.match(page,/operationRef.current = true/);
  assert.match(page,/operationRef.current = false/);
- assert.match(page,/const busy = operationBusy \|\| readBusy \|\| refreshBlocked/);
+ assert.match(page,/const busy = operationBusy \|\| readBusy \|\| refreshBlocked \|\| !scopeReady/);
  assert.match(page,/if \(!afterWrite && activeRequest.key === requestKey\)/);
  assert.match(page,/loadRequestRef.current.seq !== requestId \|\| currentDataScopeRef.current !== requestKey/);
  assert.match(page,/const payrollRequest = readIkPayrollAfterPeriod/);

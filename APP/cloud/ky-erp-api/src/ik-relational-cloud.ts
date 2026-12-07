@@ -177,6 +177,7 @@ function mapMonthly(row: Row): Row {
     roadAllowance: number(row.road_allowance),
     paymentChannel: paymentType,
     bankPaymentType: paymentType,
+    paymentType,
     bankAmount: number(row.bank_amount),
     cashAmount: number(row.cash_amount),
     baseEmployeeId: text(row.base_employee_id),
@@ -463,8 +464,8 @@ async function employeeBelongsToCompany(c: Context<AppEnv>, id: string, companyI
   );
 }
 
-async function audit(c: Context<AppEnv>, input: Row) {
-  await c.env.DB.prepare(
+function ikAuditStatement(c: Context<AppEnv>, input: Row) {
+  return c.env.DB.prepare(
     `INSERT INTO hr_monthly_audit_logs
       (id, main_company_id, period, employee_id, entity_type, action, summary, details_json, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -479,8 +480,11 @@ async function audit(c: Context<AppEnv>, input: Row) {
       text(input.summary),
       JSON.stringify(input.details || {}),
       nowIso(),
-    )
-    .run();
+    );
+}
+
+async function audit(c: Context<AppEnv>, input: Row) {
+  await ikAuditStatement(c, input).run();
 }
 
 async function getMonthly(c: Context<AppEnv>) {
@@ -500,6 +504,20 @@ export function calculatePermanentPaymentPlan(salaryValue: unknown, roadValue: u
   const total = Math.max(0, Math.round((number(salaryValue) + number(roadValue) + (hasReference ? 0 : Math.max(0, number(extraValue)))) * 100) / 100);
   const split = paymentSplitByTypeAndSource(paymentType, total, bankPlan);
   return { bank: split.bank, cash: split.cash, paymentType: split.mode === "ELDEN" ? "Elden" : split.mode === "BANKA" ? "Banka" : "Banka + Elden" };
+}
+
+// Permanent plan projections share the master payment channel and the
+// reference/EK calculation; old persisted cash amounts are not a second source.
+export function projectIkPermanentPlans(employees: Row[]): Row[] {
+  const byId = new Map(employees.map(employee => [text(employee.id), employee]));
+  return employees.map(employee => {
+    const reference = byId.get(text(employee.baseEmployeeId));
+    const pay = resolveReferencePay(employee.salary, reference?.salary, employee.extraPaymentAmount, Boolean(employee.baseEmployeeId));
+    const plan = calculatePermanentPaymentPlan(pay.actualSalary, employee.roadAllowance, pay.extra, Boolean(employee.baseEmployeeId), employee.bankPaymentType || employee.paymentChannel || employee.paymentType, employee.bankAmount);
+    return { ...employee, paymentType: plan.paymentType, paymentChannel: plan.paymentType, bankPaymentType: plan.paymentType,
+      bankAmount: plan.bank, cashAmount: plan.cash, effectiveBaseSalary: pay.salary, effectiveExtra: pay.extra,
+      fixedEntitlement: Math.round((plan.bank + plan.cash) * 100) / 100 };
+  });
 }
 
 function monthlyValues(body: Row, current: Row = {}) {
@@ -705,7 +723,7 @@ async function saveAdjustment(c: Context<AppEnv>) {
 
 // Referans maaşı veya sabit EK güncellendiğinde bağlı personelin gerçek
 // ücret tabanı bordrodan farklı kalmasın; eski hareket tutarlarını değiştirme.
-async function currentRealSalary(c: Context<AppEnv>, companyId: string, employeeId: string) {
+async function currentRealSalary(c: Context<AppEnv>, companyId: string, employeeId: string, movementDate = "") {
   const employee = await first(c, `SELECT salary,road_allowance,overtime_hourly_base
     FROM hr_monthly_employees WHERE id=? AND main_company_id=? LIMIT 1`, [employeeId, companyId]);
   if (!employee) return null;
@@ -715,11 +733,20 @@ async function currentRealSalary(c: Context<AppEnv>, companyId: string, employee
     ? await first(c, "SELECT salary FROM hr_monthly_employees WHERE id=? AND main_company_id=? LIMIT 1", [referenceId, companyId])
     : null;
   const real = resolveReferencePay(employee.salary, reference?.salary, card?.extra_payment_amount, Boolean(referenceId));
+  if (movementDate) {
+    const period = movementDate.slice(0,7);
+    const periodEnd = `${period}-${String(new Date(number(period.slice(0,4)),number(period.slice(5,7)),0).getDate()).padStart(2,"0")}`;
+    const [allEmployees, changes] = await Promise.all([monthlyRows(c,companyId), all(c,"SELECT employee_id,field_name,old_value,new_value,effective_date,created_at FROM ik_employee_change_history WHERE main_company_id=? AND effective_date>?",[companyId,periodEnd])]);
+    const calc = await personCardCalc(c,companyId,employeeId);
+    const projected = projectIkPermanentPlans(allEmployees.map(row=>applyHistoricalEmployeeValues(text(row.id)===employeeId ? {...row,deductionHourlyBase:calc.deductionHourlyBase} : row,changes,periodEnd)));
+    const dated = projected.find(row=>text(row.id)===employeeId);
+    if (dated) return { ...employee, realSalary: Boolean(dated.baseEmployeeId) ? number(dated.effectiveBaseSalary)+number(dated.effectiveExtra) : number(dated.salary), road_allowance:dated.roadAllowance, overtime_hourly_base:dated.overtimeHourlyBase, datedDeductionHourlyBase:dated.deductionHourlyBase };
+  }
   return { ...employee, realSalary: real.actualSalary };
 }
 
-async function overtimeAmountForEmployee(c: Context<AppEnv>, companyId: string, employeeId: string, hours: number, multiplierValue: unknown) {
-  const employee = await currentRealSalary(c, companyId, employeeId);
+async function overtimeAmountForEmployee(c: Context<AppEnv>, companyId: string, employeeId: string, hours: number, multiplierValue: unknown, movementDate = "") {
+  const employee = await currentRealSalary(c, companyId, employeeId, movementDate);
   if (!employee) return 0;
   const salary = number(employee.realSalary);
   const divisor = number(employee.overtime_hourly_base) || 225;
@@ -939,23 +966,23 @@ async function personCardCalc(c: Context<AppEnv>, companyId: string, employeeId:
   return parsePersonCardCalc(row);
 }
 
-async function savePersonCardCalc(c: Context<AppEnv>, companyId: string, employeeId: string, deductionHourlyBase: number) {
+function personCardCalcStatement(c: Context<AppEnv>, companyId: string, employeeId: string, deductionHourlyBase: number, timestamp: string) {
   const fileName = personCardCalcFileName(companyId, employeeId);
   const id = `ik-person-card-calc:${companyId}:${employeeId}`;
-  const data = JSON.stringify({ deductionHourlyBase, updatedAt: nowIso() });
-  await c.env.DB.prepare(`INSERT INTO json_store (id,scope,main_company_slug,file_name,data,created_at,updated_at)
+  const data = JSON.stringify({ deductionHourlyBase, updatedAt: timestamp });
+  return c.env.DB.prepare(`INSERT INTO json_store (id,scope,main_company_slug,file_name,data,created_at,updated_at)
     VALUES (?,?,?,?,?,?,?)
     ON CONFLICT(id) DO UPDATE SET scope=excluded.scope,main_company_slug=excluded.main_company_slug,file_name=excluded.file_name,data=excluded.data,updated_at=excluded.updated_at`)
-    .bind(id, IK_PERSON_CARD_CALC_SCOPE, null, fileName, data, nowIso(), nowIso()).run();
+    .bind(id, IK_PERSON_CARD_CALC_SCOPE, null, fileName, data, timestamp, timestamp);
 }
 
-async function absenceDeductionForEmployee(c: Context<AppEnv>, companyId: string, employeeId: string, mode: "DAY" | "HOUR", hoursValue: unknown): Promise<AbsenceDeductionResult> {
-  const employee = await currentRealSalary(c, companyId, employeeId);
+async function absenceDeductionForEmployee(c: Context<AppEnv>, companyId: string, employeeId: string, mode: "DAY" | "HOUR", hoursValue: unknown, movementDate = ""): Promise<AbsenceDeductionResult> {
+  const employee = await currentRealSalary(c, companyId, employeeId, movementDate);
   if (!employee) return { hours: 0, deductionDivisor: 300, salaryHourly: 0, salaryCut: 0, roadDaily: 0, roadCut: 0, total: 0 };
   const salary = Math.max(0, number(employee.realSalary));
   const road = Math.max(0, number(employee.road_allowance));
   const calc = await personCardCalc(c, companyId, employeeId);
-  const deductionDivisor = number(calc.deductionHourlyBase) || 300;
+  const deductionDivisor = number(employee.datedDeductionHourlyBase ?? calc.deductionHourlyBase) || 300;
   const salaryDaily = Math.round((salary / 30) * 100) / 100;
   const roadDaily = Math.round((road / 30) * 100) / 100;
   if (mode === "DAY") {
@@ -1015,10 +1042,10 @@ async function saveAdvancedFinance(c: Context<AppEnv>) {
 
   for (const employeeId of employeeIds) {
     const absence: AbsenceDeductionResult | null = isAbsence
-      ? await absenceDeductionForEmployee(c, companyId, employeeId, absenceMode, hourOrDay)
+      ? await absenceDeductionForEmployee(c, companyId, employeeId, absenceMode, hourOrDay, date)
       : null;
     const rowAmount = isOvertime
-      ? await overtimeAmountForEmployee(c, companyId, employeeId, hourOrDay, multiplier)
+      ? await overtimeAmountForEmployee(c, companyId, employeeId, hourOrDay, multiplier, date)
       : isAbsence ? number(absence?.total) : amount;
     if (rowAmount <= 0) return error(c, 400, "AMOUNT_REQUIRED", "Hesaplanan tutar sıfırdan büyük olmalıdır.");
     const storedHourOrDay = isAbsence && absenceMode === "DAY" ? 1 : hourOrDay;
@@ -1080,10 +1107,10 @@ async function updateAdvancedFinance(c: Context<AppEnv>) {
   if (isOvertime && hourOrDay <= 0) return error(c, 400, "OVERTIME_HOURS_REQUIRED", "Mesai saati sıfırdan büyük olmalıdır.");
   if (isAbsence && absenceMode === "HOUR" && (hourOrDay <= 0 || hourOrDay > 10)) return error(c, 400, "ABSENCE_HOURS_INVALID", "Eksik saat 0 dan büyük ve en fazla 10 saat olmalıdır.");
   const absence: AbsenceDeductionResult | null = isAbsence
-    ? await absenceDeductionForEmployee(c, companyId, employeeId, absenceMode, hourOrDay)
+    ? await absenceDeductionForEmployee(c, companyId, employeeId, absenceMode, hourOrDay, targetDate)
     : null;
   const amount = isOvertime
-    ? await overtimeAmountForEmployee(c, companyId, employeeId, hourOrDay, multiplier)
+    ? await overtimeAmountForEmployee(c, companyId, employeeId, hourOrDay, multiplier, targetDate)
     : isAbsence ? number(absence?.total) : number(body.amount ?? current.amount);
   if (amount <= 0) return error(c, 400, "AMOUNT_REQUIRED", "Tutar sıfırdan büyük olmalıdır.");
 
@@ -1283,6 +1310,7 @@ export function applyHistoricalEmployeeValues(employee: Row, changeRows: Row[] =
       const paymentType = text(oldValue) || "Banka + Elden";
       result.paymentChannel = paymentType;
       result.bankPaymentType = paymentType;
+      result.paymentType = paymentType;
     }
     if (field === "extraPaymentAmount") result.extraPaymentAmount = number(oldValue);
     if (field === "baseEmployeeId") result.baseEmployeeId = text(oldValue);
@@ -1445,11 +1473,11 @@ async function advancedMonth(c: Context<AppEnv>) {
     if (!fileName.startsWith(calcPrefix)) continue;
     calcByEmployee.set(fileName.slice(calcPrefix.length), parsePersonCardCalc(row));
   }
-  const currentEmployeesWithCalc = employees.map((employee) => ({
+  const currentEmployeesWithCalc = projectIkPermanentPlans(employees.map((employee) => ({
     ...employee,
     deductionHourlyBase: number(calcByEmployee.get(text(employee.id))?.deductionHourlyBase) || 300,
-  }));
-  const rawEmployeesWithCalc = currentEmployeesWithCalc.map((employee) => applyHistoricalEmployeeValues(employee, historyRows, periodEnd));
+  })));
+  const rawEmployeesWithCalc = projectIkPermanentPlans(currentEmployeesWithCalc.map((employee) => applyHistoricalEmployeeValues(employee, historyRows, periodEnd)));
   const cardsByEmployee = new Map(cards.map((row) => [text(row.employee_id), row]));
   const profileByEmployee = new Map(profiles.map((row) => [text(row.employee_id), row]));
   const complianceByEmployee = new Map(compliance.map((row) => [text(row.employee_id), row]));
@@ -1528,7 +1556,7 @@ async function advancedMonth(c: Context<AppEnv>) {
       personelKodu: text(card.personel_kodu) || text(employee.code),
       activePassive: text(card.active_passive) || text(employee.status),
       periodEmploymentState: employmentStateAtPeriod(employee, card, period),
-      paymentType: text(card.payment_type) || text(employee.bankPaymentType),
+      paymentType: text(employee.bankPaymentType),
       sgkFollow,
       sgkStatus: sgkFollow ? "VAR" : "YOK",
       sgkDays,
@@ -1643,7 +1671,7 @@ async function advancedPayroll(c: Context<AppEnv>, selectedYear?: number, select
   const month = selectedMonth || number(c.req.query("month")) || new Date().getMonth() + 1;
   const period = `${year}-${String(month).padStart(2, "0")}`;
   const periodEnd = `${period}-${String(new Date(year, month, 0).getDate()).padStart(2, "0")}`;
-  const [currentEmployees, saved, adjustments, cards, historyRows, closeRows, monthlyControlLogs] = await Promise.all([
+  const [currentEmployees, saved, adjustments, cards, historyRows, closeRows, monthlyControlLogs, compensationChanges] = await Promise.all([
     monthlyRows(c, companyId),
     payrollRows(c, companyId),
     adjustmentRows(c, companyId),
@@ -1651,8 +1679,9 @@ async function advancedPayroll(c: Context<AppEnv>, selectedYear?: number, select
     all(c, "SELECT employee_id,field_name,old_value,new_value,effective_date,created_at FROM ik_employee_change_history WHERE main_company_id=? AND effective_date>? ORDER BY effective_date DESC,created_at DESC", [companyId, periodEnd]).catch(() => []),
     all(c, "SELECT is_locked FROM ik_monthly_close WHERE main_company_id=? AND period_year=? AND period_month=? LIMIT 1", [companyId, year, month]),
     all(c, "SELECT employee_id,details_json,created_at FROM hr_monthly_audit_logs WHERE main_company_id=? AND period=? AND entity_type='BORDRO' AND action='FINAL_CONTROL' ORDER BY created_at ASC", [companyId, period]),
+    all(c, "SELECT employee_id,field_name,effective_date,created_at FROM ik_employee_change_history WHERE main_company_id=? AND change_type='COMPENSATION'", [companyId]),
   ]);
-  const rawEmployees = currentEmployees.map((employee) => applyHistoricalEmployeeValues(employee, historyRows, periodEnd));
+  const rawEmployees = projectIkPermanentPlans(currentEmployees.map((employee) => applyHistoricalEmployeeValues(employee, historyRows, periodEnd)));
   const cardsByEmployee = new Map(cards.map((row) => [text(row.employee_id), row]));
   const employees = rawEmployees.filter((employee) => advancedEmployeeVisible(employee, cardsByEmployee.get(text(employee.id)) || {}, period));
   const byEmployee = new Map(saved.filter((row) => number(row.year) === year && number(row.month) === month).map((row) => [text(row.employeeId), row]));
@@ -1702,7 +1731,11 @@ async function advancedPayroll(c: Context<AppEnv>, selectedYear?: number, select
       text(reference?.updatedAt), text(reference?.cardUpdatedAt),
     ].filter(Boolean).sort().at(-1) || "";
     const savedControlAt = text(latestMonthPlan?.savedAt || row?.updatedAt);
-    const newerPermanentSource = Boolean(row && savedControlAt && sourceChangedAt > savedControlAt);
+    const relatedChanges = compensationChanges.filter(change => [text(employee.id), text(reference?.id)].includes(text(change.employee_id)) && HISTORICAL_PAYROLL_FIELDS.has(text(change.field_name)));
+    const effectiveChangeAt = relatedChanges.length
+      ? relatedChanges.filter(change => hrDateOnly(change.effective_date) <= periodEnd).map(change => text(change.created_at)).sort().at(-1) || ""
+      : sourceChangedAt;
+    const newerPermanentSource = Boolean(row && savedControlAt && effectiveChangeAt > savedControlAt);
     // CALCULATED durumu tek başına aylık EK'yi kalıcı hâle getirmez.
     const monthlyOverride = Boolean(row && !newerPermanentSource && (
       ["OVERRIDE", "MANUAL_APPROVED"].includes(savedStatus) ||
@@ -1749,6 +1782,13 @@ async function advancedPayroll(c: Context<AppEnv>, selectedYear?: number, select
   const totals = lines.reduce((sum, row) => ({ bank: sum.bank + number(row.final.bank), cash: sum.cash + number(row.final.cash), total: sum.total + number(row.final.total) }), { bank: 0, cash: 0, total: 0 });
   return okData(c, { mainCompanyId: companyId, year, month, policy: { roadByActualPresence: true, defaultOvertimeBase: 225, advanceFirstFromCash: false, deductionRespectsSource: true, legalDeductionsAreMovements: true }, lines, totals });
 }
+
+export const IK_PERSON_CARD_VERSION_GUARD_SQL = `INSERT INTO hr_monthly_employees(id,main_company_id,full_name)
+    SELECT ?,?,NULL WHERE NOT EXISTS (
+      SELECT 1 FROM hr_monthly_employees e
+      LEFT JOIN ik_person_card_settings s ON s.employee_id=e.id AND s.main_company_id=e.main_company_id
+      WHERE e.id=? AND e.main_company_id=? AND COALESCE(e.updated_at,'')=? AND COALESCE(s.updated_at,'')=?
+    )`;
 
 async function savePersonCard(c: Context<AppEnv>) {
   const body = await bodyOf(c);
@@ -1836,7 +1876,12 @@ async function savePersonCard(c: Context<AppEnv>) {
   body.exitDate = effectiveExitDate;
   body.activePassive = activePassive;
   body.status = activePassive;
-  await c.env.DB.prepare(
+  const timestamp = nowIso();
+  const value = monthlyValues({ ...current, ...body, baseEmployeeId, extraPaymentAmount,
+    code: body.personelKodu || body.code || current.code,
+    bankPaymentType: body.paymentType || current.bank_payment_type,
+    sgkStatus: body.sgkFollow === false ? "YOK" : "VAR" }, current);
+  const cardStatement = c.env.DB.prepare(
     `INSERT INTO ik_person_card_settings (
        employee_id,main_company_id,card_no,identity_no,payroll_included,card_source,personel_kodu,exit_date,
        active_passive,work_type,sgk_follow,payment_type,note,phone,extra_payment_label,extra_payment_amount,
@@ -1872,12 +1917,11 @@ async function savePersonCard(c: Context<AppEnv>) {
     employeeId, companyId, cardNo, text(body.identityNo), body.payrollIncluded === false ? 0 : 1,
     text(body.cardSource) || "TNF", text(body.personelKodu || body.code), effectiveExitDate,
     activePassive, text(body.workType) || "AYLIK",
-    body.sgkFollow === null ? 2 : body.sgkFollow === false ? 0 : 1, text(body.paymentType) || "BANKA_ELDEN",
+    body.sgkFollow === null ? 2 : body.sgkFollow === false ? 0 : 1, value.bankPaymentType,
     text(body.note), text(body.phone), "EK", extraPaymentAmount, baseEmployeeId, legalType,
     legalType !== "YOK" && legalAmount > 0 ? 1 : 0, legalAmount, legalSource,
-    text(body.legalStartPeriod ?? currentCard?.legal_start_period), text(body.legalEndPeriod ?? currentCard?.legal_end_period), text(body.garnishmentNote ?? currentCard?.garnishment_note), nowIso(),
-  ).run();
-  await savePersonCardCalc(c, companyId, employeeId, deductionHourlyBase);
+    text(body.legalStartPeriod ?? currentCard?.legal_start_period), text(body.legalEndPeriod ?? currentCard?.legal_end_period), text(body.garnishmentNote ?? currentCard?.garnishment_note), timestamp,
+  );
   const profileStatements: D1PreparedStatement[] = [
     c.env.DB.prepare(`INSERT INTO ik_person_hr_profiles(employee_id,main_company_id,personnel_status,updated_by,updated_at)
       VALUES (?,?,?,?,?) ON CONFLICT(employee_id) DO UPDATE SET
@@ -1894,13 +1938,17 @@ async function savePersonCard(c: Context<AppEnv>) {
         .bind(companyId, employeeId, period, sgkCovered ? 1 : 0, sgkDays, text(body.sgkNote), text(body.userName) || "IK", nowIso()),
     );
   }
-  await c.env.DB.batch(profileStatements);
-  await updateMonthlyEmployeeFromCard(c, employeeId, companyId, { ...body, baseEmployeeId, extraPaymentAmount }, current);
-
-  const [updatedEmployee, updatedCard] = await Promise.all([
-    first(c, "SELECT * FROM hr_monthly_employees WHERE id=? AND main_company_id=? LIMIT 1", [employeeId, companyId]),
-    first(c, "SELECT * FROM ik_person_card_settings WHERE employee_id=? AND main_company_id=? LIMIT 1", [employeeId, companyId]),
-  ]);
+  const statements: D1PreparedStatement[] = [
+    cardStatement,
+    personCardCalcStatement(c, companyId, employeeId, deductionHourlyBase, timestamp),
+    ...profileStatements,
+    monthlyEmployeeCardStatement(c, employeeId, companyId, value, timestamp),
+  ];
+  const updatedEmployee = { salary: value.salary, road_allowance: value.roadAllowance,
+    bank_payment_type: value.bankPaymentType, bank_amount: value.bankAmount, cash_amount: value.cashAmount,
+    overtime_hourly_base: value.overtimeHourlyBase, hire_date: value.hireDate, status: value.status };
+  const updatedCard = { extra_payment_amount: extraPaymentAmount, base_employee_id: baseEmployeeId,
+    exit_date: effectiveExitDate, active_passive: activePassive };
   const trackedChanges = [
     ["salary", number(current.salary), number(updatedEmployee?.salary)],
     ["roadAllowance", number(current.road_allowance), number(updatedEmployee?.road_allowance)],
@@ -1926,20 +1974,20 @@ async function savePersonCard(c: Context<AppEnv>) {
         text(body.changeNote || body.note) || "İK personel / ücret kartı güncellendi",
         text(body.userId || body.userName) || "IK", nowIso(),
       ));
-    await c.env.DB.batch(historyStatements);
+    statements.push(...historyStatements);
 
-    const compensationChanged = trackedChanges.some(([field]) => ["salary","roadAllowance","bankPaymentType","bankAmount","cashAmount"].includes(String(field)));
+    const compensationChanged = trackedChanges.some(([field]) => ["salary","roadAllowance","bankPaymentType","bankAmount","cashAmount","extraPaymentAmount","baseEmployeeId"].includes(String(field)));
     if (compensationChanged) {
-      await c.env.DB.prepare(`INSERT INTO hr_salary_contracts
+      statements.push(c.env.DB.prepare(`INSERT INTO hr_salary_contracts
         (id,employee_id,salary,road_allowance,bank_payment_type,bank_amount,cash_amount,contract_type,contract_start,contract_end,effective_date,note,created_at)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(
           crypto.randomUUID(), employeeId, number(updatedEmployee?.salary), number(updatedEmployee?.road_allowance),
           text(updatedEmployee?.bank_payment_type) || "BANKA_ELDEN", number(updatedEmployee?.bank_amount), number(updatedEmployee?.cash_amount),
           "İK ücret değişikliği", effectiveDate, null, effectiveDate,
-          text(body.changeNote || body.note) || "İK ücret / ödeme planı güncellendi", nowIso(),
-        ).run();
+          text(body.changeNote || body.note) || "İK ücret / ödeme planı güncellendi", timestamp,
+        ));
     }
-    await audit(c, {
+    statements.push(ikAuditStatement(c, {
       mainCompanyId: companyId,
       period: effectiveDate.slice(0, 7),
       employeeId,
@@ -1947,16 +1995,42 @@ async function savePersonCard(c: Context<AppEnv>) {
       action: "PERSON_CARD_UPDATE",
       summary: `${trackedChanges.length} personel/ücret alanı güncellendi.`,
       details: { effectiveDate, changes: trackedChanges.map(([field, before, after]) => ({ field, before, after })) },
-    });
+    }));
   }
 
-  const freshVersionRow = await first(c, `SELECT e.code,e.updated_at,s.updated_at AS card_updated_at
+  if (trackedChanges.some(([field]) => HISTORICAL_PAYROLL_FIELDS.has(String(field)))) {
+    const effectiveLock = await rejectAdvancedPeriodLocked(c, companyId, number(effectiveDate.slice(0,4)), number(effectiveDate.slice(5,7)));
+    if (effectiveLock) return effectiveLock;
+  }
+  // D1 batch is transactional: no partial card, settings, history or audit writes.
+  // No-op if the read versions still match. A missing/deleted or changed row
+  // deliberately violates the existing NOT NULL constraint and aborts the entire D1 batch.
+  const guard = c.env.DB.prepare(IK_PERSON_CARD_VERSION_GUARD_SQL)
+    .bind(employeeId,companyId,employeeId,companyId,text(current.updated_at),text(currentCard?.updated_at));
+  try {
+    await c.env.DB.batch([guard,...statements]);
+  } catch (writeError) {
+    const latest = await first(c,`SELECT e.updated_at,s.updated_at AS card_updated_at FROM hr_monthly_employees e
+      LEFT JOIN ik_person_card_settings s ON s.employee_id=e.id AND s.main_company_id=e.main_company_id
+      WHERE e.id=? AND e.main_company_id=?`,[employeeId,companyId]);
+    if (!latest || text(latest.updated_at)!==text(current.updated_at) || text(latest.card_updated_at)!==text(currentCard?.updated_at))
+      return error(c,409,"PERSONNEL_VERSION_CONFLICT","Kart başka bir oturumda değişti. Hiçbir kısmi yazım yapılmadı; kartı yenileyin.");
+    throw writeError;
+  }
+  const freshVersionRow = await first(c, `SELECT e.*,s.extra_payment_amount,s.base_employee_id,s.legal_deduction_type,s.garnishment_active,s.garnishment_amount,s.garnishment_source,s.legal_start_period,s.legal_end_period,s.garnishment_note,s.updated_at AS card_updated_at
       FROM hr_monthly_employees e
       LEFT JOIN ik_person_card_settings s ON s.employee_id=e.id AND s.main_company_id=e.main_company_id
       WHERE e.id=? AND e.main_company_id=? LIMIT 1`, [employeeId, companyId]);
   const freshVersion = [text(freshVersionRow?.updated_at), text(freshVersionRow?.card_updated_at)].filter(Boolean).sort().at(-1) || "";
+  if (!freshVersionRow || freshVersion !== timestamp) return error(c, 409, "PERSONNEL_VERSION_CONFLICT", "Kart kaydı başka bir güncellemeyle çakıştı. Güncel kartı yeniden okuyun.");
   return okData(c, {
     employeeId, saved: true, code: text(freshVersionRow?.code), version: freshVersion, updatedAt: freshVersion,
+    mainCompanyId: companyId, masterCard: {
+      ...mapMonthly(freshVersionRow || {}), cardNo, identityNo: text(body.identityNo), phone: text(body.phone),
+      payrollIncluded: body.payrollIncluded !== false, exitDate: effectiveExitDate, activePassive, personnelStatus, deductionHourlyBase,
+      effectiveBaseSalary: baseEmployee ? referenceSalary : value.salary, effectiveExtra: extraPaymentAmount,
+      fixedEntitlement: Math.round((value.bankAmount + value.cashAmount) * 100) / 100,
+    },
     baseEmployeeId, extraPaymentAmount,
     legalDeductionType: legalType, garnishmentSource: legalSource,
     overtimeHourlyBase, deductionHourlyBase,
@@ -2202,28 +2276,42 @@ async function saveAdvancedBulkCompensation(c: Context<AppEnv>) {
   for (const row of rows) {
     const oldSalary = number(row.salary);
     const oldRoad = number(row.road_allowance);
-    const nextSalary = action === "SALARY_PERCENT" ? Math.max(0, Math.round(oldSalary * (1 + percent / 100) * 100) / 100) : oldSalary;
+    const hasReference = Boolean(text(row.base_employee_id));
+    const oldPay = resolveReferencePay(oldSalary, row.reference_salary, row.extra_payment_amount, hasReference);
+    const nextSalary = action === "SALARY_PERCENT" ? Math.max(0, Math.round(oldPay.actualSalary * (1 + percent / 100) * 100) / 100) : oldSalary;
     const nextRoad = action === "ROAD_SET"
       ? Math.max(0, Math.round(value * 100) / 100)
       : action === "ROAD_PERCENT" ? Math.max(0, Math.round(oldRoad * (1 + percent / 100) * 100) / 100) : oldRoad;
     const field = action === "SALARY_PERCENT" ? "salary" : "roadAllowance";
-    const before = action === "SALARY_PERCENT" ? oldSalary : oldRoad;
+    const before = action === "SALARY_PERCENT" ? oldPay.actualSalary : oldRoad;
     const after = action === "SALARY_PERCENT" ? nextSalary : nextRoad;
     if (Math.abs(after - before) <= 0.001) continue;
 
-    const hasReference = Boolean(text(row.base_employee_id));
-    // Linked salary-percentage policy is unchanged; road-only changes use effective reference pay.
-    const planSalary = hasReference && action !== "SALARY_PERCENT"
-      ? resolveReferencePay(nextSalary, row.reference_salary, row.extra_payment_amount, true).actualSalary
-      : nextSalary;
-    const plan = calculatePermanentPaymentPlan(planSalary, nextRoad, row.extra_payment_amount, hasReference, row.bank_payment_type, row.bank_amount);
+    let nextExtra = number(row.extra_payment_amount);
+    if (hasReference && action === "SALARY_PERCENT") {
+      if (row.reference_salary === null || row.reference_salary === undefined) return error(c, 409, "REFERENCE_EMPLOYEE_MISSING", "Referans personel bulunamadı. Toplu ücret işlemi yapılmadı.");
+      const referenceRow = rows.find(candidate => text(candidate.id) === text(row.base_employee_id));
+      if (referenceRow?.base_employee_id) return error(c, 409, "REFERENCE_CHAIN_REVIEW_REQUIRED", "Zincirli referans maaşları tekli karttan düzenleyin. Toplu işlem yapılmadı.");
+      const nextReference = referenceRow ? Math.round(number(row.reference_salary) * (1 + percent / 100) * 100) / 100 : number(row.reference_salary);
+      nextExtra = Math.round((nextSalary - nextReference) * 100) / 100;
+      if (nextExtra < 0) return error(c, 409, "REFERENCE_SALARY_EXCEEDS_REAL", "Toplu artış sonucu gerçek maaş referansın altına düşüyor. Hiçbir kayıt değiştirilmedi.");
+      if (nextExtra !== number(row.extra_payment_amount)) {
+        statements.push(c.env.DB.prepare("UPDATE ik_person_card_settings SET extra_payment_amount=?,updated_at=? WHERE employee_id=? AND main_company_id=?")
+          .bind(nextExtra, timestamp, text(row.id), companyId));
+        statements.push(c.env.DB.prepare(`INSERT INTO ik_employee_change_history
+          (id,main_company_id,employee_id,change_type,field_name,old_value,new_value,effective_date,note,actor_user_id,created_at)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?)`).bind(crypto.randomUUID(), companyId, text(row.id), "COMPENSATION", "extraPaymentAmount", text(row.extra_payment_amount), text(nextExtra), effectiveDate, note, text(body.userId || body.userName) || "IK", timestamp));
+      }
+    }
+    const planSalary = hasReference && action !== "SALARY_PERCENT" ? oldPay.actualSalary : nextSalary;
+    const plan = calculatePermanentPaymentPlan(planSalary, nextRoad, nextExtra, hasReference, row.bank_payment_type, row.bank_amount);
     statements.push(
       c.env.DB.prepare("UPDATE hr_monthly_employees SET salary=?,road_allowance=?,bank_amount=?,cash_amount=?,updated_at=? WHERE id=? AND main_company_id=?")
         .bind(nextSalary, nextRoad, plan.bank, plan.cash, timestamp, text(row.id), companyId),
       c.env.DB.prepare(`INSERT INTO ik_employee_change_history
         (id,main_company_id,employee_id,change_type,field_name,old_value,new_value,effective_date,note,actor_user_id,created_at)
         VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
-        .bind(crypto.randomUUID(), companyId, text(row.id), "COMPENSATION", field, text(before), text(after), effectiveDate, note, text(body.userId || body.userName) || "IK", timestamp),
+        .bind(crypto.randomUUID(), companyId, text(row.id), "COMPENSATION", field, text(action === "SALARY_PERCENT" ? oldSalary : before), text(after), effectiveDate, note, text(body.userId || body.userName) || "IK", timestamp),
       c.env.DB.prepare(`INSERT INTO hr_salary_contracts
         (id,employee_id,salary,road_allowance,bank_payment_type,bank_amount,cash_amount,contract_type,contract_start,contract_end,effective_date,note,created_at)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
@@ -2258,10 +2346,8 @@ async function saveAdvancedBulkCompensation(c: Context<AppEnv>) {
   return okData(c, { changed: preview.length, rows: preview, effectiveDate, action, note });
 }
 
-async function updateMonthlyEmployeeFromCard(c: Context<AppEnv>, employeeId: string, companyId: string, body: Row, current: Row) {
-  const merged: Row = { ...current, ...body, code: body.personelKodu || body.code || current.code, bankPaymentType: body.paymentType || current.bank_payment_type, sgkStatus: body.sgkFollow === false ? "YOK" : "VAR", status: body.activePassive || body.status || current.status };
-  const value = monthlyValues(merged, current);
-  await c.env.DB.prepare("UPDATE hr_monthly_employees SET code=?,full_name=?,department=?,title=?,work_type=?,sgk_status=?,status=?,hire_date=?,salary=?,road_allowance=?,bank_payment_type=?,bank_amount=?,cash_amount=?,overtime_hourly_base=?,annual_leave_entitlement=?,annual_leave_carryover=?,note=?,updated_at=? WHERE id=? AND main_company_id=?").bind(value.code || null, value.fullName, value.department, value.title, value.workType, value.sgkStatus, value.status, value.hireDate, value.salary, value.roadAllowance, value.bankPaymentType, value.bankAmount, value.cashAmount, value.overtimeHourlyBase, value.annualLeaveEntitlement, value.annualLeaveCarryover, value.note, nowIso(), employeeId, companyId).run();
+function monthlyEmployeeCardStatement(c: Context<AppEnv>, employeeId: string, companyId: string, value: ReturnType<typeof monthlyValues>, timestamp: string) {
+  return c.env.DB.prepare("UPDATE hr_monthly_employees SET code=?,full_name=?,department=?,title=?,work_type=?,sgk_status=?,status=?,hire_date=?,salary=?,road_allowance=?,bank_payment_type=?,bank_amount=?,cash_amount=?,overtime_hourly_base=?,annual_leave_entitlement=?,annual_leave_carryover=?,note=?,updated_at=? WHERE id=? AND main_company_id=?").bind(value.code || null, value.fullName, value.department, value.title, value.workType, value.sgkStatus, value.status, value.hireDate, value.salary, value.roadAllowance, value.bankPaymentType, value.bankAmount, value.cashAmount, value.overtimeHourlyBase, value.annualLeaveEntitlement, value.annualLeaveCarryover, value.note, timestamp, employeeId, companyId);
 }
 
 async function saveAdvancedPayrollOverride(c: Context<AppEnv>) {

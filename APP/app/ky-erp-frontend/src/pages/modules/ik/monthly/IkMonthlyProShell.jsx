@@ -28,7 +28,7 @@ export default function IkMonthlyProShell({
   children,
 }) {
   const reviewDone = periodPrepared && balanced && issueCount === 0;
-  const payrollReady = periodPrepared && balanced && payrollCount > 0;
+  const payrollReady = reviewDone && payrollCount > 0;
   const stages = [
     { label: "Dönem Hazırlığı", done: periodPrepared, active: !periodPrepared },
     { label: "Kontrol", done: reviewDone, active: periodPrepared && !reviewDone },
@@ -46,7 +46,7 @@ export default function IkMonthlyProShell({
         </div>
         <div className="ik-pro-period-panel">
           <div className="ik-pro-period-fields">
-            <label>Yıl<select value={year} onChange={(event) => onPeriodChange(Number(event.target.value), month)}>{[2025, 2026, 2027, 2028].map((item) => <option key={item}>{item}</option>)}</select></label>
+            <label>Yıl<select value={year} onChange={(event) => onPeriodChange(Number(event.target.value), month)}>{Array.from({length:Math.max(2028,new Date().getFullYear()+2,year)-2019},(_,i)=>2020+i).map((item) => <option key={item}>{item}</option>)}</select></label>
             <label>Ay<select value={month} onChange={(event) => onPeriodChange(year, Number(event.target.value))}>{months.map((item, index) => <option key={item} value={index + 1}>{item}</option>)}</select></label>
           </div>
           <div className="ik-pro-status-row">

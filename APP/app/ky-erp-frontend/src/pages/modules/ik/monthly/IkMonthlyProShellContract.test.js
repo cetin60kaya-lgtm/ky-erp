@@ -33,7 +33,8 @@ test("monthly HR uses the professional command shell without replacing payroll r
   assert.match(monthly, /IkMonthlyProShell/);
   assert.match(monthly, /periodPrepared=\{periodPrepared\}/);
   assert.match(monthly, /balanced=\{periodPrepared && balanced\}/);
-  assert.match(monthly, /payrollCount=\{payrollRows\.length\}/);
+  assert.match(monthly, /payrollCount=\{scopeReady \? payrollRows\.length : 0\}/);
+  assert.match(monthly, /scopeReady && page === "personel"/);
   assert.doesNotMatch(monthly, /paidCount=/);
   assert.match(monthly, /renderBordro\(\)/);
   assert.match(monthly, /renderEvrak\(\)/);

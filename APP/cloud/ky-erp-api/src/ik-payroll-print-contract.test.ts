@@ -100,7 +100,7 @@ test("IK reference person stays informational while overtime uses the employee r
 
   assert.match(page, /baseEmployeeId \? rawEmployees\.find/);
   assert.match(page, /const employee = rawEmployees\.find/);
-  assert.match(page, /const baseSalary = num\(employee\.salary\)/);
+  assert.match(page, /const baseSalary = payrollCompensation\(employee, rawEmployees\)\.actualSalary/);
   assert.match(cloud, /async function currentRealSalary/);
   assert.match(cloud, /SELECT base_employee_id,extra_payment_amount FROM ik_person_card_settings/);
   assert.match(cloud, /const real = resolveReferencePay\(employee\.salary, reference\?\.salary/);

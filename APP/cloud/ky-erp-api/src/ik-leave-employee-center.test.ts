@@ -67,7 +67,7 @@ test("annual leave uses the same canonical ledger in Personnel and Annual Leave 
   assert.match(worker, /requireIkWriteAccess\(c, body, "approve"\)/);
   assert.match(worker, /salaryDeductionApplied: false/);
   assert.match(worker, /c\.env\.DB\.batch\(writeStatements\)/);
-  assert.match(ui, /const canonical = leaveEmployeeMap\.get\(employee\.id\)/);
+  assert.match(ui, /const canonical = leaveCenterWarning \? null : leaveEmployeeMap\.get\(employee\.id\)/);
   assert.match(ui, /advanceLeaveApproved/);
   assert.match(ui, /advanceLeaveReason/);
 });
