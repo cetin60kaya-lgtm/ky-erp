@@ -55,7 +55,7 @@ export async function readDesenArchiveComparison(c:Context<Env>,slug:string,mode
  const current=await exactEvidence(c,slug,model,text(input.companyId),text(input.assetId),text(input.locationId),true,bytes=>{content=bytes});
  const p=current.proof;
  if(!content||!archiveSha(input.sha256)||text(input.sha256).toLowerCase()!==p.sha256||text(input.providerFileId)!==p.providerFileId||text(input.providerModifiedAt)!==p.providerModifiedAt||text(input.relativePath)!==p.relativePath||input.role!=="PLACEMENT")throw Error("ARCHIVE_PREVIEW_CHANGED");
- return new Response(content,{headers:{"Content-Type":"application/pdf","Cache-Control":"private,no-store","X-Content-Type-Options":"nosniff"}});
+ return new Response(new Uint8Array(content).buffer,{headers:{"Content-Type":"application/pdf","Cache-Control":"private,no-store","X-Content-Type-Options":"nosniff"}});
 }
 export async function reviewDesenArchiveFile(c:Context<Env>,slug:string,actor:string,model:Row,input:Row){
  if(!actor)throw Error("ARCHIVE_OPERATOR_REQUIRED");
