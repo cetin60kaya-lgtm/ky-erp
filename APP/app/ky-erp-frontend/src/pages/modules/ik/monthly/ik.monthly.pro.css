@@ -2998,3 +2998,24 @@
 /* A successful save is a short acknowledgement, not an overlay or banner. */
 .ik-operation-feedback.compact-success{top:70px;right:18px;left:auto;width:auto;max-width:calc(100vw - 36px);padding:8px 14px;gap:0;box-shadow:0 2px 8px #12263b15;border-radius:7px;pointer-events:none;font-size:13px}
 @media(max-width:600px){.ik-operation-feedback.compact-success{top:12px;right:12px;left:auto;max-width:calc(100vw - 24px)}}
+
+/* Real person-card tabs, not anchor jumps. The toolbar and footer occupy their own rows. */
+.modal-bg .personnel-card-dialog .ik-dialog-toolbar{flex:0 0 auto;min-width:0;padding:8px 12px 0;background:#fff;border-bottom:1px solid #dce5ee}
+.modal-bg .personnel-card-dialog .ik-card-toolbar .person-modal-nav{margin:0 0 6px;padding:6px 8px}
+.modal-bg .personnel-card-dialog .ik-card-toolbar .person-modal-nav small{display:none}
+.modal-bg .personnel-card-dialog .ik-card-tabs{position:static;display:flex;gap:6px;margin:0;padding:0 0 8px;border:0;flex-wrap:wrap}
+.modal-bg .personnel-card-dialog .ik-card-tabs [aria-selected="true"]{background:#e5edff;border-color:#abc2f6;color:#174aa7;font-weight:700}
+.modal-bg .personnel-card-dialog [role="tabpanel"][hidden],.modal-bg .personnel-card-dialog .ik-card-single-panel[hidden]{display:none!important}
+.modal-bg .personnel-card-dialog .ik-card-single-panel{display:block}
+.modal-bg .personnel-card-dialog .ik-card-single-panel .form{grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr))}
+.modal-bg .personnel-card-dialog .ik-card-single-panel .form>.half{grid-column:auto}
+.modal-bg .personnel-card-dialog .ik-card-single-panel .form>.wide{grid-column:1/-1}
+.modal-bg .personnel-card-dialog .ik-card-single-panel .admin-personnel-box{margin:0}
+.modal-bg .personnel-card-dialog .ik-person-save-inline{max-width:min(440px,45vw);white-space:normal;overflow-wrap:anywhere;font-size:12px}
+.modal-bg .personnel-card-dialog .ik-person-save-inline:empty{display:none}
+.ik-monthly-pro :is(.ik-pro-roster-item,.ik-leave-roster-row).ik-sgk-missing,.modal-bg .prepayroll-dialog .payroll-person-rail-list button.ik-sgk-missing{background:#fff2eb;border-left:4px solid #c65d32}
+.ik-monthly-pro :is(.ik-pro-roster-item,.ik-leave-roster-row).ik-sgk-unknown,.modal-bg .prepayroll-dialog .payroll-person-rail-list button.ik-sgk-unknown{background:#fff7df;border-left:4px solid #b58726}
+.ik-monthly-pro :is(.ik-pro-roster-item,.ik-leave-roster-row).ik-sgk-missing.active,.modal-bg .prepayroll-dialog .payroll-person-rail-list button.ik-sgk-missing.active{outline:2px solid #4476cf;outline-offset:-2px}
+.ik-monthly-pro tr.ik-sgk-missing>td:first-child{border-left:4px solid #c65d32;background:#fff2eb}
+.ik-monthly-pro tr.ik-sgk-unknown>td:first-child{border-left:4px solid #b58726;background:#fff7df}
+@media(max-width:580px){.modal-bg .personnel-card-dialog .ik-dialog-toolbar{padding:6px 8px 0}.modal-bg .personnel-card-dialog .ik-card-tabs .btn{flex:1 1 42%;min-height:32px;font-size:12px}.modal-bg .personnel-card-dialog .ik-card-single-panel .form{grid-template-columns:1fr}}

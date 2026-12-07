@@ -484,3 +484,16 @@ test("person and final payroll successful writes use only one short auto-dismiss
   assert.match(monthly, /\["refresh-error","write-uncertain"\]/);
   assert.match(css, /\.ik-operation-feedback\.compact-success/);
 });
+
+test("person card uses separate tab panels with shared draft and navigation-only scroll reset", () => {
+ assert.match(monthly,/aria-selected=\{personCardTab===id\}/);
+ for (const id of ["ik-card-pay","ik-card-identity","ik-card-sgk","ik-card-admin"]) {
+   assert.ok(monthly.includes('hidden={personCardTab !== "'+id+'"}'));
+ }
+ assert.match(monthly,/resetKey=\{\x60\$\{modalDraft.id/);
+ assert.match(monthly,/if \(resetKey && bodyRef.current\) bodyRef.current.scrollTop = 0/);
+ assert.match(css,/\[role="tabpanel"\]\[hidden\]/);
+ assert.match(monthly,/cancelled \|\| operationRef.current \|\| busy \|\| modal/);
+ assert.match(monthly,/sgkRosterTone/);
+ assert.match(css,/\.ik-sgk-missing/);
+});
