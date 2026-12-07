@@ -3,14 +3,14 @@
   "target": "production",
   "component": "worker",
   "sourceBranch": "codex/model-uretim-kontrol-merkezi-final",
-  "sourceCommit": "3189745da83f784a8347a76b67825b58626a3177",
+  "sourceCommit": "7e05d6a84d0e6f5af35ee4506e4c306fe9846f89",
   "requestedAt": "2026-12-06",
-  "attempt": 79,
+  "attempt": 80,
   "scope": [
-    "PR788_ISNET_DIRECT_ERP_INTAKE",
+    "PR790_ISNET_INTAKE_FAIL_FAST",
     "NO_D1_MIGRATION_NO_FINANCIAL_POSTING"
   ],
-  "note": "PR #788 frontend and Worker CI 47671661378 passed; independent ERP intake and simplified transfer. Existing Drive archival gates retained for Drive writes; automatic archive consumer and live office acceptance remain open. No migration, financial posting or official send.",
+  "note": "PR #790 exact head CI 47680515453 passed; verified no overlap with intervening canonical changes; merged 7e05d6a. Production workflow re-tests combined Worker. Fail-fast, error receipt, auto replay pause; no migrations or financial posting. Live original intake acceptance outstanding.",
   "applyMigrations": false,
   "migrationApprovedByUser": false,
   "applyPhysical0062": false,
