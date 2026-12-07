@@ -1,5 +1,9 @@
 # KY ERP — PROJE KONTROL MERKEZİ
 
+## 07.12.2026 — KY DESEN Android/iPhone responsive düzen
+Tek /mobile/desen girişinde ayrı belge sınıfıyla global Mobile overflow:hidden etkisi kaldırıldı; uzun katalog ve giriş formları doğal dikey kayar. 320/360 küçük ekran, 390–430 telefon, tablet ve yatay ekran CSS; safe-area, 44–48px dokunma hedefleri, üç hızlı işlem, dar ekranda tek sütun, kartta kısa bilgi/listede tarih, tam ekran görsel/PDF açma ve büyütme, iPadOS cihaz türü tespiti. Telefon yönetimi de dar ekranda tam ekran ve aynı kayıtlarla çalışır. Turnstile dar ekranda compact, genişte flexible. Desteklemeyen tarayıcıda kendi kamera uygulamasıyla resmi QR bağlantısı açılır; yeni QR kütüphanesi veya ayrı APK/DB eklenmez. İmzalı cihaz, firma kapsamı, mevcut oturum/şifre ve dosya yayın kuralları değişmez. Fiziksel Android ve iOS kabulü ayrıca gereklidir.
+
+
 ## 07.12.2026 — KY DESEN gerçek tarayıcı CORS kabul hatası
 Kullanıcının DevTools kanıtı: /api/employee-portal/design-viewer/catalog OPTIONS yanıtı X-KYERP-Employee-Signature başlığını kabul etmiyor. #811 iç shell ve index CORS'u düzenledi; gerçek engel bütün /api/* isteklerinde OPTIONS'ı erken karşılayan main-entry-mail.ts gateway'inin sabit allowlist'iydi. Dört imzalı cihaz başlığı dış gateway'e eklendi; origin allowlist, auth, P-256 imza, nonce, firma ve dosya yayın kapsamı korunur. Gerçek Hono OPTIONS davranış testi ve yetkisiz POST regresyonu eklendi. Fiziksel cihazda model açılışı ayrı kabul.
 

@@ -54,3 +54,79 @@
 @media(max-width:390px){.ky-design-viewer{padding-left:12px;padding-right:12px}.kd-brand strong{font-size:20px}.kd-brand small{font-size:12px}.kd-view-card{gap:8px}.ky-design-viewer .kd-view-card .kd-catalog-card{padding:8px}}
 
 .kd-detail-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:16px 0 10px}.ky-design-viewer .kd-detail-tabs button{font-size:13px;padding:9px 4px;overflow-wrap:anywhere}.kd-detail-tabs button[aria-pressed=true]{background:#174FAE;color:#fff;border-color:#174FAE}
+
+/* DESEN's standalone document must scroll independently of ERP Mobile's
+   full-screen shell. Scope these overrides to the DESEN HTML entry. */
+html.ky-desen-document,html.ky-desen-document body,html.ky-desen-document #root{
+  height:auto;min-height:100%;margin:0;overflow:visible;
+}
+html.ky-desen-document body{background:#F4F7FB;overscroll-behavior-y:contain}
+html.ky-desen-document #root{min-height:100dvh}
+.ky-design-viewer{
+ width:100%;min-height:100dvh;
+ padding-top:max(12px,env(safe-area-inset-top,0px));
+ padding-left:max(16px,env(safe-area-inset-left,0px));
+ padding-right:max(16px,env(safe-area-inset-right,0px));
+ scroll-padding-bottom:calc(100px + env(safe-area-inset-bottom,0px));
+}
+.ky-design-viewer button,.ky-design-viewer a{min-width:0;max-width:100%;touch-action:manipulation}
+.kd-search-label{min-width:0}
+.kd-search-label input,.kd-search-label select{min-width:0;max-width:100%}
+.kd-search-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;align-items:stretch}
+.ky-design-viewer .kd-search-actions>button,.ky-design-viewer .kd-search-actions>a{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;min-height:64px;padding:10px 5px;text-align:center;line-height:1.25;font-size:13px}
+.ky-design-viewer .kd-search-actions>.kd-primary{background:#174FAE;color:white;border-color:#174FAE}
+.kd-filter-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.kd-notice{display:flex;flex-wrap:wrap;align-items:center;gap:10px;overflow-wrap:anywhere}
+.kd-notice>button{margin-left:auto}
+.kd-catalog-card,.kd-catalog-info,.kd-catalog-image{min-width:0}
+.kd-catalog-image>span{padding:6px;overflow-wrap:anywhere}
+.kd-model-counts{font-size:13px;color:#334155;font-weight:650}
+.kd-catalog-dates{display:grid;gap:4px}
+.kd-bottom{box-sizing:border-box;padding-left:max(8px,env(safe-area-inset-left,0px));padding-right:max(8px,env(safe-area-inset-right,0px))}
+.ky-design-viewer .kd-bottom a{min-height:54px;white-space:normal;text-align:center;line-height:1.15}
+.kd-toolbar{flex-shrink:0}
+.kd-image-scroll{flex:1 1 auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+.kd-image-scroll img{min-width:0}
+.kd-dialog .kd-toolbar>strong{flex:1}
+.kd-dialog .kd-toolbar button,.kd-dialog .kd-toolbar a{min-height:48px}
+.kd-dialog .kd-toolbar .kd-zoom-value{font-size:13px;color:#475569;min-width:42px;text-align:center}
+.kd-login,.kd-login *{box-sizing:border-box}
+.kd-login{width:100%;padding:max(16px,env(safe-area-inset-top,0px)) max(16px,env(safe-area-inset-right,0px)) max(20px,env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px))!important}
+.kd-login .kd-login-card{min-width:0;max-width:420px!important;padding:24px!important}
+.kd-login input,.kd-login select{font-size:16px!important;min-height:48px;max-width:100%}
+.kd-login .kd-turnstile{display:flex;justify-content:center;min-width:0;max-width:100%}
+.kd-login .kd-login-card>form{min-width:0}
+.kd-release-notice{padding-top:max(12px,env(safe-area-inset-top,0px))!important}
+@media(max-width:600px){
+ .ky-design-viewer{padding-left:max(12px,env(safe-area-inset-left,0px));padding-right:max(12px,env(safe-area-inset-right,0px))}
+ .ky-design-viewer header.kd-brand{margin-bottom:10px;gap:8px}
+ .kd-monogram{flex-basis:42px;height:42px;font-size:20px}
+ .kd-brand strong{font-size:19px}
+ .ky-design-viewer h1{font-size:21px}
+ .kd-catalog{gap:10px}
+ .ky-design-viewer .kd-catalog-card{grid-template-columns:minmax(86px,34%) minmax(0,1fr);gap:9px}
+ .kd-catalog-info strong{font-size:16px}
+ .kd-catalog-dates{gap:3px}
+ .kd-view-card .kd-catalog-dates{display:none}
+ .kd-view-card .kd-catalog-info{gap:4px}
+ .kd-view-card .kd-catalog-info strong{font-size:15px}
+ .kd-overlay{padding:0;align-items:stretch;justify-items:stretch}
+ .kd-dialog{width:100%;height:100dvh;max-height:100dvh;border-radius:0;min-height:0;overflow:auto;padding:max(12px,env(safe-area-inset-top,0px)) max(12px,env(safe-area-inset-right,0px)) max(12px,env(safe-area-inset-bottom,0px)) max(12px,env(safe-area-inset-left,0px))}
+ .kd-image-scroll{max-height:none;min-height:0}
+ .kd-file{min-height:60px}
+ .kd-detail-tabs{gap:4px}
+ .ky-design-viewer .kd-detail-tabs button{min-height:48px}
+}
+@media(max-width:360px){
+ .kd-login{padding-left:10px!important;padding-right:10px!important}
+ .kd-login .kd-login-card{padding:18px!important}
+ .kd-view-card{grid-template-columns:minmax(0,1fr)}
+ .kd-filter-grid{grid-template-columns:minmax(0,1fr)}
+ .ky-design-viewer .kd-search-actions>button,.ky-design-viewer .kd-search-actions>a{font-size:12px}
+ .ky-design-viewer .kd-bottom a{font-size:11px}
+}
+@media(max-height:560px) and (orientation:landscape){
+ .kd-login{justify-content:flex-start!important}
+ .kd-dialog{max-height:100dvh}
+ .kd-toolbar{gap:6px}
+}

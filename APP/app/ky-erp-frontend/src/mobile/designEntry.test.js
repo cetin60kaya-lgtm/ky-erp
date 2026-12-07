@@ -1,7 +1,7 @@
 import test from "node:test";
 import {setImmediate} from "node:timers";
 import assert from "node:assert/strict";
-import {designQrPath,designDeviceApproved,designRoleAllowed,createDesignImageGate,designEntryRoute} from "./designEntry.js";
+import {designQrPath,designDeviceApproved,designRoleAllowed,createDesignImageGate,designEntryRoute,designDeviceKind} from "./designEntry.js";
 test("only official canonical model QR, no external redirects or token query",()=>{
   assert.equal(designQrPath("https://kyerp.net/mobile/desen/model-1234"),"/mobile/desen/model-1234");
   for(const v of ["https://example.org/mobile/desen/model-1234","https://kyerp.net.evil.test/mobile/desen/model-1234","https://kyerp.net/mobile/desen/model-1234?token=abc","https://kyerp.net/?modelId=model-1234","javascript:alert(1)","https://kyerp.net/mobile/desen/short"])assert.equal(designQrPath(v),"");
@@ -47,4 +47,11 @@ test("Cloudflare clean URL and canonical QR resolve without navigation loops",()
   assert.deepEqual(designEntryRoute("/mobile/desen/model-1234"),{modelId:"model-1234",canonicalPath:"/mobile/desen/model-1234"});
   assert.equal(designEntryRoute("/mobile/desen/short"),null);
   assert.equal(designEntryRoute("/mobile/desen/../../other"),null);
+});
+
+test("Android, iPhone and desktop-mode iPad enroll as mobile; desktop and touch Windows stay workplace",()=>{
+ for(const ua of ["Mozilla Android","Mozilla iPhone","Mozilla iPad","Mozilla iPod"])assert.equal(designDeviceKind({userAgent:ua}),"MOBILE");
+ assert.equal(designDeviceKind({userAgent:"Mozilla Macintosh",platform:"MacIntel",maxTouchPoints:5}),"MOBILE");
+ assert.equal(designDeviceKind({userAgent:"Mozilla Macintosh",platform:"MacIntel",maxTouchPoints:0}),"WORKPLACE");
+ assert.equal(designDeviceKind({userAgent:"Mozilla Windows",platform:"Win32",maxTouchPoints:10}),"WORKPLACE");
 });
