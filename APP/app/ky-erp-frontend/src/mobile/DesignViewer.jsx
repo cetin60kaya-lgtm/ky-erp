@@ -219,9 +219,40 @@ export default function DesignViewer({modelId}){
     }catch(error){if(!controller.signal.aborted)setMessage(error?.message||"Dosya açılamadı.");}
     finally{if(!controller.signal.aborted)setBusyFile("");}
   }
-  if(!session)return <MobileLogin personnelOnly onLogin={()=>setSession(getStaffSession())}/>;
   const deviceStatus=account?.devices?.find(d=>d.id===device?.deviceId)?.status;
   const approved=designDeviceApproved(account,device);
+  // Account and device decisions remain independent; polling only reads the
+  // existing server decision. Never manufacture a local approval.
+  const waiting=Boolean(account&&(!account.accountApproved||deviceStatus==="PENDING"));
+  useEffect(()=>{
+    if(!session||!account||(!waiting&&!approved))return;
+    const controller=new AbortController();
+    let timer,checking=false;
+    const schedule=()=>{if(!controller.signal.aborted)timer=setTimeout(check,waiting?10000:30000);};
+    async function check(){
+      if(controller.signal.aborted||checking)return;
+      clearTimeout(timer);
+      if(document.visibilityState==="hidden"){schedule();return;}
+      checking=true;
+      try{
+        const fresh=await personnelRequest("employee-portal/account",{signal:controller.signal});
+        if(controller.signal.aborted)return;
+        const local=await trustedPersonnelDevice(fresh);
+        if(controller.signal.aborted)return;
+        if(fresh.userId!==account.userId||fresh.companySlug!==account.companySlug||designDeviceApproved(fresh,local)!==approved){
+          await reload();return;
+        }
+        const nextStatus=fresh.devices?.find(d=>d.id===local?.deviceId)?.status;
+        if(fresh.accountApproved!==account.accountApproved||nextStatus!==deviceStatus||fresh.occupation!==account.occupation||fresh.mobileEnabled!==account.mobileEnabled||fresh.workplaceEnabled!==account.workplaceEnabled){setAccount(fresh);setDevice(local);}
+      }catch(error){
+        if(!controller.signal.aborted&&[401,403].includes(error?.status)){await reload();return;}
+      }finally{checking=false;schedule();}
+    }
+    const focus=()=>{if(document.visibilityState!=="hidden")void check();};
+    document.addEventListener("visibilitychange",focus);schedule();
+    return()=>{controller.abort();clearTimeout(timer);document.removeEventListener("visibilitychange",focus);};
+  },[session,account,deviceStatus,waiting,approved,reload]);
+  if(!session)return <MobileLogin personnelOnly onLogin={()=>setSession(getStaffSession())}/>;
   const kind=/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent)?"MOBILE":"WORKPLACE";
   const eligible=designRoleAllowed(account?.occupation)&&(kind==="MOBILE"?account?.mobileEnabled:account?.workplaceEnabled);
   const showCatalog=!modelId&&approved&&!loading&&["home","models"].includes(tab);
@@ -234,8 +265,8 @@ export default function DesignViewer({modelId}){
     {loading?<p role="status">{modelId?"Model yükleniyor…":"Cihaz doğrulanıyor…"}</p>:null}
     {showCatalog?<DesignCatalog device={device} tab={tab}/>:null}
     {!model&&!approved&&account&&!loading?<section className="kd-card">
-      {!account.accountApproved?<p>Personel hesabınız onay bekliyor.</p>:null}
-      {deviceStatus==="PENDING"?<p>Telefonunuz onay bekliyor. Onaydan sonra Yenile'ye dokunun.</p>:null}
+      {!account.accountApproved?<p>Personel hesabınız firma yöneticisinin onayını bekliyor. Durum otomatik kontrol edilir.</p>:null}
+      {deviceStatus==="PENDING"?<p>Telefonunuz firma yetkilisinin onayını bekliyor. Onaylandığında ekran otomatik açılır.</p>:null}{deviceStatus==="DENIED"?<p>Cihaz talebi reddedildi. Firma yetkilisine danışın.</p>:null}{deviceStatus==="REVOKED"?<p>Bu cihazın onayı kaldırıldı.</p>:null}
       <button type="button" onClick={reload} disabled={loading}>Durumu yenile</button>
       {!eligible?<p>Bu görev veya cihaz türü için DESEN erişimi açık değil.</p>:null}
       {eligible&&account.accountApproved&&(!device||!deviceStatus||["REVOKED","DENIED"].includes(deviceStatus))?<button type="button" onClick={register}>Bu cihazı tanımla</button>:null}
