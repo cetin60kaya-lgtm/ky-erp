@@ -504,7 +504,8 @@ function monthlyValues(body: Row, current: Row = {}) {
     text(body.bankPaymentType ?? body.paymentChannel ?? current.bank_payment_type) ||
     "Banka + Elden";
   const enteredBank = Math.max(0, number(body.bankAmount ?? current.bank_amount));
-  const total = Math.max(0, salary + road);
+  const extra = text(body.baseEmployeeId) ? 0 : Math.max(0, number(body.extraPaymentAmount));
+  const total = Math.max(0, Math.round((salary + road + extra) * 100) / 100);
   const paymentUpper = upper(requestedPayment);
   const cashOnly = paymentUpper.includes("ELDEN") && !paymentUpper.includes("BANKA");
   const bankOnly = paymentUpper.includes("BANKA") && !paymentUpper.includes("ELDEN");
@@ -521,7 +522,7 @@ function monthlyValues(body: Row, current: Row = {}) {
     hireDate: hrDateOnly(body.hireDate ?? body.startDate ?? current.hire_date) || null,
     salary,
     roadAllowance: road,
-    bankPaymentType: bank > 0 && cash > 0 ? "Banka + Elden" : bank > 0 ? "Banka" : "Elden",
+    bankPaymentType: cashOnly ? "Elden" : bankOnly ? "Banka" : "Banka + Elden",
     bankAmount: bank,
     cashAmount: cash,
     overtimeHourlyBase: number(body.overtimeHourlyBase ?? body.overtimeBaseHours ?? current.overtime_hourly_base) || 225,
@@ -1785,10 +1786,10 @@ async function savePersonCard(c: Context<AppEnv>) {
   if (baseEmployee && Math.abs(Math.round((referenceSalary + extraPaymentAmount - actualSalary) * 100)) > 1) {
     return error(c, 409, "REFERENCE_EXTRA_TOTAL_MISMATCH", "Referanslı personelde gerçek maaş, referans maaş + sabit EK tutarına eşit olmalıdır.");
   }
-  const legalTypeRaw = upper(body.legalDeductionType);
+  const legalTypeRaw = upper(body.legalDeductionType ?? currentCard?.legal_deduction_type);
   const legalType = legalTypeRaw === "HACIZ" ? "HACIZ" : legalTypeRaw === "ICRA" ? "ICRA" : "YOK";
-  const legalAmount = legalType === "YOK" ? 0 : number(body.garnishmentAmount);
-  const legalSource = upper(body.garnishmentSource) === "ELDEN" ? "ELDEN" : "BANKA";
+  const legalAmount = legalType === "YOK" ? 0 : number(body.garnishmentAmount ?? currentCard?.garnishment_amount);
+  const legalSource = upper(body.garnishmentSource ?? currentCard?.garnishment_source) === "ELDEN" ? "ELDEN" : "BANKA";
   const personnelStatus = ["RETIRED","EMEKLI","EMEKLİ"].includes(upper(body.personnelStatus)) ? "RETIRED" : "NORMAL";
   const overtimeHourlyBase = number(body.overtimeHourlyBase ?? body.overtimeBaseHours ?? current.overtime_hourly_base) || 225;
   const deductionHourlyBase = number(body.deductionHourlyBase ?? currentCalc.deductionHourlyBase) || 300;
@@ -1872,7 +1873,7 @@ async function savePersonCard(c: Context<AppEnv>) {
     body.sgkFollow === null ? 2 : body.sgkFollow === false ? 0 : 1, text(body.paymentType) || "BANKA_ELDEN",
     text(body.note), text(body.phone), "EK", extraPaymentAmount, baseEmployeeId, legalType,
     legalType !== "YOK" && legalAmount > 0 ? 1 : 0, legalAmount, legalSource,
-    text(body.legalStartPeriod), text(body.legalEndPeriod), text(body.garnishmentNote), nowIso(),
+    text(body.legalStartPeriod ?? currentCard?.legal_start_period), text(body.legalEndPeriod ?? currentCard?.legal_end_period), text(body.garnishmentNote ?? currentCard?.garnishment_note), nowIso(),
   ).run();
   await savePersonCardCalc(c, companyId, employeeId, deductionHourlyBase);
   const profileStatements: D1PreparedStatement[] = [
@@ -4132,6 +4133,7 @@ async function ikRelationalAccess(c: Context<AppEnv>): Promise<Response | null> 
   )) return error(c, 410, "IK_LEGACY_WRITE_RETIRED", "Eski İK yazma yolu kapatıldı. Güncel Personel / İzin / Bordro ekranını kullanın.");
 
   const requiresApproval = path === "/api/ik/advanced/sgk/confirm"
+    || (path === "/api/ik/advanced/close-check" && (body.lock === true || body.unlock === true))
     || (path === "/api/ik/advanced/payroll/save" && financeKey(body.status) === "PAID")
     || (path === "/api/ik/advanced/leave" && ["APPROVED","TAKEN"].includes(financeKey(body.status)))
     || (path === "/api/ik/advanced/leave/cash-request" && financeKey(body.status) !== "" && financeKey(body.status) !== "REQUESTED");

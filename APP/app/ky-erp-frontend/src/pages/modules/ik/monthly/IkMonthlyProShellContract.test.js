@@ -42,13 +42,13 @@ test("monthly HR uses the professional command shell without replacing payroll r
 
 test("professional shell exposes the seven canonical HR work areas", () => {
   const labels = [
-    "Kontrol Merkezi",
-    "Personel",
-    "Ücret Planı",
-    "Mesai / Avans",
-    "Yıllık İzin",
-    "Bordro / Ödeme",
-    "SGK / Ay Sonu",
+    "İK Yönetim Merkezi",
+    "Personel Kartları",
+    "Ücret ve Yan Haklar",
+    "Mesai ve Mali Hareketler",
+    "İzin Yönetimi",
+    "Bordro ve Ödeme Merkezi",
+    "SGK, Evrak ve Dönem Kapanışı",
   ];
   labels.forEach((label) => assert.ok(shell.includes(label), label));
   assert.ok(shell.includes("Dönem Hazırlığı"));
@@ -398,4 +398,16 @@ test("fixed EK remains a permanent monthly personnel setting and can normalize a
   assert.match(monthly, /const compensation = payrollCompensation\(employee, allEmployees\)/);
   assert.match(monthly, /draftPerson\(employee, rawMasterEmployees\)/);
   assert.match(monthly, /Kaydedildi ✓ Yalnız seçili ayın bordrosu/);
+});
+
+
+test("personnel payment plan updates immediately and preserves one calculated remainder", () => {
+  assert.match(monthly, /function personCardPaymentPlan\(/);
+  assert.match(monthly, /const cardPlan = personCardPaymentPlan\(modalDraft\)/);
+  assert.match(monthly, /const plan=personCardPaymentPlan\(next\)/);
+  assert.match(monthly, /bankAmount:plan.bank,cashAmount:plan.cash/);
+  assert.match(monthly, /readOnly=\{cardPlan.mode !== "BANKA_ELDEN"\}/);
+  assert.match(monthly, /value=\{cardPlan.cash\} readOnly/);
+  assert.match(monthly, /await printPayrollReport\(groupRows\)/);
+  assert.match(monthly, /await validatePayrollOutput\(groupRows\)/);
 });

@@ -1,13 +1,13 @@
 import React from "react";
 
 const NAV_ITEMS = [
-  ["ozet", "Kontrol Merkezi"],
-  ["personel", "Personel"],
-  ["ucret", "Ücret Planı"],
-  ["hareket", "Mesai / Avans"],
-  ["izin", "Yıllık İzin"],
-  ["bordro", "Bordro / Ödeme"],
-  ["evrak", "SGK / Ay Sonu"],
+  ["ozet", "İK Yönetim Merkezi"],
+  ["personel", "Personel Kartları"],
+  ["ucret", "Ücret ve Yan Haklar"],
+  ["hareket", "Mesai ve Mali Hareketler"],
+  ["izin", "İzin Yönetimi"],
+  ["bordro", "Bordro ve Ödeme Merkezi"],
+  ["evrak", "SGK, Evrak ve Dönem Kapanışı"],
 ];
 
 export default function IkMonthlyProShell({
@@ -41,7 +41,7 @@ export default function IkMonthlyProShell({
       <header className="ik-pro-command">
         <div className="ik-pro-identity">
           <span className="ik-pro-kicker">{companyName || "KY ERP"}</span>
-          <h1>İK Aylık Kontrol Merkezi</h1>
+          <h1>İK Aylık Yönetim Merkezi</h1>
           <p>Maaş, hareket, izin, bordro, ödeme ve ay kapanışı tek kontrollü akışta.</p>
         </div>
         <div className="ik-pro-period-panel">

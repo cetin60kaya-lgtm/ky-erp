@@ -15,13 +15,13 @@ test("monthly IK exposes one canonical seven-tab workspace", () => {
   const finance = frontend("pages/modules/ik/monthly/IkFinancePage.jsx");
 
   for (const tab of [
-    "İK Özet",
+    "İK Yönetim Merkezi",
     "Personel Kartları",
-    "Maaş / Yol / Banka / Elden",
-    "Mesai / Avans / Kesinti",
-    "Yıllık İzin / İzin Sicili",
-    "Bordro & Ödeme",
-    "SGK / Evrak / Ay Sonu",
+    "Ücret ve Yan Haklar",
+    "Mesai ve Mali Hareketler",
+    "İzin Yönetimi",
+    "Bordro ve Ödeme Merkezi",
+    "SGK, Evrak ve Dönem Kapanışı",
   ]) assert.ok(registry.includes(tab), `Eksik İK sekmesi: ${tab}`);
 
   assert.doesNotMatch(app, /IkPersonnelFinancePage/);
