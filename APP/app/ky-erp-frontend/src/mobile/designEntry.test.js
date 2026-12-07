@@ -1,7 +1,7 @@
 import test from "node:test";
 import {setImmediate} from "node:timers";
 import assert from "node:assert/strict";
-import {designQrPath,designDeviceApproved,designRoleAllowed,createDesignImageGate} from "./designEntry.js";
+import {designQrPath,designDeviceApproved,designRoleAllowed,createDesignImageGate,designEntryRoute} from "./designEntry.js";
 test("only official canonical model QR, no external redirects or token query",()=>{
   assert.equal(designQrPath("https://kyerp.net/mobile/desen/model-1234"),"/mobile/desen/model-1234");
   for(const v of ["https://example.org/mobile/desen/model-1234","https://kyerp.net.evil.test/mobile/desen/model-1234","https://kyerp.net/mobile/desen/model-1234?token=abc","https://kyerp.net/?modelId=model-1234","javascript:alert(1)","https://kyerp.net/mobile/desen/short"])assert.equal(designQrPath(v),"");
@@ -40,4 +40,11 @@ test("image gate frees the slot after failure and rejects pre-aborted calls",asy
  await assert.rejects(gate(()=>{throw Error("must not start");},controller.signal),{name:"AbortError"});
  await assert.rejects(gate(()=>Promise.reject(Error("network"))),/network/);
  assert.equal(await gate(()=>42),42);
+});
+
+test("Cloudflare clean URL and canonical QR resolve without navigation loops",()=>{
+  for(const path of ["/desen","/desen.html","/mobile/desen","/mobile/desen/"])assert.deepEqual(designEntryRoute(path),{modelId:"",canonicalPath:"/mobile/desen"});
+  assert.deepEqual(designEntryRoute("/mobile/desen/model-1234"),{modelId:"model-1234",canonicalPath:"/mobile/desen/model-1234"});
+  assert.equal(designEntryRoute("/mobile/desen/short"),null);
+  assert.equal(designEntryRoute("/mobile/desen/../../other"),null);
 });

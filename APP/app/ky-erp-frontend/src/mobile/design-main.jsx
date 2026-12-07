@@ -1,13 +1,16 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import DesignViewer from "./DesignViewer.jsx";
+import {designEntryRoute} from "./designEntry.js";
 import "./mobile.css";
 
-// The public DESEN entry is a separate build document, not a lazy ERP chunk.
-// Authentication, permissions and device storage stay in DesignViewer.
-const route=window.location.pathname.match(/^\/mobile\/desen(?:\/([A-Za-z0-9_-]{8,80}))?\/?$/i);
+// No redirect/reload loop: a legacy Cloudflare clean URL is normalized in
+// the current document. QR model IDs remain in the canonical route.
+const route=designEntryRoute(window.location.pathname);
+const root=ReactDOM.createRoot(document.getElementById("root"));
 if(!route){
-  window.location.replace("/mobile/desen");
+  root.render(<main style={{padding:24,fontFamily:"system-ui"}}><h1>KY DESEN</h1><p>Geçersiz model bağlantısı.</p><a href="/mobile/desen">Modelleri aç</a></main>);
 }else{
-  ReactDOM.createRoot(document.getElementById("root")).render(<React.StrictMode><DesignViewer modelId={route[1]||""}/></React.StrictMode>);
+  if(window.location.pathname!==route.canonicalPath)window.history.replaceState(window.history.state,"",route.canonicalPath+window.location.search+window.location.hash);
+  root.render(<React.StrictMode><DesignViewer modelId={route.modelId}/></React.StrictMode>);
 }
