@@ -8,6 +8,8 @@ import {originalChecks,type ArchiveOriginalChecks} from "./isnet-archive-origina
 import {readBoundedGoogleOriginal,verifyPreservedOfficePdf} from "./isnet-archive-pdf-readback.ts";
 import { VIEWER_MAX_BYTES, viewerSizeAllowed } from "./desen-viewer-core.ts";
 import type { Context, Hono } from "hono";
+import { readIkPersonnelBinding } from "./ik-monthly-file-hub.ts";
+import { sealIkArchive, openIkArchive, ikArchiveSha256, readIkArchiveBytes } from "./ik-private-archive-core.ts";
 import { getAuthenticatedUser } from "./auth-cloud";
 import { canManageOwnCompanyStorage, canReadOwnCompanyStorage } from "./file-hub-company-owner-access";
 import { syncFileHubDesignModel } from "./file-hub-design-sync";
@@ -663,6 +665,46 @@ async function microsoftUpload(token:string,driveId:string,parentId:string,fileN
   return{id:text(payload.id),name:text(payload.name||fileName),webUrl:text(payload.webUrl),provider:"MICROSOFT"};
 }
 
+// Private personnel archive: only called by the authorized IK document routes.
+async function ikPrivateGoogleFolder(c:Context<AppEnv>,slug:string){
+ const binding=await readIkPersonnelBinding(c.env.DB,slug);
+ if(binding.state!=="CONFIGURED_UNVERIFIED")throw Error("IK_ARCHIVE_BINDING_INVALID");
+ const {link,accessToken}=await connectionAccount(c,slug,binding.connectionId);
+ if(Number(link.is_active)!==1||upper(link.provider_type)!=="GOOGLE_DRIVE"||upper(link.sync_mode)!=="CLOUD_API")throw Error("IK_ARCHIVE_CONNECTION_INVALID");
+ let parent=text(link.remote_root_id)||"root";
+ for(const name of binding.root){
+  const q="'"+googleQueryValue(parent)+"' in parents and name='"+googleQueryValue(name)+"' and trashed=false";
+  const listing=await providerJson("https://www.googleapis.com/drive/v3/files?"+new URLSearchParams({q,fields:"nextPageToken,files(id,name,mimeType,capabilities(canAddChildren))",pageSize:"100",spaces:"drive"}),accessToken);
+  const found=Array.isArray(listing.files)?listing.files:[];
+  if(listing.nextPageToken||found.length!==1||found[0].mimeType!=="application/vnd.google-apps.folder")throw Error("IK_ARCHIVE_ROOT_UNVERIFIED");
+  if(found[0].capabilities?.canAddChildren===false)throw Error("IK_ARCHIVE_ROOT_READ_ONLY");
+  parent=text(found[0].id);
+ }
+ if(!parent||!text(c.env.FILE_HUB_OAUTH_KEY))throw Error("IK_ARCHIVE_KEY_OR_ROOT_MISSING");
+ return {binding,accessToken,parent};
+}
+export async function verifyIkPrivateGoogleFolder(c:Context<AppEnv>,slug:string){
+ await ikPrivateGoogleFolder(c,slug);
+ return {state:"FOLDER_VERIFIED",providerVerified:true,writeVerified:false};
+}
+export async function archiveIkPrivateDocument(c:Context<AppEnv>,slug:string,employeeId:string,documentId:string,bytes:ArrayBuffer){
+ const {binding,accessToken,parent}=await ikPrivateGoogleFolder(c,slug);
+ const encrypted=await sealIkArchive(bytes,text(c.env.FILE_HUB_OAUTH_KEY),slug,employeeId,documentId);
+ const sha256=await ikArchiveSha256(encrypted);
+ // Opaque name and encrypted bytes only. Never put personal metadata into File Hub.
+ const uploaded=await googleUpload(accessToken,parent,"ky-private-"+documentId+".kyenc","application/octet-stream",encrypted,true);
+ if(!uploaded.id||uploaded.size!==encrypted.byteLength||uploaded.sha256&&uploaded.sha256.toLowerCase()!==sha256)throw Error("IK_ARCHIVE_UPLOAD_UNVERIFIED");
+ const readback=await readIkArchiveBytes(uploaded.id,accessToken,encrypted.byteLength);
+ if(await ikArchiveSha256(readback)!==sha256)throw Error("IK_ARCHIVE_READBACK_MISMATCH");
+ return {connectionId:binding.connectionId,providerId:uploaded.id,size:encrypted.byteLength,sha256};
+}
+export async function readIkPrivateDocument(c:Context<AppEnv>,slug:string,employeeId:string,documentId:string,ref:{connectionId:string;providerId:string;size:number;sha256:string}){
+ const {link,accessToken}=await connectionAccount(c,slug,ref.connectionId);
+ if(Number(link.is_active)!==1||upper(link.provider_type)!=="GOOGLE_DRIVE"||upper(link.sync_mode)!=="CLOUD_API")throw Error("IK_ARCHIVE_CONNECTION_INVALID");
+ const encrypted=await readIkArchiveBytes(ref.providerId,accessToken,ref.size);
+ if(await ikArchiveSha256(encrypted)!==ref.sha256)throw Error("IK_ARCHIVE_READBACK_MISMATCH");
+ return openIkArchive(encrypted,text(c.env.FILE_HUB_OAUTH_KEY),slug,employeeId,documentId);
+}
 export async function archiveFileToCloudConnection(c:Context<AppEnv>,slug:string,connectionId:string,input:{relativePath:string;fileName:string;mimeType?:string;bytes:ArrayBuffer;noOverwrite?:boolean}){
   const {link,accessToken}=await connectionAccount(c,slug,connectionId);
   if(Number(link.is_active)===0)throw Object.assign(new Error("Bulut depolama servisi pasif."),{code:"CONNECTION_DISABLED"});
