@@ -260,7 +260,7 @@ export default function ModelFilesPanel({ modelId, modelName = "", activeMainCom
   }
   async function previewBlob(file){
     const path="/file-hub/files/"+encodeURIComponent(file.id)+"/preview";
-    let blob;if(isPsdFile(file)){const result=await apiFetch(path+"/request",{method:"POST",params:{...query,verified:"1"},timeoutMs:15000});if(result?.data?.status!=="READY")throw Error("Kalıp önizlemesi hazırlama sırasına alındı.");blob=await apiFetch(path,{params:query,responseType:"blob",timeoutMs:15000});}
+    let blob;if(isPsdFile(file)){try{blob=await apiFetch(filePath(modelId,file.id),{params:query,responseType:"blob",timeoutMs:30000});}catch(e){if(Number(e?.status)!==409)throw e;const result=await apiFetch(path+"/request",{method:"POST",params:{...query,verified:"1"},timeoutMs:15000});if(result?.data?.status!=="READY")throw Error("Kalıp önizlemesi hazırlama sırasına alındı.");blob=await apiFetch(filePath(modelId,file.id),{params:query,responseType:"blob",timeoutMs:30000});}}
     else if(extension(file)==="pdf")blob=await apiFetch(filePath(modelId,file.id),{params:query,responseType:"blob",timeoutMs:25000});else blob=await apiFetch(path,{params:query,responseType:"blob",timeoutMs:15000});
     const mime=String(blob?.type||"").toLowerCase();if(!blob?.size||!(mime.startsWith("image/")||mime==="application/pdf")||(isPsdFile(file)&&!mime.startsWith("image/")))throw Error("Doğrulanmış önizleme henüz hazır değil.");return {url:URL.createObjectURL(blob),mime,name:file.fileName};
   }
@@ -273,23 +273,8 @@ export default function ModelFilesPanel({ modelId, modelName = "", activeMainCom
   async function openPreview(file){
     if(previewBusy)return;
     const scope=folderScope;setPreviewBusy(file.id);setError("");
-    try{
-      const path="/file-hub/files/"+encodeURIComponent(file.id)+"/preview";
-      let blob;
-      if(isPsdFile(file)){
-        const result=await apiFetch(path+"/request",{method:"POST",params:{...query,verified:"1"},timeoutMs:15000});
-        if(result?.data?.status!=="READY")throw Error("Kalıp önizlemesi hazırlama sırasına alındı. Hazır olduğunda Önizle düğmesiyle açılır.");
-        blob=await apiFetch(path,{params:query,responseType:"blob",timeoutMs:15000});
-      }else if(extension(file)==="pdf"){
-        blob=await apiFetch(filePath(modelId,file.id),{params:query,responseType:"blob",timeoutMs:25000});
-      }else{
-        blob=await apiFetch(path,{params:query,responseType:"blob",timeoutMs:15000});
-      }
-      const mime=String(blob?.type||"").toLowerCase();
-      if(!blob?.size||!(mime.startsWith("image/")||mime==="application/pdf")||(isPsdFile(file)&&!mime.startsWith("image/")))throw Error("Doğrulanmış önizleme henüz hazır değil.");
-      if(currentFolderScope.current!==scope)return;
-      setPreview({url:URL.createObjectURL(blob),mime,name:file.fileName,isPsd:isPsdFile(file)});
-    }catch(e){if(currentFolderScope.current===scope)setError(e?.message||"Önizleme açılamadı.");}
+    try{const item=await previewBlob(file);if(currentFolderScope.current!==scope){URL.revokeObjectURL(item.url);return;}setPreview({...item,isPsd:isPsdFile(file)});}
+    catch(e){if(currentFolderScope.current===scope)setError(e?.message||"Önizleme açılamadı.");}
     finally{if(currentFolderScope.current===scope)setPreviewBusy("");}
   }
   async function prepareStaffPreview(file){

@@ -69,14 +69,14 @@ async function upsertCanonicalModelRecord(c: Context<AppEnv>, slug: string, mode
   const existingRaw = objectOf(existing?.raw);
   const workflowRaw = objectOf(model.raw);
   const managedCover=existingRaw.model360CoverManaged===true;
-  const canonicalImage = managedCover?text(existing?.image_url):preserveCanonicalImageUrl(
+  const canonicalImage = preserveCanonicalImageUrl(...(managedCover?[existing?.image_url]:[
     mainImage?.thumbnailUrl, mainImage?.previewUrl,
     existing?.image_url,
     existingRaw.imageUrl, existingRaw.thumbnailUrl,
     existingRaw.mainImage?.thumbnailUrl, existingRaw.mainImage?.previewUrl,
     workflowRaw.imageUrl, workflowRaw.thumbnailUrl,
     workflowRaw.mainImage?.thumbnailUrl, workflowRaw.mainImage?.previewUrl,
-  );
+  ]));
   const raw = {
     ...objectOf(model.raw),
     ...existingRaw,

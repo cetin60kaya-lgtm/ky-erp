@@ -362,18 +362,19 @@ async function upsertCloudFile(c: Context<AppEnv>, slug: string, connectionId: s
     if (changed) {
       // JPEG değiştiyse eski küçük önizlemeyi bir sonraki görüntülemede yeniden üret.
       const previewChanged = text(location.provider_modified_at) !== text(item.modifiedAt) ||
-        text(oldMeta.checksum) !== text(item.checksum);
+        text(oldMeta.checksum) !== text(item.checksum) || (Boolean(oldMeta.providerSha256&&sourceMetadata.providerSha256)&&text(oldMeta.providerSha256)!==text(sourceMetadata.providerSha256));
       const invalidation=previewChanged?[
         c.env.DB.prepare(`UPDATE model_records SET image_url=NULL,raw=json_set(CASE WHEN json_valid(raw) THEN raw ELSE '{}' END,'$.imageUrl','','$.thumbnailUrl','','$.mainImage',NULL,'$.model360ApprovedCoverId',''),updated_at=? WHERE main_company_slug=? AND deleted_at IS NULL AND json_extract(CASE WHEN json_valid(raw) THEN raw ELSE '{}' END,'$.model360CoverManaged')=1 AND json_extract(CASE WHEN json_valid(raw) THEN raw ELSE '{}' END,'$.model360ApprovedCoverId')=? AND EXISTS(SELECT 1 FROM file_hub_relations r WHERE r.main_company_slug=model_records.main_company_slug AND r.entity_type='MODEL' AND r.entity_id=model_records.id AND r.file_asset_id=? AND r.relation_type IN ('MODEL_IMAGE','REVISION_IMAGE') AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.designRevision.state')='APPROVED')`).bind(seenAt,slug,location.asset_id,location.asset_id),
         c.env.DB.prepare(`UPDATE file_hub_relations SET metadata=json_set(metadata,'$.designRevision.state','CANDIDATE','$.designRevision.invalidatedReason','SOURCE_CHANGED','$.designRevision.changedAt',?,'$.viewerPublished',0),updated_at=? WHERE main_company_slug=? AND file_asset_id=? AND entity_type='MODEL' AND json_extract(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,'$.designRevision.state')='APPROVED'`).bind(seenAt,seenAt,slug,location.asset_id)
       ]:[];
-      await c.env.DB.batch([...invalidation,c.env.DB.prepare(`UPDATE file_hub_assets
+      await c.env.DB.batch([c.env.DB.prepare(`UPDATE file_hub_assets
           SET file_name=?,extension=?,mime_type=?,size_bytes=?,status='AVAILABLE',source_type='CLOUD_API',
               last_seen_at=?,updated_at=?,metadata=?,
               preview_status=CASE WHEN ?=1 THEN 'NONE' ELSE preview_status END,
               preview_storage_key=CASE WHEN ?=1 THEN NULL ELSE preview_storage_key END
           WHERE id=? AND main_company_slug=?`)
         .bind(fileName, extension || null, text(item.mimeType) || null, Number(item.size || 0), seenAt, seenAt, JSON.stringify(sourceMetadata), previewChanged ? 1 : 0, previewChanged ? 1 : 0, location.asset_id, slug),
+      ...invalidation,
       c.env.DB.prepare(`UPDATE file_hub_locations SET provider_file_id=?,relative_path=?,is_available=1,provider_modified_at=?,last_seen_at=?,updated_at=? WHERE id=?`)
         // Six SQL placeholders: provider id, path, modification time, last seen, updated, location id.
         .bind(text(item.id), relativePath, text(item.modifiedAt) || null, seenAt, seenAt, location.id)]);

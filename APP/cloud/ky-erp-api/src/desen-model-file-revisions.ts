@@ -1,8 +1,9 @@
 // Model 360 technical file relations. A relation remains as a tombstone; originals are never removed.
 import type { Context } from "hono";
-import { readDesenArchiveDriveProof, readVerifiedCloudDesignImage } from "./file-hub-cloud-oauth";
+import { readDesenArchiveDriveProof, readVerifiedCloudDesignImage,readReadyDesignDrivePng } from "./file-hub-cloud-oauth";
 import { isDesignCover } from "./desen-cover-policy";
 import { viewerPsdProof } from "./file-hub-psd-proof.ts";
+import { readyDrivePreview } from "./desen-drive-ready-preview.ts";
 type Env={Bindings:Cloudflare.Env;Variables:{requestId:string}};
 import {type Row,t,obj,fail,DESIGN_REVISION_ROLES,revisionRole,hash,assetOf,urlFor,REV_SCOPE,revisionInfo,projectRevisionFiles} from "./desen-model-file-revision-view.ts";
 export {DESIGN_REVISION_ROLES,revisionRole,revisionInfo,projectRevisionFiles} from "./desen-model-file-revision-view.ts";
@@ -50,7 +51,7 @@ export async function mutateDesignRevision(c:Context<Env>,slug:string,modelId:st
    const cover={id:target.asset_id,fileName:target.file_name,role:"MODEL_IMAGE",sourceRelativePath:location.relative_path,contentType:target.mime_type,previewUrl:urlFor(target.asset_id)};
    if(!isDesignCover(cover)||!await readVerifiedCloudDesignImage(c,slug,target.asset_id))fail("REVISION_COVER_INVALID","Ana görselin gerçek RGB kaynağı doğrulanamadı.");
   }
-  if(action==="APPROVE"&&["PSD","PSB"].includes(t(target.extension).toUpperCase())){const preview=viewerPsdProof({...target,main_company_slug:slug,publication_sha256:proof!.sha256,provider_file_id:location.provider_file_id,storage_connection_id:location.storage_connection_id,provider_modified_at:location.provider_modified_at});const stored=preview?await c.env.FILES.head(t(target.preview_storage_key)):null;if(!preview||!stored||stored.size!==preview.bytes)fail("REVISION_PREVIEW_REQUIRED","Önce kaynak sürümü doğrulanmış tam PNG önizlemesini hazırlayın.");}
+  if(action==="APPROVE"&&["PSD","PSB"].includes(t(target.extension).toUpperCase())){const preview=viewerPsdProof({...target,main_company_slug:slug,publication_sha256:proof!.sha256,provider_file_id:location.provider_file_id,storage_connection_id:location.storage_connection_id,provider_modified_at:location.provider_modified_at});const stored=preview?await c.env.FILES.head(t(target.preview_storage_key)):null;if(!preview||!stored||stored.size!==preview.bytes){const row={...target,...location,publication_sha256:proof!.sha256};const ready=readyDrivePreview(row);if(!ready)fail("REVISION_PREVIEW_REQUIRED","Önce kaynak sürümü doğrulanmış tam PNG önizlemesini hazırlayın.");await readReadyDesignDrivePng(c,slug,row,ready); }}
  }
  const active=group.find(r=>revisionInfo(r,model!,workflow).state==="APPROVED");
  const fileId=t(target.asset_id),stamp=new Date().toISOString(),eventId=crypto.randomUUID();
@@ -96,7 +97,7 @@ export async function mutateDesignRevision(c:Context<Env>,slug:string,modelId:st
  AND EXISTS(SELECT 1 FROM model_records WHERE id=? AND main_company_slug=? AND deleted_at IS NULL AND COALESCE(raw,'')=? AND COALESCE(image_url,'')=? AND COALESCE(updated_at,'')=?)
  AND (SELECT COUNT(*) FROM file_hub_relations WHERE main_company_slug=? AND entity_type='MODEL' AND entity_id=?)=?
  AND NOT EXISTS(SELECT 1 FROM json_each(?) j LEFT JOIN file_hub_relations r ON r.id=json_extract(j.value,'$.id') AND r.main_company_slug=? AND r.entity_type='MODEL' AND r.entity_id=? WHERE r.id IS NULL OR COALESCE(r.metadata,'')<>json_extract(j.value,'$.metadata') OR COALESCE(r.updated_at,'')<>json_extract(j.value,'$.updatedAt'))`+sourceGuard)
- .bind(eventId,slug,fileId,actor,JSON.stringify({modelId,action,groupId,relationId,previousApprovedRelationId:active?.relation_id||"",changes:[...changes.keys()]}),stamp,snapshot.id,slug,REV_SCOPE,modelId,snapshot.data,modelId,slug,String(model!.raw??""),String(model!.image_url??""),String(model!.updated_at??""),slug,modelId,rows.length,relationSnapshot,slug,modelId,...guardValues);
+ .bind(eventId,slug,fileId,actor,JSON.stringify({modelId,action,groupId,relationId,previousApprovedRelationId:active?.relation_id||"",changes:[...changes].map(([id,meta])=>({relationId:id,previous:revisionInfo(rows.find(r=>r.relation_id===id)!,model!,workflow).state,next:obj(meta.designRevision).state}))}),stamp,snapshot.id,slug,REV_SCOPE,modelId,snapshot.data,modelId,slug,String(model!.raw??""),String(model!.image_url??""),String(model!.updated_at??""),slug,modelId,rows.length,relationSnapshot,slug,modelId,...guardValues);
  const fence=" AND EXISTS(SELECT 1 FROM file_hub_events WHERE id=? AND main_company_slug=?)";
  const statements=[event,...[...changes].map(([id,meta])=>db.prepare("UPDATE file_hub_relations SET metadata=?,updated_at=? WHERE id=? AND main_company_slug=? AND entity_id=?"+fence).bind(JSON.stringify(meta),stamp,id,slug,modelId,eventId,slug)),
  db.prepare("UPDATE json_store SET data=?,updated_at=? WHERE id=? AND main_company_slug=?"+fence).bind(JSON.stringify({...next,updatedAt:stamp}),stamp,snapshot.id,slug,eventId,slug)];
