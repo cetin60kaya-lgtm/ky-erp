@@ -75,6 +75,8 @@ test("IK bulk slips are compact ten-up A4 cards with strong cash and total field
   assert.match(slips, /money\(slip\.extraCoupon\)/);
   assert.match(slips, /money\(slip\.wageTotal\)/);
   assert.match(slips, /money\(slip\.fullNet\)/);
+  assert.match(slips, /class="compact-legal"[\s\S]*?<span>BANKA<\/span>[\s\S]*?<div class="cash"><span>ELDEN<\/span>/);
+  assert.match(page, /\.compact-grid \.compact-legal\{grid-column:1\/-1\}/);
   assert.equal((slips.match(/<span>✂ EK<\/span>/g)||[]).length,2);
   assert.doesNotMatch(slips, /Toplama dahil|Toplam tutara dahil|slip\.(couponBank|couponCash)\b/);
   const preview = page.slice(page.indexOf('<div className="print-sheet"><h2>{modal === "fis"'),page.indexOf('<ModalFooter onClose={() => setModal(null)} actions={modal === "fis"'));
