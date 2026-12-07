@@ -35,6 +35,7 @@ import { canonicalCompanySlug } from "../../../../utils/companyIdentity";
 import { useAuth } from "../../../../context/AuthContext";
 import IkMonthlyProShell from "./IkMonthlyProShell";
 import { payrollPresentation } from "./ikPayrollPresentation";
+import { needsPayrollReview, mergeServerPayrollTotal } from "./ikMonthlyPayrollView.js";
 import { expandAccountantPayrollFiles } from "./ikPayrollZip";
 import { splitManualBankPayment } from "./ikPayrollManualBank";
 import "./ik.advanced.css";
@@ -1001,9 +1002,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     bank: snapshot.bank, cash: snapshot.cash,
   };
   return {
-    ...system, ...final, ...calcRow(final),
-    // The server's recorded net is authoritative, including historical snapshots.
-    ...(saved.final.total !== undefined ? { net: num(saved.final.total), total: num(saved.final.total), diff: round(final.bank + final.cash - num(saved.final.total)) } : {}), saved,
+    ...system, ...final, ...mergeServerPayrollTotal(calcRow(final), saved.final), saved,
     sourceChangedSinceSave: Boolean(saved.sourceChangedSinceSave),
     paidLocked: Boolean(saved.frozen),
     monthOverride: ["OVERRIDE", "MANUAL_APPROVED"].includes(upper(saved.status)),
@@ -1041,7 +1040,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       if (payrollPaymentFilter === "BANK" && num(row.bank) <= 0) return false;
       if (payrollPaymentFilter === "CASH" && num(row.cash) <= 0) return false;
       if (payrollPaymentFilter === "MIXED" && !(num(row.bank) > 0 && num(row.cash) > 0)) return false;
-      const needsReview = Math.abs(num(row.diff)) > 0.01 || !payrollPresentation(row).reconciled || Boolean(row.saved?.paymentReviewRequired || row.sourceChangedSinceSave);
+      const needsReview = needsPayrollReview(row);
       if (payrollStatusFilter === "READY" && needsReview) return false;
       if (payrollStatusFilter === "CONTROL" && !needsReview) return false;
       return true;

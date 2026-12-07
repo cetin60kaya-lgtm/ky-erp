@@ -504,6 +504,6 @@ test("person card uses separate tab panels with shared draft and navigation-only
   assert.match(monthly, /onKeyDown=\{onDialogKey\}/);
   assert.match(monthly, /event\.key === "Escape"/);
   assert.match(monthly, /className="card ik-pro-log-panel"/);
-  assert.match(monthly, /saved\.final\.total !== undefined/);
-  assert.match(monthly, /row\.saved\?\.paymentReviewRequired \|\| row\.sourceChangedSinceSave/);
+  assert.match(monthly, /mergeServerPayrollTotal\(calcRow\(final\), saved\.final\)/);
+  assert.match(monthly, /const needsReview = needsPayrollReview\(row\)/);
 });

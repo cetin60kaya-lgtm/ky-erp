@@ -1155,22 +1155,24 @@ async function updateAdvancedFinance(c: Context<AppEnv>) {
           : `Eksik saat: ${number(absence?.hours)}/10 · Kesinti böleni: ${number(absence?.deductionDivisor)} · Maaş kesintisi: ${number(absence?.salaryCut).toFixed(2)} · Yol kesintisi: ${number(absence?.roadCut).toFixed(2)}`,
         text(body.note ?? overtimeMetaFromNote(current.note).note)].filter(Boolean).join(" · ")
       : (text(body.note ?? overtimeMetaFromNote(current.note).note) || null);
-  await c.env.DB.prepare("UPDATE hr_monthly_adjustments_v2 SET employee_id=?,date=?,adjustment_type=?,hour_or_day=?,amount=?,payment_method=?,payroll_effect=?,note=?,status=? WHERE id=?")
-    .bind(employeeId, targetDate, adjustmentType, isAbsence && absenceMode === "DAY" ? 1 : hourOrDay, amount,
-      isOvertime ? "Bordro" : (text(body.paymentMethod || current.payment_method) || "Elden"),
-      isOvertime || isAbsence ? "Bordroya yansir" : text(body.payrollEffect || current.payroll_effect),
-      note, text(body.status || current.status), id).run();
+  const next = {
+    ...current, employee_id:employeeId, date:targetDate, adjustment_type:adjustmentType,
+    hour_or_day:isAbsence && absenceMode === "DAY" ? 1 : hourOrDay, amount,
+    payment_method:isOvertime ? "Bordro" : (text(body.paymentMethod || current.payment_method) || "Elden"),
+    payroll_effect:isOvertime || isAbsence ? "Bordroya yansir" : text(body.payrollEffect || current.payroll_effect),
+    note, status:text(body.status || current.status),
+  };
+  await c.env.DB.batch([
+    c.env.DB.prepare("UPDATE hr_monthly_adjustments_v2 SET employee_id=?,date=?,adjustment_type=?,hour_or_day=?,amount=?,payment_method=?,payroll_effect=?,note=?,status=? WHERE id=?")
+      .bind(next.employee_id,next.date,next.adjustment_type,next.hour_or_day,next.amount,next.payment_method,next.payroll_effect,next.note,next.status,id),
+    ikAuditStatement(c, {
+      mainCompanyId:companyId,period:targetDate.slice(0,7),employeeId,entityType:"HAREKET",
+      action:"FINANCE_UPDATE",summary:`${adjustmentType} kaydı düzenlendi.`,details:{id,before:mapAdjustment(current),after:mapAdjustment(next)},
+    }),
+  ]);
   const saved = await first(c, "SELECT * FROM hr_monthly_adjustments_v2 WHERE id=?", [id]);
-  await audit(c, {
-    mainCompanyId: companyId,
-    period: targetDate.slice(0, 7),
-    employeeId,
-    entityType: "HAREKET",
-    action: "FINANCE_UPDATE",
-    summary: `${adjustmentType} kaydı düzenlendi.`,
-    details: { id, before: mapAdjustment(current), after: mapAdjustment(saved || current) },
-  });
-  return okData(c, mapAdjustment(saved || current));
+  if (!saved) return error(c,409,"FINANCE_READBACK_MISSING","Hareket kaydı doğrulanamadı. Listeyi yenileyin.");
+  return okData(c,mapAdjustment(saved));
 }
 
 async function deleteAdvancedFinance(c: Context<AppEnv>) {
@@ -3470,7 +3472,11 @@ async function runAdvancedCloseCheck(c: Context<AppEnv>) {
   const visible = employees.filter((employee) => advancedEmployeeVisible(employee, cardsByEmployee.get(text(employee.id)) || {}, period));
   const payrollByEmployee = new Map(payroll.map((row) => [text(row.employee_id), row]));
   const missingPayroll = visible.filter((employee) => !payrollByEmployee.has(text(employee.id)));
-  const unbalanced = payroll.filter((row) => Math.abs(number(row.bank_amount) + number(row.cash_amount) - number(row.total_amount)) > 0.01);
+  const unbalanced = payroll.filter((row) => {
+    const net = calculatePayrollAmounts({salary:row.salary,road:row.road_allowance,extra:row.premium_amount,overtime:row.overtime_amount,advance:row.advance_amount,deduction:row.deduction_amount,garnishment:row.garnishment_amount}).net;
+    const recorded = Math.round(number(row.total_amount)*100);
+    return Math.round(net*100)!==recorded || Math.round(number(row.bank_amount)*100)+Math.round(number(row.cash_amount)*100)!==recorded;
+  });
   // A generated CALCULATED row is not proof that an accountant reviewed the person.
   // Historical PAID rows remain protected, including legacy periods without a control log.
   const finalControlLogs = await all(c,
@@ -3488,7 +3494,7 @@ async function runAdvancedCloseCheck(c: Context<AppEnv>) {
   if (!projectionResponse.ok) return error(c, 409, "PAYROLL_PROJECTION_UNAVAILABLE", "Güncel bordro hesabı okunamadı; ay sonu kontrolü tamamlanamadı.");
   const projectionBody = await projectionResponse.json() as { data?: { lines?: Row[] } };
   const staleAfterReview = (projectionBody.data?.lines || []).filter((line) =>
-    line.sourceChangedSinceSave === true && upper(line.status) !== "PAID"
+    (line.sourceChangedSinceSave === true || line.paymentReviewRequired === true) && upper(line.status) !== "PAID"
   );
   const badDates = visible.filter((employee) => {
     const card = cardsByEmployee.get(text(employee.id)) || {};
