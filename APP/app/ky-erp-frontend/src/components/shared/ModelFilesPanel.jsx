@@ -36,6 +36,8 @@ const filePath = (id, fileId) => `/model-files/${encodeURIComponent(id)}/file/${
 export default function ModelFilesPanel({ modelId, modelName = "", activeMainCompany, models = [], onUploaded, readOnly = false }) {
   const slug = String(activeMainCompany?.slug || activeMainCompany?.id || "").trim();
   const fileInput = useRef(null);
+  const placementInput=useRef(null);
+  const imageInput=useRef(null);
   const folderInput = useRef(null);
   const [files, setFiles] = useState([]);
   const [incoming, setIncoming] = useState([]);
@@ -83,7 +85,7 @@ export default function ModelFilesPanel({ modelId, modelName = "", activeMainCom
     return [...new Map(list.filter((m) => m?.id).map((m) => [String(m.id), m])).values()];
   }, [modelId, modelName, models]);
 
-  const pickFiles = (selection, directory = false) => {
+  const pickFiles = (selection, directory = false, explicitRole = "") => {
     const list=[...(selection||[])].map((entry)=>entry?.file ? entry : {file:entry,relative:entry?.webkitRelativePath||""})
       .filter((entry)=>entry.file instanceof File);
     if(!list.length)return;
@@ -93,10 +95,11 @@ export default function ModelFilesPanel({ modelId, modelName = "", activeMainCom
       setError("İşNet fatura ve irsaliyelerini Muhasebe > e-Belge Merkezi üzerinden yükleyin. Desen modeli teknik dosyaları burada tutulur.");
       setIncoming([]);return;
     }
+    if(explicitRole && list.some(({file})=>explicitRole==="PLACEMENT"?!/\.pdf$/i.test(file.name):!/\.(jpe?g|png|webp)$/i.test(file.name))){setError("Seçilen dosya bu kategoriye uygun değil.");return;}
     setIncoming(list);
     setSelectedPsd(null);
     setFolderMode(isFolder);
-    setRole(suggested);
+    setRole(explicitRole||suggested);
     setAssignments([{ key: "primary", modelId: String(modelId), boy: "", printArea: "" }]);
     setError(""); setNotice(""); setExpanded(true);
   };
@@ -279,6 +282,7 @@ export default function ModelFilesPanel({ modelId, modelName = "", activeMainCom
         <div><strong>Model dosyaları</strong><small>{files.length} bağlı dosya</small></div>
         <div className="ky-model-files-actions">
           <button type="button" onClick={refresh} disabled={loading || busy}>{loading ? "Okunuyor…" : "Yenile"}</button>
+          {!readOnly&&<><input ref={placementInput} type="file" hidden accept=".pdf" multiple onChange={e=>{pickFiles(e.target.files,false,"PLACEMENT");e.target.value="";}}/><input ref={imageInput} type="file" hidden accept=".jpg,.jpeg,.png,.webp" multiple onChange={e=>{pickFiles(e.target.files,false,"MODEL_IMAGE");e.target.value="";}}/><button type="button" disabled={busy||incoming.length>0} onClick={()=>placementInput.current?.click()}>Yerleşim ekle</button><button type="button" disabled={busy||incoming.length>0} onClick={()=>imageInput.current?.click()}>Görsel ekle</button></>}
           {!readOnly && <button type="button" onClick={() => setExpanded((v) => !v)} disabled={busy} aria-expanded={expanded}>{expanded ? "Kapat" : "Dosya Ekle"}</button>}
         </div>
       </div>
