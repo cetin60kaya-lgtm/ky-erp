@@ -44,6 +44,7 @@ export default function MobileLogin({ onLogin, personnelOnly = false, designMode
 
   useEffect(()=>{
     if(!turnstileConfig?.required || !turnstileConfig.siteKey || !turnstileRef.current)return;
+    const widgetNode=turnstileRef.current;
     let removed=false;
     const render=()=>{
       if(removed || !turnstileRef.current || !window.turnstile || turnstileRef.current.dataset.rendered)return;
@@ -53,7 +54,7 @@ export default function MobileLogin({ onLogin, personnelOnly = false, designMode
     let script=document.querySelector('script[data-kyerp-mobile-turnstile]');
     if(!script){script=document.createElement("script");script.src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";script.async=true;script.defer=true;script.setAttribute("data-kyerp-mobile-turnstile","1");document.head.appendChild(script);}
     script.addEventListener("load",render);render();
-    return ()=>{removed=true;script.removeEventListener("load",render);if(turnstileWidget.current!==null){try{window.turnstile?.remove(turnstileWidget.current);}catch{/* widget already gone */}turnstileWidget.current=null;}if(turnstileRef.current)delete turnstileRef.current.dataset.rendered;};
+    return ()=>{removed=true;script.removeEventListener("load",render);if(turnstileWidget.current!==null){try{window.turnstile?.remove(turnstileWidget.current);}catch{/* widget already gone */}turnstileWidget.current=null;}if(widgetNode)delete widgetNode.dataset.rendered;};
   },[turnstileConfig]);
 
   async function handleLogin(e) {
