@@ -83,3 +83,10 @@ test("disabled manager approval does not leak into old phone/session approvals",
   assert.match(push,/NOT_REQUIRED/);
   assert.match(push,/CURRENT_POLICY/);
 });
+
+test("approval lists and device decisions retain employee and account tenant scope",()=>{
+ assert.match(api,/a.main_company_slug=d.main_company_slug JOIN hr_monthly_employees e ON e.id=a.employee_id AND e.main_company_id=a.main_company_slug/);
+ assert.match(api,/employeeActive:Boolean\(person/);
+ assert.match(api,/device.employee_status/);
+ assert.match(api,/status IN \('PENDING','APPROVED'\)/);
+});

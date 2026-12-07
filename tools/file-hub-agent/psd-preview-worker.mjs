@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /** On-demand Google Drive PSD preview queue consumer. No Photoshop, no permanent PSD copies. */
 import { createWriteStream } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -36,17 +37,21 @@ async function processJob(job) {
   try {
     const source = path.join(dir, 'source.psd');
     const response = await fetch(API + '/api/auth/file-hub-agent/psd-preview/source/' + encodeURIComponent(assetId), {
-      headers, signal: AbortSignal.timeout(120_000),
+      headers: {...headers,...(job.claimId?{'X-KYERP-Preview-Claim':job.claimId}:{})}, signal: AbortSignal.timeout(120_000),
     });
     if (!response.ok || !response.body) throw new Error('SOURCE_HTTP_' + response.status);
     const sizeHint = Number(response.headers.get('content-length') || 0);
     if (sizeHint > MAX_SOURCE) throw new Error('SOURCE_TOO_LARGE');
     let bytes = 0;
+    const sourceDigest=createHash('sha256');
     const limiter = new Transform({ transform(chunk, _enc, callback) {
       bytes += chunk.length;
+      sourceDigest.update(chunk);
       callback(bytes > MAX_SOURCE ? new Error('SOURCE_TOO_LARGE') : null, chunk);
     } });
     await pipeline(Readable.fromWeb(response.body), limiter, createWriteStream(source, { flags: 'wx', mode: 0o600 }));
+    const sourceSha256=sourceDigest.digest('hex');
+    if(job.claimId&&sourceSha256!==job.sourceSha256)throw new Error('SOURCE_HASH_CHANGED');
     let preview = null;
     for (const maxEdge of [2400, 1600, 1000]) {
       preview = await renderPsdComposite(source, { maxEdge });
@@ -57,6 +62,7 @@ async function processJob(job) {
     form.set('mainCompanySlug', COMPANY);
     form.set('deviceName', DEVICE);
     form.set('fileAssetId', assetId);
+    if(job.claimId){form.set('claimId',job.claimId);form.set('sourceSha256',sourceSha256);}
     form.set('file', new Blob([preview.png], { type: 'image/png' }), 'full-canvas.png');
     const upload = await fetch(API + '/api/auth/file-hub-agent/preview', {
       method: 'POST', headers, body: form, signal: AbortSignal.timeout(120_000),
@@ -72,7 +78,7 @@ async function processJob(job) {
 while (true) {
   let retry = 12_000;
   try {
-    const { job } = await post('claim');
+    const { job } = await post('claim',{proofVersion:1});
     if (job?.fileAssetId) {
       retry = 1_000;
       try { await processJob(job); }
@@ -80,7 +86,7 @@ while (true) {
         const code = String(error?.message || 'PREVIEW_FAILED').toUpperCase();
         const safeCode = /^(PSD_[A-Z0-9_]+|NOT_PSD_OR_PSB|SOURCE_[A-Z0-9_]+|PREVIEW_TOO_LARGE|INVALID_ASSET_ID|UPLOAD_HTTP_[0-9]+)$/.test(code) ? code : 'PREVIEW_FAILED';
         console.error('[PSD PREVIEW FAIL] ' + job.fileAssetId + ' ' + safeCode);
-        await post('fail', { fileAssetId: job.fileAssetId, code: safeCode }).catch(() => {});
+        await post('fail', { fileAssetId: job.fileAssetId, claimId:job.claimId||'', code: safeCode }).catch(() => {});
       }
     }
   } catch (error) { console.error('[PSD QUEUE] ' + String(error.message || 'unavailable').slice(0, 80)); retry = 30_000; }

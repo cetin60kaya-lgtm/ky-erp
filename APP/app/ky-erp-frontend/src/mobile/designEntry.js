@@ -9,7 +9,7 @@ export function designQrPath(value){
   }catch{return "";}
 }
 export function designDeviceApproved(account,device){
-  if(!account?.accountApproved||!designRoleAllowed(account.occupation)||!device)return false;
+  if(!account?.accountApproved||account.employeeActive===false||!designRoleAllowed(account.occupation)||!device)return false;
   const registered=account.devices?.find(d=>d.id===device.deviceId);
   if(!registered||registered.status!=="APPROVED")return false;
   return registered.kind==="MOBILE"?account.mobileEnabled===true:registered.kind==="WORKPLACE"?account.workplaceEnabled===true:false;

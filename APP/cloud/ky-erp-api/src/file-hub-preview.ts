@@ -2,6 +2,7 @@
 import type { Hono } from "hono";
 import { getAuthenticatedUser } from "./auth-cloud";
 import { ensureCloudModelImagePreview, readFileHubAssetForMail, readVerifiedCloudDesignImage } from "./file-hub-cloud-oauth";
+import {parsePsdProof,psdMetadata,fullCanvasKey} from "./file-hub-psd-proof.ts";
 
 type Bindings = Cloudflare.Env;
 type Variables = { requestId: string };
@@ -59,7 +60,7 @@ export function registerFileHubPreviewRoutes(app: Hono<AppEnv>) {
     if (!user) return c.json({ok:false,error:{code:"UNAUTHORIZED",message:"Oturum gerekli."}},401);
     const slug = slugOf(c), id = c.req.param("id");
     const asset = await c.env.DB.prepare(
-      "SELECT id,extension,source_type,status,preview_status,preview_storage_key FROM file_hub_assets WHERE id=? AND main_company_slug=? LIMIT 1"
+      "SELECT id,extension,source_type,status,preview_status,preview_storage_key,metadata FROM file_hub_assets WHERE id=? AND main_company_slug=? LIMIT 1"
     ).bind(id,slug).first<Row>();
     if (!asset) return c.json({ok:false,error:{code:"NOT_FOUND",message:"Dosya bulunamadı."}},404);
     if (!owner(user.role)) {
@@ -80,7 +81,10 @@ export function registerFileHubPreviewRoutes(app: Hono<AppEnv>) {
     const key = text(asset.preview_storage_key);
     const status = upper(asset.preview_status);
     // Small Google thumbnails are not full-canvas PSD previews.
-    if (status === "READY" && key && !key.startsWith("file-hub/previews/cloud/")) {
+    const meta=psdMetadata(asset.metadata),proof=parsePsdProof(meta.psdPreviewProof);
+    const requireProof=c.req.query("verified")==="1";
+    const verified=Boolean(proof&&proof.sourceSha256===meta.providerSha256&&key===fullCanvasKey(slug,id,proof));
+    if (status === "READY" && key && !key.startsWith("file-hub/previews/cloud/")&&(!requireProof||verified)) {
       // Stale D1 cache pointers can outlive an R2 preview object; repair on demand.
       const existing = await c.env.FILES.head(key);
       if (existing) return c.json({ok:true,data:{status:"READY",previewUrl:"/api/file-hub/files/"+encodeURIComponent(id)+"/preview"}});
@@ -96,7 +100,7 @@ export function registerFileHubPreviewRoutes(app: Hono<AppEnv>) {
       return c.json({ok:false,error:{code:"AGENT_SOURCE_REQUIRED",message:"Yerel dosya önizlemesi File Hub Agent üzerinden hazırlanmalıdır."}},409);
     }
     await c.env.DB.prepare(
-      "UPDATE file_hub_assets SET preview_status='PENDING',preview_storage_key=NULL,updated_at=? WHERE id=? AND main_company_slug=?"
+      "UPDATE file_hub_assets SET preview_status='PENDING',preview_storage_key=NULL,metadata=json_remove(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,'$.psdPreviewClaim','$.psdPreviewProof'),updated_at=? WHERE id=? AND main_company_slug=? AND preview_status NOT IN ('PENDING','PROCESSING')"
     ).bind(new Date().toISOString(),id,slug).run();
     return c.json({ok:true,data:{status:"PENDING"}},202);
   });
