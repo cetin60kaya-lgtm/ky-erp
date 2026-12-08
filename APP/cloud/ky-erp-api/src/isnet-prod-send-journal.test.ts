@@ -5,6 +5,7 @@ import {reserveLiveOfficeSend,consumeLiveOfficeSend,settleLiveOfficeSend,prodDra
 import {authorizeOfficeDevice,heartbeatOfficeDevice} from "./isnet-office-coordinator.ts";
 import {LIVE_SEND_CONTRACT_SHA256} from "./isnet-live-send-contract.ts";
 import {LIVE_ENDPOINTS} from "./isnet-live-contract.ts";
+import {queuePreparedLiveSend,nextLiveOfficeSend,grantQueuedLiveSend,settleQueuedLiveSend,liveSendStatus} from "./isnet-prod-send-queue.ts";
 import type {Draft,Profile,Approval} from "./isnet-official-acceptance.ts";
 const sha=async(s:string)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(s))),x=>x.toString(16).padStart(2,"0")).join("");
 class DB{
@@ -57,4 +58,33 @@ test("revoked lease blocks grant and ambiguous response cannot replay",async()=>
  assert.equal((await consumeLiveOfficeSend(db,f.device,f.args.fence,t,binding)).granted,true);
  assert.equal(await settleLiveOfficeSend(db,f.device,t,{status:"UNKNOWN_REVIEW_REQUIRED"}),"UNKNOWN_REVIEW_REQUIRED");
  assert.equal((await consumeLiveOfficeSend(db,f.device,f.args.fence,t,binding)).granted,false);
+});
+
+class MemoryBucket{
+ objects=new Map<string,string>();
+ async put(key:string,value:string){this.objects.set(key,value)}
+ async get(key:string){const value=this.objects.get(key);return value===undefined?null:{size:Buffer.byteLength(value),text:async()=>value}}
+}
+test("private payload handoff is read-back checked, only the original office receives it, and grant is one-time",async()=>{
+ const local=new DB(),f=await fixture(local),db=local as unknown as Cloudflare.Env["DB"],memory=new MemoryBucket(),bucket=memory as unknown as Cloudflare.Env["FILES"];
+ assert.equal(await nextLiveOfficeSend(db,bucket,f.args.fence),null);
+ const result=await queuePreparedLiveSend(db,bucket,f.args);assert.ok(result);
+ const t=await nextLiveOfficeSend(db,bucket,f.args.fence);assert.ok(t);assert.equal(t.claimId,result.claimId);
+ const status=await liveSendStatus(db,t.tenant,t.draftId);assert.equal(status?.status,"READY");assert.equal(JSON.stringify(status).includes(t.base64),false);
+ const other=await fixture(local,"other");assert.equal(await nextLiveOfficeSend(db,bucket,other.args.fence),null);
+ const k=[...memory.objects.keys()][0]!,original=memory.objects.get(k)!;memory.objects.set(k,original+" ");
+ await assert.rejects(()=>nextLiveOfficeSend(db,bucket,f.args.fence),/LIVE_QUEUE_PAYLOAD_HASH/);memory.objects.set(k,original);
+ const binding={claimId:t.claimId,tenant:t.tenant,deviceId:t.deviceId,instanceId:t.instanceId,fence:t.fence,localEttn:t.ettn,contentSha256:t.contentSha256,contractHash:t.contractHash,requestSha256:t.requestSha256};
+ const grants=await Promise.all(Array.from({length:10},()=>grantQueuedLiveSend(db,bucket,f.device,f.args.fence,t.draftId,binding)));
+ assert.equal(grants.filter(g=>g.granted).length,1);assert.equal(await nextLiveOfficeSend(db,bucket,f.args.fence),null);
+ assert.equal(await settleQueuedLiveSend(db,bucket,f.device,t.draftId,t.claimId,{status:"PROVIDER_ACCEPTED",providerEttn,documentNo:"TST2026000000001",responseEvidenceSha256:"b".repeat(64)}),"PROVIDER_ACCEPTED");
+ assert.equal((await liveSendStatus(db,t.tenant,t.draftId))?.finalStatusVerified,false);
+});
+test("missing R2 write leaves durable review lock and no dispatchable task",async()=>{
+ const local=new DB(),f=await fixture(local),db=local as unknown as Cloudflare.Env["DB"],memory=new MemoryBucket(),bucket=memory as unknown as Cloudflare.Env["FILES"];
+ memory.put=async()=>{throw Error("storage unavailable")};
+ await assert.rejects(()=>queuePreparedLiveSend(db,bucket,f.args),/LIVE_QUEUE_REVIEW_REQUIRED/);
+ assert.equal(await nextLiveOfficeSend(db,bucket,f.args.fence),null);
+ assert.equal((await liveSendStatus(db,f.args.prepared.draft.tenant,f.args.prepared.draft.id))?.status,"QUEUE_REVIEW_REQUIRED");
+ assert.equal(await queuePreparedLiveSend(db,bucket,f.args),null);
 });

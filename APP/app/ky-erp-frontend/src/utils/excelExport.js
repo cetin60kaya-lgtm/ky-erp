@@ -1,9 +1,22 @@
+import {buildRowsXlsx} from "./rowsXlsx.js";
+
 function normalize(value) {
   if (value === null || value === undefined) return "";
   return String(value);
 }
 
 export function exportRowsToExcelFile(fileName, sheetTitle, rows) {
+  // Two-argument IK calls explicitly request native .xlsx; keep legacy three-argument callers compatible.
+  if (Array.isArray(sheetTitle) && rows === undefined) {
+    rows=sheetTitle;
+    if (!rows.length) return false;
+    const blob=new Blob([buildRowsXlsx(rows)],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"});
+    const link=document.createElement("a");
+    const url=URL.createObjectURL(blob);
+    link.href=url;link.download=fileName.endsWith(".xlsx")?fileName:fileName+".xlsx";
+    try{document.body.appendChild(link);link.click();}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+    return true;
+  }
   if (!rows || !rows.length) return;
 
   const headers = Object.keys(rows[0]);

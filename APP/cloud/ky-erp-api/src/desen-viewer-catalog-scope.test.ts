@@ -58,9 +58,11 @@ test("canonical catalogue lists existing same-tenant active models even without 
 test("production routes retain proof, tenant, shared scope and file-read recheck",()=>{
  const s=readFileSync(new URL("./employee-portal-cloud.ts",import.meta.url),"utf8");
  assert.match(s,/const ctx=await prove\(c,true\)/);
- assert.match(s,/viewerCatalogModelsSql\(scope.sharedCatalog\)/);
+ assert.match(s,/viewerCatalogModelsSql\(scope.sharedCatalog,fastPage\)/);
  assert.match(s,/viewerProofConditionSql\(scope.sharedCatalog\)/);
  assert.match(s,/other.entity_id<>r.entity_id/);
  assert.match(s,/current\[0\].row.publication_sha256!==row.publication_sha256/);
  assert.match(s,/viewerDeviceStillAllowed\(c,scope.ctx\)/);
 });
+
+test("page-scoped catalogue never includes models outside the selected page",()=>{const d=db();try{const sql="WITH selected_models AS (SELECT 'no-file' id), published_files AS (SELECT 'm' id,'f' image_id,NULL first_seen_at,NULL created_at,NULL modified_at,NULL file_modified_at,NULL file_added_order,NULL file_added_at,1 placement_count,0 outgoing_count,'' analysis_text), "+viewerCatalogModelsSql(true,true)+" SELECT id,image_id FROM images ORDER BY id";assert.deepEqual(d.prepare(sql).all("a").map(x=>[x.id,x.image_id]),[["no-file",null]]);}finally{d.close();}});
