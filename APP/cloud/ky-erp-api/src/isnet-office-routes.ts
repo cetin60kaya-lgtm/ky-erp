@@ -274,7 +274,7 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
    try{while(true){const part=await reader.read();if(part.done)break;size+=part.value.byteLength;if(size>limit){await reader.cancel();return c.json(error("ARCHIVE_FILE_TOO_LARGE"),413)}chunks.push(part.value)}}finally{reader.releaseLock()}
    const bytes=new Uint8Array(size);let off=0;for(const p of chunks){bytes.set(p,off);off+=p.length}
    const form=await new Response(bytes,{headers:{"Content-Type":ct}}).formData();
-   for(const k of ["jobId","source","ettn","fence","result","xml","pdf","pdfState","errorCode","providerStatus","providerDetailStatus"])if(form.getAll(k).length>1)return c.json(error("ARCHIVE_FORM_INVALID"),400);
+   for(const k of ["jobId","source","ettn","fence","result","xml","pdf","pdfState","errorCode","providerStatus","providerDetailStatus","qrText","qrPdfSha256"])if(form.getAll(k).length>1)return c.json(error("ARCHIVE_FORM_INVALID"),400);
    const job=await isLiveReconcileTask(c.env.DB,d.tenant,form.get("jobId"))?await acceptLiveReconcileOriginal(c.env.DB,c.env.FILES,lease,form,input=>ingestVerifiedOfficeEBelge(c,d.tenant,input)):await isOfficeIntakeTask(c.env.DB,d.tenant,form.get("jobId"))?await acceptOfficeIntakeDocument(c.env.DB,lease,form,input=>ingestVerifiedOfficeEBelge(c,d.tenant,input)):await acceptOfficeArchiveDocument(c,lease,form);
    return c.json({ok:true,data:{job}});
   }catch{return c.json(error("ARCHIVE_REVIEW_REQUIRED"),409)}
