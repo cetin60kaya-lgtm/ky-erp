@@ -1,7 +1,7 @@
 // @ts-nocheck
 import type { Hono } from "hono";
 import { getAuthenticatedUser } from "./auth-cloud";
-import { ensureCloudModelImagePreview, readFileHubAssetForMail, readVerifiedCloudDesignImage } from "./file-hub-cloud-oauth";
+import { ensureCloudModelImagePreview, readFileHubAssetForMail, readVerifiedCloudDesignImage, readOrBuildDesenSmallImage } from "./file-hub-cloud-oauth";
 import {parsePsdProof,psdMetadata,fullCanvasKey} from "./file-hub-psd-proof.ts";
 
 type Bindings = Cloudflare.Env;
@@ -181,6 +181,12 @@ export function registerFileHubPreviewRoutes(app: Hono<AppEnv>) {
           return c.json({ok:false,error:{code:text(error?.code)||"ORIGINAL_READ_FAILED",message:detail}},status);
         }
       }
+    }
+    // Both normal ERP and KY DESEN use the same D1 model cover index.
+    if(["JPG","JPEG","PNG","WEBP"].includes(ext)&&upper(asset.source_type)==="CLOUD_API"){
+      try{const small=await readOrBuildDesenSmallImage(c,slug,id);
+        if(small)return new Response(small.bytes,{headers:{"content-type":small.mime,"cache-control":"private, no-store","x-content-type-options":"nosniff"}});
+      }catch{/* Existing preview fallback remains available. */}
     }
     let key = text(asset.preview_storage_key);
     let status = upper(asset.preview_status);

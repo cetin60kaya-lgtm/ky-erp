@@ -56,10 +56,11 @@ function CatalogImage({item,device}){
   useEffect(()=>{
     const controller=new AbortController();let objectUrl="",started=false,observer;
     setUrl("");setFailed(false);
+    if(item.thumbnail){setUrl(item.thumbnail);return ()=>controller.abort();}
     const load=async()=>{
       if(started||controller.signal.aborted)return;started=true;observer?.disconnect();
       try{
-        const blob=await catalogImageGate(()=>personnelRequest(prefix(item.modelId)+"/files/"+encodeURIComponent(item.imageId),{device,responseType:"blob",signal:controller.signal}),controller.signal);
+        const blob=await catalogImageGate(()=>personnelRequest(prefix(item.modelId)+"/thumbnail/"+encodeURIComponent(item.imageId),{device,responseType:"blob",signal:controller.signal}),controller.signal);
         if(controller.signal.aborted)return;
         if(!blob.size||!blob.type.startsWith("image/"))throw Error("Görsel doğrulanamadı.");
         objectUrl=URL.createObjectURL(blob);setUrl(objectUrl);
@@ -70,8 +71,8 @@ function CatalogImage({item,device}){
       if(target.current)observer.observe(target.current);
     }else void load();
     return()=>{controller.abort();observer?.disconnect();if(objectUrl)URL.revokeObjectURL(objectUrl);};
-  },[item.modelId,item.imageId,item.imageModifiedAt,device]);
-  return <span ref={target} className="kd-catalog-image">{url?<img src={url} alt={item.modelName+" model görseli"}/>:<span>{failed?"Görsel doğrulanamadı":"Görsel yükleniyor…"}</span>}</span>;
+  },[item.modelId,item.imageId,item.imageModifiedAt,item.thumbnail,device]);
+  return <span ref={target} className="kd-catalog-image">{url?<img src={url} alt={item.modelName+" model görseli"}/>:<span>{failed?"Küçük görsel hazırlanıyor":"Görsel yükleniyor…"}</span>}</span>;
 }
 async function searchPhotoJpeg(file){
   if(!file?.type?.startsWith("image/")||file.size>30*1024*1024)throw Error("30 MB altında bir görsel seçin.");
@@ -102,6 +103,10 @@ function DesignCatalog({device,tab}){
   const [page,setPage]=useState(0),[data,setData]=useState(null),[companies,setCompanies]=useState([]),[view,setView]=useState("card");
   const [loading,setLoading]=useState(true),[error,setError]=useState(""),[retry,setRetry]=useState(0);
   const firmsLoaded=useRef(false);
+  const [modelIndex,setModelIndex]=useState([]),[searchFocus,setSearchFocus]=useState(false);
+  useEffect(()=>{const controller=new AbortController();personnelRequest("employee-portal/design-viewer/catalog",{method:"POST",body:{indexOnly:true},device,signal:controller.signal}).then(r=>{if(!controller.signal.aborted&&Array.isArray(r?.index))setModelIndex(r.index);}).catch(()=>{});return()=>controller.abort();},[device]);
+  const fold=v=>String(v||"").toLocaleLowerCase("tr-TR").normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/ı/g,"i");
+  const term=fold(q.trim()),suggestions=term?modelIndex.filter(m=>(!companyId||m.companyId===companyId)&&(fold(m.modelName).includes(term)||fold(m.modelCode).includes(term))).sort((a,b)=>Number(!fold(a.modelName).startsWith(term))-Number(!fold(b.modelName).startsWith(term))||String(a.modelName).localeCompare(String(b.modelName),"tr")).slice(0,8):[];
   const [photoTerms,setPhotoTerms]=useState([]),[photoBusy,setPhotoBusy]=useState(false),[photoError,setPhotoError]=useState("");
   const photoRequest=useRef(null),camera=useRef(null),gallery=useRef(null);
   useEffect(()=>()=>photoRequest.current?.abort(),[device]);
@@ -120,7 +125,7 @@ function DesignCatalog({device,tab}){
   }
   function clearPhoto(){photoRequest.current?.abort();setPhotoTerms([]);setPhotoBusy(false);setPhotoError("");setPage(0);}
   useEffect(()=>{
-    const controller=new AbortController();setLoading(true);setError("");setData(null);
+    const controller=new AbortController();setLoading(true);setError("");
     const params=new URLSearchParams();if(tab==="models")params.set("view","models");if(q.trim())params.set("q",q.trim());if(companyId)params.set("firma",companyId);if(sort!=="recent")params.set("sirala",sort);if(filter)params.set("filtre",filter);
     window.history.replaceState(window.history.state,"",catalogPath+(params.size?"?"+params.toString():""));
     const timer=setTimeout(async()=>{
@@ -131,11 +136,12 @@ function DesignCatalog({device,tab}){
         setData(next);if(Array.isArray(next.companies)){setCompanies(next.companies);firmsLoaded.current=true;}
       }catch(e){if(!controller.signal.aborted){setError(e?.message||"Liste alınamadı.");}}
       finally{if(!controller.signal.aborted)setLoading(false);}
-    },220);
+    },300);
     return()=>{clearTimeout(timer);controller.abort();};
   },[q,companyId,sort,filter,page,device,retry,photoTerms,tab]);
   return <section className="kd-catalog">
-    <label className="kd-search-label">Model adı, kod, Pantone veya desen özelliği<input type="search" value={q} maxLength={160} placeholder="Model veya Pantone ara" onChange={e=>{setQ(e.target.value);setPage(0);}}/></label>
+    <label className="kd-search-label">Model adı, kod, Pantone veya desen özelliği<input type="search" value={q} maxLength={160} placeholder="Model veya Pantone ara" onFocus={()=>setSearchFocus(true)} onBlur={()=>setTimeout(()=>setSearchFocus(false),150)} onChange={e=>{setQ(e.target.value);setPage(0);setSearchFocus(true);}}/></label>
+    {searchFocus&&suggestions.length>0?<div className="kd-suggestions" aria-label="Model önerileri">{suggestions.map(m=><a key={m.modelId} href={catalogPath+"/"+encodeURIComponent(m.modelId)}><strong>{m.modelName}</strong><small>{m.companyName}</small></a>)}</div>:null}
     <div className="kd-search-actions">
       <a className="kd-primary" href={catalogPath+"?view=qr"}><DesignIcon path={designTabs[2][2]}/>QR okut</a><button type="button" disabled={photoBusy} onClick={()=>camera.current?.click()}>Fotoğrafla ara</button>
       <button type="button" disabled={photoBusy} onClick={()=>gallery.current?.click()}>Galeriden seç</button>
@@ -150,9 +156,9 @@ function DesignCatalog({device,tab}){
     <div className="kd-filter-grid"><label className="kd-search-label">Filtre<select value={filter} onChange={e=>{setFilter(e.target.value);setPage(0);}}><option value="">Tüm modeller</option><option value="placement">Yerleşimi olanlar</option><option value="outgoing">Giden kalıbı olanlar</option></select></label><label className="kd-search-label">Sırala<select value={sort} onChange={e=>{setSort(e.target.value);setPage(0);}}><option value="recent">Son eklenen dosyalar</option><option value="file_old">İlk eklenen dosyalar</option><option value="model_new">Yeni görsel tarihi</option><option value="model_old">Eski görsel tarihi</option><option value="name">Model A–Z</option><option value="name_desc">Model Z–A</option></select></label></div>
     {loading?<p role="status">Modeller aranıyor…</p>:null}
     {error?<div role="alert" className="kd-notice">{error}<button type="button" onClick={()=>setRetry(x=>x+1)}>Tekrar dene</button></div>:null}
-    {data?.models.length===0?<p>Aramaya uygun model bulunamadı.</p>:null}
+    {!loading&&data?.models.length===0?<p>Aramaya uygun model bulunamadı.</p>:null}
     <div className={"kd-catalog-results kd-view-"+view}>{data?.models.map(item=><a className="kd-catalog-card" key={item.modelId} href={catalogPath+"/"+encodeURIComponent(item.modelId)}>
-      {item.imageId?<CatalogImage item={item} device={device}/>:<span className="kd-catalog-image"><span>Doğrulanmış görsel bekliyor</span></span>}
+      {item.imageId?<CatalogImage item={item} device={device}/>:<span className="kd-catalog-image"><span>Model görseli yok</span></span>}
       <span className="kd-catalog-info"><strong>{item.modelName}</strong><span>{item.companyName}</span>{item.modelCode?<span>{item.modelCode}</span>:null}<span className="kd-catalog-dates">{item.imageId?<><small>Görsel oluşturulma: {catalogDate(item.imageCreatedAt)}</small><small>Görsel güncelleme: {catalogDate(item.imageModifiedAt)}</small></>:null}<small>Drive dosya güncellemesi: {catalogDate(item.fileModifiedAt||item.imageModifiedAt)}</small>{!item.imageCreatedAt&&item.imageIndexedAt?<small>İlk indeks: {catalogDate(item.imageIndexedAt)}</small>:null}</span><small className="kd-model-counts">Yerleşim: {Number.isInteger(item.placementCount)?item.placementCount:"—"} · Kalıp: {Number.isInteger(item.outgoingCount)?item.outgoingCount:"—"}</small><b>Modeli aç ›</b></span>
     </a>)}</div>
     {data&&(page>0||data.hasMore)?<div className="kd-catalog-sort"><button disabled={page===0} onClick={()=>setPage(p=>Math.max(0,p-1))}>Önceki</button><span>Sayfa {page+1}</span><button disabled={!data.hasMore} onClick={()=>setPage(p=>p+1)}>Sonraki</button></div>:null}
@@ -192,12 +198,13 @@ export default function DesignViewer({modelId}){
       if(result?.modelId!==modelId||!Array.isArray(result.files))throw Error("Model kimliği doğrulanamadı.");
       setModel(result);
       const image=result.files.find(file=>file.group==="IMAGE"&&isImage(file));
-      if(image){
-        const blob=await personnelRequest(prefix(modelId)+"/files/"+encodeURIComponent(image.id),{device:local,responseType:"blob",signal:controller.signal});
+      setLoading(false);
+      if(image){try{
+        const blob=await personnelRequest(prefix(modelId)+"/thumbnail/"+encodeURIComponent(image.id),{device:local,responseType:"blob",signal:controller.signal});
         if(controller.signal.aborted)return;
         if(!blob.size)throw Error("Model görseli boş.");
         const url=URL.createObjectURL(blob);coverUrl.current=url;setCover({file:image,url});
-      }
+      }catch{/* Detail list must not wait for a cover. */}}
     }catch(error){if(!controller.signal.aborted){if(error?.status===401||error?.code==="PERSONNEL_ACCOUNT_REQUIRED"){clearStaffSession();setSession(null);}else setMessage(error?.message||"Model bilgisi alınamadı.");}}
     finally{if(!controller.signal.aborted)setLoading(false);}
   },[modelId,clearOpened]);
@@ -241,7 +248,7 @@ export default function DesignViewer({modelId}){
     if(!session||!account||loading||(!waiting&&!authorized))return;
     const controller=new AbortController();
     let timer,checking=false;
-    const schedule=()=>{if(!controller.signal.aborted)timer=setTimeout(check,10000);};
+    const schedule=()=>{if(!controller.signal.aborted)timer=setTimeout(check,authorized?60000:10000);};
     async function check(){
       if(controller.signal.aborted||checking)return;
       clearTimeout(timer);
@@ -260,10 +267,10 @@ export default function DesignViewer({modelId}){
         const nextStatus=fresh.devices?.find(d=>d.id===local?.deviceId)?.status;
         if(fresh.accountApproved!==account.accountApproved||nextStatus!==deviceStatus||fresh.occupation!==account.occupation||fresh.mobileEnabled!==account.mobileEnabled||fresh.workplaceEnabled!==account.workplaceEnabled||fresh.employeeActive!==account.employeeActive){setAccount(fresh);setDevice(local);}
       }catch(error){
-        if(!controller.signal.aborted){setAccessBlocked(true);clearOpened();if([401,403].includes(error?.status)){await reload();return;}setMessage("Bağlantı veya cihaz yetkisi doğrulanamadı. Tekrar kontrol ediliyor.");}
+        if(!controller.signal.aborted){if([401,403].includes(error?.status)){setAccessBlocked(true);clearOpened();await reload();return;}if(!authorized)setMessage("Bağlantı geçici olarak kurulamadı. Tekrar deneniyor.");}
       }finally{checking=false;schedule();}
     }
-    const focus=()=>{setAccessBlocked(true);clearOpened();if(document.visibilityState!=="hidden"&&navigator.onLine)void check();};
+    const focus=()=>{if(document.visibilityState!=="hidden"&&navigator.onLine)void check();};
     document.addEventListener("visibilitychange",focus);window.addEventListener("offline",focus);window.addEventListener("online",focus);schedule();
     return()=>{controller.abort();clearTimeout(timer);document.removeEventListener("visibilitychange",focus);window.removeEventListener("offline",focus);window.removeEventListener("online",focus);};
   },[session,account,device?.deviceId,deviceStatus,waiting,authorized,loading,reload,clearOpened]);
@@ -290,7 +297,7 @@ export default function DesignViewer({modelId}){
     {!authorized&&!loading?<button type="button" className="kd-secondary" onClick={logout}>Yeniden giriş yap</button>:null}
     {model&&approved?<><h1>{model.modelName}</h1><p className="kd-sub">{[model.companyName,model.modelCode].filter(Boolean).join(" · ")}</p>
       {!model.files.length?<p className="kd-notice">Model ERP'de kayıtlı. Görsel ve dosyalar güncel kaynak doğrulamasından sonra burada görünür.</p>:null}
-      {cover?<button className="kd-cover" type="button" onClick={()=>{clearOpened();setOpened(cover);setZoom(100);}}><img src={cover.url} alt={model.modelName+" model kartı"}/><span>Görseli büyüt</span></button>:null}
+      {cover?<button className="kd-cover" type="button" onClick={()=>openFile(cover.file)}><img src={cover.url} alt={model.modelName+" model kartı"}/><span>Görseli büyüt</span></button>:null}
       <div className="kd-detail-tabs" aria-label="Model dosyaları">{detailTabs.map(([id,label])=><button type="button" key={id} aria-pressed={detailTab===id} onClick={()=>setDetailTab(id)}>{label}{id!=="general"?" ("+model.files.filter(f=>fileGroup(f)===(id==="placement"?"PLACEMENT":"OUTGOING")).length+")":""}</button>)}</div>
       {detailGroups[detailTab].map(group=><section className="kd-card" key={group}>
         <h2>{labels[group]}</h2>

@@ -2,12 +2,13 @@
 // KY ERP: Firma + IK Aylik personeli + vasif + kriptografik cihaz yetkisi.
 // Bu modül bordro, maas, avans ve mesai verisini ASLA sorgulamaz/dondurmez.
 import { hash } from "bcryptjs";
-import {viewerProofConditionSql,viewerPublicationShaSql,viewerPublicationModifiedSql,viewerCatalogModelsSql} from "./desen-viewer-catalog-scope.ts";
+import {viewerProofConditionSql,viewerPublicationShaSql,viewerPublicationModifiedSql,viewerCatalogModelsSql,realModelScopeSql,viewerRealModelSql} from "./desen-viewer-catalog-scope.ts";
+import {readSmallImages} from "./desen-small-image-index.ts";
 import { getAuthenticatedUser } from "./auth-cloud";
 import { calculateStatutoryAnnualLeave, calculateAnnualLeaveBalance } from "./ik-relational-cloud";
 import { savePersonnelProductionEntry } from "./production-runtime-v2";
 import { viewerId, viewerOccupations, viewerFileView, viewerContentType, viewerSizeAllowed, reviewedArchiveImageSql } from "./desen-viewer-core.ts";
-import { streamPublishedDesignViewerFile,readReadyDesignDrivePng } from "./file-hub-cloud-oauth";
+import { streamPublishedDesignViewerFile,readReadyDesignDrivePng,readOrBuildDesenSmallImage } from "./file-hub-cloud-oauth";
 import {readyDrivePreview} from "./desen-drive-ready-preview.ts";
 import {viewerPsdProof,fullCanvasKey,pngCanvasInfo,psdSha256} from "./file-hub-psd-proof.ts";
 import { designPhotoSearchTerms } from "./desen-ai";
@@ -162,7 +163,7 @@ async function viewerAccount(c:any){
   const ctx=await prove(c,true);
   if(ctx.response)return ctx;
   if(!isSharedDesenAccount(ctx.account)&&!viewerOccupations.has(roleOf(ctx.account.occupation)))return {response:err(c,403,"DESIGN_VIEW_FORBIDDEN","Desen görüntüleme yetkiniz yok.")};
-  const person=await c.env.DB.prepare("SELECT status FROM hr_monthly_employees WHERE id=? AND main_company_id=? LIMIT 1").bind(ctx.account.employee_id,ctx.account.main_company_slug).first();
+  const person=isSharedDesenAccount(ctx.account)?null:await c.env.DB.prepare("SELECT status FROM hr_monthly_employees WHERE id=? AND main_company_id=? LIMIT 1").bind(ctx.account.employee_id,ctx.account.main_company_slug).first();
   if(!isSharedDesenAccount(ctx.account)&&(!person||["PASIF","PASSIVE","INACTIVE","TERMINATED","AYRILDI"].includes(roleOf(person.status))))return {response:err(c,403,"PERSONNEL_INACTIVE","Aktif personel kaydı gerekli.")};
   if(!await viewerDeviceStillAllowed(c,ctx))return {response:err(c,403,"PERSONNEL_DEVICE_REQUIRED","Cihaz veya firma erişimi kapalı.")};
   return {ctx,slug:text(ctx.account.main_company_slug),sharedCatalog:isSharedDesenAccount(ctx.account)};
@@ -234,6 +235,10 @@ function registerDesignViewerRoutes(app:any){
     const scope=await viewerAccount(c);if(scope.response)return scope.response;
     const body=await bodyOf(c),q=text(body.q).slice(0,160),companyId=text(body.companyId).slice(0,100);
     const page=Math.max(0,Math.min(10000,Math.floor(Number(body.page)||0))),size=8;
+    if(body.indexOnly===true&&scope.sharedCatalog){
+      const rows=await c.env.DB.prepare("SELECT m.id,m.model_name,m.model_code,m.customer_name,COALESCE(NULLIF(m.company_id,''),m.customer_id,'') company_id FROM model_records m WHERE "+realModelScopeSql+" ORDER BY m.model_name COLLATE NOCASE,m.id LIMIT 5001").bind(scope.slug).all();
+      const models=rows.results||[];return ok(c,{index:models.slice(0,5000).map((r:any)=>({modelId:r.id,modelName:r.model_name,modelCode:r.model_code,companyName:r.customer_name,companyId:r.company_id})),truncated:models.length>5000});
+    }
     const sort=["recent","name","name_desc","model_new","model_old","file_old"].includes(body.sort)?body.sort:"recent";
     const filter=body.filter==="placement"?"placement":body.filter==="outgoing"?"outgoing":"";
     // Reuse the existing Desen Workflow AI index only for the exact published image revision.
@@ -260,7 +265,7 @@ function registerDesignViewerRoutes(app:any){
       LEFT JOIN json_store j ON j.scope='DESEN_WORKFLOW_MODEL' AND j.main_company_slug=m.main_company_slug AND j.file_name=m.id
       WHERE m.main_company_slug=? AND m.deleted_at IS NULL
         AND UPPER(COALESCE(m.status,'')) NOT IN ('ARCHIVE','ARCHIVED','CANCELLED','IPTAL')
-        AND ((r.relation_type='MODEL_IMAGE' AND UPPER(a.extension) IN ('JPG','JPEG','PNG','WEBP') AND (m.image_url='/api/file-hub/files/'||a.id||'/preview' OR ${reviewedArchiveImageSql}))
+        AND ((r.relation_type='MODEL_IMAGE' AND UPPER(a.extension) IN ('JPG','JPEG','PNG','WEBP') AND ${viewerRealModelSql('a.file_name')} AND (m.image_url='/api/file-hub/files/'||a.id||'/preview' OR ${reviewedArchiveImageSql}))
           OR (r.relation_type='PLACEMENT' AND UPPER(a.extension) IN ('PDF','AI','PSD','PSB','EPS'))
           OR (r.relation_type IN ('MODEL_SOURCE','OUTGOING_DESIGN','RIP_PDF') AND UPPER(a.extension) IN ('PDF','PSD','PSB','AI','EPS','TIF','TIFF','JPG','JPEG','PNG','WEBP')
             AND UPPER(a.file_name) NOT IN ('MODEL.JPG','MODEL.JPEG','MODEL.PNG','MODEL.WEBP')))
@@ -279,12 +284,22 @@ function registerDesignViewerRoutes(app:any){
     const order=(photoTerms.length?"photo_score DESC,":"")+({recent:"file_added_order IS NULL,file_added_order DESC,id",file_old:"file_added_order IS NULL,file_added_order ASC,id",name:"model_name COLLATE NOCASE,id",name_desc:"model_name COLLATE NOCASE DESC,id",model_new:"julianday(created_at) IS NULL,julianday(created_at) DESC,id",model_old:"julianday(created_at) IS NULL,julianday(created_at) ASC,id"}[sort]);
     try{
       const result=await c.env.DB.prepare(base+", ranked AS (SELECT *,("+score+") photo_score FROM images"+where+") SELECT id,model_name,model_code,customer_name,company_id,image_id,first_seen_at,created_at,modified_at,file_modified_at,file_added_at,placement_count,outgoing_count FROM ranked"+(photoTerms.length?" WHERE photo_score>0":"")+" ORDER BY "+order+" LIMIT ? OFFSET ?").bind(scope.slug,scope.slug,...photoTerms,companyId,companyId,...terms,size+1,page*size).all();
-      const firms=body.includeCompanies===false?null:await c.env.DB.prepare(base+" SELECT company_id,MAX(customer_name) company_name FROM images WHERE company_id<>'' GROUP BY company_id ORDER BY company_name COLLATE NOCASE,company_id").bind(scope.slug,scope.slug).all();
+      const firms=body.includeCompanies===false?null:scope.sharedCatalog?await c.env.DB.prepare("SELECT COALESCE(NULLIF(m.company_id,''),m.customer_id,'') company_id,MAX(m.customer_name) company_name FROM model_records m WHERE "+realModelScopeSql+" AND COALESCE(NULLIF(m.company_id,''),m.customer_id,'')<>'' GROUP BY company_id ORDER BY company_name COLLATE NOCASE,company_id").bind(scope.slug).all():await c.env.DB.prepare(base+" SELECT company_id,MAX(customer_name) company_name FROM images WHERE company_id<>'' GROUP BY company_id ORDER BY company_name COLLATE NOCASE,company_id").bind(scope.slug,scope.slug).all();
       const rows=result.results||[];
-      return ok(c,{models:rows.slice(0,size).map((r:any)=>({modelId:text(r.id),modelName:text(r.model_name),modelCode:text(r.model_code),companyId:text(r.company_id),companyName:text(r.customer_name),imageId:text(r.image_id),imageCreatedAt:text(r.created_at),imageIndexedAt:text(r.first_seen_at),imageModifiedAt:text(r.modified_at),fileModifiedAt:text(r.file_modified_at),fileAddedAt:text(r.file_added_at),placementCount:Number(r.placement_count),outgoingCount:Number(r.outgoing_count)})),...(firms?{companies:(firms.results||[]).map((r:any)=>({id:text(r.company_id),name:text(r.company_name)}))}:{}),hasMore:rows.length>size});
+      const thumbs=scope.sharedCatalog?await readSmallImages(c.env.DB,scope.slug,rows.slice(0,size).map((r:any)=>r.image_id)).catch(()=>new Map()):new Map();
+      return ok(c,{models:rows.slice(0,size).map((r:any)=>({modelId:text(r.id),modelName:text(r.model_name),modelCode:text(r.model_code),companyId:text(r.company_id),companyName:text(r.customer_name),imageId:text(r.image_id),thumbnail:thumbs.has(r.image_id)?"data:"+thumbs.get(r.image_id).mime+";base64,"+thumbs.get(r.image_id).base64:"",imageCreatedAt:text(r.created_at),imageIndexedAt:text(r.first_seen_at),imageModifiedAt:text(r.modified_at),fileModifiedAt:text(r.file_modified_at),fileAddedAt:text(r.file_added_at),placementCount:Number(r.placement_count),outgoingCount:Number(r.outgoing_count)})),...(firms?{companies:(firms.results||[]).map((r:any)=>({id:text(r.company_id),name:text(r.company_name)}))}:{}),hasMore:rows.length>size});
     }catch{return err(c,409,"VIEWER_CATALOG_UNVERIFIED","Model listesi doğrulanamadı.");}
   });
 
+  app.get("/api/employee-portal/design-viewer/:modelId/thumbnail/:assetId",async(c:any)=>{
+    const scope=await viewerContext(c);if(scope.response)return scope.response;
+    const id=text(c.req.param("assetId"));if(!viewerId(id)||scope.model.image_url!=="/api/file-hub/files/"+id+"/preview")return err(c,404,"THUMBNAIL_NOT_FOUND","Model görseli yok.");
+    const rows=await publishedViewerRows(c,scope,id);if(rows.length!==1||rows[0].file.group!=="IMAGE")return err(c,404,"THUMBNAIL_NOT_FOUND","Model görseli yok.");
+    try{const small=await readOrBuildDesenSmallImage(c,scope.slug,id);if(!small)return err(c,404,"THUMBNAIL_PENDING","Küçük görsel indeksleniyor.");
+      const latest=await publishedViewerRows(c,scope,id);if(latest.length!==1||latest[0].row.publication_sha256!==rows[0].row.publication_sha256||!await viewerDeviceStillAllowed(c,scope.ctx))return err(c,403,"PERSONNEL_DEVICE_REQUIRED","Cihaz veya görsel erişimi değişti.");
+      return new Response(small.bytes,{headers:{"Content-Type":small.mime,"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
+    }catch{return err(c,503,"THUMBNAIL_PENDING","Küçük görsel henüz hazır değil.");}
+  });
   app.get("/api/employee-portal/design-viewer/:modelId",async(c:any)=>{
     const scope=await viewerContext(c);if(scope.response)return scope.response;
     let items;

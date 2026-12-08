@@ -8,6 +8,15 @@ export const indexedViewerSha="json_extract("+am+",'$.providerSha256')";
 export const viewerPublicationShaSql="CASE WHEN "+value("$.viewerPublished")+"=1 THEN "+value("$.viewerSha256")+" ELSE "+indexedViewerSha+" END";
 export const viewerPublicationModifiedSql="CASE WHEN "+value("$.viewerPublished")+"=1 THEN "+value("$.viewerProviderModifiedAt")+" ELSE l.provider_modified_at END";
 const state=value("$.designRevision.state");
+// Historical technical pseudo-models are hidden, never deleted.
+export function viewerRealModelSql(expr:string){
+ let n="upper(COALESCE("+expr+",''))";
+ for(const [a,b] of [["ı","I"],["İ","I"],["ş","S"],["Ş","S"],["ğ","G"],["Ğ","G"],["ç","C"],["Ç","C"],["ö","O"],["Ö","O"],["ü","U"],["Ü","U"],["_"," "],["-"," "],["."," "],["/"," "],["("," "],[")"," "]])n="replace("+n+",'"+a+"','"+b+"')";
+ for(let i=0;i<3;i++)n="replace("+n+",'  ',' ')";
+ n="' '||trim("+n+")||' '";
+ return "("+["K BOY","B BOY","K B BOY","B K BOY","KBOY","BBOY","KUCUK BOY","BUYUK BOY","PSD","PSB","KALIP","YERLESIM","RIP","KANAL","SEPARATION","SPOT"].map(t=>"instr("+n+",' "+t+" ')=0").join(" AND ")+")";
+}
+export const realModelScopeSql="m.main_company_slug=? AND m.deleted_at IS NULL AND UPPER(COALESCE(m.status,'')) NOT IN ('ARCHIVE','ARCHIVED','CANCELLED','IPTAL') AND (COALESCE(m.company_id,'')='' OR COALESCE(m.customer_id,'')='' OR m.company_id=m.customer_id) AND "+viewerRealModelSql("m.model_name");
 const canonicalCover="r.relation_type='MODEL_IMAGE' AND m.image_url='/api/file-hub/files/'||a.id||'/preview'";
 export const viewerExplicitProofSql=`(${value("$.viewerPublished")}=1
  AND ${value("$.viewerProviderFileId")}=l.provider_file_id
@@ -52,5 +61,5 @@ export function viewerCatalogModelsSql(shared:boolean){
  WHERE m.main_company_slug=? AND m.deleted_at IS NULL
  AND UPPER(COALESCE(m.status,'')) NOT IN ('ARCHIVE','ARCHIVED','CANCELLED','IPTAL')
  AND (COALESCE(m.company_id,'')='' OR COALESCE(m.customer_id,'')='' OR m.company_id=m.customer_id)
- ${shared?"":"AND p.id IS NOT NULL"})`;
+ ${shared?"AND "+viewerRealModelSql("m.model_name"):"AND p.id IS NOT NULL"})`;
 }
