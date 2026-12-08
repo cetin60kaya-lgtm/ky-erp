@@ -120,6 +120,65 @@ def validate(xml, ubl, gib, compiler=None, mode='efatura'):
     except Exception:
         return dict(result, error='PACKAGE_OR_XML_INVALID')
 
+def validate_provider_unsigned(xml, ubl, gib, compiler=None):
+    """Validate only an isolated copy, never alter or release the original bytes.
+    The provider input requires empty ExtensionContent; the final GIB XSD does
+    not. An arbitrary input that passes final XSD is not an unsigned input."""
+    evidence = dict(contentSha256=sha(xml), providerUnsignedInputVerified=False,
+                    validationCopySchemaVerified=False, validationCopySchematronVerified=False,
+                    schemaVerified=False, localValidationPassed=False,
+                    ublPackageSha256=UBL_HASH, gibPackageSha256=GIB_HASH)
+    try:
+        if len(xml)>10_000_000 or b'<!DOCTYPE' in xml.upper() or b'<!ENTITY' in xml.upper():
+            raise ValueError('UNSAFE')
+        doc=etree.fromstring(xml,parser())
+        if doc.getroottree().docinfo.doctype:
+            raise ValueError('UNSAFE')
+        kind=etree.QName(doc).localname
+        if kind not in ('Invoice','DespatchAdvice') or doc.tag!='{'+NS+kind+'-2}'+kind:
+            raise ValueError('KIND')
+        ext=NS+'CommonExtensionComponents-2'
+        a=NS+'CommonAggregateComponents-2'
+        b=NS+'CommonBasicComponents-2'
+        def one(parent,tag):
+            matches=parent.findall(tag)
+            if len(matches)!=1:
+                raise ValueError('STRUCTURE')
+            return matches[0]
+        node=one(one(one(doc,'{'+ext+'}UBLExtensions'),'{'+ext+'}UBLExtension'),'{'+ext+'}ExtensionContent')
+        if len(node) or (node.text or '').strip():
+            raise ValueError('EXTENSION')
+        sig=one(doc,'{'+a+'}Signature')
+        if not (one(sig,'{'+b+'}ID').text or '').strip():
+            raise ValueError('SIGNATURE')
+        uri=one(one(one(sig,'{'+a+'}DigitalSignatureAttachment'),'{'+a+'}ExternalReference'),'{'+b+'}URI')
+        if (uri.text or '').strip()!='#Signature':
+            raise ValueError('SIGNATURE')
+        if kind=='DespatchAdvice':
+            shipment=one(doc,'{'+a+'}Shipment')
+            values=shipment.findall('{'+a+'}GoodsItem/{'+b+'}ValueAmount')
+            if len(values)!=1 or values[0].get('currencyID')!='TRY' or not (values[0].text or '').strip():
+                raise ValueError('SHIPMENT')
+        evidence['providerUnsignedInputVerified']=True
+        # First verify that the original actually fails XSD. Never report a
+        # final-schema PASS for a placeholder signature.
+        raw=validate(xml,ubl,gib,None)
+        if raw.get('error')!='XSD_INVALID':
+            return dict(evidence,error='UNSIGNED_XSD_EXPECTED',originalSchemaVerified=raw.get('schemaVerified',False))
+        etree.SubElement(node,'{urn:kyerp:qa:never-send}UnsignedFixture').text='NOT FOR SENDING'
+        copy=etree.tostring(doc,encoding='UTF-8',xml_declaration=True)
+        checked=validate(copy,ubl,gib,compiler)
+        evidence.update(validationCopySha256=sha(copy),
+                        validationCopySchemaVerified=checked.get('schemaVerified',False),
+                        validationCopySchematronVerified=checked.get('schematronVerified',False),
+                        schematronRuleFirings=checked.get('schematronRuleFirings',0),
+                        schematronFailureCount=checked.get('schematronFailureCount',0))
+        if checked.get('localValidationPassed') is not True:
+            return dict(evidence,error=checked.get('error','VALIDATION_COPY_INVALID'))
+        return dict(evidence,localValidationPassed=True)
+    except Exception:
+        return dict(evidence,error='PROVIDER_UNSIGNED_STRUCTURE_INVALID')
+
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('xml', type=Path)
@@ -127,9 +186,16 @@ if __name__ == '__main__':
     ap.add_argument('--gib', type=Path, required=True)
     ap.add_argument('--iso-compiler', type=Path)
     ap.add_argument('--mode', choices=['efatura', 'earchive'], default='efatura')
+    ap.add_argument('--provider-unsigned', action='store_true', help='Validate an isolated unsigned input copy, not a signed final document')
     a = ap.parse_args()
     try:
-        r = validate(a.xml.read_bytes(), a.ubl, a.gib, a.iso_compiler, a.mode)
+        if a.provider_unsigned:
+            if a.mode != 'efatura':
+                r = dict(localValidationPassed=False,error='PROVIDER_UNSIGNED_MODE_UNSUPPORTED')
+            else:
+                r = validate_provider_unsigned(a.xml.read_bytes(), a.ubl, a.gib, a.iso_compiler)
+        else:
+            r = validate(a.xml.read_bytes(), a.ubl, a.gib, a.iso_compiler, a.mode)
     except OSError:
         r = dict(schemaVerified=False, schematronVerified=False, localValidationPassed=False, error='INPUT_UNAVAILABLE')
     print(json.dumps(r, ensure_ascii=False))
