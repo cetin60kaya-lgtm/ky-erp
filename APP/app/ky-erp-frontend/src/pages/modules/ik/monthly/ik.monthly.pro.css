@@ -2755,3 +2755,267 @@
     white-space: normal;
   }
 }
+
+/* Save acknowledgement is independent of list refresh and never scrolls away. */
+.ik-operation-feedback{position:fixed;top:70px;right:18px;z-index:2147483000;display:flex;align-items:center;gap:12px;max-width:min(460px,calc(100vw - 36px));padding:12px 16px;border:1px solid #9aaec3;border-radius:9px;background:#fff;color:#20364f;box-shadow:0 8px 28px #12263b30;font-size:13px}
+.ik-operation-feedback strong,.ik-operation-feedback small{display:block;overflow-wrap:anywhere}.ik-operation-feedback small{margin-top:4px;font-size:12px}.ik-operation-feedback.saved,.ik-operation-feedback.refreshing{background:#f0fdf4;border-color:#22a35a;color:#146534}.ik-operation-feedback.refresh-error{background:#fff7ed;border-color:#d97706;color:#92400e}.ik-operation-feedback button{border:1px solid currentColor;background:transparent;color:inherit;padding:6px 10px;border-radius:5px;cursor:pointer}.ik-person-save-inline{font-size:12px;max-width:380px;overflow-wrap:anywhere}.modal-bg .mf .group{flex-wrap:wrap;justify-content:flex-end}
+@media(max-width:600px){.ik-operation-feedback{top:12px;right:8px;left:8px;max-width:none}.ik-person-save-inline{max-width:calc(100vw - 48px)}}
+
+.ik-operation-feedback.write-uncertain,.ik-operation-feedback.checked{background:#fff7ed;border-color:#d97706;color:#92400e}
+
+/* IK master plan: fill the centered modal rather than leaving half blank. */
+.modal-bg .personnel-card-dialog .ik-card-payment-section{width:100%;max-width:none;grid-column:1/-1;box-sizing:border-box}
+.modal-bg .personnel-card-dialog .ik-card-payment-section .form{grid-template-columns:repeat(4,minmax(0,1fr))}
+.modal-bg .personnel-card-dialog .ik-card-payment-section .wide{grid-column:1/-1}
+.ik-card-payment-totals{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:8px 0 12px}
+.ik-card-payment-totals span{padding:9px 12px;border:1px solid #d6e2ef;background:#f5f8fc;border-radius:7px;color:#40536a;font-size:12px}
+.ik-card-payment-totals b{display:block;font-size:16px;color:#173a5c;margin-top:3px}
+.ik-master-plan-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:12px 0 6px}.ik-master-plan-heading small{color:#62768b}
+.ik-monthly-pro .ik-pro-finance-snapshot{grid-template-columns:repeat(6,minmax(0,1fr))}
+@media(max-width:1150px){.modal-bg .personnel-card-dialog .ik-card-payment-section .form{grid-template-columns:repeat(2,minmax(0,1fr))}.ik-monthly-pro .ik-pro-finance-snapshot{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:560px){.modal-bg .personnel-card-dialog .ik-card-payment-section .form,.ik-card-payment-totals{grid-template-columns:minmax(0,1fr)}.ik-monthly-pro .ik-pro-finance-snapshot{grid-template-columns:repeat(2,minmax(0,1fr))}.ik-master-plan-heading{align-items:flex-start;flex-direction:column}}
+
+/* İK çalışma merkezi: compact scope, single navigation, readable payment details. */
+.ik-monthly-pro .ik-pro-command{background:#fff;color:var(--pro-ink);border:1px solid var(--pro-border);border-radius:12px;padding:12px 16px;gap:12px}
+.ik-monthly-pro .ik-pro-identity h1{font-size:23px}
+.ik-monthly-pro .ik-pro-kicker,.ik-monthly-pro .ik-pro-identity p{color:#526579}
+.ik-monthly-pro .ik-pro-period-panel{background:#f5f8fc;border:1px solid var(--pro-border);padding:8px 12px;min-width:280px}
+.ik-monthly-pro .ik-pro-period-fields label{color:#526579}
+.ik-monthly-pro .ik-pro-period-fields select{border-color:#ccd8e4;height:34px}
+.ik-monthly-pro .ik-pro-pill{color:#40566e;background:#e5edf5}
+.ik-monthly-pro .ik-pro-pill.success{color:#176342;background:#e3f5eb}
+.ik-monthly-pro .ik-pro-pill.warning{color:#89520a;background:#fff0d9}
+.ik-monthly-pro .ik-pro-pill.danger{color:#a32929;background:#fce9e9}
+.ik-monthly-pro .ik-workspace-launcher{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;background:transparent;border:0;padding:0;overflow:visible}
+.ik-monthly-pro .ik-workspace-launcher button{display:grid;gap:5px;white-space:normal;text-align:left;padding:15px 17px;background:#fff;border:1px solid var(--pro-border);min-height:78px;color:var(--pro-ink);font-size:14px}
+.ik-monthly-pro .ik-workspace-launcher button:hover,.ik-monthly-pro .ik-workspace-launcher button:focus-visible{border-color:#2864d8;background:#f0f5ff}
+.ik-monthly-pro .ik-workspace-launcher button small{font-size:12px;font-weight:500;color:#526579}
+.ik-monthly-pro .filters.ik-essential-filters{display:flex;align-items:flex-end;flex-wrap:wrap;gap:10px}
+.ik-monthly-pro .filters.ik-essential-filters>div{flex:0 1 160px;min-width:0}
+.ik-monthly-pro .filters.ik-essential-filters>.ik-search-filter{flex:1 1 240px}
+.ik-monthly-pro .filters.ik-essential-filters select,.ik-monthly-pro .filters.ik-essential-filters input{width:100%;box-sizing:border-box}
+.ik-monthly-pro .ik-profile-period-money{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:8px;padding:12px}
+.ik-monthly-pro .ik-profile-period-money>div{display:grid;gap:5px;padding:10px;border:1px solid var(--pro-border);border-radius:8px;background:#f8fafc;min-width:0}
+.ik-monthly-pro .ik-profile-period-money span{font-size:12px;color:#526579}
+.ik-monthly-pro .ik-profile-period-money b{font-size:15px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.ik-monthly-pro .ik-profile-period-money>div:nth-last-child(-n+3){background:#eef4fb}
+.ik-monthly-pro .ik-payment-source-note{padding:8px 12px;color:#526579;font-size:12px}
+.ik-monthly-pro .ik-overview-detail>summary{padding:14px;cursor:pointer;font-weight:700}
+.ik-monthly-pro .sumgrid,.ik-monthly-pro .sumgrid.short{grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr))}
+@media(max-width:820px){.ik-monthly-pro .ik-workspace-launcher{grid-template-columns:repeat(2,minmax(0,1fr))}.ik-monthly-pro .ik-pro-period-panel{min-width:0}}
+@media(max-width:480px){.ik-monthly-pro .ik-workspace-launcher{grid-template-columns:1fr}.ik-monthly-pro .filters.ik-essential-filters>div{flex:1 1 100%}}
+
+.ik-monthly-pro .ik-launcher-title{display:flex;gap:10px;align-items:center;min-width:0}
+.ik-monthly-pro .ik-launcher-icon{display:grid;place-items:center;flex:none;width:34px;height:34px;border-radius:8px;background:#eaf0fa;color:#245cbd;font-size:13px;font-weight:800}
+.ik-monthly-pro .ik-launcher-arrow{margin-left:auto;font-size:22px;color:#60758a}
+.ik-monthly-pro .ik-workspace-launcher button{min-height:94px}
+.ik-monthly-pro .ik-workspace-launcher button small{padding-left:44px;line-height:1.4}
+.ik-monthly-pro .ik-home-finance .sum{min-height:68px;padding:10px 12px}
+.ik-monthly-pro .ik-pro-profile .ik-profile-period-money b{font-weight:700}
+.ik-monthly-pro .ik-pro-profile .ik-profile-period-money>div:nth-last-child(3){background:#e8f6ef;border-color:#b8e2cc}
+.ik-monthly-pro .ik-pro-content .page-head{gap:12px}
+.ik-monthly-pro .ik-pro-content .page-head h1,.ik-monthly-pro .ik-pro-content .page-head h2{font-size:20px}
+.ik-monthly-pro .ik-pro-content .page-head p{font-size:12px;color:#526579}
+.ik-monthly-pro .ik-pro-content .filters label{font-size:12px}
+.ik-monthly-pro .ik-pro-content .filters input,.ik-monthly-pro .ik-pro-content .filters select{font-size:13px}
+.ik-monthly-pro .ik-pro-content .btn{min-height:35px}
+@media(max-width:480px){.ik-monthly-pro .ik-workspace-launcher button small{padding-left:0}}
+
+/* One-person salary explanation, same layout in the card and centered dialog. */
+.ik-employee-explanation{border:1px solid #d5e0eb;background:#fff;border-radius:12px;padding:16px;margin:12px 0;color:#183049;font-size:14px}
+.ik-explain-heading{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.ik-explain-heading span{font-size:11px;letter-spacing:.035em;color:#526579;font-weight:700}
+.ik-explain-heading h2{font-size:22px;margin:5px 0;line-height:1.2}
+.ik-explain-heading p{font-size:12px;color:#526579;margin:0 0 12px}
+.ik-explain-money{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:12px 0 16px}
+.ik-explain-money>div{background:#f1f5fa;border:1px solid #dce5ef;padding:12px;border-radius:9px;min-width:0;display:grid;gap:7px}
+.ik-explain-money>div.ik-explain-net{background:#e8f6ef;border-color:#b8e2cc;color:#175a38}
+.ik-explain-money strong{font-size:clamp(17px,2vw,27px);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.ik-explain-money span{font-size:13px}
+.ik-explain-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.ik-explain-columns>div{border:1px solid #dce5ef;border-radius:9px;padding:12px;min-width:0}
+.ik-explain-columns h3{font-size:15px;margin:0 0 8px;color:#183049}
+.ik-explain-line{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid #e8eef4;align-items:baseline;font-size:13px}
+.ik-explain-line span{overflow-wrap:anywhere}.ik-explain-line b{flex:none;font-variant-numeric:tabular-nums}
+.ik-explain-line.total{border:0;font-weight:700;padding-top:12px}
+.ik-explain-equation{padding:12px 0 4px;font-size:14px;font-weight:700;line-height:1.5}
+.ik-explain-status{font-size:12px;color:#176342;margin:6px 0}
+.ik-explain-movements{padding:12px 0 0}.ik-explain-movements summary{cursor:pointer;font-weight:700}
+.modal-bg .modal.ik-employee-explain-dialog{width:min(900px,96vw);max-height:92vh}
+.modal-bg .ik-employee-explain-dialog .ik-employee-explanation{margin:0;border:0}
+@media(max-width:650px){.ik-explain-columns{grid-template-columns:1fr}.ik-explain-money{grid-template-columns:1fr 1fr}.ik-explain-money>div:first-child{grid-column:1/-1}.ik-employee-explanation{padding:12px}}
+
+/* 2026-12-07 live acceptance: common workspace, untruncated roster, compact dashboard. */
+.ik-monthly-pro .ik-pro-shell{container:ik-workspace / inline-size;min-width:0}
+.ik-monthly-pro .ik-pro-command{padding:10px 16px;gap:12px;grid-template-columns:minmax(0,1fr) auto;min-height:0;box-shadow:none}
+.ik-monthly-pro .ik-pro-identity h1{font-size:22px;line-height:1.25}
+.ik-monthly-pro .ik-pro-period-panel{display:flex;align-items:center;gap:12px;min-width:0;padding:0;border:0;background:transparent}
+.ik-monthly-pro .ik-pro-period-fields{grid-template-columns:88px 122px}
+.ik-monthly-pro .ik-pro-status-row{margin:0;gap:5px}
+.ik-monthly-pro .ik-pro-period-fields select{margin-top:2px;height:34px}
+.ik-monthly-pro .ik-inner-shell .ik-pro-content .page-head h1{display:none}
+.ik-monthly-pro .ik-inner-shell .ik-pro-content .page-head p{margin:0;font-size:13px}
+.ik-monthly-pro .ik-inner-shell .ik-pro-content .page-head{padding:5px 0 8px}
+.ik-monthly-pro .ik-home-shell{display:flex;flex-direction:column}
+.ik-monthly-pro .ik-home-shell .ik-pro-command{order:0}
+.ik-monthly-pro .ik-home-shell .ik-pro-overview-strip{order:1;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);margin-bottom:8px}
+.ik-monthly-pro .ik-home-shell .ik-pro-nav{order:2}
+.ik-monthly-pro .ik-home-shell .ik-pro-content{order:3}
+.ik-monthly-pro .ik-workspace-launcher{grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}
+.ik-monthly-pro .ik-workspace-launcher button{min-height:75px;padding:10px;gap:4px;font-size:13px}
+.ik-monthly-pro .ik-workspace-launcher button small{padding-left:0;font-size:11px}
+.ik-monthly-pro .ik-launcher-title{gap:7px;line-height:1.3}
+.ik-monthly-pro .ik-launcher-icon{width:28px;height:28px;font-size:16px}
+.ik-monthly-pro .ik-launcher-arrow{font-size:17px}
+.ik-monthly-pro .ik-dashboard-main{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:12px;align-items:start;margin:12px 0}
+.ik-monthly-pro .ik-dashboard-primary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding:10px}
+.ik-monthly-pro .ik-dashboard-primary .sum:first-child{background:#e8f5ed;border-color:#c4e3d1}
+.ik-monthly-pro .ik-dashboard-primary .sum{box-shadow:none;min-height:85px}
+.ik-monthly-pro .ik-dashboard-primary .v{font-size:clamp(16px,1.4vw,23px);overflow-wrap:anywhere}
+.ik-monthly-pro .ik-dashboard-secondary{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));padding:0 10px 10px;gap:6px}
+.ik-monthly-pro .ik-dashboard-secondary .sum{box-shadow:none;padding:8px;min-height:60px}
+.ik-monthly-pro .ik-dashboard-secondary .v{font-size:13px;overflow-wrap:anywhere}
+.ik-monthly-pro .ik-dashboard-controls td{padding:12px 8px;white-space:normal}
+.ik-monthly-pro .ik-load-state{padding:20px;display:grid;gap:10px;justify-items:start}
+.ik-monthly-pro .ik-load-inline{padding:9px 12px;background:#eef4fb;border:1px solid #d5e0ed;border-radius:8px;margin:8px 0;color:#315477;font-size:13px}
+.ik-monthly-pro .ik-pro-personnel-layout,.ik-monthly-pro .ik-leave-workspace{grid-template-columns:minmax(340px, 30%) minmax(0,1fr);gap:14px;align-items:start;min-width:0}
+.ik-monthly-pro .ik-pro-roster,.ik-monthly-pro .ik-leave-roster{position:static;align-self:start;overflow:visible;min-width:0}
+.ik-monthly-pro .ik-pro-roster-scroll,.ik-monthly-pro .ik-leave-roster-list{max-height:none;height:auto;overflow:visible;padding:6px}
+.ik-monthly-pro .ik-pro-roster-item,.ik-monthly-pro .ik-leave-roster-row{grid-template-columns:34px minmax(0,1fr) minmax(72px,auto);gap:9px;min-height:58px;padding:9px 7px;align-items:center}
+.ik-monthly-pro .ik-pro-roster-copy b,.ik-monthly-pro .ik-pro-roster-copy small,.ik-monthly-pro .ik-leave-roster-row .copy b,.ik-monthly-pro .ik-leave-roster-row .copy small{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;line-height:1.35}
+.ik-monthly-pro .ik-pro-roster-copy b,.ik-monthly-pro .ik-leave-roster-row .copy b{font-size:13px;font-weight:700}
+.ik-monthly-pro .ik-pro-roster-copy small,.ik-monthly-pro .ik-leave-roster-row .copy small{font-size:11px;color:#526579}
+.ik-monthly-pro .ik-pro-roster-meta i,.ik-monthly-pro .ik-pro-roster-meta small,.ik-monthly-pro .ik-leave-roster-row .balance b,.ik-monthly-pro .ik-leave-roster-row .balance small{font-size:11px;white-space:normal;text-align:right;overflow-wrap:anywhere}
+.ik-monthly-pro .ik-pro-profile,.ik-monthly-pro .ik-leave-person-file{min-width:0;overflow:visible;height:auto;max-height:none}
+.ik-monthly-pro .ik-pro-profile-grid b,.ik-monthly-pro .ik-pro-profile-grid small{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
+.ik-monthly-pro .ik-person-switch{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;padding:10px 0;color:#526579}
+.ik-monthly-pro .ik-person-switch label{display:grid;gap:4px;flex:1;max-width:400px;font-size:12px}
+.ik-monthly-pro .ik-person-switch select{min-height:36px;width:100%;font-size:13px}
+.ik-monthly-pro .ik-leave-kpi-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.ik-monthly-pro .ik-leave-tabs{flex-wrap:wrap;overflow:visible}
+.ik-monthly-pro .ik-pro-content .card .ch b{font-size:14px}
+.ik-monthly-pro .ik-pro-content .card .ch span{font-size:12px;line-height:1.4}
+.ik-monthly-pro .ik-pro-content table th,.ik-monthly-pro .ik-pro-content table td{font-size:12px}
+.ik-monthly-pro .ik-pro-content table .person{font-size:13px}
+.ik-monthly-pro .ik-pro-content .page-head p{color:#526579}
+@container ik-workspace (max-width:1250px){.ik-monthly-pro .ik-workspace-launcher{grid-template-columns:repeat(3,minmax(0,1fr))}.ik-monthly-pro .ik-dashboard-secondary{grid-template-columns:repeat(3,minmax(0,1fr))}.ik-monthly-pro .ik-leave-overview-grid{grid-template-columns:1fr}}
+@container ik-workspace (max-width:1000px){.ik-monthly-pro .ik-dashboard-main{grid-template-columns:1fr}.ik-monthly-pro .ik-home-shell .ik-pro-overview-strip{grid-template-columns:1fr}.ik-monthly-pro .ik-pro-personnel-layout,.ik-monthly-pro .ik-leave-workspace{grid-template-columns:minmax(300px, 34%) minmax(0,1fr)}.ik-monthly-pro .ik-pro-period-panel{flex-wrap:wrap;justify-content:flex-end}.ik-monthly-pro .ik-leave-kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@container ik-workspace (max-width:760px){.ik-monthly-pro .ik-pro-command{grid-template-columns:1fr}.ik-monthly-pro .ik-pro-period-panel{justify-content:flex-start}.ik-monthly-pro .ik-pro-personnel-layout,.ik-monthly-pro .ik-leave-workspace{grid-template-columns:1fr}.ik-monthly-pro .ik-pro-roster-scroll,.ik-monthly-pro .ik-leave-roster-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr))}.ik-monthly-pro .ik-workspace-launcher{grid-template-columns:repeat(2,minmax(0,1fr))}.ik-monthly-pro .ik-dashboard-primary{grid-template-columns:1fr}.ik-monthly-pro .ik-pro-profile-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@container ik-workspace (max-width:400px){.ik-monthly-pro .ik-workspace-launcher,.ik-monthly-pro .ik-dashboard-secondary,.ik-monthly-pro .ik-leave-kpi-grid{grid-template-columns:1fr}.ik-monthly-pro .ik-pro-roster-item,.ik-monthly-pro .ik-leave-roster-row{grid-template-columns:30px minmax(0,1fr) minmax(65px,auto)}}
+
+.ik-monthly-pro .ik-roster-footer{display:flex;justify-content:space-between;gap:8px;align-items:center;padding:10px;border-top:1px solid #dce5ee;font-size:12px;color:#526579}
+.ik-monthly-pro #ik-person-profile,.ik-monthly-pro #ik-leave-profile{scroll-margin-top:12px}
+
+/* IK two-dialog acceptance: scoped, predictable sizing and non-overlapping footer. */
+.modal-bg:has(.personnel-card-dialog),.modal-bg:has(.prepayroll-dialog){padding:12px}
+.modal-bg .modal.wide.personnel-card-dialog,.modal-bg .modal.wide.prepayroll-dialog{
+  width:min(1600px,calc(100vw - 24px));max-width:100%;height:calc(100dvh - 24px);max-height:calc(100dvh - 24px);
+  min-width:0;min-height:0;box-sizing:border-box;border-radius:14px;resize:none;font-size:13px;
+}
+.modal-bg :is(.personnel-card-dialog,.prepayroll-dialog) .mh{min-height:58px;padding:10px 16px;gap:12px;background:#fff}
+.modal-bg :is(.personnel-card-dialog,.prepayroll-dialog) .mh b{font-size:20px;line-height:1.25}
+.modal-bg :is(.personnel-card-dialog,.prepayroll-dialog) .mh small{font-size:12px;line-height:1.4}
+.modal-bg :is(.personnel-card-dialog,.prepayroll-dialog) .mb{padding:12px;min-height:0}
+.modal-bg .personnel-card-dialog .mb{display:block;overflow-y:auto;overflow-x:hidden;scroll-padding-top:60px}
+.modal-bg .ik-dialog-fixed-footer{flex:0 0 auto;border-top:1px solid #d9e2ec;background:#fff;padding:10px 16px;min-width:0;box-sizing:border-box}
+.modal-bg .ik-dialog-fixed-footer .mf{position:static;margin:0;padding:0;background:transparent;border:0;gap:10px}
+.modal-bg :is(.personnel-card-dialog,.prepayroll-dialog) .btn{min-height:36px;height:auto;padding:7px 11px;font-size:13px;line-height:1.3;white-space:normal}
+.modal-bg :is(.personnel-card-dialog,.prepayroll-dialog) :is(input,select){width:100%;min-height:36px;height:36px;font-size:14px;padding:6px 9px;box-sizing:border-box}
+.modal-bg :is(.personnel-card-dialog,.prepayroll-dialog) .form label{font-size:12px;line-height:1.35;font-weight:700;margin-bottom:4px}
+.modal-bg :is(.personnel-card-dialog,.prepayroll-dialog) .modal-section{padding:14px;min-height:0;min-width:0;border:1px solid #dce5ee;background:#fff;border-radius:10px}
+.modal-bg :is(.personnel-card-dialog,.prepayroll-dialog) .modal-section h3{font-size:16px;line-height:1.35;margin:0 0 12px;padding-bottom:8px}
+.modal-bg :is(.personnel-card-dialog,.prepayroll-dialog) .person-modal-nav{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:8px;align-items:end;margin-bottom:10px;padding:10px;background:#f4f7fb}
+.modal-bg :is(.personnel-card-dialog,.prepayroll-dialog) .person-modal-nav label>span,.modal-bg :is(.personnel-card-dialog,.prepayroll-dialog) .person-modal-nav small{font-size:12px}
+.modal-bg :is(.personnel-card-dialog,.prepayroll-dialog) .person-modal-nav select{font-size:14px;font-weight:700}
+.modal-bg :is(.personnel-card-dialog,.prepayroll-dialog) .person-modal-nav small{grid-column:1/-1}
+.modal-bg .personnel-card-dialog .ik-dialog-jump{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;gap:7px;background:#fff;border-bottom:1px solid #dce5ee;padding:8px 0;margin-bottom:10px}
+.modal-bg .personnel-card-dialog .ik-dialog-jump .btn{background:#f1f5fa;color:#20486f;border-color:#d8e4ef}
+.modal-bg .personnel-card-dialog .ik-card-payment-section{margin-bottom:12px}
+.modal-bg .personnel-card-dialog .ik-card-payment-totals{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:12px}
+.modal-bg .personnel-card-dialog .ik-card-payment-totals span{display:grid;gap:6px;padding:12px;font-size:12px;background:#f1f5fa}
+.modal-bg .personnel-card-dialog .ik-card-payment-totals span:first-child{background:#e8f6ef;color:#175a38}
+.modal-bg .personnel-card-dialog .ik-card-payment-totals b{font-size:20px;line-height:1.25;font-variant-numeric:tabular-nums;white-space:nowrap}
+.modal-bg .personnel-card-dialog .ik-card-payment-section .form{grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:12px}
+.modal-bg .personnel-card-dialog .ik-card-identity-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}
+.modal-bg .personnel-card-dialog .ik-card-identity-grid .form{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.modal-bg .personnel-card-dialog .ik-card-identity-grid>.modal-section:last-child{grid-column:auto}
+.modal-bg .personnel-card-dialog .ik-card-identity-grid>.modal-section{align-self:start}
+.modal-bg .personnel-card-dialog .admin-personnel-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:10px}
+.modal-bg .personnel-card-dialog .ik-card-payment-section .form>.wide{grid-column:1/-1}
+.modal-bg .personnel-card-dialog .ik-card-identity-grid .form .half{grid-column:auto}
+.modal-bg .personnel-card-dialog .ik-card-identity-grid .form .wide{grid-column:1/-1}
+.modal-bg .personnel-card-dialog .ik-card-identity-grid #ik-card-identity .form>.half:first-child{grid-column:1/-1}
+.modal-bg .personnel-card-dialog .inline-action-field{display:flex;gap:6px;align-items:center}
+.modal-bg .personnel-card-dialog .inline-action-field input{flex:1;min-width:0}
+.modal-bg .personnel-card-dialog .inline-action-field .btn{flex:none}
+.modal-bg .personnel-card-dialog .ik-admin-summary,.modal-bg .prepayroll-dialog .ik-permanent-card-disclosure>summary{cursor:pointer;padding:10px;font-size:13px;font-weight:700;color:#355471}
+.modal-bg .personnel-card-dialog .admin-personnel-box{margin:12px 0}
+.modal-bg .prepayroll-dialog .mb{overflow:hidden;display:flex}
+.modal-bg .prepayroll-dialog .payroll-final-layout{display:grid;grid-template-columns:minmax(260px,25%) minmax(0,1fr);gap:12px;height:100%;min-height:0;overflow:hidden}
+.modal-bg .prepayroll-dialog .payroll-person-rail{height:100%;max-height:none;margin:0;min-height:0}
+.modal-bg .prepayroll-dialog .payroll-person-rail-list{display:grid;grid-template-columns:1fr;align-content:start;gap:5px;overflow-y:auto;min-height:0}
+.modal-bg .prepayroll-dialog .payroll-person-rail-list button{display:grid;grid-template-columns:minmax(0,1fr);gap:3px;padding:9px;min-height:62px}
+.modal-bg .prepayroll-dialog .payroll-person-rail-list button b{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;font-size:13px;line-height:1.35}
+.modal-bg .prepayroll-dialog .payroll-person-rail-list button small,.modal-bg .prepayroll-dialog .payroll-person-rail-list button em{font-size:11px;white-space:normal}
+.modal-bg .prepayroll-dialog .payroll-person-rail-list button em{justify-self:start;padding:2px 5px;background:#eef3f8}
+.modal-bg .prepayroll-dialog .payroll-final-main{height:100%;overflow-y:auto;overflow-x:hidden;min-width:0;min-height:0;padding:0 6px 12px 0;container:ik-payroll-main / inline-size}
+.modal-bg .prepayroll-dialog .person-modal-nav{position:sticky;top:0;z-index:8}
+.modal-bg .prepayroll-dialog .final-manual-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+.modal-bg .prepayroll-dialog .final-manual-grid>.modal-section:last-child{grid-column:1}
+.modal-bg .prepayroll-dialog .final-manual-card .form{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,185px),1fr));gap:10px}
+.modal-bg .prepayroll-dialog .final-manual-card .form .wide{grid-column:1/-1}
+.modal-bg .prepayroll-dialog .final-manual-card .form .half{grid-column:auto}
+.modal-bg .prepayroll-dialog .payroll-advanced-fields{min-width:0}
+.modal-bg .prepayroll-dialog .payroll-advanced-fields summary{font-size:13px;font-weight:700;padding:8px 0;cursor:pointer}
+.modal-bg .prepayroll-dialog .ik-final-payment-hero{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:10px}
+.modal-bg .prepayroll-dialog .ik-final-payment-hero>div{display:grid;gap:5px;border:1px solid #dce5ee;background:#f3f6fa;border-radius:9px;padding:12px;min-width:0}
+.modal-bg .prepayroll-dialog .ik-final-payment-hero>div:first-child{background:#e8f6ef;border-color:#c4e3d1;color:#175a38}
+.modal-bg .prepayroll-dialog .ik-final-payment-hero b{font-size:clamp(16px,1.4vw,24px);font-variant-numeric:tabular-nums;white-space:nowrap;overflow-wrap:normal}
+.modal-bg .prepayroll-dialog .ik-final-payment-hero span{font-size:12px}
+.modal-bg .prepayroll-dialog .ik-final-result-lines{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,128px),1fr));gap:6px}
+.modal-bg .prepayroll-dialog .ik-final-result-lines>div{padding:7px;min-height:48px}
+.modal-bg .prepayroll-dialog .ik-final-result-lines b{font-size:14px;white-space:nowrap;overflow-wrap:normal;font-variant-numeric:tabular-nums}
+.modal-bg .prepayroll-dialog .ik-final-result-lines span{font-size:11px}
+.modal-bg .prepayroll-dialog .ik-permanent-card-disclosure{margin-top:10px;border:1px solid #dbe4ed;border-radius:8px}
+.modal-bg .prepayroll-dialog .ik-final-footer{display:flex;align-items:center;gap:12px;justify-content:space-between;flex-wrap:wrap}
+.modal-bg .prepayroll-dialog .ik-final-footer-total{display:grid;gap:3px;flex:none}
+.modal-bg .prepayroll-dialog .ik-final-footer-total span{font-size:11px;color:#526579}
+.modal-bg .prepayroll-dialog .ik-final-footer-total strong{font-size:18px;white-space:nowrap;color:#175a38}
+.modal-bg .prepayroll-dialog .ik-final-footer-status{flex:1;min-width:120px;font-size:12px;color:#526579;overflow-wrap:anywhere}
+.modal-bg .prepayroll-dialog .ik-final-footer-actions{display:flex;gap:8px;flex-wrap:wrap}
+@container ik-payroll-main (max-width:580px){.modal-bg .prepayroll-dialog .ik-final-payment-hero{grid-template-columns:1fr 1fr}.modal-bg .prepayroll-dialog .ik-final-payment-hero>div:first-child{grid-column:1/-1}}
+@media(max-width:1000px){.modal-bg .prepayroll-dialog .payroll-final-layout{grid-template-columns:minmax(220px,30%) minmax(0,1fr)}.modal-bg .personnel-card-dialog .ik-card-identity-grid{grid-template-columns:1fr}}
+@media(max-width:760px){.modal-bg .modal.wide.personnel-card-dialog,.modal-bg .modal.wide.prepayroll-dialog{width:calc(100vw - 16px);height:calc(100dvh - 16px);max-height:calc(100dvh - 16px)}.modal-bg .prepayroll-dialog .payroll-final-layout{grid-template-columns:1fr;grid-template-rows:minmax(90px,23%) minmax(0,1fr)}.modal-bg .prepayroll-dialog .payroll-person-rail-list{grid-template-columns:repeat(2,minmax(0,1fr))}.modal-bg .prepayroll-dialog .payroll-person-rail-head small{display:none}.modal-bg :is(.personnel-card-dialog,.prepayroll-dialog) .person-modal-nav{grid-template-columns:1fr 1fr auto}.modal-bg :is(.personnel-card-dialog,.prepayroll-dialog) .person-modal-nav label{grid-column:1/-1;grid-row:1}.modal-bg .personnel-card-dialog .ik-card-payment-totals{grid-template-columns:1fr 1fr}.modal-bg .personnel-card-dialog .ik-card-payment-totals span:first-child{grid-column:1/-1}.modal-bg .personnel-card-dialog .ik-card-payment-totals b{font-size:17px}}
+@media(max-width:440px){.modal-bg .personnel-card-dialog .ik-card-identity-grid .form{grid-template-columns:1fr}.modal-bg .prepayroll-dialog .ik-final-footer-actions{width:100%}.modal-bg .prepayroll-dialog .ik-final-footer-actions .primary{flex:1}.modal-bg .prepayroll-dialog .payroll-person-rail-list{grid-template-columns:1fr}}
+
+@media(max-width:580px){.modal-bg:has(.personnel-card-dialog),.modal-bg:has(.prepayroll-dialog){padding:8px}.modal-bg .prepayroll-dialog .ik-final-payment-hero b{font-size:16px}.modal-bg .prepayroll-dialog .ik-final-result-lines{grid-template-columns:repeat(2,minmax(0,1fr))}.modal-bg .prepayroll-dialog .ik-final-result-lines b{font-size:12px}.modal-bg .personnel-card-dialog .inline-action-field{flex-wrap:wrap}.modal-bg .personnel-card-dialog .inline-action-field .btn{max-width:100%}.modal-bg .personnel-card-dialog .ik-dialog-jump{position:static}.modal-bg .prepayroll-dialog .person-modal-nav{position:static}.modal-bg .prepayroll-dialog .payroll-final-main{scroll-padding-top:0}.modal-bg .personnel-card-dialog .mb{scroll-padding-top:0}}
+
+/* Interior navigation scrolls naturally; only save footer remains outside scrolling. */
+.modal-bg .personnel-card-dialog .ik-dialog-jump,.modal-bg .prepayroll-dialog .person-modal-nav{position:static;top:auto;z-index:auto;box-shadow:none}
+.modal-bg .personnel-card-dialog .mb,.modal-bg .prepayroll-dialog .payroll-final-main{scroll-padding-top:0}
+.modal-bg .prepayroll-dialog .payroll-person-rail-head small{font-size:12px;line-height:1.45;font-weight:500}
+
+/* A successful save is a short acknowledgement, not an overlay or banner. */
+.ik-operation-feedback.compact-success{top:70px;right:18px;left:auto;width:auto;max-width:calc(100vw - 36px);padding:8px 14px;gap:0;box-shadow:0 2px 8px #12263b15;border-radius:7px;pointer-events:none;font-size:13px}
+@media(max-width:600px){.ik-operation-feedback.compact-success{top:12px;right:12px;left:auto;max-width:calc(100vw - 24px)}}
+
+/* Real person-card tabs, not anchor jumps. The toolbar and footer occupy their own rows. */
+.modal-bg .personnel-card-dialog .ik-dialog-toolbar{flex:0 0 auto;min-width:0;padding:8px 12px 0;background:#fff;border-bottom:1px solid #dce5ee}
+.modal-bg .personnel-card-dialog .ik-card-toolbar .person-modal-nav{margin:0 0 6px;padding:6px 8px}
+.modal-bg .personnel-card-dialog .ik-card-toolbar .person-modal-nav small{display:none}
+.modal-bg .personnel-card-dialog .ik-card-tabs{position:static;display:flex;gap:6px;margin:0;padding:0 0 8px;border:0;flex-wrap:wrap}
+.modal-bg .personnel-card-dialog .ik-card-tabs [aria-selected="true"]{background:#e5edff;border-color:#abc2f6;color:#174aa7;font-weight:700}
+.modal-bg .personnel-card-dialog [role="tabpanel"][hidden],.modal-bg .personnel-card-dialog .ik-card-single-panel[hidden]{display:none!important}
+.modal-bg .personnel-card-dialog .ik-card-single-panel{display:block}
+.modal-bg .personnel-card-dialog .ik-card-single-panel .form{grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr))}
+.modal-bg .personnel-card-dialog .ik-card-single-panel .form>.half{grid-column:auto}
+.modal-bg .personnel-card-dialog .ik-card-single-panel .form>.wide{grid-column:1/-1}
+.modal-bg .personnel-card-dialog .ik-card-single-panel .admin-personnel-box{margin:0}
+.modal-bg .personnel-card-dialog .ik-person-save-inline{max-width:min(440px,45vw);white-space:normal;overflow-wrap:anywhere;font-size:12px}
+.modal-bg .personnel-card-dialog .ik-person-save-inline:empty{display:none}
+.ik-monthly-pro :is(.ik-pro-roster-item,.ik-leave-roster-row).ik-sgk-missing,.modal-bg .prepayroll-dialog .payroll-person-rail-list button.ik-sgk-missing{background:#fff2eb;border-left:4px solid #c65d32}
+.ik-monthly-pro :is(.ik-pro-roster-item,.ik-leave-roster-row).ik-sgk-unknown,.modal-bg .prepayroll-dialog .payroll-person-rail-list button.ik-sgk-unknown{background:#fff7df;border-left:4px solid #b58726}
+.ik-monthly-pro :is(.ik-pro-roster-item,.ik-leave-roster-row).ik-sgk-missing.active,.modal-bg .prepayroll-dialog .payroll-person-rail-list button.ik-sgk-missing.active{outline:2px solid #4476cf;outline-offset:-2px}
+.ik-monthly-pro tr.ik-sgk-missing>td:first-child{border-left:4px solid #c65d32;background:#fff2eb}
+.ik-monthly-pro tr.ik-sgk-unknown>td:first-child{border-left:4px solid #b58726;background:#fff7df}
+@media(max-width:580px){.modal-bg .personnel-card-dialog .ik-dialog-toolbar{padding:6px 8px 0}.modal-bg .personnel-card-dialog .ik-card-tabs .btn{flex:1 1 42%;min-height:32px;font-size:12px}.modal-bg .personnel-card-dialog .ik-card-single-panel .form{grid-template-columns:1fr}}

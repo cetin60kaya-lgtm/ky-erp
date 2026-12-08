@@ -1,16 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readIkContractFile as readFileSync } from "./ikContractSource.mjs";
 
 const source = readFileSync(new URL("./IkAdvancedMonthly.jsx", import.meta.url), "utf8");
 const css = readFileSync(new URL("./ik.monthly.pro.css", import.meta.url), "utf8");
 const api = readFileSync(new URL("../../../../services/ik/monthlyApi.js", import.meta.url), "utf8");
 
 test("annual leave is an employee-centered workspace", () => {
-  assert.match(source, /Yıllık İzin & Personel İzin Dosyası/);
+  assert.match(source, /<h1>İzin Yönetimi<\/h1>/);
+  assert.match(source, /PERSONEL İZİN DOSYASI/);
+  assert.match(source, /leaveRoster\.map\(\(employee\)/);
+  assert.match(source, /setSelectedId\(employee\.id\)/);
   assert.match(source, /ik-leave-workspace/);
   assert.match(source, /Özet & Hızlı İzin/);
-  assert.match(source, /Sicil & Gün Dökümü/);
+  assert.match(source, /\["history", "Sicil ve Gün Dökümü"\]/);
+  assert.match(source, /leaveDeskTab === "history"/);
   assert.match(source, /Takvim & Ekip/);
   assert.match(source, /Hakediş & Ayarlar/);
 });
@@ -25,7 +29,9 @@ test("annual leave exposes explainable balance and PDKS evidence", () => {
 });
 
 test("leave cash request is recorded separately from leave balance", () => {
-  assert.match(source, /İzin Ücreti \/ Talep/);
+  assert.match(source, /\["cash", "İzin Ücreti Talepleri"\]/);
+  assert.match(source, /leaveDeskTab === "cash"/);
+  assert.match(source, /leaveCenter\.cashRequests/);
   assert.match(source, /yıllık izin bakiyesini otomatik düşürmez/);
   assert.match(api, /saveIkAdvancedLeaveCashRequest/);
   assert.match(api, /saveIkAdvancedLeaveProfile/);

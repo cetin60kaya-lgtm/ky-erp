@@ -32,3 +32,6 @@
 
 /* Compact daily action in the existing e-Belge operation toolbar. */
 .io-quick{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}.io-quick-status{display:grid;gap:3px;max-width:340px;min-width:0;overflow-wrap:anywhere}.io-quick-status small{font-size:11px;line-height:1.35}.io-quick-status details small{display:block;margin:3px 0}.io-quick-status progress{width:100%;height:7px;accent-color:#2158a0}.io-quick-status summary{cursor:pointer;font-size:11px}.io-quick>button{white-space:nowrap}@media(max-width:600px){.io-quick{width:100%}.io-quick-status{max-width:100%}}
+
+/* Daily filters and actions precede status and technical diagnostics. */
+.io-workspace .io-filter-panel{padding:0;border:0;gap:8px}.io-workspace .io-filter-panel .io-dates{grid-template-columns:repeat(2,minmax(0,1fr))}.io-workspace .io-daily-actions{align-items:center}.io-workspace .io-daily-status{padding:10px}.io-workspace .io-daily-status>strong{font-size:16px}

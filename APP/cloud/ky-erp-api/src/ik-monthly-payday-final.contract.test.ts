@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readIkContractFile as readFileSync } from "../../../app/ky-erp-frontend/src/pages/modules/ik/monthly/ikContractSource.mjs";
 import { dirname, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -24,8 +24,12 @@ test("IK master people route is never shadowed by the PDKS card population", () 
   assert.match(personnel, /canonicalHrCompanyId/);
   assert.match(personnel, /adminRole\(user\.role\) \? "FULL"/);
   assert.match(personnel, /ORDER BY.*personnelCodeNumber|ORDER BY.*CAST/s);
-  assert.match(personnelUi, /useState\("ALL"\)/);
-  assert.match(personnelUi, /SGK'lı \+ SGK'sız tüm personel/);
+  assert.match(personnelUi, /import IkFinancePage from "\.\/IkFinancePage"/);
+  assert.doesNotMatch(personnelUi, /getIkControlPeople|useState\(/);
+  const canonicalUi = frontend("pages/modules/ik/monthly/IkAdvancedMonthly.jsx");
+  assert.match(canonicalUi, /const \[sgkFilter, setSgkFilter\] = useState\("ALL"\)/);
+  assert.match(canonicalUi, /const masterEmployees = useMemo\(\(\) => sortHknEmployees\(rawMasterEmployees\.filter\(isHknEmployee\)\)/);
+  assert.match(canonicalUi, /filteredMasterEmployees\.map/);
   assert.match(personnel, /nextPersonnelCode/);
 });
 
@@ -99,7 +103,10 @@ test("finance create update delete mutations are visible to live sync", () => {
   assert.match(relational, /action:\s*"FINANCE_UPDATE"/);
   assert.match(relational, /action:\s*"FINANCE_DELETE"/);
   assert.match(relational, /entityType:\s*"HAREKET"/);
-  assert.match(relational, /key:\s*"audit"/);
+  assert.match(relational, /readIkMonthlySyncState\(c\.env\.DB,companyIdOf\(c\)\)/);
+  const sync = api("ik-monthly-sync-service.ts");
+  assert.match(sync, /key:\s*"audit"/);
+  assert.match(sync, /FROM hr_monthly_audit_logs WHERE main_company_id=\?/);
 });
 
 test("payroll row opens fully editable final mode on canonical sources", () => {

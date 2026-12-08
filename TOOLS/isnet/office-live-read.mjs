@@ -31,24 +31,48 @@ const nodes=(n,l,u)=>n?.children.filter(c=>c.local===l&&(!u||c.uri===u))||[];
 const one=(n,l,u)=>{const a=nodes(n,l,u);if(a.length!==1)fail("SOAP_FIELD_INVALID");return a[0]};
 const scalar=(n,l,u)=>{const a=one(n,l,u);if(a.children.length)fail("SOAP_SCALAR_INVALID");return a.text.trim()};
 const descendants=(n,l,u)=>[...nodes(n,l,u),...n.children.flatMap(c=>descendants(c,l,u))];
-const qlocal=s=>String(s||"").split(":").at(-1);
 function boundedDate(s){if(typeof s!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(s)||new Date(s+"T00:00:00Z").toISOString().slice(0,10)!==s)fail("DATE_INVALID");return Date.parse(s+"T00:00:00Z")}
 async function responseText(response,limit){if(response.status!==200||!response.body)fail(response.status===429?"NETWORK_RATE_LIMIT":response.status>=500?"NETWORK_HTTP_5XX":"NETWORK_HTTP_ERROR",{httpStatus:response.status,phase:"SOAP_HTTP"});const reader=response.body.getReader();const parts=[];let size=0;try{while(true){const r=await reader.read();if(r.done)break;size+=r.value.byteLength;if(size>limit){await reader.cancel();fail("SIZE_LIMIT")}parts.push(Buffer.from(r.value))}}finally{reader.releaseLock()}return new TextDecoder("utf-8",{fatal:true}).decode(Buffer.concat(parts))}
 let cached=null,cachedAt=0;
 async function contract(fetcher){if(cached&&Date.now()-cachedAt<600000)return cached;const xml=await responseText(await fetcher(LIVE_ENDPOINTS.InvoiceService+"?singleWsdl",{method:"GET",redirect:"error",signal:AbortSignal.timeout(15000)}),4000000);const root=parseSoapXml(xml);if(root.local!=="definitions"||root.uri!==W)fail("WSDL_INVALID");cached=root;cachedAt=Date.now();return root}
-function verifyOperation(root,op,fields){
+export function verifyOperation(root,op,fields){
  const actions=descendants(root,"operation",W).filter(n=>n.attrs.name===op).flatMap(n=>nodes(n,"operation",B)).map(n=>n.attrs.soapAction);
  if(!actions.length||actions.some(a=>a!==T+"IInvoiceService/"+op))fail("WSDL_ACTION_CHANGED");
  const schemas=descendants(root,"schema",X),wrapper=schemas.filter(n=>n.attrs.targetNamespace===T).flatMap(n=>nodes(n,"element",X)).filter(n=>n.attrs.name===op);
  if(wrapper.length!==1)fail("WSDL_WRAPPER_CHANGED");
- const req=descendants(wrapper[0],"element",X).find(n=>n.attrs.name==="request");
- const model=schemas.filter(n=>n.attrs.targetNamespace===M);
- const types=model.flatMap(n=>nodes(n,"complexType",X)).filter(n=>n.attrs.name===qlocal(req?.attrs.type));
- if(types.length!==1)fail("WSDL_REQUEST_CHANGED");
- const ordered=descendants(types[0],"element",X).map(n=>n.attrs.name);
- let i=-1;for(const f of fields){const k=ordered.indexOf(f);if(k<=i)fail("WSDL_FIELD_ORDER_CHANGED");i=k;}
- const required=descendants(types[0],"element",X).filter(n=>n.attrs.minOccurs!=="0"&&!fields.includes(n.attrs.name));
- if(required.length)fail("WSDL_REQUIRED_FIELD_CHANGED");
+ const requests=descendants(wrapper[0],"element",X).filter(n=>n.attrs.name==="request");
+ if(requests.length!==1)fail("WSDL_REQUEST_CHANGED");
+ const req=requests[0],model=schemas.filter(n=>n.attrs.targetNamespace===M);
+ // Actual live WCF request types extend the (currently empty) BaseRequest.
+ // Resolve declared QNames, not just a matching local name from another namespace.
+ function modelType(decl,attr){
+  const q=String(decl.attrs[attr]||"").split(":");
+  if(q.length!==2||decl.ns[q[0]]!==M||!q[1])fail("WSDL_REQUEST_CHANGED");
+  const types=model.flatMap(n=>nodes(n,"complexType",X)).filter(n=>n.attrs.name===q[1]);
+  if(types.length!==1)fail("WSDL_REQUEST_CHANGED");return types[0];
+ }
+ function directSequence(n){
+  if(n.children.length!==1||n.children[0].uri!==X||n.children[0].local!=="sequence")fail("WSDL_REQUEST_CHANGED");
+  const seq=n.children[0];
+  if(seq.children.some(c=>c.uri!==X||c.local!=="element"||c.attrs.ref))fail("WSDL_REQUEST_CHANGED");
+  return seq.children;
+ }
+ const type=modelType(req,"type");
+ let elements;
+ if(type.children.length===1&&type.children[0].uri===X&&type.children[0].local==="complexContent"){
+  const content=type.children[0];
+  if(content.children.length!==1||content.children[0].uri!==X||content.children[0].local!=="extension")fail("WSDL_REQUEST_CHANGED");
+  const extension=content.children[0],base=modelType(extension,"base");
+  if(base.attrs.name!=="BaseRequest"||base===type)fail("WSDL_REQUEST_CHANGED");
+  // BaseRequest is intentionally empty in the live contract. Do not silently
+  // ignore newly introduced fields, attributes, nested inheritance or restrictions.
+  if(directSequence(base).length!==0)fail("WSDL_REQUIRED_FIELD_CHANGED");
+  elements=directSequence(extension);
+ }else elements=directSequence(type);
+ const ordered=elements.map(n=>n.attrs.name);
+ if(ordered.some(n=>!n)||new Set(ordered).size!==ordered.length||fields.some(f=>!ordered.includes(f)))fail("WSDL_FIELD_ORDER_CHANGED");
+ if(elements.some(n=>n.attrs.minOccurs!=="0"&&!fields.includes(n.attrs.name)))fail("WSDL_REQUIRED_FIELD_CHANGED");
+ return ordered.filter(n=>fields.includes(n));
 }
 function envelope(op,body){return '<s:Envelope xmlns:s="'+S+'"><s:Body><'+op+' xmlns="'+T+'"><request xmlns:a="'+M+'">'+body+'</request></'+op+'></s:Body></s:Envelope>'}
 const el=(k,v)=>"<a:"+k+">"+esc(v)+"</a:"+k+">";
@@ -93,8 +117,9 @@ export async function readOfficeTask(task,fetcher=fetch){
   }
   const d=defs[source];if(!d)fail("SOURCE_INVALID");
   const [op,base,direction,listName,dateName]=d,dir=base+"Direction",max="Max"+base+"Date",min="Min"+base+"Date";
-  verifyOperation(wsdl,op,["CompanyTaxCode",...(direction?[dir]:[]),max,min,"PagingRequest","ResultSet"]);
-  const body=el("CompanyTaxCode",taxCode)+(direction?el(dir,direction):"")+el(max,to+"T23:59:59.999+03:00")+el(min,from+"T00:00:00+03:00")+"<a:PagingRequest>"+el("PageNumber",page)+el("RecordsPerPage",20)+"</a:PagingRequest><a:ResultSet>"+el("IsPDFIncluded","false")+el("IsXMLIncluded","false")+"</a:ResultSet>";
+  const order=verifyOperation(wsdl,op,["CompanyTaxCode",...(direction?[dir]:[]),max,min,"PagingRequest","ResultSet"]);
+  const values={CompanyTaxCode:el("CompanyTaxCode",taxCode),[dir]:direction?el(dir,direction):"",[max]:el(max,to+"T23:59:59.999+03:00"),[min]:el(min,from+"T00:00:00+03:00"),PagingRequest:"<a:PagingRequest>"+el("PageNumber",page)+el("RecordsPerPage",20)+"</a:PagingRequest>",ResultSet:"<a:ResultSet>"+el("IsPDFIncluded","false")+el("IsXMLIncluded","false")+"</a:ResultSet>"};
+  const body=order.map(k=>values[k]).join("");
   phase="SOAP_RESULT";const r=await soap(fetcher,op,body);phase="PAGING";
   // Some archive contracts use Invoices rather than ArchiveInvoices; no other fallback.
   const lists=r.children.filter(c=>c.uri===M&&[listName,...(source==="ARCHIVE_OUT"?["Invoices"]:[])].includes(c.local));
@@ -118,8 +143,9 @@ export async function readOfficeArchiveTask(task,fetcher=fetch){
   const {source,ettn,from,to,taxCode,jobId,fence}=task||{},d=defs[source];
   if(!d||!UUID.test(ettn||"")||!UUID.test(jobId||"")||!UUID.test(fence||"")||!/^\d{10,11}$/.test(taxCode||"")||boundedDate(to)-boundedDate(from)<0||boundedDate(to)-boundedDate(from)>30*86400000)fail("SOURCE_INVALID");
   const [op,base,direction,listName,dateName]=d,dir=base+"Direction",max="Max"+base+"Date",min="Min"+base+"Date",wsdl=await contract(fetcher);
-  verifyOperation(wsdl,op,["CompanyTaxCode","Ettn",...(direction?[dir]:[]),max,min,"PagingRequest","ResultSet"]);
-  const body=el("CompanyTaxCode",taxCode)+el("Ettn",ettn)+(direction?el(dir,direction):"")+el(max,to+"T23:59:59.999+03:00")+el(min,from+"T00:00:00+03:00")+"<a:PagingRequest>"+el("PageNumber",1)+el("RecordsPerPage",1)+"</a:PagingRequest><a:ResultSet>"+el("IsPDFIncluded","true")+el("IsXMLIncluded","true")+"</a:ResultSet>";
+  const order=verifyOperation(wsdl,op,["CompanyTaxCode","Ettn",...(direction?[dir]:[]),max,min,"PagingRequest","ResultSet"]);
+  const values={CompanyTaxCode:el("CompanyTaxCode",taxCode),Ettn:el("Ettn",ettn),[dir]:direction?el(dir,direction):"",[max]:el(max,to+"T23:59:59.999+03:00"),[min]:el(min,from+"T00:00:00+03:00"),PagingRequest:"<a:PagingRequest>"+el("PageNumber",1)+el("RecordsPerPage",1)+"</a:PagingRequest>",ResultSet:"<a:ResultSet>"+el("IsPDFIncluded","true")+el("IsXMLIncluded","true")+"</a:ResultSet>"};
+  const body=order.map(k=>values[k]).join("");
   const r=await soap(fetcher,op,body,12000000);
   const lists=r.children.filter(c=>c.uri===M&&[listName,...(source==="ARCHIVE_OUT"?["Invoices"]:[])].includes(c.local));
   if(lists.length!==1||lists[0].children.length!==1)fail("DOCUMENT_IDENTITY_INVALID");

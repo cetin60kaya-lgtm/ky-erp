@@ -28,17 +28,31 @@ import {
   updateIkAdvancedFinanceMovement,
   uploadIkAdvancedDocument,
   downloadIkAdvancedDocument,
+  verifyIkAdvancedDocumentStorage,
 } from "../../../../services/ik/monthlyApi";
 import { printHtmlDocument } from "../../../../services/printService";
 import { exportRowsToExcelFile } from "../../../../utils/excelExport";
 import { canonicalCompanySlug } from "../../../../utils/companyIdentity";
 import { useAuth } from "../../../../context/AuthContext";
 import IkMonthlyProShell from "./IkMonthlyProShell";
+import { calculatePayrollAmounts as corePayrollAmounts, resolveReferencePay as coreReferencePay, splitPayment as coreSplitPayment } from "../../../../../../../shared/ik-payroll-core.mjs";
+import IkMonthlyOverviewView from "./views/IkMonthlyOverviewView.jsx";
+import IkMonthlyPersonnelView from "./views/IkMonthlyPersonnelView.jsx";
+import IkMonthlyCompensationView from "./views/IkMonthlyCompensationView.jsx";
+import IkMonthlyMovementsView from "./views/IkMonthlyMovementsView.jsx";
+import IkMonthlyLeaveView from "./views/IkMonthlyLeaveView.jsx";
+import IkMonthlyPayrollView from "./views/IkMonthlyPayrollView.jsx";
+import IkMonthlyDocumentsView from "./views/IkMonthlyDocumentsView.jsx";
 import { payrollPresentation } from "./ikPayrollPresentation";
+import { needsPayrollReview, mergeServerPayrollTotal } from "./ikMonthlyPayrollView.js";
 import { expandAccountantPayrollFiles } from "./ikPayrollZip";
 import { splitManualBankPayment } from "./ikPayrollManualBank";
 import "./ik.advanced.css";
 import "./ik.monthly.pro.css";
+import "./ik.monthly.shared.css";
+import { readIkPayrollAfterPeriod } from "./ikSaveReceipt.js";
+import { mergeConfirmedMasterCard } from "./ikMasterCard.js";
+import { ikSyncDecision } from "./ikLiveSync.js";
 
 const MONTHS = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"];
 const FINANCE_TYPES = ["Mesai", "Avans", "Toplu avans", "Ozel kesinti", "Icra", "Haciz", "Eksik gün", "Eksik saat"];
@@ -265,6 +279,10 @@ function sgkLabel(employee = {}) {
   return "Belirtilmemis";
 }
 
+function sgkRosterTone(employee = {}) {
+  return employee.sgkFollow === false ? "ik-sgk-missing" : employee.sgkFollow === true ? "ik-sgk-recorded" : "ik-sgk-unknown";
+}
+
 function sgkDaySourceLabel(value) {
   const source = upper(value);
   if (source === "RESMI_BORDRO") return "Resmi Bordro";
@@ -295,45 +313,36 @@ function nextHknCode(list = []) {
 }
 
 function paymentLabel(employee = {}) {
-  const type = upper(employee.paymentType);
+  const type = upper(employee.bankPaymentType || employee.paymentType || employee.paymentChannel);
   if (type.includes("BANKA") && !type.includes("ELDEN")) return "Banka";
   if (type.includes("ELDEN") && !type.includes("BANKA")) return "Elden";
-  return num(employee.bankAmount) > 0 && num(employee.cashAmount) > 0 ? "Karisik" : num(employee.bankAmount) > 0 ? "Banka" : "Elden";
+  if (type.includes("BANKA") && type.includes("ELDEN")) return "Banka + Elden";
+  return num(employee.bankAmount) > 0 && num(employee.cashAmount) > 0 ? "Banka + Elden" : num(employee.bankAmount) > 0 ? "Banka" : "Elden";
 }
 
 function calcRow({ salary = 0, road = 0, overtime = 0, extra = 0, advance = 0, deduction = 0, garnishment = 0, bank = 0, cash = 0 }) {
-  const hakedis = round(num(salary) + num(road) + num(overtime) + num(extra));
-  const net = Math.max(round(hakedis - num(advance) - num(deduction) - num(garnishment)), 0);
+  const { earnings: hakedis, net } = corePayrollAmounts({ salary, road, overtime, extra, advance, deduction, garnishment });
   const paymentTotal = round(num(bank) + num(cash));
   return { hakedis, net, total: net, paymentTotal, diff: round(paymentTotal - net) };
 }
 
-// Tek sabit EK kuralı: referanslı kartta EK, referans maaşına eklenir.
-// Geçmiş kayıtta EK sıfır ve gerçek maaş yüksekse önceki fark gösterilir;
-// kart yeniden kaydedildiğinde tutar kalıcı EK alanına yazılır.
+// Canonical reference pay: a fixed EK is included exactly once.
 function payrollCompensation(employee = {}, employees = []) {
-  const real = Math.max(round(num(employee.salary)), 0);
-  const storedExtra = Math.max(round(num(employee.extraPaymentAmount)), 0);
-  if (!employee.baseEmployeeId) return { actualSalary: real, salary: real, extra: storedExtra };
-  const reference = employees.find((item) => item.id === employee.baseEmployeeId);
-  if (!reference) return { actualSalary: real, salary: Math.max(0, round(real - storedExtra)), extra: storedExtra, missingReference: true };
-  const salary = Math.max(round(num(reference.salary)), 0);
-  const legacyDifference = Math.max(0, round(real - salary));
-  const extra = storedExtra > 0 ? storedExtra : legacyDifference;
-  return { actualSalary: round(salary + extra), salary, extra, reference, legacyFallback: storedExtra <= 0 && legacyDifference > 0 };
+  const reference = employee.baseEmployeeId ? employees.find(item => item.id === employee.baseEmployeeId) : undefined;
+  const plan = coreReferencePay(employee.salary, reference?.salary, employee.extraPaymentAmount, Boolean(employee.baseEmployeeId));
+  return reference ? { ...plan, reference } : plan;
 }
 
 function paymentSplitByType(paymentType, netValue, bankValue = 0, bankDeductionsValue = 0) {
-  const net = Math.max(round(netValue), 0);
-  const type = upper(paymentType);
-  const onlyCash = type.includes("ELDEN") && !type.includes("BANKA");
-  const onlyBank = type.includes("BANKA") && !type.includes("ELDEN");
-  if (onlyCash) return { bank: 0, cash: net, mode: "ELDEN" };
-  if (onlyBank) return { bank: net, cash: 0, mode: "BANKA" };
-  const bankPlan = Math.max(round(bankValue), 0);
-  const bankDeductions = Math.max(round(bankDeductionsValue), 0);
-  const bank = Math.min(Math.max(round(bankPlan - bankDeductions), 0), net);
-  return { bank, cash: round(net - bank), mode: "BANKA_ELDEN" };
+  return coreSplitPayment(paymentType, netValue, bankValue, bankDeductionsValue);
+}
+
+// Kalıcı ücret planı: referanslı kartın gerçek maaşı EK'yi zaten içerir.
+function personCardPaymentPlan(draft = {}) {
+  const salary = Math.max(0, num(draft.salary));
+  const extra = draft.baseEmployeeId ? 0 : Math.max(0, num(draft.extraPaymentAmount));
+  const earnings = Math.max(0, round(salary + num(draft.roadAllowance) + extra));
+  return paymentSplitByType(draft.paymentType, earnings, draft.bankAmount);
 }
 
 function draftPerson(employee = {}, allEmployees = []) {
@@ -353,7 +362,7 @@ function draftPerson(employee = {}, allEmployees = []) {
     sgkDaySourceIntent: employee.sgkDaySource || (employee.sgkDays === null || employee.sgkDays === undefined ? "ONERI" : "MANUEL"),
     pdksCardDays: employee.pdksCardDays ?? 0,
     sgkPdksMatch: employee.sgkPdksMatch ?? null,
-    paymentType: employee.paymentType || "BANKA_ELDEN",
+    paymentType: employee.bankPaymentType || employee.paymentType || employee.paymentChannel || "BANKA_ELDEN",
     salary: employee.baseEmployeeId && compensation.reference ? compensation.actualSalary : (employee.salary ?? ""),
     roadAllowance: employee.roadAllowance ?? "",
     bankAmount: employee.bankAmount ?? "",
@@ -400,12 +409,40 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
   const [year, setYear] = useState(initial.year);
   const [month, setMonth] = useState(initial.month);
   const [data, setData] = useState({});
+  const [loadedScope, setLoadedScope] = useState("");
   const [payrollData, setPayrollData] = useState(null);
   // A prepared period is shared company data, never a browser/account preference.
   const [preparedPeriods, setPreparedPeriods] = useState([]);
   const [periodCheckFailed, setPeriodCheckFailed] = useState(false);
   const [logs, setLogs] = useState([]);
-  const [busy, setBusy] = useState(false);
+  const [operationBusy, setOperationBusy] = useState(false);
+  const [readBusy, setReadBusy] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [periodLoading, setPeriodLoading] = useState(true);
+  const [refreshBlocked, setRefreshBlocked] = useState(false);
+  const [saveFeedback, setSaveFeedback] = useState(null);
+  const operationRef = useRef(false);
+  const scopeReady = loadedScope === `${companyId}|${year}|${month}`;
+  const busy = operationBusy || readBusy || refreshBlocked || !scopeReady;
+  const beginOperation = () => {
+    if (busy || operationRef.current) return false;
+    operationRef.current = true;
+    setOperationBusy(true);
+    setSaveFeedback(null);
+    setNotice("");
+    return true;
+  };
+  const handleWriteFailure = (error) => {
+    if (error?.code !== "IK_WRITE_UNCERTAIN" || currentDataScopeRef.current !== `${companyId}|${year}|${month}`) return;
+    setRefreshBlocked(true);
+    setSaveFeedback({ phase: "write-uncertain", message: "Kayıt sonucu belirsiz", scope: currentDataScopeRef.current });
+  };
+  const finishOperation = () => {
+    operationRef.current = false;
+    setOperationBusy(false);
+  };
+  const saveBusyLabel = saveFeedback?.phase === "refreshing" ? "Güncelleniyor"
+    : refreshBlocked ? "Yenileme gerekli" : readBusy && !operationBusy ? "Yükleniyor" : "Kaydediliyor";
   const [notice, setNotice] = useState("");
   const [search, setSearch] = useState("");
   const [employeeStatusFilter, setEmployeeStatusFilter] = useState("ALL");
@@ -418,6 +455,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
   const [documentFilter, setDocumentFilter] = useState("ALL");
   const [selectedId, setSelectedId] = useState(() => readIkSelectedPerson(companyId, `${initial.year}-${String(initial.month).padStart(2, "0")}`));
   const [modal, setModal] = useState(null);
+  const [personCardTab, setPersonCardTab] = useState("ik-card-pay");
   const [modalDraft, setModalDraft] = useState({});
   const [selectedDays, setSelectedDays] = useState([1]);
   const [leaveDeskTab, setLeaveDeskTab] = useState("overview");
@@ -436,11 +474,11 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
   const [leaveCalendarMonth, setLeaveCalendarMonth] = useState(`${initial.year}-${String(initial.month).padStart(2, "0")}`);
   const [leaveRangeStep, setLeaveRangeStep] = useState(0);
   const leaveAutoPreviewSeq = useRef(0);
+  const confirmedCardRef = useRef(null);
   const loadRequestRef = useRef({ key: "", seq: 0, promise: null });
   const currentDataScopeRef = useRef("");
-  const liveVersionRef = useRef("");
+  const liveVersionRef = useRef(null);
   const livePollBusyRef = useRef(false);
-  const lastSuccessfulLoadStartedAtRef = useRef(0);
   const [sgkPreview, setSgkPreview] = useState(null);
   const [sgkUploadFiles, setSgkUploadFiles] = useState([]);
   const [sgkMappingReview, setSgkMappingReview] = useState(null);
@@ -457,6 +495,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
   const [autoSetupPending, setAutoSetupPending] = useState(false);
   const startMonthlyPayrollSetupRef = useRef(null);
   const documentInput = useRef(null);
+  const [documentFile,setDocumentFile] = useState(null);
   const payrollInput = useRef(null);
   const period = `${year}-${String(month).padStart(2, "0")}`;
   const periodPrepared = preparedPeriods.includes(period);
@@ -466,12 +505,27 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     setPage(initialPage);
   }, [initialPage]);
 
+  // Only navigation resets the workspace; saving never changes the active tab or scroll position.
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(() => document.querySelector(".shell-v3-workspace")?.scrollTo({top:0,left:0,behavior:"auto"}));
+    return () => window.cancelAnimationFrame(frame);
+  }, [page]);
+
   useEffect(() => {
     const stored = readStoredIkPeriod(companyId);
     setYear(stored.year);
     setMonth(stored.month);
     setPreparedPeriods([]);
     setPeriodCheckFailed(false);
+    setRefreshBlocked(false);
+    setSaveFeedback(null);
+    confirmedCardRef.current = null;
+    setLoadedScope("");
+    setPeriodLoading(true);
+    setLoadError("");
+    setLogs([]);
+    setLeaveCenter({ policy:{}, plans:[], conflicts:[], employees:[], cashRequests:[] });
+    setModal(null);
     setData({});
     setPayrollData(null);
     setSelectedId(readIkSelectedPerson(companyId, `${stored.year}-${String(stored.month).padStart(2, "0")}`));
@@ -479,7 +533,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    window.localStorage.setItem(ikPeriodStorageKey(companyId), JSON.stringify({ year, month }));
+    try { window.localStorage.setItem(ikPeriodStorageKey(companyId), JSON.stringify({ year, month })); } catch { /* storage unavailable */ }
   }, [companyId, year, month]);
 
   useEffect(() => {
@@ -498,76 +552,63 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
   const masterDocuments = safeList(data.rawDocuments).length ? safeList(data.rawDocuments) : safeList(data.documents);
   const documents = safeList(data.documents).filter((item) => canonicalEmployeeIds.has(item.employeeId));
   const checks = safeList(data.checks);
-  const payrollReady = periodPrepared
+  const payrollReady = periodPrepared && !periodLoading && !refreshBlocked
     && Number(payrollData?.year) === year
     && Number(payrollData?.month) === month
-    && canonicalCompanySlug(payrollData?.mainCompanyId || companyId) === canonicalCompanySlug(companyId);
+    && canonicalCompanySlug(payrollData?.mainCompanyId || companyId) === canonicalCompanySlug(companyId)
+    && employees.every(employee => safeList(payrollData?.lines).some(line => line.employeeId === employee.id && line.final));
   const payrollLines = useMemo(() => payrollReady
     ? safeList(payrollData?.lines).filter((line) => canonicalEmployeeIds.has(line.employeeId || line.employee?.id))
     : [], [payrollReady, payrollData, canonicalEmployeeIds]);
   const totalDays = daysInMonth(year, month);
   // Personel Kartları always read the permanent master; monthly tabs read
   // the period-specific employee projection. Neither depends on user role.
-  const selected = page === "personel"
+  const selected = ["personel", "ucret"].includes(page)
     ? (masterEmployees.find((item) => item.id === selectedId) || masterEmployees[0] || null)
     : (employees.find((item) => item.id === selectedId) || employees[0] || null);
 
-  const load = useCallback(async ({ force = false, silent = false } = {}) => {
+  const load = useCallback(async ({ force = false, silent = false, afterWrite = false } = {}) => {
     const requestKey = `${companyId}|${year}|${month}`;
-    let activeRequest = loadRequestRef.current;
+    const activeRequest = loadRequestRef.current;
     if (activeRequest.promise) {
-      if (!force && activeRequest.key === requestKey) return activeRequest.promise;
-      try { await activeRequest.promise; } catch { /* next serialized refresh still runs */ }
-      activeRequest = loadRequestRef.current;
+      // Coalesce identical reads across navigation/refresh; a confirmed write always supersedes an older read.
+      if (!afterWrite && activeRequest.key === requestKey) return activeRequest.promise;
     }
 
+    if (force && !silent) setLoadError("");
     const requestId = activeRequest.seq + 1;
-    const loadStartedAt = Date.now();
     const task = (async () => {
-      if (!silent) setBusy(true);
+      if (!silent) { setReadBusy(true); setPeriodLoading(true); setLoadError(""); }
       try {
-        const [resultState, auditState, centerState, periodState] = await Promise.allSettled([
-          getIkAdvancedMonth(params({ mainCompanyId: companyId, year, month })),
-          getIkAdvancedAuditLogs(params({ mainCompanyId: companyId, period, limit: 180 })),
-          getIkAdvancedLeaveCenter(params({ mainCompanyId: companyId, year, from: "2020-01-01", to: `${year + 1}-12-31` })),
-          getIkAdvancedPeriodState(params({ mainCompanyId: companyId, year, month })),
-        ]);
+        const periodRequest = getIkAdvancedPeriodState(params({ mainCompanyId: companyId, year, month }));
+        // Payroll waits only for the authoritative period gate, not historical
+        // leave, audit or master-card queries. All other reads run concurrently.
+        const payrollRequest = readIkPayrollAfterPeriod(periodRequest,
+          state => Boolean(state?.prepared) && (!state.mainCompanyId || canonicalCompanySlug(state.mainCompanyId) === canonicalCompanySlug(companyId)),
+          () => getIkAdvancedPayroll(params({ mainCompanyId: companyId, year, month })));
+        const auditRequest = Promise.allSettled([getIkAdvancedAuditLogs(params({ mainCompanyId: companyId, period, limit: 180 }))]);
+        const leaveRequest = Promise.allSettled([getIkAdvancedLeaveCenter(params({ mainCompanyId: companyId, year, from: "2020-01-01", to: `${year + 1}-12-31` }))]);
+        setLeaveCenterWarning("İzin bakiyesi güncelleniyor. Güncel sonuç gelene kadar izin kaydı kapalı.");
+        const periodResults = Promise.allSettled([periodRequest, payrollRequest]);
+        const [resultState] = await Promise.allSettled([getIkAdvancedMonth(params({ mainCompanyId: companyId, year, month }))]);
         if (resultState.status !== "fulfilled") throw resultState.reason;
         const result = resultState.value;
         if (result?.mainCompanyId && canonicalCompanySlug(result.mainCompanyId) !== canonicalCompanySlug(companyId)) {
           throw new Error("İK şirket kimliği uyuşmuyor. Yanlış firmaya ait personel veya bordro gösterilmedi.");
         }
-        const audit = auditState.status === "fulfilled" ? auditState.value : [];
-        const center = centerState.status === "fulfilled" ? centerState.value : null;
+        // Optional queries finish separately; they cannot keep a confirmed card saving.
+        void auditRequest.then(([auditState]) => {
+          if (loadRequestRef.current.seq !== requestId || currentDataScopeRef.current !== requestKey) return;
+          setLogs(auditState.status === "fulfilled" ? safeList(auditState.value) : []);
+        });
+        void leaveRequest.then(([centerState]) => {
+          if (loadRequestRef.current.seq !== requestId || currentDataScopeRef.current !== requestKey) return;
+          const center = centerState.status === "fulfilled" ? centerState.value : null;
+          setLeaveCenter(center || { policy: {}, plans: [], conflicts: [], employees: [], cashRequests: [] });
+          setLeaveCenterWarning(center ? "" : "Yıllık İzin merkezi yüklenemedi. Bakiye doğrulanamadı; izin işlemleri geçici olarak durduruldu.");
+          if (center?.policy) setPolicyDraft(center.policy);
+        });
 
-        // The D1 period-state endpoint is the single source of truth for every
-        // authorized user. Never promote a period from localStorage during reads.
-        const periodStateFailed = periodState.status !== "fulfilled";
-        if (!periodStateFailed && periodState.value?.mainCompanyId
-          && canonicalCompanySlug(periodState.value.mainCompanyId) !== canonicalCompanySlug(companyId)) {
-          throw new Error("İK dönem bilgisi farklı firmaya ait. İşlem durduruldu.");
-        }
-        const authoritativePrepared = !periodStateFailed && Boolean(periodState.value?.prepared);
-        const includePayroll = authoritativePrepared;
-
-        let payroll = null;
-        let payrollFailed = false;
-        if (includePayroll) {
-          try {
-            payroll = await getIkAdvancedPayroll(params({ mainCompanyId: companyId, year, month }));
-            if (payroll?.mainCompanyId
-              && canonicalCompanySlug(payroll.mainCompanyId) !== canonicalCompanySlug(companyId)) {
-              throw new Error("İK bordro verisi farklı firmaya ait.");
-            }
-          } catch {
-            payrollFailed = true;
-          }
-        }
-
-        const auxiliaryFailed = auditState.status === "rejected"
-          || centerState.status === "rejected"
-          || periodStateFailed
-          || payrollFailed;
         if (loadRequestRef.current.seq !== requestId || currentDataScopeRef.current !== requestKey) return false;
 
         const nextEmployees = safeList(result?.employees).filter((item) => payrollVisibleEmployee(item, period));
@@ -580,7 +621,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
           ...safeList(result?.rawEmployees).map((item) => item.id),
           ...nextEmployees.map((item) => item.id),
         ].filter(Boolean));
-        const cleanResult = result ? {
+        let cleanResult = result ? {
           ...result,
           adjustments: safeList(result.adjustments).filter((item) => currentIds.has(item.employeeId)),
           leaves: safeList(result.leaves).filter((item) => currentIds.has(item.employeeId)),
@@ -588,14 +629,54 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
           documents: safeList(result.documents).filter((item) => currentIds.has(item.employeeId)),
           contracts: safeList(result.contracts).filter((item) => currentIds.has(item.employeeId)),
         } : {};
+        const confirmed = confirmedCardRef.current;
+        if (confirmed?.mainCompanyId === companyId) {
+          const returned = safeList(cleanResult.masterEmployees).find(item=>item.id===confirmed.employeeId);
+          if (!returned?.version || returned.version < confirmed.version) {
+            cleanResult = mergeConfirmedMasterCard(cleanResult, confirmed, companyId, confirmed.employeeId);
+            setData(cleanResult);
+            setPayrollData(null);
+            return false;
+          }
+          confirmedCardRef.current = null;
+        }
+        // First paint: verified company personnel, independent of the financial gate.
+        // Silent refresh keeps the previous complete view until all core reads settle.
+        if (!silent) {
+          setData(cleanResult);
+          setLoadedScope(requestKey);
+          setPayrollData(null);
+          setSelectedId(old => masterSelectionIds.has(old) ? old : nextEmployees[0]?.id || safeList(result?.masterEmployees)[0]?.id || "");
+        }
+        const [periodState, payrollState] = await periodResults;
+        // The D1 period-state endpoint is the single source of truth for every
+        // authorized user. Never promote a period from localStorage during reads.
+        const periodStateFailed = periodState.status !== "fulfilled";
+        if (!periodStateFailed && periodState.value?.mainCompanyId
+          && canonicalCompanySlug(periodState.value.mainCompanyId) !== canonicalCompanySlug(companyId)) {
+          throw new Error("İK dönem bilgisi farklı firmaya ait. İşlem durduruldu.");
+        }
+        const authoritativePrepared = !periodStateFailed && Boolean(periodState.value?.prepared);
+        const includePayroll = authoritativePrepared;
+
+        let payroll = includePayroll && payrollState.status === "fulfilled" ? payrollState.value : null;
+        let payrollFailed = includePayroll && (!payroll || payrollState.status === "rejected");
+        if (payroll?.mainCompanyId && canonicalCompanySlug(payroll.mainCompanyId) !== canonicalCompanySlug(companyId)) {
+          payroll = null;
+          payrollFailed = true;
+        }
+
+        const auxiliaryFailed = periodStateFailed || payrollFailed;
+        if (loadRequestRef.current.seq !== requestId || currentDataScopeRef.current !== requestKey) return false;
+
         const cleanPayroll = payroll ? {
           ...payroll,
           lines: safeList(payroll.lines).filter((line) => currentIds.has(line.employeeId || line.employee?.id)),
         } : null;
 
         setData(cleanResult);
+        setLoadedScope(requestKey);
         setPeriodCheckFailed(periodStateFailed);
-        setLogs(safeList(audit));
         setPayrollData(includePayroll ? cleanPayroll : null);
         setPreparedPeriods((old) => {
           const withoutCurrent = old.filter((value) => value !== period);
@@ -604,9 +685,6 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
             ? old
             : next;
         });
-        setLeaveCenter(center || { policy: {}, plans: [], conflicts: [], employees: [], cashRequests: [] });
-        setLeaveCenterWarning(centerState.status === "rejected" ? "Yıllık İzin merkezi yüklenemedi. Bakiye doğrulanamadı; izin işlemleri geçici olarak durduruldu." : "");
-        if (center?.policy) setPolicyDraft(center.policy);
         setSelectedId((old) => {
           const remembered = readIkSelectedPerson(companyId, period);
           return masterSelectionIds.has(old) ? old
@@ -614,18 +692,22 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
               : nextEmployees[0]?.id || safeList(result?.masterEmployees)[0]?.id || "";
         });
         setSelectedPayrollIds((old) => old.filter((id) => currentIds.has(id)));
-        lastSuccessfulLoadStartedAtRef.current = loadStartedAt;
+        if (!auxiliaryFailed) {
+          setRefreshBlocked(false);
+          setSaveFeedback((previous) => previous?.phase === "refresh-error" ? { ...previous, phase: "saved" } : previous?.phase === "write-uncertain" ? { ...previous, phase: "checked" } : previous);
+        }
         if (!silent) setNotice(periodStateFailed
           ? "Aylık bordro durumu sunucudan doğrulanamadı. Yerel bilgisayar bilgileriyle bordro açılmadı; tekrar Yenile seçin."
           : auxiliaryFailed ? "İK ana verisi yüklendi; bazı yardımcı özetler geçici olarak alınamadı." : "");
-        return true;
+        return afterWrite ? !auxiliaryFailed : true;
       } catch (error) {
-        if (!silent && loadRequestRef.current.seq === requestId) {
-          setNotice(error?.message || "IK aylik verisi alinamadi.");
+        if (!silent && loadRequestRef.current.seq === requestId && currentDataScopeRef.current === requestKey) {
+          setLoadError(error?.message || "İK aylık verisi alınamadı.");
+          setNotice(error?.message || "İK aylık verisi alınamadı.");
         }
         return false;
       } finally {
-        if (!silent && loadRequestRef.current.seq === requestId) setBusy(false);
+        if (loadRequestRef.current.seq === requestId) { setReadBusy(false); setPeriodLoading(false); }
       }
     })();
 
@@ -639,34 +721,58 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     }
   }, [companyId, month, period, year]);
 
+  const refreshAfterWrite = async (message = "Kaydedildi ✓") => {
+    const scope = `${companyId}|${year}|${month}`;
+    if (currentDataScopeRef.current !== scope) return false;
+    setSaveFeedback({ phase: "refreshing", message, scope });
+    const refreshed = await load({ force: true, silent: true, afterWrite: true });
+    if (currentDataScopeRef.current !== scope) return false;
+    setRefreshBlocked(!refreshed);
+    setSaveFeedback({ phase: refreshed ? "saved" : "refresh-error", message, scope });
+    return refreshed;
+  };
+
+  // Only dismiss ordinary confirmed success; uncertain/failed refresh and partial saves stay visible.
+  useEffect(() => {
+    if (saveFeedback?.phase !== "saved" || saveFeedback.message !== "Kaydedildi ✓") return;
+    const timer = window.setTimeout(() => setSaveFeedback(previous => previous === saveFeedback ? null : previous), 2200);
+    return () => window.clearTimeout(timer);
+  }, [saveFeedback]);
+
   useEffect(() => {
     load();
-  }, [load, initialPage]);
+  }, [load]);
 
   useEffect(() => {
     let cancelled = false;
     const poll = async () => {
       if (cancelled || livePollBusyRef.current) return;
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      const scope = currentDataScopeRef.current;
       livePollBusyRef.current = true;
       try {
         const state = await getIkAdvancedSyncState({ mainCompanyId: companyId }, { forceFresh: true, timeoutMs: 5000 });
+        if (cancelled || currentDataScopeRef.current !== scope) return;
+        if (state?.mainCompanyId && canonicalCompanySlug(state.mainCompanyId) !== canonicalCompanySlug(companyId)) return;
         const version = String(state?.version || "");
-        if (!version) return;
-        if (!liveVersionRef.current) { liveVersionRef.current = version; return; }
-        if (version === liveVersionRef.current) return;
-        const updatedAtMs = Date.parse(String(state?.updatedAt || ""));
-        if (updatedAtMs && lastSuccessfulLoadStartedAtRef.current && updatedAtMs <= lastSuccessfulLoadStartedAtRef.current) {
-          liveVersionRef.current = version;
+        const decision = ikSyncDecision(liveVersionRef.current, companyId, version);
+        if (decision === "ignore") return;
+        if (decision === "baseline") {
+          liveVersionRef.current = { companyId, version };
           return;
         }
-        if (busy) return;
-        // Keep the underlying shared data fresh even if a person/payroll dialog
-        // is open. Never overwrite an unsaved editor draft silently.
+        if (cancelled || operationRef.current || busy || modal) {
+          // Keep an existing validation/error notice; do not overwrite the open draft.
+          if (!cancelled && !operationRef.current && !busy && modal) {
+            setNotice(previous => previous || "Başka oturumda İK verileri güncellendi. Açık formdaki değişiklikler korunuyor; güncel kayıt için pencereyi kapatıp yeniden açın.");
+          }
+          return;
+        }
+        // An open editor owns its draft and scroll position. The explicit save refresh
+        // already reconciles its receipt; defer unrelated polling until it closes.
         const refreshed = await load({ force: true, silent: true });
-        if (!cancelled && refreshed) {
-          liveVersionRef.current = version;
-          if (modal) setNotice("Başka oturumda İK verileri güncellendi. Açık formdaki değişiklikler korunuyor; güncel kayıt için pencereyi kapatıp yeniden açın.");
+        if (!cancelled && refreshed && currentDataScopeRef.current === scope) {
+          liveVersionRef.current = { companyId, version };
         }
       } catch {
         // Canlı senkron yardımcı katmandır; geçici bağlantı hatası aylık İK işlemlerini durdurmaz.
@@ -694,24 +800,34 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
   }, [busy, companyId, load, modal, periodPrepared]);
 
   const preparePeriod = async () => {
-    setBusy(true);
+    if (!beginOperation()) return false;
     try {
       const state = await prepareIkAdvancedPeriod({ mainCompanyId: companyId, year, month });
       if (!state?.prepared) throw new Error("Aylık dönem hazırlık kaydı doğrulanamadı.");
       setPreparedPeriods((old) => [...new Set([...old, period])]);
-      const ok = await load({ force: true });
+      const message = `${MONTHS[month - 1]} ${year} bir kez hazırlandı ve sunucuya kaydedildi. Sayfa kapansa da tekrar hazırlamanız gerekmez.`;
+      setNotice(message);
+      const ok = await refreshAfterWrite(message);
       if (!ok) return false;
-      setNotice(`${MONTHS[month - 1]} ${year} bir kez hazırlandı ve sunucuya kaydedildi. Sayfa kapansa da tekrar hazırlamanız gerekmez.`);
       return true;
-    } catch (error) {
+    } catch (error) { handleWriteFailure(error);
       setNotice(error?.message || "Aylık dönem hazırlanamadı.");
       return false;
     } finally {
-      setBusy(false);
+      finishOperation();
     }
   };
 
   const changePeriod = (nextYear, nextMonth) => {
+    if (operationRef.current) return;
+    setSaveFeedback(null);
+    setRefreshBlocked(false);
+    setLoadedScope("");
+    setPeriodLoading(true);
+    setLoadError("");
+    setLogs([]);
+    setLeaveCenter({ policy:{}, plans:[], conflicts:[], employees:[], cashRequests:[] });
+    setModal(null);
     setYear(Number(nextYear));
     setMonth(Number(nextMonth));
     setPayrollData(null);
@@ -761,8 +877,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     () => filteredMasterEmployees.map((employee) => ({ ...employee, ...(leaveEmployeeMap.get(employee.id) || {}) })),
     [filteredMasterEmployees, leaveEmployeeMap],
   );
-  const leaveSelected = leaveEmployeeMap.get(selectedId)
-    || leaveRoster.find((employee) => employee.id === selectedId)
+  const leaveSelected = leaveRoster.find((employee) => employee.id === selectedId)
     || leaveRoster[0]
     || null;
 
@@ -806,10 +921,10 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
 
   const employeeLeave = useCallback((employee) => {
     const own = masterLeaves.filter((item) => item.employeeId === employee.id);
-    const canonical = leaveEmployeeMap.get(employee.id);
+    const canonical = leaveCenterWarning ? null : leaveEmployeeMap.get(employee.id);
     if (canonical) return { own, annual: num(canonical.usedDays), right: num(canonical.annualRight), balance: num(canonical.balance), carryover: num(canonical.annualCarryover), adjustment: num(canonical.balanceAdjustment), source: "LEAVE_CENTER" };
     return { own, annual: null, right: null, balance: null, source: "UNVERIFIED" };
-  }, [masterLeaves, leaveEmployeeMap]);
+  }, [masterLeaves, leaveEmployeeMap, leaveCenterWarning]);
 
   const docsFor = useCallback((employee) => masterDocuments.filter((item) => item.employeeId === employee.id), [masterDocuments]);
 
@@ -884,7 +999,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     bank: snapshot.bank, cash: snapshot.cash,
   };
   return {
-    ...system, ...final, ...calcRow(final), saved,
+    ...system, ...final, ...mergeServerPayrollTotal(calcRow(final), saved.final), saved,
     sourceChangedSinceSave: Boolean(saved.sourceChangedSinceSave),
     paidLocked: Boolean(saved.frozen),
     monthOverride: ["OVERRIDE", "MANUAL_APPROVED"].includes(upper(saved.status)),
@@ -922,8 +1037,9 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       if (payrollPaymentFilter === "BANK" && num(row.bank) <= 0) return false;
       if (payrollPaymentFilter === "CASH" && num(row.cash) <= 0) return false;
       if (payrollPaymentFilter === "MIXED" && !(num(row.bank) > 0 && num(row.cash) > 0)) return false;
-      if (payrollStatusFilter === "READY" && Math.abs(num(row.diff)) > 0.01) return false;
-      if (payrollStatusFilter === "CONTROL" && Math.abs(num(row.diff)) <= 0.01) return false;
+      const needsReview = needsPayrollReview(row);
+      if (payrollStatusFilter === "READY" && needsReview) return false;
+      if (payrollStatusFilter === "CONTROL" && !needsReview) return false;
       return true;
     });
   }, [payrollRows, payrollEmploymentFilter, payrollPaymentFilter, payrollStatusFilter, period, search]);
@@ -948,7 +1064,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
 
   const unbalancedPayrollRows = useMemo(() => payrollRows.filter((row) => Math.abs(num(row.diff)) > 0.01 || !payrollPresentation(row).reconciled), [payrollRows]);
   const grandPaymentDiff = round(summary.bank + summary.cash - summary.net);
-  const balanced = payrollReady && Math.abs(grandPaymentDiff) <= 0.01 && unbalancedPayrollRows.length === 0;
+  const balanced = payrollReady && Math.abs(grandPaymentDiff) <= 0.01 && unbalancedPayrollRows.length === 0 && !payrollRows.some(row => row.saved?.paymentReviewRequired);
   const missingHireEmployees = useMemo(() => employees.filter((employee) => !employeeHireDate(employee)), [employees]);
   const passiveWithoutExitEmployees = useMemo(() => rawEmployees.filter((employee) => upper(`${employee.status || ""} ${employee.activePassive || ""}`).includes("PAS") && !employeeExitDate(employee)), [rawEmployees]);
   const duplicateNameCount = useMemo(() => {
@@ -960,10 +1076,14 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     return [...counts.values()].filter((count) => count > 1).length;
   }, [rawEmployees]);
 
+  const channelConflicts = payrollRows.filter(row => !row.paidLocked && (row.saved?.paymentReviewRequired || (row.saved?.paymentSource === "MONTH_OVERRIDE" && paymentLabel(row.employee) !== paymentLabel({paymentType:row.saved.paymentType}))));
+  const sgkReviewCount = employees.filter(employee => employee.sgkFollow !== true).length;
   const smartIssues = [
+    sgkReviewCount ? {tone:"orange",title:"SGK kayıt kontrolü",detail:`${sgkReviewCount} personelin SGK kaydı yok veya belirsiz. Sigortalılık ve yasal ödeme yükümlülükleri doğrulanmalı; ödeme kanalı otomatik değiştirilmez.`,action:()=>go("personel"),actionLabel:"Personelleri Aç"} : null,
+    channelConflicts.length ? { tone: "orange", title: "Ay özel ödeme kanalı", detail: `${channelConflicts.length} açık bordroda farklı ödeme kanalı var. Onaysız eski kanal yerine dönemsel plan gösterilir; Son Kontrol ile doğrulayın.`, action: () => go("bordro"), actionLabel: "Bordroya Git" } : null,
     periodCheckFailed ? { tone: "red", title: "Dönem doğrulanamadı", detail: "Sunucudaki İK hazırlık durumu okunamadı. Yerel tarayıcı verisi kullanılmıyor.", action: () => load({ force: true }), actionLabel: "Yenile" } : null,
-    !periodPrepared && !periodCheckFailed ? { tone: "orange", title: "Bordro dönemi hazırlanmadı", detail: `${MONTHS[month - 1]} ${year} için önce Bilgileri Hazırla.`, action: preparePeriod, actionLabel: "Hazırla" } : null,
-    periodPrepared && !payrollReady ? { tone: "red", title: "Ortak bordro verisi yüklenemedi", detail: "Banka, elden ve net tutarları farklı hesaplamayla doldurulmadı.", action: () => load({ force: true }), actionLabel: "Yenile" } : null,
+    !periodLoading && !periodPrepared && !periodCheckFailed ? { tone: "orange", title: "Bordro dönemi hazırlanmadı", detail: `${MONTHS[month - 1]} ${year} için önce Bilgileri Hazırla.`, action: preparePeriod, actionLabel: "Hazırla" } : null,
+    !periodLoading && periodPrepared && !payrollReady ? { tone: "red", title: "Ortak bordro verisi yüklenemedi", detail: "Banka, elden ve net tutarları farklı hesaplamayla doldurulmadı.", action: () => load({ force: true }), actionLabel: "Yenile" } : null,
     payrollReady && !balanced ? { tone: "red", title: "Ödeme dengesi", detail: unbalancedPayrollRows.length ? `${unbalancedPayrollRows.length} personelde Banka + Elden, Net Ödenecek ile eşleşmiyor.` : `Genel ödeme farkı ${money(grandPaymentDiff)}.`, action: () => go("bordro"), actionLabel: "Bordroya Git" } : null,
     missingHireEmployees.length ? { tone: "orange", title: "İşe giriş tarihi eksik", detail: `${missingHireEmployees.length} dönem personelinde işe giriş tarihi eksik. Ay kapanışı engellenir.`, action: () => go("personel"), actionLabel: "Personellere Git" } : null,
     passiveWithoutExitEmployees.length ? { tone: "red", title: "İşten çıkış tarihi eksik", detail: `${passiveWithoutExitEmployees.length} pasif personelde çıkış tarihi eksik. Ay kapanışı engellenir.`, action: () => go("personel"), actionLabel: "Personellere Git" } : null,
@@ -972,10 +1092,10 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
   ].filter(Boolean);
 
   const scopedLogs = useMemo(() => {
-    const rows = logs.map((log) => {
-      const text = financeKey(`${log.actionType || ""} ${log.sourceScreen || ""} ${log.reason || ""}`);
+    const rows = logs.filter(log => !log.period || log.period === period).map((log) => {
+      const text = financeKey(`${log.entityType || ""} ${log.action || ""} ${log.summary || ""} ${log.actionType || ""} ${log.sourceScreen || ""} ${log.reason || ""}`);
       const employee = employees.find((item) => item.id === log.employeeId);
-      return { ...log, text, personName: employee?.fullName || log.fullName || "-" };
+      return { ...log, text, actionType: log.actionType || log.action, sourceScreen: log.sourceScreen || log.entityType, reason: log.reason || log.summary, personName: employee?.fullName || log.fullName || "-" };
     });
     if (page === "personel") return rows.filter((log) => log.text.includes("PERSON") || log.text.includes("KART") || log.text.includes("SOZLESME") || log.text.includes("MAAS"));
     if (page === "hareket") return rows.filter((log) => log.text.includes("MESAI") || log.text.includes("AVANS") || log.text.includes("KESINT") || log.text.includes("EKSIK") || log.text.includes("EKSİK") || log.text.includes("DEVAMSIZ") || log.text.includes("GELMEDI") || log.text.includes("GELMEDİ"));
@@ -983,9 +1103,10 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     if (page === "bordro") return rows.filter((log) => PAYROLL_LOG_WORDS.some((word) => log.text.includes(word)));
     if (page === "evrak") return rows.filter((log) => DOCUMENT_LOG_WORDS.some((word) => log.text.includes(word)));
     return rows;
-  }, [logs, employees, page]);
+  }, [logs, employees, page, period]);
 
   const go = (target) => {
+    if (operationRef.current) return;
     const tabByTarget = {
       ozet: "ozet",
       personel: "personel-kartlari",
@@ -1001,19 +1122,22 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     }
     setPage(target);
     setNotice("");
-    load({ force: true });
+    if (!scopeReady) load({ force: true });
   };
 
   const openNewPerson = () => {
     if (data.close?.isLocked) return setNotice("Kapalı dönemde yeni personel kartı açılamaz.");
     setSelectedId("");
+    setPersonCardTab("ik-card-identity");
     setModalDraft(draftPerson({ code: nextHknCode(masterEmployees), startDate: istanbulDateKey(), status: "AKTIF" }));
     setModal("personel");
   };
 
   const openPerson = (employee = selected) => {
+    employee = masterEmployees.find(item => item.id === employee?.id);
     if (!employee) return setNotice("Personel secilmeden kayit yapilamaz.");
     setSelectedId(employee.id);
+    setPersonCardTab("ik-card-pay");
     setModalDraft(draftPerson(employee, rawMasterEmployees));
     setModal("personel");
   };
@@ -1031,7 +1155,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     if (!modalDraft.id) return setModalDraft((old) => ({ ...old, adminActionMessage: "Önce personel kartını kaydedin." }));
     if (!modalDraft.adminNewCode?.trim()) return setModalDraft((old) => ({ ...old, adminActionMessage: "Yeni HKN personel kodunu girin." }));
     if (!window.confirm(`${modalDraft.fullName} personel kodu ${modalDraft.code} → ${modalDraft.adminNewCode} olarak değiştirilsin mi?`)) return;
-    setBusy(true);
+    if (!beginOperation()) return;
     setModalDraft((old) => ({ ...old, adminActionMessage: "" }));
     try {
       const result = await adminMaintainIkAdvancedPerson(modalDraft.id, {
@@ -1042,11 +1166,11 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       });
       setModal(null);
       setNotice(`Personel kodu ${result?.oldCode || modalDraft.code} → ${result?.code || modalDraft.adminNewCode} olarak değiştirildi.`);
-      await load({ force: true });
-    } catch (error) {
+      await refreshAfterWrite();
+    } catch (error) { handleWriteFailure(error);
       setModalDraft((old) => ({ ...old, adminActionMessage: error?.message || "Personel kodu değiştirilemedi." }));
     } finally {
-      setBusy(false);
+      finishOperation();
     }
   };
 
@@ -1055,7 +1179,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     const target = masterEmployees.find((item) => item.id === modalDraft.adminMergeTargetId);
     if (!target) return setModalDraft((old) => ({ ...old, adminActionMessage: "Doğru personel kaydını seçin." }));
     if (!window.confirm(`${modalDraft.fullName} (${modalDraft.code}) kaydı ${target.fullName} (${target.code}) ile birleştirilsin mi? Bağlı geçmiş doğru personele aktarılacak ve yanlış ana kart kaldırılacak.`)) return;
-    setBusy(true);
+    if (!beginOperation()) return;
     setModalDraft((old) => ({ ...old, adminActionMessage: "" }));
     try {
       const result = await adminMaintainIkAdvancedPerson(modalDraft.id, {
@@ -1067,18 +1191,18 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       setModal(null);
       setSelectedId(target.id);
       setNotice(`${modalDraft.code} kaydı ${result?.targetCode || target.code} personeline birleştirildi; bağlı geçmiş kayıtlar korundu.`);
-      await load({ force: true });
-    } catch (error) {
+      await refreshAfterWrite();
+    } catch (error) { handleWriteFailure(error);
       setModalDraft((old) => ({ ...old, adminActionMessage: error?.message || "Personel kayıtları birleştirilemedi." }));
     } finally {
-      setBusy(false);
+      finishOperation();
     }
   };
 
   const adminHardDeletePerson = async () => {
     if (!modalDraft.id) return setModalDraft((old) => ({ ...old, adminActionMessage: "Kaydedilmemiş personel silinemez." }));
     if (!window.confirm(`${modalDraft.fullName} (${modalDraft.code}) yanlış/mükerrer kayıt olarak silinsin mi? Geçmiş işlem varsa sistem silmeyi durdurup Birleştir yönlendirmesi yapacak.`)) return;
-    setBusy(true);
+    if (!beginOperation()) return;
     setModalDraft((old) => ({ ...old, adminActionMessage: "" }));
     try {
       await adminMaintainIkAdvancedPerson(modalDraft.id, {
@@ -1089,21 +1213,23 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       setModal(null);
       setSelectedId("");
       setNotice(`${modalDraft.fullName} (${modalDraft.code}) yanlış/mükerrer personel kaydı silindi. HKN kodu emekliye ayrıldı ve tekrar otomatik verilmez.`);
-      await load({ force: true });
-    } catch (error) {
+      await refreshAfterWrite();
+    } catch (error) { handleWriteFailure(error);
       setModalDraft((old) => ({ ...old, adminActionMessage: error?.message || "Personel kaydı silinemedi." }));
     } finally {
-      setBusy(false);
+      finishOperation();
     }
   };
 
   const openFinance = (type, row = null) => {
+    if (data.close?.isLocked) return setNotice("Dönem kapalı. Mali hareket eklenemez veya düzenlenemez.");
     const normalized = normalizeFinanceType(type || row?.adjustmentType) || "Mesai";
     const employee = row?.employeeId ? employees.find((item) => item.id === row.employeeId) : selected;
     if (normalized !== "Toplu avans" && !employee) return setNotice("Personel secilmeden kayit yapilamaz.");
     const multiplier = normalizeOvertimeMultiplier(row?.overtimeMultiplier || (upper(row?.note).includes("X2") ? 2 : 1.5));
     setModalDraft({
       id: row?.id || "",
+      clientMutationId: crypto.randomUUID(),
       employeeId: employee?.id || "",
       employeeIds: normalized === "Toplu avans" ? (row?.employeeIds || (employee?.id ? [employee.id] : [])) : undefined,
       adjustmentType: normalized,
@@ -1171,9 +1297,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
         if (resetMain) {
           const main = root.querySelector(".payroll-final-main");
           if (main) {
-            const key = `kyerp.ik.payroll-scroll.v1.${companyId}.${period}`;
-            try { main.scrollTop = Math.max(0, Number(window.sessionStorage.getItem(key)) || 0); }
-            catch { main.scrollTop = 0; }
+            main.scrollTop = 0;
           }
         }
         const buttons = root.querySelectorAll(".payroll-person-rail-list button[data-employee-id]");
@@ -1240,7 +1364,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     } else if (num(editor.amount) <= 0) {
       return setModalDraft((old) => ({ ...old, formMessage: "Hareket tutarı 0'dan büyük olmalıdır." }));
     }
-    setBusy(true);
+    if (!beginOperation()) return;
     try {
       const payload = {
         mainCompanyId: companyId,
@@ -1274,26 +1398,26 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
         },
       }));
       setNotice("");
-      await load({ force: true, silent: true });
-    } catch (error) {
+      await refreshAfterWrite();
+    } catch (error) { handleWriteFailure(error);
       setModalDraft((old) => ({ ...old, formMessage: error?.message || "Hareket kaydedilemedi." }));
     } finally {
-      setBusy(false);
+      finishOperation();
     }
   };
 
   const deletePrePayrollMovement = async (row) => {
     if (!row?.id || busy) return;
     if (!window.confirm(`${row.type || "Hareket"} kaydı silinsin mi? Bordro yeniden hesaplandığında bu kaynak artık kullanılmayacak.`)) return;
-    setBusy(true);
+    if (!beginOperation()) return;
     try {
       await deleteIkAdvancedFinanceMovement({ mainCompanyId: companyId, id: row.id });
       setModalDraft((old) => ({ ...old, formMessage: "Hareket kaynağından silindi ✓" }));
-      await load({ force: true, silent: true });
-    } catch (error) {
+      await refreshAfterWrite();
+    } catch (error) { handleWriteFailure(error);
       setModalDraft((old) => ({ ...old, formMessage: error?.message || "Hareket silinemedi." }));
     } finally {
-      setBusy(false);
+      finishOperation();
     }
   };
 
@@ -1318,6 +1442,11 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       cash: Math.max(num(editor.cash), 0),
     };
     const totals = calcRow(desired);
+    const selectedMaster = masterEmployees.find(item => item.id === modalDraft.id);
+    if (paymentLabel(selectedMaster || {paymentType:editor.paymentType}) === "Banka + Elden") {
+      const manual = splitManualBankPayment(totals.net, editor.bank, monthlySetup?.active ? employees.find(item => item.id === modalDraft.id)?.sgkFollow : undefined);
+      if (!manual.valid) return setModalDraft(old => ({...old,formMessage:manual.message}));
+    }
     if (monthlySetup?.active) {
       const employee = employees.find((item) => item.id === modalDraft.id);
       if (!employee || (employee.sgkFollow !== true && employee.sgkFollow !== false)) {
@@ -1327,7 +1456,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       if (!manual.valid) return setModalDraft((old) => ({ ...old, formMessage: manual.message }));
       desired.bank = manual.bank;
       desired.cash = manual.cash;
-      editor.paymentType = manual.paymentType;
+      editor.paymentType = masterEmployees.find(item => item.id === modalDraft.id)?.paymentType || editor.paymentType;
     }
     const desiredBankDeductions = (upper(editor.advanceSource).includes("BANKA") ? desired.advance : 0) + (upper(editor.deductionSource).includes("BANKA") ? desired.deduction : 0) + (upper(editor.garnishmentSource).includes("BANKA") ? desired.garnishment : 0);
     const bankBasis = num(editor.bank) + desiredBankDeductions;
@@ -1335,6 +1464,9 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     desired.bank = split.bank;
     desired.cash = split.cash;
     const resolvedPaymentType = split.mode === "BANKA" ? "Banka" : split.mode === "ELDEN" ? "Elden" : "BANKA_ELDEN";
+    const periodPerson = masterEmployees.find(item => item.id === modalDraft.id);
+    const paymentChannelConfirmed = Boolean(periodPerson && paymentLabel(periodPerson) === paymentLabel({paymentType:resolvedPaymentType}));
+    if (!updatePersonnelCard && !paymentChannelConfirmed) return setModalDraft(old => ({...old,formMessage:"Ödeme tipi yalnız personel kartından değiştirilebilir. Kartı güncelleyin ve tekrar kontrol edin."}));
     const permanentPerson = rawEmployees.find((item) => item.id === modalDraft.id);
     const permanentExtra = permanentPerson ? payrollCompensation(permanentPerson, rawEmployees).extra : 0;
     const allowMonthlyZeroExtra = !updatePersonnelCard && permanentExtra > 0 && desired.extra === 0;
@@ -1346,7 +1478,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       if (!window.confirm(`Bu ücret/ödeme planı ${modalDraft.cardEffectiveDate} tarihinden itibaren KALICI personel kartına da işlensin mi? Aylık bordro kaydı ayrıca korunur.`)) return;
     }
 
-    setBusy(true);
+    if (!beginOperation()) return;
     setModalDraft((old) => ({ ...old, formMessage: "Son kontrol tek işlemde kaynaklara kaydediliyor..." }));
     try {
       const savedFinal = await saveIkAdvancedFinalPayrollControl({
@@ -1358,6 +1490,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
         expectedPayrollVersion: modalDraft.payrollVersion || "",
         updatePersonnelCard,
         allowMonthlyZeroExtra,
+        paymentChannelConfirmed,
         effectiveDate: updatePersonnelCard ? modalDraft.cardEffectiveDate : undefined,
         paymentType: resolvedPaymentType,
         salary: desired.salary,
@@ -1389,12 +1522,11 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
           cashAmount: savedFinal?.cardCashPlan ?? old.cashAmount,
         } : {}),
         finalEditor: { ...old.finalEditor, ...desired, paymentType: nextPaymentType },
-        formMessage: updatePersonnelCard
-          ? "Kaydedildi ✓ Aylık bordro ve kalıcı personel kartı güncellendi."
-          : "Kaydedildi ✓ Yalnız seçili ayın bordrosu ve hareketleri güncellendi; kalıcı personel kartı değişmedi.",
+        formMessage: "",
       }));
       setNotice("");
-      await load({ force: true, silent: true });
+      const refreshed = await refreshAfterWrite();
+      if (!refreshed) return;
       if (continueSetup && !updatePersonnelCard && monthlySetup?.active) {
         const reviewed = [...new Set([...(monthlySetup.reviewed || []), modalDraft.id])];
         const next = payrollRows.find((item) => !item.paidLocked && !reviewed.includes(item.employee.id));
@@ -1405,10 +1537,10 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
           finishMonthlyPayrollSetup(reviewed.length);
         }
       }
-    } catch (error) {
+    } catch (error) { handleWriteFailure(error);
       setModalDraft((old) => ({ ...old, formMessage: error?.message || "Son bordro kontrolü kaydedilemedi." }));
     } finally {
-      setBusy(false);
+      finishOperation();
     }
   };
 
@@ -1491,18 +1623,19 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
 
   const openPayroll = (row = payrollRows.find((item) => item.employee.id === selected?.id)) => {
     if (!row) return setNotice("Personel seçilmeden son bordro kontrolü açılamaz.");
-    if (data.close?.isLocked) return setNotice(`${MONTHS[month - 1]} ${year} ayı kilitli. Düzenlemek için önce Kilidi Aç.`);
+    if (data.close?.isLocked || row.paidLocked) return setNotice("Kilitli veya ödenmiş bordro düzenlenemez. Geçmiş ödeme korunur.");
     openPayPlan(row.employee, "FINAL", row);
   };
 
   const openDocument = (employee = selected) => {
     if (employee?.id) setSelectedId(employee.id);
-    setModalDraft({ employeeId: employee?.id || "", documentType: "Personel evragi", note: "" });
+    setDocumentFile(null);
+    setModalDraft({ employeeId: employee?.id || "", documentType: "Personel evrağı", note: "" });
     setModal("evrak");
   };
 
   const openBulkCompensation = () => {
-    const initialIds = selected?.id ? [selected.id] : filteredEmployees.map((employee) => employee.id);
+    const initialIds = selected?.id ? [selected.id] : filteredMasterEmployees.map((employee) => employee.id);
     setModalDraft({
       employeeIds: initialIds,
       action: "SALARY_PERCENT",
@@ -1522,7 +1655,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     }
     if (modalDraft.action === "ROAD_SET" && num(modalDraft.value) < 0) return setNotice("Yol yardımı negatif olamaz.");
     if (!modalDraft.effectiveDate) return setNotice("Geçerlilik tarihi zorunludur.");
-    setBusy(true);
+    if (!beginOperation()) return;
     try {
       const result = await saveIkAdvancedBulkCompensation({
         mainCompanyId: companyId,
@@ -1535,11 +1668,11 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       });
       setModal(null);
       setNotice(`${num(result?.changed)} personelin ücret/yol planı tarihçeli olarak güncellendi.`);
-      await load({ force: true });
-    } catch (error) {
+      await refreshAfterWrite();
+    } catch (error) { handleWriteFailure(error);
       setNotice(error?.message || "Toplu ücret/yol düzenlemesi kaydedilemedi.");
     } finally {
-      setBusy(false);
+      finishOperation();
     }
   };
 
@@ -1548,14 +1681,13 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     setModal("topluOdeme");
   };
 
-  const runBulkPayment = () => {
-    const groupRows = modalDraft.group === "SELECTED" && selectedPayrollIds.length
+  const runBulkPayment = async () => {
+    const groupRows = modalDraft.group === "SELECTED"
       ? payrollRows.filter((row) => selectedPayrollIds.includes(row.employee.id))
       : modalDraft.group === "BANK" ? payrollRows.filter((row) => row.bank > 0)
         : modalDraft.group === "CASH" ? payrollRows.filter((row) => row.cash > 0) : payrollRows;
     if (!groupRows.length) return setNotice("Seçilen grupta ödeme satırı yok.");
-    const badRows = groupRows.filter((row) => Math.abs(num(row.diff)) > 0.01);
-    if (badRows.length) return setNotice(`${badRows.length} personelde Banka + Elden = Net eşleşmiyor. Çıktı hazırlanmadan önce Son Kontrol ile düzeltin.`);
+    if (!(await validatePayrollOutput(groupRows))) return;
     if (modalDraft.action === "BANK_LIST") {
       exportRowsToExcelFile(`ik-banka-odeme-${period}.xlsx`, groupRows.map((row) => ({ personel: row.employee.fullName, tcKimlikNo: row.employee.identityNo || "", donem: period, resmiBordroNeti: num(row.employee.sgkNet), bankaOdemesi: row.bank, aciklama: modalDraft.note || `${MONTHS[month - 1]} ${year} ucret odemesi` })));
       setModal(null);
@@ -1564,7 +1696,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     }
     setSelectedPayrollIds(groupRows.map((row) => row.employee.id));
     setModal(null);
-    setTimeout(printPayrollReport, 0);
+    await printPayrollReport(groupRows);
   };
 
   const editFromLog = (log) => {
@@ -1593,7 +1725,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
   const savePerson = async () => {
     const failPersonSave = (message) => {
       setModalDraft((old) => ({ ...old, formMessage: message }));
-      setNotice(message);
+      setNotice("");
       return false;
     };
     setModalDraft((old) => ({ ...old, formMessage: "" }));
@@ -1676,8 +1808,8 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       changeNote: modalDraft.changeNote || "",
     };
 
-    setBusy(true);
-    setModalDraft((old) => ({ ...old, formMessage: "Kaydediliyor..." }));
+    if (!beginOperation()) return;
+    setModalDraft((old) => ({ ...old, formMessage: "" }));
     let createdEmployeeId = "";
     try {
       let employeeId = modalDraft.id;
@@ -1704,15 +1836,20 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
         });
         employeeId = created?.id || created?.employeeId || "";
         createdEmployeeId = employeeId;
-        if (!employeeId) throw new Error("Yeni personel kimliği alınamadı.");
+        if (!employeeId) throw Object.assign(new Error("Yeni personel kimliği alınamadı. Yenile ile mevcut kaydı kontrol edin."), {code:"IK_WRITE_UNCERTAIN"});
         cardPayload.personelKodu = created?.code || modalDraft.code;
         cardPayload.expectedVersion = created?.version || created?.updatedAt || "";
+        setModalDraft(old => ({...old, id: employeeId, code: cardPayload.personelKodu, version: cardPayload.expectedVersion}));
       }
 
       const savedCard = await saveIkAdvancedPersonCard(employeeId, cardPayload);
+      if (savedCard?.saved !== true || savedCard.employeeId !== employeeId || !savedCard.version) throw Object.assign(new Error("Personel kartı kayıt yanıtı doğrulanamadı. Tekrar kaydetmeden güncel kartı okuyun."), {code:"IK_WRITE_UNCERTAIN"});
       const successMessage = savedCard?.periodComplianceSkipped
         ? `Kaydedildi ✓ ${MONTHS[month - 1]} ${year} dönemi kapalı olduğu için dönemsel SGK alanlarına dokunulmadı.`
         : "Kaydedildi ✓";
+      if (currentDataScopeRef.current !== `${companyId}|${year}|${month}`) return;
+      if (savedCard.masterCard) confirmedCardRef.current = savedCard;
+      setData(old => mergeConfirmedMasterCard(old, savedCard, companyId, employeeId));
       setSelectedId(employeeId);
       setModalDraft((old) => ({
         ...old,
@@ -1720,27 +1857,28 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
         code: savedCard?.code || cardPayload.personelKodu || old.code,
         version: savedCard?.version || savedCard?.updatedAt || old.version,
         extraPaymentAmount: sourceExtra,
-        bankAmount: sourcePayment.bank,
-        cashAmount: sourcePayment.cash,
-        formMessage: successMessage,
+        paymentType: savedCard.masterCard?.paymentType || old.paymentType,
+        bankAmount: savedCard.masterCard?.bankAmount ?? sourcePayment.bank,
+        cashAmount: savedCard.masterCard?.cashAmount ?? sourcePayment.cash,
+        formMessage: "",
         changeNote: "",
       }));
       setNotice("");
-      await load({ force: true, silent: true });
-    } catch (error) {
+      await refreshAfterWrite(successMessage);
+    } catch (error) { handleWriteFailure(error);
       const detail = error?.message || "Personel kartı kaydedilemedi.";
       const message = createdEmployeeId ? `Personel ana kaydı oluştu ancak kart ayrıntıları tamamlanamadı: ${detail}` : detail;
-      setModalDraft((old) => ({ ...old, formMessage: message }));
-      setNotice(message);
+      setModalDraft((old) => ({ ...old, ...(createdEmployeeId ? { id: createdEmployeeId } : {}), formMessage: error?.code === "IK_WRITE_UNCERTAIN" && !createdEmployeeId ? "" : message }));
+      setNotice("");
     } finally {
-      setBusy(false);
+      finishOperation();
     }
   };
 
   const overtimeAmountFor = (employeeId, hours, multiplier) => {
     const employee = rawEmployees.find((item) => item.id === employeeId);
     if (!employee) return 0;
-    const baseSalary = num(employee.salary);
+    const baseSalary = payrollCompensation(employee, rawEmployees).actualSalary;
     const divisor = num(employee.overtimeHourlyBase || employee.overtimeBaseHours) || 225;
     if (baseSalary <= 0 || divisor <= 0 || num(hours) <= 0) return 0;
     return round((baseSalary / divisor) * num(hours) * normalizeOvertimeMultiplier(multiplier));
@@ -1748,7 +1886,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
 
   const absenceDeductionFor = (employeeId, mode, hoursValue) => {
     const employee = rawEmployees.find((item) => item.id === employeeId);
-    const salary = num(employee?.salary);
+    const salary = payrollCompensation(employee || {}, rawEmployees).actualSalary;
     const road = num(employee?.roadAllowance);
     const deductionDivisor = num(employee?.deductionHourlyBase) || 300;
     const salaryDaily = salary > 0 ? round(salary / 30) : 0;
@@ -1767,6 +1905,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     if (draft.adjustmentType !== "Toplu avans" && !draft.employeeId) return "Personel secilmeden kayit yapilamaz.";
     if (draft.adjustmentType === "Toplu avans" && !safeList(draft.employeeIds).length) return "En az 1 personel secilmelidir.";
     if (!draft.date) return "Tarih secilmeden kayit yapilamaz.";
+    if (!String(draft.date).startsWith(period)) return "Hareket tarihi seçili ay içinde olmalıdır. Önce ilgili ayı açın.";
     if (draft.adjustmentType === "Mesai" && num(draft.hourOrDay) <= 0) return "Mesai saati 0 dan buyuk olmalidir.";
     if (draft.adjustmentType === "Eksik gün" && num(draft.amount) <= 0) return "Eksik gun kesintisi hesaplanamadi.";
     if (draft.adjustmentType === "Eksik saat" && (num(draft.hourOrDay) <= 0 || num(draft.hourOrDay) > 10)) return "Eksik saat 0 dan buyuk ve en fazla 10 saat olmalidir.";
@@ -1778,6 +1917,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
   };
 
   const saveFinance = async () => {
+    if (data.close?.isLocked) return setNotice("Dönem kapalı. Mali hareket kaydedilemez.");
     let draft = { ...modalDraft };
     if (draft.adjustmentType === "Mesai") {
       const multiplier = normalizeOvertimeMultiplier(draft.overtimeMultiplier);
@@ -1802,11 +1942,12 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     }
     const validationError = validateFinance(draft);
     if (validationError) return setNotice(validationError);
-    setBusy(true);
+    if (!beginOperation()) return;
     try {
       const payload = {
         mainCompanyId: companyId,
         id: draft.id || undefined,
+        clientMutationId: draft.clientMutationId,
         adjustmentType: draft.adjustmentType,
         date: draft.date,
         hourOrDay: draft.hourOrDay,
@@ -1826,27 +1967,28 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       setNotice(payload.adjustmentType === "Mesai"
         ? `${overtimeTypeLabel(payload.overtimeMultiplier)} mesai kaydı doğru personele kaydedildi.`
         : "Hareket doğru personele kaydedildi.");
-      await load({ force: true });
-    } catch (error) {
+      await refreshAfterWrite();
+    } catch (error) { handleWriteFailure(error);
       setNotice(error?.message || "Hareket kaydedilemedi.");
     } finally {
-      setBusy(false);
+      finishOperation();
     }
   };
 
   const deleteFinance = async (row) => {
+    if (data.close?.isLocked) return setNotice("Dönem kapalı. Mali hareket silinemez.");
     if (!row?.id) return;
     if (row.payrollEffect && !window.confirm("Bu kayit bordroya yansimis. Silerseniz bordro yeniden hesaplanmalidir. Devam edilsin mi?")) return;
     if (!window.confirm("Bu islem kaydi silinecek. Emin misiniz?")) return;
-    setBusy(true);
+    if (!beginOperation()) return;
     try {
       await deleteIkAdvancedFinanceMovement({ mainCompanyId: companyId, id: row.id });
       setNotice("Hareket silindi.");
-      await load({ force: true });
-    } catch (error) {
+      await refreshAfterWrite();
+    } catch (error) { handleWriteFailure(error);
       setNotice(error?.message || "Hareket silinemedi.");
     } finally {
-      setBusy(false);
+      finishOperation();
     }
   };
 
@@ -1856,7 +1998,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     if (modal === "yillik" && (!modalDraft.startDate || !modalDraft.endDate)) return setNotice("Izin baslangic ve bitis tarihleri zorunludur.");
     if (modal === "gunluk" && !selectedDays.length) return setNotice("Gun secilmeden kayit yapilamaz.");
     if (modal === "gunluk" && modalDraft.payrollEffect !== "Yok") return setNotice("Gunluk durum kaydi bordro kesintisi yapmaz. Devamsizlik icin Mesai / Avans / Kesinti ekranindaki Devamsizlik Kesintisi kullanilmalidir.");
-    setBusy(true);
+    if (!beginOperation()) return;
     try {
       const recordType = modal === "yillik" ? modalDraft.leaveType : modalDraft.statusType;
       const officialLeave = modal === "yillik" || ["Rapor", "Normal izin", "Ucretsiz izin", "Dogum izni", "Olum izni"].includes(recordType);
@@ -1901,11 +2043,11 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       setModal(null);
       setLeavePreview(null);
       setNotice(modal === "yillik" ? "Izin kaydi ve gun hesaplamasi tamamlandi." : "Gunluk kayit tamamlandi.");
-      await load({ force: true });
-    } catch (error) {
+      await refreshAfterWrite();
+    } catch (error) { handleWriteFailure(error);
       setNotice(error?.message || "Kayit yapilamadi.");
     } finally {
-      setBusy(false);
+      finishOperation();
     }
   };
 
@@ -1945,13 +2087,13 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
   }, [modal, modalDraft.id, modalDraft.employeeId, modalDraft.startDate, modalDraft.endDate, modalDraft.leaveType, companyId]);
 
   const saveLeavePolicy = async () => {
-    setBusy(true);
+    if (!beginOperation()) return;
     try {
       const result = await saveIkAdvancedLeavePolicy({ mainCompanyId: companyId, ...policyDraft });
       setPolicyDraft(result?.policy || { countedWeekdays: [1, 2, 3, 4, 5, 6], excludeOfficialHolidays: true, maxConcurrentDepartment: 1 });
       setNotice("Sirket izin gun sayim ayarlari kaydedildi.");
-      await load({ force: true });
-    } catch (error) { setNotice(error?.message || "Izin ayarlari kaydedilemedi."); } finally { setBusy(false); }
+      await refreshAfterWrite();
+    } catch (error) { handleWriteFailure(error); setNotice(error?.message || "Izin ayarlari kaydedilemedi."); } finally { finishOperation(); }
   };
 
   const runQuickLeavePreview = async () => {
@@ -1960,7 +2102,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     if (!quickLeaveDraft.startDate || !quickLeaveDraft.returnDate || quickLeaveDraft.returnDate <= quickLeaveDraft.startDate) {
       return setNotice("İzne çıkış ve işe dönüş tarihlerini kontrol edin.");
     }
-    setBusy(true);
+    if (!beginOperation()) return;
     try {
       const result = await previewIkAdvancedLeave({
         mainCompanyId: companyId,
@@ -1978,14 +2120,14 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       setNotice(error?.message || "İzin hesabı yapılamadı.");
       return null;
     } finally {
-      setBusy(false);
+      finishOperation();
     }
   };
 
   const saveQuickLeave = async () => {
     if (leaveCenterWarning) return setNotice(leaveCenterWarning);
     if (!leaveSelected?.id) return setNotice("Önce personel seçin.");
-    setBusy(true);
+    if (!beginOperation()) return;
     try {
       const preview = quickLeavePreview || await previewIkAdvancedLeave({
         mainCompanyId: companyId,
@@ -2019,18 +2161,18 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       setQuickLeavePreview(null);
       setLeaveDetailPlanId(saved?.planId || "");
       setNotice("Yıllık izin kaydı gün gün hesaplanarak kaydedildi.");
-      await load({ force: true });
-    } catch (error) {
+      await refreshAfterWrite();
+    } catch (error) { handleWriteFailure(error);
       setNotice(error?.message || "Yıllık izin kaydedilemedi.");
     } finally {
-      setBusy(false);
+      finishOperation();
     }
   };
 
   const saveLeaveProfile = async () => {
     if (leaveCenterWarning) return setNotice(leaveCenterWarning);
     if (!leaveSelected?.id) return setNotice("Önce personel seçin.");
-    setBusy(true);
+    if (!beginOperation()) return;
     try {
       await saveIkAdvancedLeaveProfile({
         mainCompanyId: companyId,
@@ -2044,11 +2186,11 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
         userName: user?.fullName || user?.name || user?.email || "IK",
       });
       setNotice("İzin hesabı, doğum tarihi ve gerekçeli bakiye bilgileri kaydedildi.");
-      await load({ force: true });
-    } catch (error) {
+      await refreshAfterWrite();
+    } catch (error) { handleWriteFailure(error);
       setNotice(error?.message || "İzin hesap ayarları kaydedilemedi.");
     } finally {
-      setBusy(false);
+      finishOperation();
     }
   };
 
@@ -2056,7 +2198,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     if (leaveCenterWarning) return setNotice(leaveCenterWarning);
     if (!leaveSelected?.id) return setNotice("Önce personel seçin.");
     if (num(leaveCashDraft.requestedDays) <= 0) return setNotice("Talep edilen gün sıfırdan büyük olmalıdır.");
-    setBusy(true);
+    if (!beginOperation()) return;
     try {
       const saved = await saveIkAdvancedLeaveCashRequest({
         mainCompanyId: companyId,
@@ -2070,16 +2212,16 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       });
       setLeaveCashDraft((old) => ({ ...old, requestedDays: "", note: "" }));
       setNotice("İzin ücreti talebi kaydedildi. Yıllık izin bakiyesi değiştirilmedi. Referans tutar: " + money(saved?.referenceAmount));
-      await load({ force: true });
-    } catch (error) {
+      await refreshAfterWrite();
+    } catch (error) { handleWriteFailure(error);
       setNotice(error?.message || "İzin ücreti talebi kaydedilemedi.");
     } finally {
-      setBusy(false);
+      finishOperation();
     }
   };
 
   const updateLeaveCashRequestStatus = async (request, status) => {
-    setBusy(true);
+    if (!beginOperation()) return;
     try {
       await saveIkAdvancedLeaveCashRequest({
         mainCompanyId: companyId,
@@ -2094,24 +2236,24 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
         userName: user?.fullName || user?.name || user?.email || "IK",
       });
       setNotice("İzin ücreti talep durumu güncellendi; izin bakiyesine düşüm yapılmadı.");
-      await load({ force: true });
-    } catch (error) {
+      await refreshAfterWrite();
+    } catch (error) { handleWriteFailure(error);
       setNotice(error?.message || "Talep durumu güncellenemedi.");
     } finally {
-      setBusy(false);
+      finishOperation();
     }
   };
 
   const cancelLeave = async (plan) => {
     const reason = window.prompt(`${plan.fullName} izin kaydi iptal edilecek. Iptal aciklamasi:`, "Plan degisikligi");
     if (reason === null) return;
-    setBusy(true);
-    try { await cancelIkAdvancedLeave({ mainCompanyId: companyId, id: plan.id, reason }); setNotice("Izin iptal edildi; resmi kayit ve puantaj etkisi geri alindi."); await load({ force: true }); }
-    catch (error) { setNotice(error?.message || "Izin iptal edilemedi."); } finally { setBusy(false); }
+    if (!beginOperation()) return;
+    try { await cancelIkAdvancedLeave({ mainCompanyId: companyId, id: plan.id, reason }); setNotice("Izin iptal edildi; resmi kayit ve puantaj etkisi geri alindi."); await refreshAfterWrite(); }
+    catch (error) { handleWriteFailure(error); setNotice(error?.message || "Izin iptal edilemedi."); } finally { finishOperation(); }
   };
 
   const refreshPayroll = async () => {
-    setBusy(true);
+    if (!beginOperation()) return;
     try {
       const result = await getIkAdvancedPayroll(params({ mainCompanyId: companyId, year, month }));
       setPayrollData(result || null);
@@ -2119,7 +2261,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     } catch (error) {
       setNotice(error?.message || "Bordro hesaplanamadi.");
     } finally {
-      setBusy(false);
+      finishOperation();
     }
   };
 
@@ -2127,7 +2269,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     const selectedFiles = Array.from(fileList || []);
     if (!selectedFiles.length) return;
     setSgkUploadFiles(selectedFiles);
-    setBusy(true);
+    if (!beginOperation()) return;
     try {
       const unpacked = await expandAccountantPayrollFiles(selectedFiles);
       const previews = [];
@@ -2178,7 +2320,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     } catch (error) {
       setNotice(error?.message || "Bordro dosyası okunamadı.");
     } finally {
-      setBusy(false);
+      finishOperation();
       if (payrollInput.current) payrollInput.current.value = "";
     }
   };
@@ -2211,7 +2353,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     rows.forEach((row) => count.set(row.employeeId, (count.get(row.employeeId)||0)+1));
     const multiple = [...count.values()].some((value) => value > 1);
     if (multiple && !window.confirm("Aynı kişi farklı işyeri satırlarında bulundu. Mükerrer olmadığını ve birleştirmeyi onaylıyor musunuz?")) return;
-    setBusy(true);
+    if (!beginOperation()) return;
     try {
       const result = await confirmIkAdvancedSgk({
         mainCompanyId: companyId, year, month,
@@ -2220,28 +2362,44 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       });
       setModal(null);setSgkPreview(null);setSgkUploadFiles([]);
       setNotice(`${result?.matched || rows.length} kişinin resmî bordrosu kaydedildi. Ödeme durumu değiştirilmedi.`);
-      await load({ force: true });
-    } catch (error) {
+      await refreshAfterWrite();
+    } catch (error) { handleWriteFailure(error);
       setNotice(error?.message || "Bordro onayı kaydedilemedi.");
-    } finally { setBusy(false); }
+    } finally { finishOperation(); }
   };
 
   const uploadDocument = async (file) => {
     if (!file) return;
     const employeeId = modalDraft.employeeId || selected?.id;
     if (!employeeId) return setNotice("Evrak yuklemek icin personel secilmelidir.");
-    setBusy(true);
+    if (!beginOperation()) return;
     try {
-      await uploadIkAdvancedDocument(file, { mainCompanyId: companyId, year, month, employeeId, documentType: modalDraft.documentType || "Personel evragi", note: modalDraft.note || "" });
+      const receipt = await uploadIkAdvancedDocument(file, { mainCompanyId: companyId, year, month, employeeId, documentType: modalDraft.documentType || "Personel evrağı", note: modalDraft.note || "" });
+      setDocumentFile(null);
       setModal(null);
-      setNotice("Evrak yuklendi.");
-      await load({ force: true });
-    } catch (error) {
+      setNotice(receipt?.storageType === "FILE_HUB_PRIVATE" ? "Evrak kaydedildi · File Hub okuma doğrulandı." : "Evrak kaydedildi · özel ERP arşivi.");
+      await refreshAfterWrite();
+    } catch (error) { handleWriteFailure(error);
       setNotice(error?.message || "Evrak yuklenemedi.");
     } finally {
-      setBusy(false);
+      finishOperation();
       if (documentInput.current) documentInput.current.value = "";
     }
+  };
+
+  const verifyDocumentStorage = async () => {
+    if (!beginOperation()) return;
+    const scope = currentDataScopeRef.current;
+    try {
+      const receipt = await verifyIkAdvancedDocumentStorage({mainCompanyId:companyId});
+      if(currentDataScopeRef.current!==scope)return;
+      setData(previous=>({...previous,fileHubPersonnelStorage:receipt}));
+      setNotice("Özel File Hub klasörü doğrulandı. Fiziksel yazma ilk gerçek evrak kaydında doğrulanır.");
+    } catch(error) {
+      if(currentDataScopeRef.current!==scope)return;
+      setData(previous=>({...previous,fileHubPersonnelStorage:{state:"UNKNOWN",providerVerified:false}}));
+      setNotice(error?.message || "File Hub klasörü doğrulanamadı.");
+    } finally { finishOperation(); }
   };
 
   const runClose = async (mode = "CHECK") => {
@@ -2250,7 +2408,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     const unlock = action === "UNLOCK";
     if (lock && !window.confirm(`${MONTHS[month - 1]} ${year} ayı KİLİTLENECEK. Bordro, hareket ve izin kayıtları düzenlemeye kapanacak. Onaylıyor musunuz?`)) return;
     if (unlock && !window.confirm(`${MONTHS[month - 1]} ${year} ayının KİLİDİ AÇILACAK. Bordro, hareket ve izin kayıtları yeniden düzenlenebilir olacak. Onaylıyor musunuz?`)) return;
-    setBusy(true);
+    if (!beginOperation()) return;
     try {
       const result = await runIkAdvancedCloseCheck({
         mainCompanyId: companyId,
@@ -2270,18 +2428,20 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
         : unlock
           ? "Ay kilidi açıldı. Bordro ve aylık kaynaklar yeniden düzenlenebilir."
           : "Ay sonu kontrolü çalıştırıldı.");
-      if (lock || unlock) await load({ force: true, silent: true });
-    } catch (error) {
+      if (lock || unlock) await refreshAfterWrite();
+    } catch (error) { handleWriteFailure(error);
       setNotice(error?.message || (lock ? "Ay kilitlenemedi." : unlock ? "Ay kilidi açılamadı." : "Ay sonu kontrolü çalışmadı."));
     } finally {
-      setBusy(false);
+      finishOperation();
     }
   };
 
   const validatePayrollOutput = async (rows) => {
+    if (operationRef.current || refreshBlocked || readBusy) { setNotice("Güncel bordro doğrulanmadan çıktı alınamaz."); return false; }
     const targetRows = safeList(rows);
     if (!targetRows.length) { setNotice("Bordro çıktısı için personel bulunamadı."); return false; }
     if (!periodPrepared) { setNotice("Önce seçili bordro dönemini hazırlayın."); return false; }
+    if (targetRows.some(row => row.saved?.paymentReviewRequired)) { setNotice("Eski aylık ödeme kanalı için Son Kontrol gerekli. Dönemsel planı doğrulamadan ödeme çıktısı alınamaz."); return false; }
     const badRows = targetRows.filter((row) => Math.abs(num(row.diff)) > 0.01 || !payrollPresentation(row).reconciled);
     if (badRows.length) {
       setNotice(`${badRows.length} personelde Maaş + Yol + EK + Mesai - Kesintiler = Net veya Banka + Elden = Net eşleşmiyor. Hatalı fiş/bordro yazdırılmadı; Son Kontrol üzerinden düzeltin.`);
@@ -2441,8 +2601,8 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     }
   };
 
-  const printPayrollReport = async () => {
-    const rows = payrollRows.filter((row) => !selectedPayrollIds.length || selectedPayrollIds.includes(row.employee.id));
+  const printPayrollReport = async (explicitRows) => {
+    const rows = Array.isArray(explicitRows) ? explicitRows : payrollRows.filter((row) => !selectedPayrollIds.length || selectedPayrollIds.includes(row.employee.id));
     if (!rows.length) return setNotice("Ödeme listesi için personel bulunamadı.");
     if (!(await validatePayrollOutput(rows, "Bordro ödeme listesi / PDF"))) return;
 
@@ -2554,9 +2714,8 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       ? `${legalLabel(row) || "İcra/Haciz"} (${legalSourceLabel(row)})`
       : "İcra/Haciz";
     const lines = [
-      ["Maaş", money(row.salary)],
+      ["Ücret toplamı", money(slip.wageTotal)],
       ["Yol", money(row.road)],
-      ["EK Ödeme (ayrı kupon)", money(row.extra)],
       ["Mesai", money(row.overtime)],
       ["Hak Ediş", money(slip.gross)],
       ["Avans", row.advance ? `-${money(row.advance)}` : money(0)],
@@ -2568,11 +2727,10 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       <header><div class="brand">KY ERP</div><div class="period">${escapeHtml(MONTHS[month - 1])} ${escapeHtml(year)}<br><b>PERSONEL ÖDEME FİŞİ</b></div></header>
       <div class="person-block"><strong>${escapeHtml(row.employee.fullName)}</strong><span>${escapeHtml(row.employee.code || "-")} · ${escapeHtml(row.employee.department || "Bölüm yok")}</span></div>
       <div class="slip-lines">${lines.map(([label, value]) => `<div><span>${escapeHtml(label)}</span><b>${escapeHtml(value)}</b></div>`).join("")}</div>
-      <div class="pay-channels"><div><span>BANKA · ANA</span><b>${money(slip.mainBank)}</b></div><div class="cash-pay"><span>ELDEN · ANA</span><b>${money(slip.mainCash)}</b></div></div>
-      <div class="net"><span>ANA ÖDEME (EK HARİÇ)</span><b>${money(slip.mainNet)}</b></div>
+      <div class="pay-channels"><div><span>BANKA</span><b>${money(slip.bank)}</b></div><div class="cash-pay"><span>ELDEN</span><b>${money(slip.cash)}</b></div></div>
+      <div class="net"><span>TOPLAM TUTAR</span><b>${money(slip.fullNet)}</b></div>
       <footer><div><span>Personel İmza</span><i></i></div><div><span>Ödeme Yapan</span><i></i></div></footer>
-      ${slip.extraCoupon > 0 ? `<div class="extra-coupon"><span>✂ EK ÖDEME</span><b>${money(slip.extraCoupon)}</b><small>İmza: ______________<br>Banka: ${money(slip.couponBank)} · Elden: ${money(slip.couponCash)}</small></div>` : ""}
-      <div class="grand-net"><span>GENEL NET ÖDEME (EK DAHİL)</span><b>${money(slip.fullNet)}</b><small>Banka toplamı: ${money(slip.bank)} · Elden toplamı: ${money(slip.cash)} · EK yalnız bir kez dahildir.</small></div>
+      ${slip.extraCoupon > 0 ? `<div class="extra-coupon"><span>✂ EK</span><b>${money(slip.extraCoupon)}</b><small>${escapeHtml(row.employee.code || row.employee.fullName)} · ${escapeHtml(MONTHS[month - 1])} ${escapeHtml(year)}<br>İmza: ______________</small></div>` : ""}
     </article>`;
   };
 
@@ -2582,27 +2740,25 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       <header><b>KY ERP</b><span>${escapeHtml(MONTHS[month - 1])} ${escapeHtml(year)}</span></header>
       <div class="compact-person"><strong>${escapeHtml(row.employee.fullName)}</strong><small>${escapeHtml(row.employee.code || "-")} · ${escapeHtml(row.employee.department || "Bölüm yok")}</small></div>
       <div class="compact-grid">
-        <div><span>MAAŞ</span><b>${money(slip.salary)}</b></div>
+        <div><span>ÜCRET TOPLAMI</span><b>${money(slip.wageTotal)}</b></div>
         <div><span>YOL</span><b>${money(slip.road)}</b></div>
-        <div><span>EK (KUPON)</span><b>${money(slip.extra)}</b></div>
         <div><span>MESAİ</span><b>${money(slip.overtime)}</b></div>
         <div><span>HAK EDİŞ</span><b>${money(slip.gross)}</b></div>
         <div><span>AVANS</span><b>-${money(slip.advance)}</b></div>
         <div><span>KESİNTİ</span><b>-${money(slip.deduction)}</b></div>
-        <div><span>İCRA/HACİZ</span><b>-${money(slip.garnishment)}</b></div>
-        <div><span>BANKA TOPLAM</span><b>${money(slip.bank)}</b></div>
-        <div class="cash"><span>ELDEN TOPLAM</span><b>${money(slip.cash)}</b></div>
-        <div class="sub-total"><span>ANA ÖDEME · EK HARİÇ</span><b>${money(slip.mainNet)}</b></div>
-        <div class="total"><span>GENEL NET · EK DAHİL</span><b>${money(slip.fullNet)}</b></div>
+        <div class="compact-legal"><span>İCRA/HACİZ</span><b>-${money(slip.garnishment)}</b></div>
+        <div><span>BANKA</span><b>${money(slip.bank)}</b></div>
+        <div class="cash"><span>ELDEN</span><b>${money(slip.cash)}</b></div>
+        <div class="total"><span>TOPLAM TUTAR</span><b>${money(slip.fullNet)}</b></div>
       </div>
       <footer><span>Personel İmza</span><i></i><span>Ödeme Yapan</span><i></i></footer>
-      ${slip.extraCoupon > 0 ? `<div class="compact-extra"><span>✂ EK</span><b>${money(slip.extraCoupon)}</b><small>B:${money(slip.couponBank)} E:${money(slip.couponCash)} · İmza ________</small></div>` : ""}
+      ${slip.extraCoupon > 0 ? `<div class="compact-extra"><span>✂ EK</span><b>${money(slip.extraCoupon)}</b><small>${escapeHtml(row.employee.code || row.employee.fullName)} · İmza ________</small></div>` : ""}
     </article></div>`;
   };
 
   const slipCss = `*{box-sizing:border-box}body{font-family:Arial,sans-serif;color:#101828;margin:0;background:#fff}.pay-slip{border:1.4px solid #415a77;border-radius:2mm;padding:3.2mm;background:#fff;display:flex;flex-direction:column;min-height:132mm;break-inside:avoid}.pay-slip header{display:flex;justify-content:space-between;align-items:center;border-bottom:1.4px solid #415a77;padding-bottom:2mm}.brand{font-size:15px;font-weight:900;color:#173b72}.period{text-align:right;font-size:8px;line-height:1.25}.period b{font-size:9px}.person-block{padding:2.4mm 0;border-bottom:1px solid #d6dee8}.person-block strong{display:block;font-size:14px}.person-block span{font-size:8px;color:#52657b}.slip-lines{flex:1;padding-top:1mm}.slip-lines>div{display:flex;justify-content:space-between;align-items:center;padding:1.05mm .4mm;border-bottom:1px solid #e6ebf1;font-size:9px}.slip-lines>div b{font-size:10px}.pay-channels{display:grid;grid-template-columns:1fr 1fr;gap:2mm;margin-top:2mm}.pay-channels div{text-align:center;border:1px solid #9fb0c3;border-radius:1mm;padding:2mm}.pay-channels span,.net span{display:block;font-size:7px;font-weight:800;letter-spacing:.04em}.pay-channels b{display:block;font-size:14px;margin-top:.6mm}.pay-channels .cash-pay{border:2px solid #111}.pay-channels .cash-pay span{font-size:9px}.pay-channels .cash-pay b{font-size:19px}.net{margin-top:2mm;text-align:center;border:2px solid #111;border-radius:1mm;padding:2.2mm}.net span{font-size:9px}.net b{display:block;font-size:22px;margin-top:.5mm}.pay-slip footer{display:grid;grid-template-columns:1fr 1fr;gap:6mm;margin-top:4mm;font-size:7px;color:#52657b}.pay-slip footer div{display:flex;flex-direction:column;gap:5mm}.pay-slip footer i{border-bottom:1px solid #667085}.extra-coupon{margin:4mm -3.2mm -3.2mm;padding:2.2mm 3.2mm;border-top:1.5px dashed #111;display:grid;grid-template-columns:auto auto 1fr;align-items:center;gap:4mm}.extra-coupon span{font-size:9px;font-weight:900}.extra-coupon b{font-size:16px}.extra-coupon small{text-align:right;font-size:7px;color:#52657b}.grand-net{margin-top:3mm;border:2px solid #12345a;background:#f3f7fd;padding:2.5mm;text-align:center}.grand-net span{display:block;font-weight:900;font-size:9px}.grand-net b{display:block;font-size:21px;margin-top:1mm}.grand-net small{display:block;color:#52657b;font-size:7px;margin-top:1mm}`;
 
-  const compactSlipCss = `*{box-sizing:border-box}body{font-family:Arial,sans-serif;color:#101828;margin:0;background:#fff}.cut-slot{height:100%;padding:1mm;border:1px dashed #7d8b99;break-inside:avoid;overflow:hidden}.compact-slip{height:100%;border:1px solid #34475b;border-radius:.7mm;padding:1.5mm 1.8mm;background:#fff;display:flex;flex-direction:column}.compact-slip header{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #8fa0b2;padding-bottom:.7mm;font-size:6.5px}.compact-slip header b{font-size:9.5px;color:#173b72}.compact-person{padding:.8mm 0 .7mm;border-bottom:1px solid #d7dee7;white-space:nowrap;overflow:hidden}.compact-person strong{display:block;font-size:10px;line-height:1.05;overflow:hidden;text-overflow:ellipsis}.compact-person small{display:block;font-size:6px;color:#52657b;overflow:hidden;text-overflow:ellipsis}.compact-grid{display:grid;grid-template-columns:1fr 1fr;gap:.55mm .8mm;padding-top:.7mm;flex:1}.compact-grid>div{border:1px solid #c4ced9;border-radius:.5mm;padding:.45mm .8mm;display:flex;align-items:center;justify-content:space-between;min-height:4.1mm}.compact-grid span{font-size:5.7px;font-weight:800}.compact-grid b{font-size:8.5px}.compact-grid .cash{border:1.8px solid #111}.compact-grid .cash span{font-size:7px}.compact-grid .cash b{font-size:13px}.compact-grid .sub-total{grid-column:1/-1;border:1px solid #637991;padding:.45mm 1mm}.compact-grid .sub-total b{font-size:9px}.compact-grid .total{grid-column:1/-1;border:2px solid #111;padding:.55mm 1mm}.compact-grid .total span{font-size:7.2px}.compact-grid .total b{font-size:15px}.compact-slip footer{display:grid;grid-template-columns:auto 1fr auto 1fr;align-items:end;gap:1mm;margin-top:.45mm;font-size:5.4px;color:#52657b}.compact-slip footer i{display:block;border-bottom:1px solid #667085;height:2mm}.compact-extra{margin:.6mm -1.8mm -1.5mm;padding:.55mm 1.8mm;border-top:1px dashed #111;display:grid;grid-template-columns:auto auto 1fr;align-items:center;gap:1.2mm;min-height:4mm}.compact-extra span{font-size:5.8px;font-weight:900}.compact-extra b{font-size:9px}.compact-extra small{text-align:right;font-size:5px;color:#52657b;white-space:nowrap}`;
+  const compactSlipCss = `*{box-sizing:border-box}body{font-family:Arial,sans-serif;color:#101828;margin:0;background:#fff}.cut-slot{height:100%;padding:1mm;border:1px dashed #7d8b99;break-inside:avoid;overflow:hidden}.compact-slip{height:100%;border:1px solid #34475b;border-radius:.7mm;padding:1.5mm 1.8mm;background:#fff;display:flex;flex-direction:column}.compact-slip header{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #8fa0b2;padding-bottom:.7mm;font-size:6.5px}.compact-slip header b{font-size:9.5px;color:#173b72}.compact-person{padding:.8mm 0 .7mm;border-bottom:1px solid #d7dee7;white-space:nowrap;overflow:hidden}.compact-person strong{display:block;font-size:10px;line-height:1.05;overflow:hidden;text-overflow:ellipsis}.compact-person small{display:block;font-size:6px;color:#52657b;overflow:hidden;text-overflow:ellipsis}.compact-grid{display:grid;grid-template-columns:1fr 1fr;gap:.55mm .8mm;padding-top:.7mm;flex:1}.compact-grid>div{border:1px solid #c4ced9;border-radius:.5mm;padding:.45mm .8mm;display:flex;align-items:center;justify-content:space-between;min-height:4.1mm}.compact-grid span{font-size:5.7px;font-weight:800}.compact-grid b{font-size:8.5px}.compact-grid .cash{border:1.8px solid #111}.compact-grid .cash span{font-size:7px}.compact-grid .cash b{font-size:13px}.compact-grid .compact-legal{grid-column:1/-1}.compact-grid .total{grid-column:1/-1;border:2px solid #111;padding:.55mm 1mm}.compact-grid .total span{font-size:7.2px}.compact-grid .total b{font-size:15px}.compact-slip footer{display:grid;grid-template-columns:auto 1fr auto 1fr;align-items:end;gap:1mm;margin-top:.45mm;font-size:5.4px;color:#52657b}.compact-slip footer i{display:block;border-bottom:1px solid #667085;height:2mm}.compact-extra{margin:.6mm -1.8mm -1.5mm;padding:.55mm 1.8mm;border-top:1px dashed #111;display:grid;grid-template-columns:auto auto 1fr;align-items:center;gap:1.2mm;min-height:4mm;flex-shrink:0}.compact-extra span{font-size:5.8px;font-weight:900}.compact-extra b{font-size:9px}.compact-extra small{text-align:right;font-size:5px;color:#52657b;white-space:nowrap}`;
 
   const printSlip = async (row = payrollRows.find((item) => item.employee.id === selected?.id)) => {
     if (!row) return setNotice("Fiş için personel seçilmelidir.");
@@ -2797,24 +2953,42 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
         months={MONTHS}
         onPeriodChange={changePeriod}
         periodPrepared={periodPrepared}
-        isLocked={Boolean(data.close?.isLocked)}
+        isLocked={scopeReady && Boolean(data.close?.isLocked)}
         balanced={periodPrepared && balanced}
+        scopeReady={scopeReady}
+        payrollVerified={payrollReady}
         issueCount={smartIssues.length}
-        employeeCount={employees.length}
-        sgkCount={employees.filter(isSgk).length}
-        payrollCount={payrollRows.length}
+        employeeCount={scopeReady ? employees.length : 0}
+        sgkCount={scopeReady ? employees.filter(isSgk).length : 0}
+        payrollCount={scopeReady ? payrollRows.length : 0}
         companyName={activeMainCompany?.name || activeMainCompany?.title || "KY ERP"}
+        navigationDisabled={operationBusy}
+        refreshing={readBusy}
+        onRefresh={() => load({ force: true })}
       >
         {notice && <div className="note">{notice}<button className="btn" onClick={() => setNotice("")}>Kapat</button></div>}
-        {page === "ozet" && renderOzet()}
-        {page === "personel" && renderPersonel()}
-        {page === "ucret" && renderUcret()}
-        {page === "hareket" && renderHareket()}
-        {page === "izin" && renderIzin()}
-        {page === "bordro" && renderBordro()}
-        {page === "evrak" && renderEvrak()}
+        {!scopeReady && <div className="ik-load-state card" role={loadError ? "alert" : "status"}><strong>{loadError ? "Firma verisi yüklenemedi" : "Personel ana kayıtları yükleniyor"}</strong><p>{loadError || "Dönem ve bordro hesapları ayrı doğrulanır. Yanlış firma verisi gösterilmez."}</p><button className="btn" disabled={readBusy} onClick={() => load({ force: true })}>Yeniden Dene</button></div>}
+        {scopeReady && periodLoading && <div className="ik-load-inline" role="status">Personel kayıtları hazır · Dönem / bordro bilgileri yükleniyor. Bu aşamada kayıt ve ödeme işlemleri kapalı.</div>}
+        {scopeReady && page === "ozet" && renderOzet()}
+        {scopeReady && page === "personel" && renderPersonel()}
+        {scopeReady && page === "ucret" && renderUcret()}
+        {scopeReady && page === "hareket" && renderHareket()}
+        {scopeReady && page === "izin" && renderIzin()}
+        {scopeReady && page === "bordro" && renderBordro()}
+        {scopeReady && page === "evrak" && renderEvrak()}
       </IkMonthlyProShell>
-      {renderModal()}
+      <IkOperationContext.Provider value={operationBusy}>{scopeReady && renderModal()}</IkOperationContext.Provider>
+      {((operationBusy && !["personel", "ucret"].includes(modal)) || (saveFeedback && saveFeedback.scope === currentDataScopeRef.current && !(saveFeedback.phase === "refreshing" && saveFeedback.message === "Kaydedildi ✓"))) && createPortal(
+        <div className={`ik-operation-feedback ${saveFeedback?.phase || "pending"}${saveFeedback?.message === "Kaydedildi ✓" && ["saved", "refreshing"].includes(saveFeedback.phase) ? " compact-success" : ""}`} role="status" aria-live="polite">
+          <div><strong>{saveFeedback?.message || "İşlem sürüyor…"}</strong>
+          {!(saveFeedback?.message === "Kaydedildi ✓" && ["saved", "refreshing"].includes(saveFeedback.phase)) && <small>{saveFeedback?.phase === "refreshing" ? "Sunucu kaydı onayladı. Ekran verileri güncelleniyor."
+            : saveFeedback?.phase === "refresh-error" ? "Kayıt başarılı; güncel liste doğrulanamadı. Tekrar kaydetmeyin, yalnız yenileyin."
+              : saveFeedback?.phase === "write-uncertain" ? "İşlem sunucuda tamamlanmış olabilir. Yalnız Yenile ile kontrol edin; otomatik tekrar yok."
+                : saveFeedback?.phase === "checked" ? "Liste yenilendi. Yeni kayıt göndermeden önce mevcut sonucu kontrol edin."
+                  : saveFeedback?.phase === "saved" ? "Güncel kayıtlar okundu." : "Sunucu yanıtı bekleniyor. Aynı işlemi tekrar göndermeyin."}</small>}</div>
+          {["refresh-error","write-uncertain"].includes(saveFeedback?.phase) ? <button type="button" disabled={readBusy || operationBusy} onClick={() => load({ force: true })}>Yenile</button>
+            : ["saved","checked"].includes(saveFeedback?.phase) && !operationBusy && !(saveFeedback.phase === "saved" && saveFeedback.message === "Kaydedildi ✓") ? <button type="button" onClick={() => setSaveFeedback(null)}>Kapat</button> : null}
+        </div>, document.body)}
       {modal && notice ? createPortal(
         <div className="ik-modal-notice" role="alert" aria-live="assertive">
           <span>{notice}</span>
@@ -2847,7 +3021,7 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
         <div className="ik-search-filter"><label>{third}</label><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Ad, kod, kart no" /></div>
         {fourthControl}
         {fifthControl}
-        <button className="btn" onClick={() => load({ force: true })}>{busy ? "Yükleniyor" : "Yenile"}</button>
+        <button className="btn" disabled={readBusy || operationBusy} onClick={() => load({ force: true })}>{readBusy ? "Yükleniyor" : "Yenile"}</button>
       </div>
     );
   }
@@ -2856,615 +3030,14 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
     return <div className="sum"><div className="t">{label}</div><div className="v" style={tone ? { color: `var(--${tone})` } : undefined}>{value}</div>{small && <small>{small}</small>}</div>;
   }
 
-  function renderOzet() {
-    const payrollReadyText = periodCheckFailed ? "Sunucu doğrulanamadı" : payrollReady ? "Hazır" : periodPrepared ? "Bordro yüklenemedi" : "Hazırlanmadı";
-    const payrollValue = (amount) => payrollReady ? money(amount) : periodPrepared ? "Veri yüklenemedi" : "Hazırlanmadı";
-    return (
-      <section>
-        <div className="page-head">
-          <div><h2>Dönem Özeti</h2><p>Personel özlük, ücret, bordro, ödeme ve SGK/evrak işlemlerini tek merkezden yönetin. Giriş/çıkış, puantaj, vardiya, terminal ve izin hareketleri PDKS bölümündedir. Yıllık izin hakediş ve resmi izin sicili İK bölümünde yönetilir.</p></div>
-          <div className="group"><span className={`badge ${periodPrepared ? "green" : "orange"}`}>{MONTHS[month - 1]} {year} · {payrollReadyText}</span><span className={`badge ${smartIssues.length ? "orange" : "green"}`}>{smartIssues.length ? `${smartIssues.length} kontrol` : "Kontroller temiz"}</span></div>
-        </div>
-        {filters({ third: "Personel / uyarı ara", fourth: "Durum", fifth: "SGK" })}
-        <div className={`warnline ${periodPrepared ? "ok" : "warn"}`}>
-          <b>Ödeme dönemi: {MONTHS[month - 1]} {year}</b> · Ay bir kez hazırlandığında firma bazında sunucuya kaydedilir ve tekrar hazırlanmaz.
-          {periodCheckFailed
-            ? <><span> Dönem durumu sunucudan doğrulanamadı.</span> <button className="btn" onClick={() => load({ force: true })}>Yenile</button></>
-            : !periodPrepared
-              ? <><span> Bu dönem bordro hesabı henüz açılmadı.</span> <button className="btn primary" onClick={preparePeriod} disabled={busy}>{busy ? "Hazırlanıyor" : "Bilgileri Hazırla"}</button></>
-              : payrollReady ? <span> Ortak bordro verileri hazır.</span>
-                : <><span> Bordro verisi yüklenemedi; farklı bir hesapla doldurulmaz.</span> <button className="btn" onClick={() => load({ force: true })}>Yenile</button></>}
-        </div>
-
-        <div className="sumgrid">
-          {summaryBox("Dönem personeli", employees.length, "", `${employees.filter(isSgk).length} SGK'lı · ${employees.filter((item) => employeeHireDate(item).startsWith(period)).length} yeni giriş · ${employees.filter((item) => employeeExitDate(item).startsWith(period)).length} çıkış`)}
-          {summaryBox("Banka ödeme", payrollValue(summary.bank))}
-          {summaryBox("Elden ödeme", payrollValue(summary.cash))}
-          {summaryBox("Net ödeme", payrollValue(summary.net), payrollReady ? (balanced ? "green" : "red") : "orange")}
-          {summaryBox("Ek ödeme", periodPrepared ? money(summary.extra) : "-", summary.extra ? "green" : "")}
-          {summaryBox("Mesai", periodPrepared ? money(summary.overtime) : "-", summary.overtime ? "orange" : "")}
-          {summaryBox("Avans", periodPrepared ? money(summary.advance) : "-", summary.advance ? "orange" : "")}
-          {summaryBox("Kesinti", periodPrepared ? money(summary.deduction) : "-", summary.deduction ? "red" : "")}
-          {summaryBox("İcra / Haciz", periodPrepared ? money(summary.garnishment) : "-", summary.garnishment ? "red" : "")}
-          {summaryBox("Eksik evrak", summary.docsMissing, summary.docsMissing ? "orange" : "green")}
-        </div>
-
-        <details className="card ik-pro-quick-actions">
-          <summary><strong>Hızlı Finans İşlemleri</strong><span>PDKS işlemi içermez; yalnız İK finans ve bordro aksiyonları. İzin, rapor ve günlük devam hareketleri PDKS bölümünden yönetilir. · aç / kapat</span></summary>
-          <div className="workbar"><div className="group">
-            <button className="btn" onClick={() => openFinance("Mesai")}>Mesai Ekle</button>
-            <button className="btn" onClick={() => openFinance("Avans")}>Avans Ekle</button>
-            <button className="btn" onClick={() => openFinance("Ozel kesinti")}>Kesinti Ekle</button>
-            <button className="btn primary" onClick={() => go("bordro")}>Son Bordro Kontrolü</button>
-            <button className="btn" disabled={!periodPrepared} onClick={() => setModal("fis")}>Tek Kişi Fişi</button>
-          </div></div>
-        </details>
-
-        <div className="card">
-          <div className="ch"><div><b>Akıllı İK Kontrol Merkezi</b><span>Bordro, ödeme ve evrak tarafında dikkat isteyen maddeler.</span></div></div>
-          <table><tbody>
-            {smartIssues.map((item, index) => <tr key={`${item.title}-${index}`}><td><span className={`badge ${item.tone}`}>!</span></td><td><b>{item.title}</b><br/><span>{item.detail}</span></td><td><button className="btn" onClick={item.action}>{item.actionLabel}</button></td></tr>)}
-            {!smartIssues.length && <tr><td><span className="badge green">OK</span></td><td><b>Kontroller temiz</b><br/><span>Bordro, ödeme ve evrak kontrollerinde açık görünmüyor.</span></td><td>-</td></tr>}
-          </tbody></table>
-        </div>
-
-        {payrollReady && <div className="card"><div className="ch"><div><b>Seçili Dönem Ödeme Özeti</b><span>EK, yol ve mesai nete birer kez dahildir; seçili personelin ayrıntısını bordro/fişten inceleyin.</span></div></div><div className="tw"><table><thead><tr><th>Personel</th><th>SGK</th><th>Yol</th><th>EK</th><th>Mesai</th><th>Avans</th><th>Kesinti</th><th>Banka</th><th>Elden</th><th>Net</th><th>Durum</th></tr></thead><tbody>
-          {payrollRows.map((row) => <tr key={row.employee.id} onClick={() => setSelectedId(row.employee.id)}><td><span className="person">{row.employee.fullName}</span><span className="code">{row.employee.code || "-"}</span></td><td>{sgkLabel(row.employee)}</td><td>{money(row.road)}</td><td>{money(row.extra)}</td><td>{money(row.overtime)}</td><td>{money(row.advance)}</td><td>{money(row.deduction + row.garnishment)}</td><td>{money(row.bank)}</td><td>{money(row.cash)}</td><td className="money">{money(row.net)}</td><td><span className={`badge ${row.diff === 0 ? "green" : "red"}`}>{row.diff === 0 ? "Hazır" : "Kontrol"}</span></td></tr>)}
-          <EmptyRow show={!payrollRows.length} colSpan={11} text="Hazırlanmış bordro satırı yok."/>
-        </tbody></table></div></div>}
-        <LogTable title="Son 10 İşlem" rows={logs.map(withPerson).slice(0, 10)} onEdit={editFromLog} />
-      </section>
-    );
-  }
-
-  function renderPersonel() {
-    const profile = filteredMasterEmployees.find((item) => item.id === selectedId) || filteredMasterEmployees[0] || null;
-    const profileLeave = profile ? employeeLeave(profile) : { annual: 0, balance: 0, right: 0 };
-    const profileDocs = profile ? docsFor(profile) : [];
-    const profileLeavePlans = profile
-      ? safeList(leaveCenter.plans).filter((item) => item.employeeId === profile.id && upper(item.status) !== "CANCELLED").sort((a, b) => String(b.startDate || "").localeCompare(String(a.startDate || "")))
-      : [];
-    const profileLeaveYears = Object.values(profileLeavePlans.reduce((acc, item) => {
-      const leaveYear = String(item.startDate || item.endDate || "").slice(0, 4) || "Tarihsiz";
-      if (!acc[leaveYear]) acc[leaveYear] = { year: leaveYear, used: 0, records: 0 };
-      acc[leaveYear].records += 1;
-      if (financeKey(item.recordType).includes("YILLIK") && (item.legacy || ["APPROVED","TAKEN"].includes(upper(item.status)))) acc[leaveYear].used += num(item.countedDays);
-      return acc;
-    }, {})).sort((a, b) => String(b.year).localeCompare(String(a.year)));
-    const initials = (employee) => String(employee?.fullName || "?").trim().split(/\s+/).slice(0, 2).map((part) => part[0] || "").join("").toLocaleUpperCase("tr-TR");
-    return (
-      <section>
-        <div className="page-head">
-          <div><h1>Personel Kartları</h1><p>Özlük, SGK, ücret planı, izin ve evrak durumunu tek personel profili üzerinden yönetin.</p></div>
-          <div className="group"><button className="btn primary" disabled={data.close?.isLocked} onClick={openNewPerson}>Yeni Personel</button></div>
-        </div>
-        {filters({ third: "Personel ara", fourth: "Durum", fifth: "SGK" })}
-
-        <div className="ik-pro-personnel-layout">
-          <aside className="ik-pro-roster card">
-            <div className="ch"><div><b>İK Ana Personel Kadrosu</b><span>{filteredMasterEmployees.length} / {masterEmployees.length} HKN kayıt · durum {MONTHS[month - 1]} {year} işe giriş/çıkış tarihine göre hesaplanır</span></div></div>
-            <div className="ik-pro-roster-scroll">
-              {filteredMasterEmployees.map((employee) => {
-                const leave = employeeLeave(employee);
-                const isActive = employee.id === profile?.id;
-                const periodLabel = employmentPeriodLabel(employee, period);
-                const periodTone = employmentPeriodTone(employee, period);
-                return (
-                  <button type="button" key={employee.id} className={`ik-pro-roster-item ${isActive ? "active" : ""}`} title="Tek tık: seç · Çift tık: düzenle" onClick={() => setSelectedId(employee.id)} onDoubleClick={() => openPerson(employee)}>
-                    <span className="ik-pro-avatar">{initials(employee)}</span>
-                    <span className="ik-pro-roster-copy">
-                      <b>{employee.fullName}</b>
-                      <small>{employee.department || employee.title || "Bölüm belirtilmemiş"} · {employee.code || "Kod yok"}</small>
-                    </span>
-                    <span className="ik-pro-roster-meta">
-                      <i className={periodTone === "green" ? "success" : periodTone === "orange" ? "warning" : "danger"}>{periodLabel}</i>
-                      <small>{employee.sgkFollow === true ? "SGK" : "SGK dışı"} · {leave.source === "LEAVE_CENTER" ? leave.balance + " gün izin" : "İzin kontrol gerekli"}</small>
-                    </span>
-                  </button>
-                );
-              })}
-              {!filteredMasterEmployees.length && <div className="ik-pro-empty">Filtreye uygun HKN personeli bulunamadı.</div>}
-            </div>
-          </aside>
-
-          <div className="ik-pro-profile card">
-            {profile ? <>
-              <div className="ik-pro-profile-head">
-                <span className="ik-pro-avatar large">{initials(profile)}</span>
-                <div>
-                  <div className="ik-pro-profile-name"><h2>{profile.fullName}</h2><span className={`badge ${employmentPeriodTone(profile, period)}`}>{employmentPeriodLabel(profile, period)}</span></div>
-                  <p>{profile.title || "Unvan belirtilmemiş"} · {profile.department || "Bölüm belirtilmemiş"} · {profile.code || "Personel kodu yok"}</p>
-                </div>
-                <div className="ik-pro-profile-actions">
-                  <button className="btn primary" onClick={() => openPerson(profile)}>Kartı Düzenle</button>
-                  <button className="btn" onClick={() => openDocument(profile)}>Evrak</button>
-                </div>
-              </div>
-
-              <div className="ik-pro-profile-grid">
-                <div><span>SGK</span><b>{sgkLabel(profile)}</b><small>{profile.sgkFollow === false ? "SGK dışı" : profile.sgkDays !== null && profile.sgkDays !== undefined ? `${num(profile.sgkDays)} gün · ${sgkDaySourceLabel(profile.sgkDaySource)}` : profile.suggestedSgkDays !== null && profile.suggestedSgkDays !== undefined ? `Öneri: ${profile.suggestedSgkDays} gün` : "Gün bilgisi bekleniyor"}</small></div>
-                <div><span>İşe Giriş</span><b>{employeeHireDate(profile) || "Eksik"}</b><small>{employeeExitDate(profile) ? `Çıkış: ${employeeExitDate(profile)}` : "Aktif çalışma"}</small></div>
-                <div><span>Ödeme Tipi</span><b>{paymentLabel(profile)}</b><small>Banka + elden planı</small></div>
-                <div><span>Yıllık İzin</span><b>{profileLeave.source === "LEAVE_CENTER" ? profileLeave.balance + " gün" : "Kontrol gerekli"}</b><small>{profileLeave.source === "LEAVE_CENTER" ? profileLeave.annual + " gün kullanılmış" : "İzin merkezi bağlantısı bekleniyor"}</small></div>
-                <div><span>Evrak</span><b>{profileDocs.length} belge</b><small>{profileDocs.length ? "Bağlı evrak var" : "Evrak kontrolü gerekli"}</small></div>
-                <div><span>Kart No</span><b>{profile.cardNo || "—"}</b><small>{profile.phone || "Telefon yok"}</small></div>
-              </div>
-
-              <div className="ik-pro-finance-snapshot">
-                <div><span>Maaş</span><b>{money(profile.salary)}</b></div>
-                <div><span>Yol</span><b>{money(profile.roadAllowance)}</b></div>
-                <div><span>EK</span><b>{money(profile.extraPaymentAmount)}</b></div>
-                <div><span>Banka</span><b>{money(profile.bankAmount)}</b></div>
-                <div><span>Elden</span><b>{money(profile.cashAmount)}</b></div>
-              </div>
-
-              {payrollReady && (() => {
-                const actual = payrollRows.find((row) => row.employee.id === profile.id);
-                if (!actual) return <div className="warnline">Seçili ay için personelin hazırlanmış bordrosu bulunmuyor.</div>;
-                const slip = payrollPresentation(actual);
-                return <div className="card">
-                  <div className="ch"><div><b>Aylık Maaş ve Ödeme Detayı · {MONTHS[month-1]} {year}</b><span>Kalıcı personel kartı değil; seçilen ayın salt okunur gerçek bordro hesabı. Çıktı ile aynı veriyi kullanır.</span></div></div>
-                  <div className="import-summary payment-summary">
-                    <div><span>Maaş</span><b>{money(actual.salary)}</b></div>
-                    <div><span>Yol</span><b>{money(actual.road)}</b></div>
-                    <div><span>EK</span><b>{money(actual.extra)}</b></div>
-                    <div><span>Mesai</span><b>{money(actual.overtime)}</b></div>
-                    <div><span>Hak Ediş</span><b>{money(actual.hakedis)}</b></div>
-                    <div><span>Avans</span><b>-{money(actual.advance)}</b></div>
-                    <div><span>Özel Kesinti</span><b>-{money(actual.deduction)}</b></div>
-                    <div><span>İcra / Haciz</span><b>-{money(actual.garnishment)}</b></div>
-                    <div><span>Net Ödeme</span><b>{money(actual.net)}</b></div>
-                    <div><span>Bankaya Ödenecek</span><b>{money(actual.bank)}</b></div>
-                    <div><span>Elden Ödenecek</span><b>{money(actual.cash)}</b></div>
-                  </div>
-                  <div className={`warnline ${slip.reconciled ? "ok" : "warn"}`}>{slip.reconciled
-                    ? "Banka + Elden = Net. EK ödeme nete bir kez dâhil."
-                    : "Bordro veya banka/elden farkı var. Tekli fişten önce Son Bordro Kontrolü gerekli."}</div>
-                </div>;
-              })()}
-
-              <div className="ik-pro-profile-toolbar">
-                <button className="btn" onClick={() => openPayPlan(profile)}>Ücret Planı</button>
-                <button className="btn" onClick={() => openLeave("yillik", "", profile)}>İzin Gir</button>
-                <button className="btn" onClick={() => { setSelectedId(profile.id); go("hareket"); }}>Mesai / Avans</button>
-                <button className="btn green" onClick={() => { setSelectedId(profile.id); go("bordro"); }}>Bordroya Git</button>
-              </div>
-
-              <details className="ik-pro-leave-ledger" open>
-                <summary>Yıllık İzin Hakediş / Kullanım Sicili <span>Personele gösterilecek geçmiş yıl ve tarih kanıtı</span></summary>
-                <div className="ik-pro-leave-balance">
-                  <div><span>Hakediş</span><b>{num(profile.annualLeaveEntitlement)} gün</b></div>
-                  <div><span>Devreden</span><b>{num(profile.annualLeaveCarryover)} gün</b></div>
-                  <div><span>Toplam Hak</span><b>{profileLeave.right} gün</b></div>
-                  <div><span>Kullanılan</span><b>{profileLeave.source === "LEAVE_CENTER" ? profileLeave.annual + " gün" : "—"}</b></div>
-                  <div><span>Kalan</span><b>{profileLeave.source === "LEAVE_CENTER" ? profileLeave.balance + " gün" : "Kontrol gerekli"}</b></div>
-                </div>
-                <div className="ik-pro-leave-years">
-                  {profileLeaveYears.map((item) => <div key={item.year}><span>{item.year}</span><b>{item.used} gün yıllık izin</b><small>{item.records} izin kaydı</small></div>)}
-                  {!profileLeaveYears.length ? <div className="empty"><span>Geçmiş</span><b>Kayıt yok</b><small>İzin kullanımı bulunamadı.</small></div> : null}
-                </div>
-                <div className="tw ik-pro-leave-records"><table><thead><tr><th>Tarih Aralığı</th><th>Tür</th><th>Ücret</th><th>İzinden Düşen</th><th>İşe Dönüş</th><th>Durum</th><th>Açıklama</th><th>Kanıt</th></tr></thead><tbody>
-                  {profileLeavePlans.map((item) => <tr key={item.id}><td><b>{item.startDate || "-"}</b><span className="code">→ {item.endDate || item.lastLeaveDate || "-"}</span></td><td>{item.recordType || "-"}</td><td>{item.effectType || "Ücretli"}</td><td>{num(item.countedDays)} gün</td><td>{item.returnDate || "-"}</td><td><span className="badge blue">{leavePlanStatusLabel(item.status)}</span></td><td>{item.note || "-"}</td><td><button className="btn" onClick={() => openLeaveProof(item)}>Gün Dökümü</button></td></tr>)}
-                  <EmptyRow show={!profileLeavePlans.length} colSpan={8} text="Bu personel için izin sicili kaydı bulunamadı." />
-                </tbody></table></div>
-              </details>
-            </> : <div className="ik-pro-empty profile">Görüntülenecek personel seçin.</div>}
-          </div>
-        </div>
-
-        <details className="ik-pro-detail-table card">
-          <summary>Detay Personel Tablosunu Aç <span>Tüm kolonlar ve teknik kontrol görünümü</span></summary>
-          <div className="tw"><table><thead><tr><th>Personel</th><th>Kod / Kart No</th><th>İşe Giriş</th><th>İşten Çıkış</th><th>SGK</th><th>Ödeme</th><th>Maaş</th><th>Yol</th><th>EK</th><th>Banka Plan</th><th>Elden Plan</th><th>Kalan İzin</th><th>Evrak</th><th>Durum</th><th>İşlem</th></tr></thead><tbody>{filteredMasterEmployees.map((employee) => {
-            const leave = employeeLeave(employee);
-            const docCount = docsFor(employee).length;
-            return <tr key={employee.id} title="Tek tık: seç · Çift tık: düzenle" onClick={() => setSelectedId(employee.id)} onDoubleClick={() => openPerson(employee)}><td><span className="person">{employee.fullName}</span><span className="code">{employee.department || "-"}</span></td><td>{employee.code || "-"} / {employee.cardNo || "-"}</td><td><b>{employeeHireDate(employee) || "-"}</b></td><td><b>{employeeExitDate(employee) || "-"}</b></td><td>{sgkLabel(employee)}</td><td>{paymentLabel(employee)}</td><td className="money">{money(employee.salary)}</td><td className="money">{money(employee.roadAllowance)}</td><td className="money">{money(employee.extraPaymentAmount)}</td><td className="money">{money(employee.bankAmount)}</td><td className="money">{money(employee.cashAmount)}</td><td><span className={`badge ${leave.balance < 0 ? "red" : "green"}`}>{leave.balance}</span></td><td><span className={`badge ${docCount ? "green" : "orange"}`}>{docCount ? "Var" : "Eksik"}</span></td><td><span className={`badge ${employmentPeriodTone(employee, period)}`}>{employmentPeriodLabel(employee, period)}</span></td><td><button className="btn" onClick={(event) => { event.stopPropagation(); openPerson(employee); }}>Düzenle</button> <button className="btn" onClick={(event) => { event.stopPropagation(); openDocument(employee); }}>Evrak</button></td></tr>;
-          })}<EmptyRow show={!filteredMasterEmployees.length} colSpan={15} text="Personel bulunamadı." /></tbody></table></div>
-        </details>
-
-        <LogTable title="Personel İşlem Logları" rows={scopedLogs} onEdit={editFromLog} />
-      </section>
-    );
-  }
-
-  function renderUcret() {
-    const salaryTotal = filteredEmployees.reduce((sum, item) => sum + num(item.salary), 0);
-    const roadTotal = filteredEmployees.reduce((sum, item) => sum + num(item.roadAllowance), 0);
-    const bankTotal = filteredEmployees.reduce((sum, item) => sum + num(item.bankAmount), 0);
-    const cashTotal = filteredEmployees.reduce((sum, item) => sum + num(item.cashAmount), 0);
-    return (
-      <section>
-        <div className="page-head"><div><h1>Maaş - Yol - Banka - Elden</h1><p>Personelin aylık ücret ve ödeme planı. Değişiklikler geçerlilik tarihiyle saklanır; geçmiş bordro geriye dönük bozulmaz.</p></div><div className="group"><button className="btn primary" disabled={data.close?.isLocked} onClick={openBulkCompensation}>Toplu Ücret / Yol Düzenle</button></div></div>
-        {filters({ third: "Personel ara" })}
-        <div className="sumgrid short">{summaryBox("Personel", filteredEmployees.length)}{summaryBox("Maaş toplamı", money(salaryTotal))}{summaryBox("Yol toplamı", money(roadTotal))}{summaryBox("Banka planı", money(bankTotal), "green")}{summaryBox("Elden planı", money(cashTotal), "orange")}</div>
-        <div className="card"><div className="ch"><div><b>Bordro Öncesi Giriş Kontrolü</b><span>Ücret planını değiştirmeden aylık Mesai / Avans / Kesinti girişlerini kontrol edin ve kaydedin.</span></div></div><div className="tw"><table><thead><tr><th>Personel</th><th>SGK</th><th>Maaş</th><th>Yol</th><th>EK</th><th>Banka</th><th>Elden</th><th>Ödeme Tipi</th><th>Mesai Böleni</th><th>Kesinti Böleni</th><th>İşlem</th></tr></thead><tbody>{filteredEmployees.map((employee) => <tr key={employee.id} title="Çift tık: bordro öncesi kontrolü aç" onDoubleClick={() => openPayPlan(employee)}><td><span className="person">{employee.fullName}</span><span className="code">{employee.code || "-"}</span></td><td>{sgkLabel(employee)}</td><td className="money">{money(employee.salary)}</td><td className="money">{money(employee.roadAllowance)}</td><td className="money">{money(employee.extraPaymentAmount)}</td><td className="money">{money(employee.bankAmount)}</td><td className="money">{money(employee.cashAmount)}</td><td>{paymentLabel(employee)}</td><td>{employee.overtimeHourlyBase || employee.overtimeBaseHours || 225}</td><td>{employee.deductionHourlyBase || 300}</td><td><button className="btn" disabled={data.close?.isLocked} onClick={() => openPayPlan(employee)}>Giriş Kontrol</button></td></tr>)}<EmptyRow show={!filteredEmployees.length} colSpan={11} text="Personel bulunamadı." /></tbody></table></div></div>
-      </section>
-    );
-  }
-
-  function renderHareket() {
-    return (
-      <section>
-        <div className="page-head"><div><h1>Mesai / Avans / Kesinti</h1><p>Seçili aya ait tüm bordro hareketlerini tek ekrandan yönetin. Toplu avans yalnız bu ekrandan kaydedilir.</p></div></div>
-        {filters({ third: "Personel ara", fourth: "Tip", fifth: "Bordro etkisi" })}
-        <div className="workbar"><div className="group"><button className="btn primary" onClick={() => openFinance("Mesai")}>Mesai Ekle</button><button className="btn orange" onClick={() => openFinance("Avans")}>Avans Ekle</button><button className="btn green" onClick={() => openFinance("Toplu avans")}>Toplu Avans</button><button className="btn red" onClick={() => openFinance("Ozel kesinti")}>Kesinti Ekle</button></div><button className="btn" onClick={() => exportRowsToExcelFile(`ik-hareket-${period}.xlsx`, filteredMovements.map((item) => {
-          const employee = employees.find((row) => row.id === item.employeeId);
-          return { tarih: item.date || item.adjustmentDate || "", personelKodu: employee?.code || "", personel: employee?.fullName || item.fullName || "", tip: item.type, saatGun: item.hourOrDay || item.quantity || "", tutar: num(item.amount), odemeSekli: item.paymentMethod || "", bordroEtkisi: item.payrollEffect || "Bordroya yansir", aciklama: item.note || item.description || "" };
-        }))}>Excel İndir</button></div>
-        <div className="sumgrid short">{summaryBox("Personel", employees.length)}{summaryBox("Mesai toplamı", money(summary.overtime))}{summaryBox("Avans toplamı", money(summary.advance), "orange")}{summaryBox("Özel kesinti", money(summary.deduction), "red")}{summaryBox("İcra / Haciz", money(summary.garnishment), summary.garnishment ? "orange" : "")}</div>
-        <div className="card"><div className="ch"><div><b>Hareketler</b><span>Bu liste hareket kaynağıdır; bordro sonucu Bordro & Ödeme ekranında kesinleşir.</span></div></div><div className="tw"><table><thead><tr><th>Tarih</th><th>Personel</th><th>Tip</th><th>Saat/Gun</th><th>Tutar</th><th>Odeme Sekli</th><th>Bordro Etkisi</th><th>Aciklama</th><th>Durum</th><th>Islem</th></tr></thead><tbody>{filteredMovements.map((item) => {
-          const employee = employees.find((row) => row.id === item.employeeId);
-          const finalCorrection = upper(item.note).includes("SON BORDRO KONTROL");
-          const displayType = normalizeFinanceType(item.type || item.adjustmentType);
-          return <tr key={item.id || `${item.employeeId}-${item.date}-${item.type}`}><td>{item.date || item.adjustmentDate || "-"}</td><td><span className="person">{employee?.fullName || item.fullName || "-"}</span><span className="code">{employee?.code || "-"}</span></td><td>{displayType === "Ozel kesinti" ? "Özel Kesinti" : displayType}{displayType === "Mesai" ? <span className="code">{overtimeTypeLabel(item.overtimeMultiplier || (upper(item.note).includes("X2") ? 2 : 1.5))}</span> : null}</td><td>{item.hourOrDay || item.quantity || "-"}</td><td className="money">{money(item.amount)}</td><td>{item.paymentMethod || "-"}</td><td>{item.payrollEffect || "Bordroya yansir"}</td><td>{item.note || item.description || "-"}</td><td><span className="badge green">Kaynak kayıt</span>{finalCorrection ? <span className="badge blue">Eski bordro düzeltmesi</span> : null}</td><td><button className="btn" disabled={data.close?.isLocked} onClick={() => openFinance(displayType, item)}>Düzenle</button> <button className="btn red" disabled={data.close?.isLocked} onClick={() => deleteFinance(item)}>Sil</button></td></tr>;
-        })}<EmptyRow show={!filteredMovements.length} colSpan={10} text="Seçili filtrelerde hareket kaydı yok." /></tbody></table></div></div>
-        <LogTable title="Hareket Loglari" rows={scopedLogs} onEdit={editFromLog} />
-      </section>
-    );
-  }
-
-  function renderIzin() {
-    const today = istanbulDateKey();
-    const plans = safeList(leaveCenter.plans).filter((item) => item.status !== "CANCELLED");
-    const currentPlans = plans.filter((item) => item.startDate <= today && item.endDate >= today);
-    const person = leaveSelected;
-    const personPlans = person
-      ? plans.filter((item) => item.employeeId === person.id).sort((a, b) => String(b.startDate).localeCompare(String(a.startDate)))
-      : [];
-    const personCashRequests = person
-      ? safeList(leaveCenter.cashRequests).filter((item) => item.employeeId === person.id)
-      : [];
-    const waitingApprovals = plans.filter((item) => item.status === "PLANNED");
-    const deficitPeople = safeList(leaveCenter.employees).filter((item) => num(item.balance) < 0);
-    const missingBirthDates = safeList(leaveCenter.employees).filter((item) => !item.birthDate);
-    const selectedPlan = personPlans.find((item) => item.id === leaveDetailPlanId) || personPlans[0] || null;
-    const personOtherLeaves = person
-      ? masterLeaves.filter((item) => item.employeeId === person.id && !financeKey(item.recordType || item.type).includes("YILLIK"))
-      : [];
-    const departmentPlans = person
-      ? plans.filter((item) => item.employeeId !== person.id && item.department && item.department === person.department && item.endDate >= today)
-      : [];
-    const personConflicts = person
-      ? safeList(leaveCenter.conflicts).filter((item) => safeList(item.people).includes(person.fullName))
-      : [];
-    const annualHistory = personPlans.filter((item) => item.legacy || ["APPROVED", "TAKEN"].includes(upper(item.status))).reduce((map, item) => {
-      const historyYear = String(item.startDate || "").slice(0, 4) || "Tarihsiz";
-      const current = map.get(historyYear) || { year: historyYear, records: 0, days: 0 };
-      current.records += 1;
-      current.days += num(item.countedDays);
-      map.set(historyYear, current);
-      return map;
-    }, new Map());
-    const annualHistoryRows = [...annualHistory.values()].sort((a, b) => String(b.year).localeCompare(String(a.year)));
-    const initials = (value) => String(value || "?").split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join("").toLocaleUpperCase("tr-TR");
-    const cashStatusLabel = (value) => upper(value) === "REVIEWED" ? "İncelendi" : upper(value) === "DECLINED" ? "Reddedildi" : upper(value) === "CLOSED" ? "Kapandı" : "Talep";
-    const selectedYearPlans = personPlans.filter((item) => item.startDate?.startsWith(String(year)) || item.endDate?.startsWith(String(year)));
-    const exportPlans = person ? personPlans : plans;
-
-    return (
-      <section className="ik-leave-center-v3">
-        <div className="page-head ik-leave-page-head">
-          <div>
-            <h1>Yıllık İzin & Personel İzin Dosyası</h1>
-            <p>Personel bazlı hakediş, bakiye, hızlı izin, sicil, takvim ve izin ücreti işlemleri.</p>
-          </div>
-          <div className="group">
-            <span className="badge blue">{waitingApprovals.length} onay bekleyen</span>
-            <span className={deficitPeople.length ? "badge orange" : "badge green"}>{deficitPeople.length} eksi bakiyeli</span>
-            <span className="badge green">{currentPlans.length} bugün izinli</span>
-            <span className={safeList(leaveCenter.conflicts).length ? "badge orange" : "badge green"}>{safeList(leaveCenter.conflicts).length} çakışma</span>
-          </div>
-        </div>
-
-        {leaveCenterWarning && <div className="warnline warn" role="alert"><b>İzin verisi doğrulanamadı.</b> {leaveCenterWarning}<button type="button" className="btn" onClick={() => load({ force: true })}>Yeniden Dene</button></div>}
-        <div className="ik-leave-filterbar">
-          {filters({ third: "Personel ara", fourth: "Durum", fifth: "SGK" })}
-        </div>
-
-        <div className="ik-leave-workspace">
-          <aside className="card ik-leave-roster">
-            <div className="ik-leave-roster-head">
-              <div><b>Personeller</b><span>{leaveRoster.length} kayıt · kalan izin hızlı görünüm</span></div>
-              <span className="badge blue">{year}</span>
-            </div>
-            <div className="ik-leave-roster-list">
-              {leaveRoster.map((employee) => {
-                const isActive = employee.id === person?.id;
-                const activeLeave = currentPlans.some((plan) => plan.employeeId === employee.id);
-                return (
-                  <button type="button" key={employee.id} className={isActive ? "ik-leave-roster-row active" : "ik-leave-roster-row"} onClick={() => setSelectedId(employee.id)}>
-                    <span className="ik-pro-avatar">{initials(employee.fullName)}</span>
-                    <span className="copy"><b>{employee.fullName}</b><small>{employee.code || "-"} · {employee.department || "Bölüm yok"}</small></span>
-                    <span className={num(employee.balance) < 0 ? "balance danger" : "balance"}><b>{leaveCenterWarning ? "Kontrol gerekli" : num(employee.balance) + " gün"}</b><small>{activeLeave ? "Şu an izinde" : num(employee.projectedBalance) !== num(employee.balance) ? "Plan sonrası " + num(employee.projectedBalance) : "Kalan"}</small></span>
-                  </button>
-                );
-              })}
-              {!leaveRoster.length && <div className="empty-panel">Filtreye uygun personel yok.</div>}
-            </div>
-          </aside>
-
-          <main className="ik-leave-person-file">
-            {!person ? <div className="card empty-panel">İzin dosyasını açmak için soldan personel seçin.</div> : <>
-              <div className="ik-leave-person-hero">
-                <div className="ik-leave-person-id">
-                  <span className="ik-pro-avatar large">{initials(person.fullName)}</span>
-                  <div><span className="eyebrow">PERSONEL İZİN DOSYASI</span><h2>{person.fullName}</h2><p>{person.code || "-"} · {person.department || "-"} · {person.title || "Unvan yok"}</p></div>
-                </div>
-                <div className="ik-leave-hero-actions">
-                  <button className="btn primary" onClick={() => { setLeaveDeskTab("overview"); setQuickLeavePreview(null); }}>Hızlı İzin</button>
-                  <button className="btn green" onClick={() => { setSelectedId(person.id); setModal("izinFis"); }}>A5 İzin Formu</button>
-                  <button className="btn" onClick={() => exportRowsToExcelFile("izin-sicili-" + (person.code || person.id) + "-" + year + ".xlsx", exportPlans.map((item) => ({ personel: item.fullName, personelNo: item.code, izinTuru: item.recordType, cikis: item.startDate, sonIzinGunu: item.endDate, iseDonus: item.returnDate, sayilanGun: item.countedDays, haricGun: safeList(item.excludedDates).length, durum: leavePlanStatusLabel(item.status), not: item.note || "" })))}>Sicil Excel</button>
-                </div>
-              </div>
-
-              <div className="ik-leave-kpi-grid">
-                <div><span>Hak Ediş / Kanuni</span><b>{num(person.effectiveEntitlement)} / {num(person.statutoryEntitlement)} gün</b><small>{person.leaveEligible ? "Kayıtlı hak ve kıdeme/yaşa göre asgari" : "1 yıl dolmadı"}</small></div>
-                <div><span>Devreden</span><b>{num(person.annualCarryover)} gün</b><small>Önceki dönem</small></div>
-                <div><span>Kullanılan / Onaylı</span><b>{num(person.usedDays)} gün</b><small>{person.entitlementYear || year} yılı · Tüm geçmiş: {num(person.usedDaysAllTime)}</small></div>
-                <div><span>Planlanan</span><b>{num(person.plannedDays)} gün</b><small>Henüz kesinleşmeyen</small></div>
-                <div className={num(person.balance) < 0 ? "danger" : "success"}><span>{num(person.balance) < 0 ? "Eksi Bakiye / Avans" : "Kalan"}</span><b>{num(person.balance)} gün</b><small>{num(person.balance) < 0 ? "Maaş kesintisi oluşturulmaz" : "Plan sonrası " + num(person.projectedBalance) + " gün"}</small></div>
-                <div><span>Kıdem / Yaş</span><b>{num(person.serviceYears)} yıl · {person.age ?? "Yaş eksik"}</b><small>{durationLabel(employeeHireDate(person), today)}</small></div>
-              </div>
-
-              {person.carryoverReconciliationRequired && <div className="warnline warn"><b>Devreden izin mutabakatı gerekli:</b> Seçili {person.entitlementYear || year} yılı için doğrulanmış devir hesabı bulunmuyor veya önceki yıla ait. Kaydı değiştirmeden Hakediş & Ayarlar bölümünden kontrol edin.</div>}
-              <div className="ik-leave-proof-strip">
-                <div><b>{person.entitlementYear || year} İzin Hesabı</b><span>{num(person.effectiveEntitlement)} hak + ({num(person.annualCarryover)} devir) + ({num(person.balanceAdjustment)} düzeltme) − {num(person.usedDays)} kullanılan/onaylı = <strong>{num(person.balance)} gün</strong></span></div>
-                <div><b>Sonraki hakediş</b><span>{person.nextEntitlementDate || "İşe giriş tarihi kontrol edilmeli"}</span></div>
-                <div><b>PDKS kartlı gün</b><span>{year}: {num(person.pdksWorkedDaysYear)} · toplam kayıt: {num(person.pdksWorkedDaysTotal)}</span><small>PDKS günü bilgi amaçlıdır; kanuni kıdem hesabının yerine geçmez.</small></div>
-              </div>
-
-              <nav className="ik-leave-tabs">
-                {[
-                  ["overview", "Özet & Hızlı İzin"],
-                  ["history", "Sicil & Günler"],
-                  ["calendar", "Takvim & Ekip"],
-                  ["other", "Rapor / Diğer"],
-                  ["cash", "İzin Ücreti"],
-                  ["settings", "Hakediş & Ayarlar"],
-                ].map(([key, label]) => <button type="button" key={key} className={leaveDeskTab === key ? "active" : ""} onClick={() => setLeaveDeskTab(key)}>{label}</button>)}
-              </nav>
-
-              {leaveDeskTab === "overview" && <>
-                <details className="card" style={{ marginBottom: 12 }}>
-                  <summary style={{ cursor: "pointer", fontWeight: 700 }}>İK Kontrol Merkezi · {waitingApprovals.length} onay bekleyen · {deficitPeople.length} eksi bakiye · {missingBirthDates.length} eksik doğum tarihi</summary>
-                  <div className="ik-leave-fact-list" style={{ marginTop: 12 }}>
-                    <div><span>Seçili izin hesap dönemi</span><b>{person.entitlementYear || year}</b></div>
-                    <div><span>İzin onayı bekleyen kayıt</span><b>{waitingApprovals.length}</b></div>
-                    <div><span>Avans / eksi izinli personel</span><b>{deficitPeople.length}</b></div>
-                    <div><span>Doğum tarihi eksik personel</span><b>{missingBirthDates.length}</b></div>
-                  </div>
-                  {waitingApprovals.slice(0, 8).map((item) => <button type="button" className="ik-leave-mini-plan" key={item.id} onClick={() => { setSelectedId(item.employeeId); setLeaveDetailPlanId(item.id); setLeaveDeskTab("history"); }}><b>{item.fullName}</b><span>{item.startDate} → {item.returnDate} · {item.countedDays} gün · Onay bekliyor</span></button>)}
-                </details>
-                <div className="ik-leave-overview-grid">
-                  <div className="card ik-leave-quick-card">
-                    <div className="ch"><div><b>Hızlı Yıllık İzin Girişi</b><span>İzne çıkış ve işe dönüşü seçin; sistem hafta tatili/resmi tatili gün gün ayırsın.</span></div></div>
-                    <div className="ik-leave-quick-form">
-                      <label><span>İzne çıkış</span><input type="date" value={quickLeaveDraft.startDate} onChange={(event) => { setQuickLeaveDraft((old) => ({ ...old, startDate: event.target.value })); setQuickLeavePreview(null); }} /></label>
-                      <label><span>İşe dönüş</span><input type="date" value={quickLeaveDraft.returnDate} onChange={(event) => { setQuickLeaveDraft((old) => ({ ...old, returnDate: event.target.value })); setQuickLeavePreview(null); }} /></label>
-                      <label><span>Kayıt durumu</span><select value={quickLeaveDraft.status} onChange={(event) => setQuickLeaveDraft((old) => ({ ...old, status: event.target.value }))}><option value="APPROVED">Onaylandı / Kullanıma hazır</option><option value="PLANNED">Planlandı</option><option value="TAKEN">Kullanıldı</option></select></label>
-                      <label className="wide"><span>Not</span><input value={quickLeaveDraft.note} onChange={(event) => setQuickLeaveDraft((old) => ({ ...old, note: event.target.value }))} placeholder="Opsiyonel açıklama" /></label>
-                      {quickLeavePreview && num(quickLeavePreview.annualExcessDays) > 0 && quickLeaveDraft.status !== "PLANNED" ? <>
-                        <div className="wide warnline warn"><b>{num(quickLeavePreview.annualExcessDays)} gün hak aşımı:</b> Avans izin olarak kaydedilebilir; ücret veya yol kesintisi oluşturulmaz. İleride hakedişten mahsup/ücretsiz izin kararı ayrıca kayıt altına alınmalıdır.</div>
-                        <label className="wide ik-check-row"><input type="checkbox" checked={quickLeaveDraft.advanceLeaveApproved === true} onChange={(event) => setQuickLeaveDraft((old) => ({ ...old, advanceLeaveApproved: event.target.checked }))} /> Hak aşımını avans izin olarak onaylıyorum</label>
-                        <label className="wide"><span>Avans izin gerekçesi</span><input value={quickLeaveDraft.advanceLeaveReason || ""} onChange={(event) => setQuickLeaveDraft((old) => ({ ...old, advanceLeaveReason: event.target.value }))} placeholder="Örn. 4 gün sonraki hakedişten avans" /></label>
-                      </> : null}
-                    </div>
-                    <div className="ik-leave-preset-row">
-                      <button className="btn" onClick={() => { const start = today; setQuickLeaveDraft((old) => ({ ...old, startDate: start, returnDate: addDateDays(start, 1) })); setQuickLeavePreview(null); }}>Bugün · 1 gün</button>
-                      <button className="btn" onClick={() => { const start = addDateDays(today, 1); setQuickLeaveDraft((old) => ({ ...old, startDate: start, returnDate: addDateDays(start, 1) })); setQuickLeavePreview(null); }}>Yarın · 1 gün</button>
-                      <button className="btn" onClick={() => openLeave("yillik", "", person)}>Gelişmiş İzin Ekranı</button>
-                    </div>
-                    {quickLeavePreview ? <div className="ik-leave-quick-preview">
-                      <div><span>Takvim</span><b>{num(quickLeavePreview.calendarDays)} gün</b></div>
-                      <div><span>Bakiyeden düşen</span><b>{num(quickLeavePreview.countedDays)} gün</b></div>
-                      <div><span>Hariç</span><b>{safeList(quickLeavePreview.excludedDates).length} gün</b></div>
-                      <div><span>İzin sonrası</span><b>{num(quickLeavePreview.balanceAfter)} gün</b></div>
-                      <div><span>Haktan karşılanan</span><b>{num(quickLeavePreview.annualCoveredDays)} gün</b></div>
-                      <div><span>Avans / Eksi</span><b>{num(quickLeavePreview.annualExcessDays)} gün</b></div>
-                    </div> : <div className="ik-leave-quick-placeholder">Önce “Günleri Hesapla” ile hafta tatili, resmi tatil ve bakiyeyi doğrulayın.</div>}
-                    <div className="workbar">
-                      <div className="group"><button className="btn" onClick={runQuickLeavePreview} disabled={busy}>Günleri Hesapla</button><button className="btn primary" onClick={saveQuickLeave} disabled={busy}>İzni Kaydet</button></div>
-                    </div>
-                  </div>
-
-                  <div className="card">
-                    <div className="ch"><div><b>Personelin İzin Gerçeği</b><span>Personelle mutabakat için tek bakışta açıklanabilir hesap.</span></div></div>
-                    <div className="ik-leave-fact-list">
-                      <div><span>İşe giriş</span><b>{employeeHireDate(person) || "-"}</b></div>
-                      <div><span>Doğum tarihi / yaş</span><b>{person.birthDate || "Eksik"} · {person.age ?? "-"} yaş</b></div>
-                      <div><span>Hizmet süresi</span><b>{durationLabel(employeeHireDate(person), today)}</b></div>
-                      <div><span>Kayıtlı yıllık hak</span><b>{num(person.recordedEntitlement)} gün</b></div>
-                      <div><span>Kanuni asgari</span><b>{num(person.statutoryEntitlement)} gün</b></div>
-                      <div><span>Gerekçeli düzeltme toplamı</span><b>{num(person.balanceAdjustment)} gün</b></div>
-                    </div>
-                    <div className="warnline ok">Kalan izin, tek bir elle yazılmış sayıdan değil; hakediş + devir + gerekçeli düzeltme − resmi/onaylı kullanım hareketlerinden oluşur.</div>
-                  </div>
-                </div>
-
-                <div className="ik-leave-overview-grid">
-                  <div className="card"><div className="ch"><div><b>Son / Yaklaşan İzinler</b><span>Seçili personelin en yakın kayıtları.</span></div></div><div className="leave-card-list">
-                    {personPlans.slice(0, 6).map((item) => <button className="ik-leave-mini-plan" key={item.id} onClick={() => { setLeaveDetailPlanId(item.id); setLeaveDeskTab("history"); }}><span><b>{item.startDate} → {item.returnDate || item.endDate}</b><small>{item.countedDays} gün · {item.recordType}</small></span><span className={"badge " + (upper(item.status) === "PLANNED" ? "blue" : "green")}>{leavePlanStatusLabel(item.status)}</span></button>)}
-                    {!personPlans.length && <div className="empty-panel">Yıllık izin kaydı yok.</div>}
-                  </div></div>
-                  <div className="card"><div className="ch"><div><b>Kontrol Uyarıları</b><span>Çakışma ve bakiye riski.</span></div></div><div className="ik-leave-alert-list">
-                    {num(person.balance) < 0 && <div className="danger"><b>İzin avansı / eksi bakiye</b><span>{num(person.advanceLeaveDays)} gün hak aşımı var. Ücret kesintisi otomatik yapılmadı; geçmiş onay ve sonraki hakediş mutabakatı kontrol edilmeli.</span></div>}
-                    {!person.birthDate && <div className="warning"><b>Doğum tarihi eksik</b><span>Yaşa bağlı 20 günlük asgari hak doğrulanamıyor.</span></div>}
-                    {personConflicts.map((item) => <div className="warning" key={item.id}><b>{item.startDate} - {item.endDate}</b><span>{item.message}</span></div>)}
-                    {num(person.balance) >= 0 && person.birthDate && !personConflicts.length && <div className="success"><b>Kontrol temiz</b><span>Bakiye ve çakışma tarafında kritik uyarı yok.</span></div>}
-                  </div></div>
-                </div>
-              </>}
-
-              {leaveDeskTab === "history" && <>
-                <div className="card">
-                  <div className="ch"><div><b>Yıllık İzin Sicili</b><span>Ne zaman çıktı, kaç gün kullandı, ne zaman döndü ve kayıt durumu.</span></div><span className="badge blue">{personPlans.length} kayıt</span></div>
-                  <div className="tw"><table><thead><tr><th>İzne Çıkış</th><th>Son İzin Günü</th><th>İşe Dönüş</th><th>Sayılmış</th><th>Hariç</th><th>Durum</th><th>Not</th><th>İşlem</th></tr></thead><tbody>
-                    {personPlans.map((item) => <tr key={item.id} className={selectedPlan?.id === item.id ? "selected-row" : ""}><td><b>{item.startDate}</b></td><td>{item.endDate}</td><td>{item.returnDate || "-"}</td><td><b>{num(item.countedDays)} gün</b></td><td>{safeList(item.excludedDates).length}</td><td><span className={"badge " + (upper(item.status) === "PLANNED" ? "blue" : "green")}>{item.legacy ? "Eski kayıt" : leavePlanStatusLabel(item.status)}</span></td><td>{item.note || "-"}</td><td><div className="row-actions"><button className="btn" onClick={() => setLeaveDetailPlanId(item.id)}>Günler</button><button className="btn" disabled={item.legacy} onClick={() => editLeavePlan(item)}>Düzenle</button><button className="btn" onClick={() => printLeaveForm(person, item)}>Form</button><button className="btn red" disabled={item.legacy} onClick={() => cancelLeave(item)}>İptal</button></div></td></tr>)}
-                    <EmptyRow show={!personPlans.length} colSpan={8} text="Yıllık izin sicili boş." />
-                  </tbody></table></div>
-                </div>
-
-                <div className="ik-leave-overview-grid">
-                  <div className="card">
-                    <div className="ch"><div><b>Gün Gün İzin Dökümü</b><span>{selectedPlan ? selectedPlan.startDate + " → " + (selectedPlan.returnDate || selectedPlan.endDate) : "Yukarıdan kayıt seçin"}</span></div></div>
-                    <div className="tw"><table><thead><tr><th>Tarih</th><th>Gün</th><th>İzinden Düşen</th><th>Resmi Tatil</th><th>Neden</th></tr></thead><tbody>
-                      {safeList(selectedPlan?.dayDetails).map((day) => <tr key={day.date}><td><b>{day.date}</b></td><td>{day.weekdayName || "-"}</td><td><span className={"badge " + (num(day.counted) > 0 ? "green" : "blue")}>{num(day.counted)} gün</span></td><td>{day.holidayName || "-"}</td><td>{day.reason || "-"}</td></tr>)}
-                      <EmptyRow show={!safeList(selectedPlan?.dayDetails).length} colSpan={5} text={selectedPlan?.legacy ? "Eski kayıtta gün gün hesap snapshotı bulunmuyor." : "Gün dökümü için izin kaydı seçin."} />
-                    </tbody></table></div>
-                  </div>
-                  <div className="card">
-                    <div className="ch"><div><b>Yıllara Göre Mutabakat</b><span>Personelin hangi yıl kaç gün izin kaydı olduğu.</span></div></div>
-                    <div className="tw"><table><thead><tr><th>Yıl</th><th>Kayıt</th><th>Toplam Gün</th></tr></thead><tbody>{annualHistoryRows.map((row) => <tr key={row.year}><td><b>{row.year}</b></td><td>{row.records}</td><td><b>{row.days} gün</b></td></tr>)}<EmptyRow show={!annualHistoryRows.length} colSpan={3} text="Geçmiş izin kaydı yok." /></tbody></table></div>
-                  </div>
-                </div>
-              </>}
-
-              {leaveDeskTab === "calendar" && <>
-                <div className="card"><div className="ch"><div><b>{year} · {person.fullName} İzin Takvimi</b><span>Yıllık planı ay ay görün.</span></div></div><div className="leave-year-board">{MONTHS.map((name, index) => { const prefix = String(year) + "-" + String(index + 1).padStart(2, "0"); const rows = selectedYearPlans.filter((item) => item.startDate?.startsWith(prefix) || (item.startDate < prefix + "-31" && item.endDate >= prefix + "-01")); return <div className="leave-month" key={name}><h3>{name}<span>{rows.length}</span></h3>{rows.map((item) => <button key={item.id} onClick={() => { setLeaveDetailPlanId(item.id); setLeaveDeskTab("history"); }}><b>{item.startDate.slice(8)} - {(item.endDate || "").slice(8)}</b><span>{item.countedDays} gün</span><small>{leavePlanStatusLabel(item.status)}</small></button>)}{!rows.length && <em>Plan yok</em>}</div>; })}</div></div>
-                <div className="ik-leave-overview-grid">
-                  <div className="card"><div className="ch"><div><b>Aynı Bölüm Yaklaşan İzinleri</b><span>{person.department || "Bölüm belirtilmemiş"} ekibinde iş gücü planı.</span></div></div><div className="leave-card-list">{departmentPlans.slice(0, 12).map((item) => <div className="leave-person-card" key={item.id}><div><b>{item.fullName}</b><span>{item.department || "-"}</span></div><div><strong>{item.startDate} - {item.endDate}</strong><span>{item.countedDays} gün</span></div><span className="badge blue">{leavePlanStatusLabel(item.status)}</span></div>)}{!departmentPlans.length && <div className="empty-panel">Aynı bölümde yaklaşan izin yok.</div>}</div></div>
-                  <div className="card"><div className="ch"><div><b>Çakışma Kontrolü</b><span>Aynı personel kritik; bölüm kapasitesi uyarı üretir.</span></div></div><div className="ik-leave-alert-list">{personConflicts.map((item) => <div className={item.severity === "CRITICAL" ? "danger" : "warning"} key={item.id}><b>{item.startDate} - {item.endDate}</b><span>{item.message}</span></div>)}{!personConflicts.length && <div className="success"><b>Çakışma yok</b><span>Seçili personelin aktif planlarında çakışma bulunmadı.</span></div>}</div></div>
-                </div>
-              </>}
-
-              {leaveDeskTab === "other" && <>
-                <div className="workbar"><div className="group"><button className="btn primary" onClick={() => openLeave("gunluk", "Rapor", person)}>Rapor Gir</button><button className="btn" onClick={() => openLeave("gunluk", "Normal izin", person)}>Normal İzin</button><button className="btn" onClick={() => openLeave("gunluk", "Ucretsiz izin", person)}>Ücretsiz İzin</button><button className="btn" onClick={() => openLeave("gunluk", "Mazeret izni", person)}>Mazeret</button></div></div>
-                <div className="card"><div className="ch"><div><b>Rapor / Mazeret / Diğer İzin Sicili</b><span>Yıllık izin bakiyesinden ayrı devam kayıtları.</span></div></div><div className="tw"><table><thead><tr><th>Tür</th><th>Başlangıç</th><th>Bitiş</th><th>Gün</th><th>Ücret Etkisi</th><th>Belge</th><th>Not</th></tr></thead><tbody>{personOtherLeaves.map((item) => <tr key={item.id}><td><b>{item.recordType || item.type || "-"}</b></td><td>{item.startDate || item.start || "-"}</td><td>{item.endDate || item.end || "-"}</td><td>{num(item.dayCount || item.days)}</td><td>{item.effectType || item.effect || "-"}</td><td><span className={"badge " + (item.documentPath ? "green" : "orange")}>{item.documentPath ? "Var" : "Eksik"}</span></td><td>{item.note || item.description || "-"}</td></tr>)}<EmptyRow show={!personOtherLeaves.length} colSpan={7} text="Diğer izin / rapor kaydı yok." /></tbody></table></div></div>
-              </>}
-
-              {leaveDeskTab === "cash" && <>
-                <div className="warnline warn ik-leave-legal-note"><b>Önemli:</b> İş ilişkisi devam ederken “izne çıkmayayım, parasını alayım” talebi kayıt altına alınabilir; bu kayıt yıllık izin bakiyesini otomatik düşürmez. İşten çıkış kullanılmamış izin ödemesi de bu ekranda yalnız talep/hesap kaydıdır; gerçek bordro/ödeme ayrıca tamamlanır.</div>
-                <div className="ik-leave-overview-grid">
-                  <div className="card"><div className="ch"><div><b>İzin Ücreti Talebi Aç</b><span>Talep ile gerçek ödeme ve izin bakiyesi birbirine karışmasın.</span></div></div><div className="ik-leave-cash-form">
-                    <label><span>Talep tipi</span><select value={leaveCashDraft.requestType} onChange={(event) => setLeaveCashDraft((old) => ({ ...old, requestType: event.target.value }))}><option value="ACTIVE_EMPLOYMENT_REQUEST">Çalışırken izin yerine ücret talebi</option><option value="TERMINATION_PAYOUT">İşten çıkış kullanılmamış izin hesabı</option></select></label>
-                    <label><span>Talep tarihi</span><input type="date" value={leaveCashDraft.requestDate} onChange={(event) => setLeaveCashDraft((old) => ({ ...old, requestDate: event.target.value }))} /></label>
-                    <label><span>Talep edilen gün</span><input type="number" step="0.5" min="0" value={leaveCashDraft.requestedDays} onChange={(event) => setLeaveCashDraft((old) => ({ ...old, requestedDays: event.target.value }))} /></label>
-                    <label className="wide"><span>Personel beyanı / not</span><textarea value={leaveCashDraft.note} onChange={(event) => setLeaveCashDraft((old) => ({ ...old, note: event.target.value }))} placeholder="Personelin talebi, görüşme notu veya açıklama" /></label>
-                    <button className="btn primary wide" onClick={saveLeaveCashRequest} disabled={busy}>Talebi Kaydet</button>
-                  </div></div>
-                  <div className="card"><div className="ch"><div><b>Bu Personelin Talep Geçmişi</b><span>Referans tutar maaş/30 × gün olarak yalnız iç kontrol amacıyla gösterilir.</span></div></div><div className="ik-leave-request-list">{personCashRequests.map((request) => <div className="ik-leave-request" key={request.id}><div><b>{request.requestDate} · {request.requestedDays} gün</b><span>{request.requestType === "TERMINATION_PAYOUT" ? "İşten çıkış izin hesabı" : "Çalışırken ücret talebi"}</span><small>{request.note || "Not yok"}</small></div><div><strong>{money(request.referenceAmount)}</strong><span className="badge blue">{cashStatusLabel(request.status)}</span></div><div className="row-actions"><button className="btn" onClick={() => updateLeaveCashRequestStatus(request, "REVIEWED")}>İncelendi</button><button className="btn red" onClick={() => updateLeaveCashRequestStatus(request, "DECLINED")}>Reddet</button><button className="btn green" onClick={() => updateLeaveCashRequestStatus(request, "CLOSED")}>Kapat</button></div></div>)}{!personCashRequests.length && <div className="empty-panel">İzin ücreti talebi yok.</div>}</div></div>
-                </div>
-              </>}
-
-              {leaveDeskTab === "settings" && <>
-                <div className="ik-leave-overview-grid">
-                  <div className="card"><div className="ch"><div><b>Personel Hakediş & Bakiye Ayarı</b><span>Doğum tarihi yaş kuralını; hakediş ve devir ise resmi bakiye hesabını besler.</span></div></div><div className="ik-leave-settings-form">
-                    <label><span>Doğum tarihi</span><input type="date" value={leaveProfileDraft.birthDate} onChange={(event) => setLeaveProfileDraft((old) => ({ ...old, birthDate: event.target.value }))} /></label>
-                    <label><span>Kayıtlı yıllık hak</span><input type="number" step="0.5" min="0" value={leaveProfileDraft.annualLeaveEntitlement} onChange={(event) => setLeaveProfileDraft((old) => ({ ...old, annualLeaveEntitlement: event.target.value }))} /></label>
-                    <label><span>Devreden izin (eksi olabilir)</span><input type="number" step="0.5" value={leaveProfileDraft.annualLeaveCarryover} onChange={(event) => setLeaveProfileDraft((old) => ({ ...old, annualLeaveCarryover: event.target.value }))} /></label>
-                    <label><span>Bakiye düzeltme (+ / -)</span><input type="number" step="0.5" value={leaveProfileDraft.adjustmentDays} onChange={(event) => setLeaveProfileDraft((old) => ({ ...old, adjustmentDays: event.target.value }))} placeholder="Örn. 2 veya -1" /></label>
-                    <label className="wide"><span>Düzeltme gerekçesi</span><textarea value={leaveProfileDraft.adjustmentReason} onChange={(event) => setLeaveProfileDraft((old) => ({ ...old, adjustmentReason: event.target.value }))} placeholder="Manuel düzeltme varsa gerekçe zorunlu" /></label>
-                    <div className="wide ik-leave-law-summary"><b>Sistem önerisi: {num(person.statutoryEntitlement)} gün kanuni asgari</b><span>İşe giriş {employeeHireDate(person) || "-"} · yaş {person.age ?? "-"} · kıdem {num(person.serviceYears)} yıl. Sistem kayıtlı hakkı kanuni asgarinin altına kaydetmez.</span></div>
-                    <button className="btn primary wide" onClick={saveLeaveProfile} disabled={busy}>Hakediş Bilgilerini Kaydet</button>
-                  </div>
-                  <div className="ik-leave-adjustment-history"><b>Gerekçeli Düzeltme Geçmişi</b>{safeList(person.leaveProfile?.adjustments).slice().reverse().map((item) => <div key={item.id}><span>{item.date || "-"}</span><strong>{num(item.days) > 0 ? "+" : ""}{num(item.days)} gün</strong><small>{item.reason || "-"} · {item.actor || "IK"}</small></div>)}{!safeList(person.leaveProfile?.adjustments).length && <span className="empty-panel">Manuel bakiye düzeltmesi yok.</span>}</div></div>
-
-                  <div className="card"><div className="ch"><div><b>Şirket İzin Sayım Politikası</b><span>Haftanın hangi günlerinin yıllık izinden sayılacağını ve resmi tatil davranışını yönetin.</span></div></div><div className="leave-policy-grid"><div><div className="weekday-picker">{[[1,"Pazartesi"],[2,"Salı"],[3,"Çarşamba"],[4,"Perşembe"],[5,"Cuma"],[6,"Cumartesi"],[0,"Pazar"]].map(([day,label]) => { const checked=safeList(policyDraft.countedWeekdays).includes(day); return <label key={day} className={checked ? "checked" : ""}><input type="checkbox" checked={checked} onChange={(event) => setPolicyDraft((old) => ({ ...old, countedWeekdays: event.target.checked ? [...new Set([...safeList(old.countedWeekdays), day])].sort() : safeList(old.countedWeekdays).filter((value) => value !== day) }))} /><b>{label}</b><span>{checked ? "İzinden sayılır" : "Hafta tatili / sayılmaz"}</span></label>; })}</div></div><div className="policy-side">{!safeList(policyDraft.countedWeekdays).includes(6) && <div className="warnline warn"><b>Cumartesi izinden sayılmıyor.</b> Ali Akkaya’nın 10–31 Ağustos 2026 örneği, cumartesi sayıldığında 18 gün eder. Mevcut şirket politikasını geçmiş kayıtları değiştirmeden kontrol edin.</div>}<label className="ik-check-row"><input type="checkbox" checked={policyDraft.excludeOfficialHolidays !== false} onChange={(event) => setPolicyDraft((old) => ({ ...old, excludeOfficialHolidays: event.target.checked }))} /> Resmi tatilleri yıllık izinden düşme</label><label><span>Aynı bölüm eş zamanlı izin sınırı</span><input type="number" min="1" value={policyDraft.maxConcurrentDepartment || 1} onChange={(event) => setPolicyDraft((old) => ({ ...old, maxConcurrentDepartment: Math.max(1, num(event.target.value)) }))} /></label><button className="btn" type="button" onClick={() => setPolicyDraft((old) => ({ ...old, countedWeekdays: [1, 2, 3, 4, 5, 6] }))}>6 gün · Cumartesi sayılır</button><button className="btn primary" onClick={saveLeavePolicy} disabled={busy}>Şirket Politikasını Kaydet</button></div></div></div>
-                </div>
-              </>}
-            </>}
-          </main>
-        </div>
-        <LogTable title="İzin İşlem Logları" rows={scopedLogs} onEdit={editFromLog} />
-      </section>
-    );
-  }
-
-  function renderBordro() {
-    if (!periodPrepared) {
-      return (
-        <section>
-          <div className="page-head"><div><h1>Son Bordro ve Ödeme Merkezi</h1><p>{MONTHS[month - 1]} {year} bordrosu henüz hazırlanmadı.</p></div><span className="badge orange">Hazırlanmadı</span></div>
-          {filters({ third: "Personel ara", fourth: "Ödeme", fifth: "Durum" })}
-          <div className="card"><div className="ch"><div><b>Önce Bilgileri Hazırla</b><span>Yeni aya geçildiğinde önceki ayın hesapları otomatik olarak yeni aya taşınmaz.</span></div></div><div className="warnline warn">Personel, maaş, yol, EK, mesai, avans, kesinti, icra/haciz ve ödeme planı seçili dönem için yeniden okunacak.</div><button className="btn primary" disabled={busy} onClick={preparePeriod}>{busy ? "Hazırlanıyor" : "Bilgileri Hazırla"}</button></div>
-        </section>
-      );
-    }
-    return (
-      <section>
-        <div className="page-head"><div><h1>Son Bordro ve Ödeme Merkezi</h1><p>Personel kartındaki maaş, yol, EK ve aylık hareketler otomatik gelir. Banka tutarını elle girin, elden kalan hesaplansın; Excel isteğe bağlıdır.</p></div><div className="group"><span className="badge blue">{MONTHS[month - 1]} {year}</span><span className={`badge ${data.close?.isLocked ? "red" : "blue"}`}>{data.close?.isLocked ? "Dönem Kapalı" : "Dönem Açık"}</span><span className={`badge ${balanced ? "green" : "red"}`}>{balanced ? "Ödeme dengeli" : "Ödeme kontrol gerekli"}</span></div></div>
-        {filters({ third: "Personel ara", fourth: "Odeme", fifth: "Durum" })}
-        <div className="workbar payroll-employment-switch"><div className="group">
-          <button type="button" className={`btn ${payrollEmploymentFilter === "ACTIVE" ? "primary" : ""}`} onClick={() => setPayrollEmploymentFilter("ACTIVE")}>Aktif ({payrollRows.filter((row) => ["ACTIVE","NEW_HIRE","MISSING_HIRE_DATE","MISSING_EXIT_DATE"].includes(employmentStateAtPeriod(row.employee, period))).length})</button>
-          <button type="button" className={`btn ${payrollEmploymentFilter === "EXITED" ? "orange" : ""}`} onClick={() => setPayrollEmploymentFilter("EXITED")}>İşten Ayrılan ({payrollRows.filter((row) => ["EXIT_MONTH","ENTERED_EXITED"].includes(employmentStateAtPeriod(row.employee, period))).length})</button>
-        </div><span>Seçili aydan önce ayrılan personel bordroya alınmaz.</span></div>
-        <div className="sumgrid short">{summaryBox("Ödeme listesi", filteredPayrollRows.length, "", `${payrollRows.length} toplam · ${selectedPayrollIds.length || payrollRows.length} seçili`)}{summaryBox("Maaş", money(summary.salary))}{summaryBox("Yol", money(summary.road))}{summaryBox("EK Ödeme", money(summary.extra), summary.extra ? "green" : "")}{summaryBox("Mesai", money(summary.overtime))}{summaryBox("Hak Ediş (EK dahil)", money(summary.hakedis))}{summaryBox("Avans / Kesinti", `${money(summary.advance)} / ${money(summary.deduction)}`, "orange")}{summaryBox("İcra / Haciz", money(summary.garnishment), summary.garnishment ? "orange" : "")}{summaryBox("Banka", money(summary.bank))}{summaryBox("Elden", money(summary.cash))}{summaryBox("Net Toplam", money(summary.net), balanced ? "green" : "red")}</div>
-        <div className="workbar payroll-clean-actions">
-          <div className="group payroll-edit-actions">
-            <button className="btn primary" disabled={busy || data.close?.isLocked} onClick={startMonthlyPayrollSetup}>Bu Ayın Maaşlarını Hazırla</button>
-            <button className="btn" disabled={busy || data.close?.isLocked} onClick={refreshPayroll}>Yeniden Hesapla</button>
-            
-            <button className="btn" disabled={busy || data.close?.isLocked} onClick={() => openPayroll()}>Seçili Son Kontrol</button>
-          </div>
-          <div className="group payroll-output-actions">
-            <button className="btn orange" disabled={busy || !payrollRows.length} onClick={printMonthlyControlReport}>Aylık Kontrol</button>
-            <button className="btn" disabled={busy || !balanced} onClick={openBulkPayment}>Banka / Toplu</button>
-            <button className="btn" disabled={busy || !balanced} onClick={printPayrollReport}>Bordro PDF</button>
-            <button className="btn" disabled={busy || !balanced} onClick={printPaymentSlips}>10’lu Fiş</button>
-            <button className="btn" disabled={busy} onClick={() => setModal("fis")}>Tek Kişi Fiş</button>
-            <button className="btn" disabled={busy || !balanced} onClick={exportPayroll}>Excel</button>
-          </div>
-          <button
-            className={`btn payroll-lock-toggle ${data.close?.isLocked ? "primary" : "red"}`}
-            disabled={busy}
-            onClick={() => runClose(data.close?.isLocked ? "UNLOCK" : "LOCK")}
-          >{data.close?.isLocked ? "Kilidi Aç" : "Ayı Kilitle"}</button>
-        </div>
-        {data.close?.isLocked
-          ? <div className="warnline warn"><b>AY KİLİTLİ.</b> Düzenleme kapalıdır; PDF, fiş ve Excel çıktıları alınabilir. Değişiklik için <b>Kilidi Aç</b>.</div>
-          : <div className={`warnline ${balanced ? "ok" : "warn"}`}>{balanced ? "AY AÇIK · Bordro düzenlenebilir. PDF / fiş / Excel yalnız çıktı alır; ayı kilitlemez ve ödeme durumunu değiştirmez." : "AY AÇIK · Düzenleme serbest; ancak Banka + Elden = Net dengesi kurulmadan final çıktı alınamaz."}</div>}
-        <div className="card">
-          <div className="ch"><div><b>Çıktı Öncesi Son Bordro</b><span>Personel Kartı kalıcıdır; bu tablo seçili ayın bordro sonucudur. Mesai / Avans / Kesinti kendi tarihli kaynağından gelir. Kalıcı ücret planı yalnız ayrı düğmeyle değiştirilir.</span></div></div>
-          <div className="tw payroll-screen-table-wrap"><table className="payroll-screen-table"><thead><tr>
-            <th className="check-col"><input type="checkbox" checked={filteredPayrollRows.length>0&&filteredPayrollRows.every((row)=>selectedPayrollIds.includes(row.employee.id))} onChange={(event)=>setSelectedPayrollIds(event.target.checked?[...new Set([...selectedPayrollIds,...filteredPayrollRows.map((row)=>row.employee.id)])]:selectedPayrollIds.filter((id)=>!filteredPayrollRows.some((row)=>row.employee.id===id)))} /></th>
-            <th className="person-col">Personel</th>
-            <th className="official-col">Resmi Bordro</th>
-            <th className="summary-col">Hak Ediş</th>
-            <th className="summary-col">Kesintiler</th>
-            <th className="payment-col">Ödeme</th>
-            <th className="status-col">Durum</th>
-            <th className="action-col">İşlem</th>
-          </tr></thead><tbody>
-            {filteredPayrollRows.map((row) => <tr key={row.employee.id} title="Çift tık: gerçek kaynakları düzenle" onDoubleClick={() => openPayroll(row)}>
-              <td className="check-col"><input type="checkbox" checked={selectedPayrollIds.includes(row.employee.id)} onChange={(event)=>setSelectedPayrollIds((old)=>event.target.checked?[...new Set([...old,row.employee.id])]:old.filter((id)=>id!==row.employee.id))} /></td>
-              <td className="person-col"><span className="person">{row.employee.fullName}</span><span className="code">{row.employee.code || "-"} · {row.employee.department || "Bölüm yok"}</span><span className="employment-dates">Giriş: {employeeHireDate(row.employee) || "-"} · Çıkış: {employeeExitDate(row.employee) || "-"}</span></td>
-              <td className="official-col"><div className="payroll-cell-stack"><span><em>SGK Gün</em><b>{num(row.employee.sgkDays)||"-"}</b></span><span><em>Resmi Net</em><b>{num(row.employee.sgkNet)>0?money(row.employee.sgkNet):"-"}</b></span></div></td>
-              <td className="summary-col"><div className="payroll-cell-stack"><span><em>Maaş</em><b>{money(row.salary)}</b></span><span><em>Yol</em><b>{money(row.road)}</b></span><span><em>EK Ödeme</em><b>{money(row.extra)}</b></span><span><em>Mesai</em><b>{money(row.overtime)}</b></span><span className="cell-total"><em>Hak Ediş</em><b>{money(row.hakedis)}</b></span></div></td>
-              <td className="summary-col"><div className="payroll-cell-stack"><span><em>Avans</em><b>{money(row.advance)}</b></span><span><em>Kesinti</em><b>{money(row.deduction)}</b></span><span><em>İcra/Haciz</em><b>{money(row.garnishment)}</b></span></div></td>
-              <td className="payment-col"><div className="payroll-cell-stack"><span><em>Banka</em><b>{money(row.bank)}</b></span><span><em>Elden</em><b>{money(row.cash)}</b></span><span className="cell-total net"><em>Net Ödenecek</em><b>{money(row.net)}</b></span></div></td>
-              <td className="status-col"><span className={`badge ${num(row.employee.sgkNet)>0?"blue":"orange"}`}>{num(row.employee.sgkNet)>0?"Bordro":"Plan"}</span><span className={`badge ${data.close?.isLocked?"red":row.diff===0&&payrollPresentation(row).reconciled?"green":"red"}`}>{data.close?.isLocked?"Kilitli":row.diff===0&&payrollPresentation(row).reconciled?"Hazır":"Hesap farkı"}</span>{row.monthOverride ? <span className="badge blue">Bu Aya Özel</span> : null}{row.sourceChangedSinceSave ? <span className="badge orange">Kaynak değişti</span> : null}</td>
-              <td className="action-col">
-                <details className="payroll-row-actions">
-                  <summary>İşlemler</summary>
-                  <div className="payroll-row-menu">
-                    <button className="btn primary" disabled={data.close?.isLocked} onClick={()=>openPayroll(row)}>Son Kontrol / Düzenle</button>
-                    <button className="btn" onClick={()=>{setSelectedId(row.employee.id);setSearch(row.employee.code || row.employee.fullName);go("hareket");}}>Kaynak Hareketleri / Log</button>
-                    <button className="btn" onClick={()=>{setSelectedId(row.employee.id);setModal("fis");}}>Fiş</button>
-                  </div>
-                </details>
-              </td>
-            </tr>)}
-            <EmptyRow show={!filteredPayrollRows.length} colSpan={8} text="Filtreye uygun bordro personeli bulunamadı." />
-          </tbody>{filteredPayrollRows.length ? <tfoot><tr className="payroll-screen-total"><td></td><td><b>GENEL TOPLAM · {filteredPayrollRows.length} kişi</b></td><td><div className="payroll-cell-stack"><span><em>SGK Gün</em><b>{filteredPayrollRows.reduce((sum,row)=>sum+num(row.employee.sgkDays),0)}</b></span><span><em>Resmi Net</em><b>{money(filteredPayrollRows.reduce((sum,row)=>sum+num(row.employee.sgkNet),0))}</b></span></div></td><td><div className="payroll-cell-stack"><span><em>Maaş</em><b>{money(filteredPayrollRows.reduce((sum,row)=>sum+num(row.salary),0))}</b></span><span><em>Yol</em><b>{money(filteredPayrollRows.reduce((sum,row)=>sum+num(row.road),0))}</b></span><span><em>EK Ödeme</em><b>{money(filteredPayrollRows.reduce((sum,row)=>sum+num(row.extra),0))}</b></span><span><em>Mesai</em><b>{money(filteredPayrollRows.reduce((sum,row)=>sum+num(row.overtime),0))}</b></span><span className="cell-total"><em>Hak Ediş</em><b>{money(filteredPayrollRows.reduce((sum,row)=>sum+num(row.hakedis),0))}</b></span></div></td><td><div className="payroll-cell-stack"><span><em>Avans</em><b>{money(filteredPayrollRows.reduce((sum,row)=>sum+num(row.advance),0))}</b></span><span><em>Kesinti</em><b>{money(filteredPayrollRows.reduce((sum,row)=>sum+num(row.deduction),0))}</b></span><span><em>İcra/Haciz</em><b>{money(filteredPayrollRows.reduce((sum,row)=>sum+num(row.garnishment),0))}</b></span></div></td><td><div className="payroll-cell-stack"><span><em>Banka</em><b>{money(filteredPayrollRows.reduce((sum,row)=>sum+num(row.bank),0))}</b></span><span><em>Elden</em><b>{money(filteredPayrollRows.reduce((sum,row)=>sum+num(row.cash),0))}</b></span><span className="cell-total net"><em>Net Ödenecek</em><b>{money(filteredPayrollRows.reduce((sum,row)=>sum+num(row.net),0))}</b></span></div></td><td><span className="badge blue">Kontrol</span></td><td>-</td></tr></tfoot> : null}</table></div>
-        </div>
-        <LogTable title="Bordro Islem Loglari" rows={scopedLogs} onEdit={editFromLog} />
-      </section>
-    );
-  }
-
-  function renderEvrak() {
-    return (
-      <section>
-        <div className="page-head"><div><h1>SGK Bordro · Evrak · Ay Sonu</h1><p>Resmi bordro, personel evrakları ve dönem kapanışı aynı seçili ay üzerinden kontrol edilir.</p></div><div className="group"><span className={`badge ${data.sgkImport ? "green" : "orange"}`}>{data.sgkImport ? `SGK Bordro v${data.sgkImport.versionNo}` : "Excel yüklenmedi · isteğe bağlı"}</span><span className={`badge ${data.close?.isLocked ? "red" : "blue"}`}>{data.close?.isLocked ? "Dönem Kapalı" : "Dönem Açık"}</span></div></div>
-        {filters({ third: "Personel ara", fourth: "Evrak", fifth: "SGK" })}
-        <div className="workbar"><div className="group"><input ref={payrollInput} type="file" accept=".xls,.xlsx,.zip" multiple hidden onChange={(event)=>previewPayrollFiles(event.target.files)} /><button className="btn primary" disabled={busy || data.close?.isLocked} onClick={() => payrollInput.current?.click()}>İsteğe Bağlı: Muhasebe Excel</button><button className="btn" onClick={() => openDocument()}>Evrak Yükle</button><button className="btn" onClick={() => setModal("izinFis")}>İzin Formu</button><button className="btn" onClick={() => setModal("kidemCikti")}>Ayrılış Ödeme Özeti</button><button className="btn orange" disabled={busy} onClick={() => runClose("CHECK")}>Ay Sonu Kontrol</button><button className={`btn ${data.close?.isLocked ? "primary" : "red"}`} disabled={busy} onClick={() => runClose(data.close?.isLocked ? "UNLOCK" : "LOCK")}>{data.close?.isLocked ? "Kilidi Aç" : "Ayı Kilitle"}</button></div></div>
-        <div className="sumgrid short">{summaryBox("Bordro satiri", safeList(data.sgkRows).length)}{summaryBox("Eslesen personel", safeList(data.sgkRows).filter((row)=>row.employeeId).length,"green")}{summaryBox("SGK gun",safeList(data.sgkRows).reduce((sum,row)=>sum+num(row.sgkDays),0))}{summaryBox("Resmi net",money(safeList(data.sgkRows).reduce((sum,row)=>sum+num(row.net),0)))}{summaryBox("Yeni giris",safeList(data.sgkRows).filter((row)=>row.hireDate?.startsWith(period)).length,"orange")}{summaryBox("Cikis",safeList(data.sgkRows).filter((row)=>row.exitDate?.startsWith(period)).length,"red")}</div>
-        <div className="card sgk-payroll-card"><div className="ch"><div><b>Onayli Resmi Bordro Verisi</b><span>Net İstihkak yalnız isteğe bağlı banka önerisidir; aylık maaş hazırlamada Excel zorunlu değildir.</span></div><button className="btn" onClick={()=>go("bordro")}>Son Bordroya Git</button></div><div className="tw"><table><thead><tr><th>Personel</th><th>TC</th><th>Giris</th><th>Cikis</th><th>SGK Gun</th><th>Normal Kazanc</th><th>Toplam Kazanc</th><th>SGK Matrah</th><th>SGK Primi</th><th>Vergi</th><th>Net Istihkak</th><th>Kaynak</th></tr></thead><tbody>{safeList(data.sgkRows).map((row)=><tr key={row.id}><td>{row.fullName}</td><td>{row.identityNo||"-"}</td><td>{row.hireDate||"-"}</td><td>{row.exitDate||"-"}</td><td>{row.sgkDays}</td><td className="money">{money(row.normalEarning)}</td><td className="money">{money(row.gross)}</td><td className="money">{money(row.sgkBase)}</td><td className="money">{money(row.sgkPremium)}</td><td className="money">{money(num(row.incomeTax)+num(row.stampTax))}</td><td className="money">{money(row.net)}</td><td>{row.source?.sourceFile||data.sgkImport?.fileName||"-"}</td></tr>)}<EmptyRow show={!safeList(data.sgkRows).length} colSpan={12} text="Bu dönem için muhasebe Excel’i yüklenmedi. Maaş hazırlamak için Excel gerekmez; banka tutarı elle girilebilir." /></tbody></table></div></div>
-        <div className="layout2"><div className="card"><div className="ch"><div><b>Evrak / Belge Baglantilari</b><span>Yuklenen belgeler burada listelenir.</span></div></div><div className="tw"><table><thead><tr><th>Personel</th><th>Belge Turu</th><th>Dosya</th><th>Tarih</th><th>Not</th><th>Durum</th><th>Islem</th></tr></thead><tbody>{filteredDocuments.map((doc) => <tr key={doc.id}><td>{employees.find((item) => item.id === doc.employeeId)?.fullName || "-"}</td><td>{doc.documentType || "-"}</td><td>{doc.fileName || "-"}</td><td>{doc.date || doc.createdAt || "-"}</td><td>{doc.note || doc.storagePath || "-"}</td><td><span className="badge green">{doc.status || "Kayitli"}</span></td><td><button className="btn" onClick={async () => { try { await downloadIkAdvancedDocument(doc.id, doc.fileName || "ik-evrak"); setNotice("Evrak indirildi."); } catch (error) { setNotice(error?.message || "Evrak indirilemedi."); } }}>İndir</button></td></tr>)}<EmptyRow show={!filteredDocuments.length} colSpan={7} text="Filtreye uygun kayıtlı evrak yok." /></tbody></table></div></div><div className="card"><div className="ch"><div><b>Eksik Evrak Kontrolu</b><span>Bordro loglari burada gorunmez.</span></div></div><div className="tw"><table><thead><tr><th>Personel</th><th>Eksik Belge</th><th>Tarih</th><th>Not</th><th>Durum</th><th>Islem</th></tr></thead><tbody>{employees.filter((employee) => visibleDocumentEmployeeIds.has(employee.id) && !docsFor(employee).length).map((employee) => <tr key={employee.id}><td>{employee.fullName}</td><td>Personel evragi</td><td>{period}</td><td>Evrak baglantisi yok</td><td><span className="badge orange">Eksik</span></td><td><button className="btn" onClick={() => openDocument(employee)}>Yukle</button></td></tr>)}<EmptyRow show={!employees.some((employee) => visibleDocumentEmployeeIds.has(employee.id) && !docsFor(employee).length)} colSpan={6} text="Filtreye uygun eksik evrak görünmüyor." /></tbody></table></div></div></div>
-        {!!checks.length && <div className="card"><div className="ch"><div><b>Ay Sonu Kontrol Maddeleri</b><span>Kontrol sonucu.</span></div></div><div className="tw"><table><thead><tr><th>Kontrol maddesi</th><th>Durum</th><th>Aciklama</th><th>Islem</th></tr></thead><tbody>{checks.map((item, index) => <tr key={index}><td>{item.title || item.type}</td><td><span className={`badge ${item.ok ? "green" : "orange"}`}>{item.ok ? "Tamam" : "Duzelt"}</span></td><td>{item.detail || "-"}</td><td>{item.ok ? "-" : <button className="btn" onClick={() => go("personel")}>Ac</button>}</td></tr>)}</tbody></table></div></div>}
-        <LogTable title="SGK / Evrak Islem Loglari" rows={scopedLogs} onEdit={editFromLog} />
-      </section>
-    );
-  }
+  function renderOzet() { return <IkMonthlyOverviewView {...{ EmptyRow, LogTable, MONTHS, balanced, busy, isLocked: Boolean(data.close?.isLocked), editFromLog, go, load, logs, money, month, openFinance, payrollReady, payrollRows, periodCheckFailed, periodLoading, periodPrepared, preparePeriod, setModal, setSelectedId, sgkLabel, smartIssues, summary, summaryBox, withPerson, year }} />; }
+  function renderPersonel() { return <IkMonthlyPersonnelView {...{ EmployeePaymentExplanation, EmptyRow, LogTable, MONTHS, busy, data, docsFor, editFromLog, employeeExitDate, employeeHireDate, employeeLeave, employmentPeriodLabel, employmentPeriodTone, filteredMasterEmployees, filters, financeKey, go, leaveCenter, leavePlanStatusLabel, masterEmployees, money, month, num, openDocument, openLeave, openLeaveProof, openNewPerson, openPayroll, openPerson, paymentLabel, payrollCompensation, payrollReady, payrollRows, period, periodMovements, rawMasterEmployees, safeList, scopedLogs, selectedId, setModal, setModalDraft, setSelectedId, sgkDaySourceLabel, sgkLabel, sgkRosterTone, upper, year }} />; }
+  function renderUcret() { return <IkMonthlyCompensationView {...{ EmptyRow, data, employees, filteredMasterEmployees, filters, masterEmployees, money, num, openBulkCompensation, openPayPlan, openPerson, paymentLabel, payrollCompensation, rawMasterEmployees, setNotice, sgkLabel, summaryBox }} />; }
+  function renderHareket() { return <IkMonthlyMovementsView {...{ EmptyRow, LogTable, busy, data, deleteFinance, editFromLog, employees, exportRowsToExcelFile, filteredMovements, filters, money, normalizeFinanceType, num, openFinance, overtimeTypeLabel, period, scopedLogs, summary, summaryBox, upper }} />; }
+  function renderIzin() { return <IkMonthlyLeaveView {...{ EmptyRow, LogTable, MONTHS, addDateDays, busy, cancelLeave, durationLabel, editFromLog, editLeavePlan, employeeHireDate, exportRowsToExcelFile, filters, financeKey, istanbulDateKey, leaveCashDraft, leaveCenter, leaveCenterWarning, leaveDeskTab, leaveDetailPlanId, leavePlanStatusLabel, leaveProfileDraft, leaveRoster, leaveSelected, load, masterLeaves, money, num, openLeave, policyDraft, printLeaveForm, quickLeaveDraft, quickLeavePreview, runQuickLeavePreview, safeList, saveLeaveCashRequest, saveLeavePolicy, saveLeaveProfile, saveQuickLeave, scopedLogs, setLeaveCashDraft, setLeaveDeskTab, setLeaveDetailPlanId, setLeaveProfileDraft, setModal, setPolicyDraft, setQuickLeaveDraft, setQuickLeavePreview, setSelectedId, sgkLabel, sgkRosterTone, updateLeaveCashRequestStatus, upper, year }} />; }
+  function renderBordro() { return <IkMonthlyPayrollView {...{ EmptyRow, LogTable, MONTHS, balanced, busy, channelConflicts, data, editFromLog, employeeExitDate, employeeHireDate, employmentStateAtPeriod, exportPayroll, filteredPayrollRows, filters, go, load, money, month, num, openBulkPayment, openPayroll, payrollEmploymentFilter, payrollPresentation, payrollReady, payrollRows, period, periodCheckFailed, periodLoading, periodPrepared, preparePeriod, printMonthlyControlReport, printPaymentSlips, printPayrollReport, refreshPayroll, runClose, scopedLogs, selectedPayrollIds, setModal, setModalDraft, setPayrollEmploymentFilter, setSearch, setSelectedId, setSelectedPayrollIds, sgkRosterTone, startMonthlyPayrollSetup, summary, summaryBox, year }} />; }
+  function renderEvrak() { return <IkMonthlyDocumentsView {...{ EmptyRow, LogTable, busy, checks, data, docsFor, downloadIkAdvancedDocument, editFromLog, employees, filteredDocuments, filters, go, money, num, openDocument, payrollInput, period, previewPayrollFiles, runClose, safeList, scopedLogs, setModal, setNotice, summaryBox, verifyDocumentStorage, visibleDocumentEmployeeIds }} />; }
+  /* IK_MONTHLY_VIEW_CONTRACT */
 
   function withPerson(log) {
     return { ...log, personName: masterEmployees.find((item) => item.id === log.employeeId)?.fullName || log.fullName || "-" };
@@ -3472,13 +3045,17 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
 
   function renderModal() {
     if (!modal) return null;
+    if (modal === "personelMaasAciklama") {
+      const row = payrollReady ? payrollRows.find(item => item.employee.id === modalDraft.employeeId) : null;
+      return <Modal title="Personel Maaş Açıklaması" sub={MONTHS[month-1] + " " + year} size="wide ik-employee-explain-dialog" onClose={() => setModal(null)}><EmployeePaymentExplanation row={row} periodName={MONTHS[month-1] + " " + year} movements={periodMovements} /></Modal>;
+    }
     if (modal === "personel") {
       const personIndex = masterEmployees.findIndex((item) => item.id === modalDraft.id);
       const previousPerson = personIndex > 0 ? masterEmployees[personIndex - 1] : null;
+      const cardPlan = personCardPaymentPlan(modalDraft);
       const nextPerson = personIndex >= 0 && personIndex < masterEmployees.length - 1 ? masterEmployees[personIndex + 1] : null;
       return (
-      <Modal title="Personel Kartı ve Ödeme Ayarları" sub="Kalıcı personel ana kaydı · Bordro düzenlemeleri ilgili aya özeldir" size="wide personnel-card-dialog" scrollKey={`kyerp.ik.person-scroll.v1.${companyId}`} onClose={() => setModal(null)}>
-        {modalDraft.id ? <div className="person-modal-nav">
+      <Modal title="Personel Kartı ve Ücret Yönetimi" sub="Kalıcı personel ana kaydı · Bordro düzenlemeleri ilgili aya özeldir" size="wide personnel-card-dialog" scrollKey="" resetKey={`${modalDraft.id || "new"}:${personCardTab}`} toolbar={<div className="ik-card-toolbar">{modalDraft.id ? <div className="person-modal-nav">
           <button type="button" className="btn" disabled={busy || !previousPerson} onClick={() => previousPerson && switchPersonInModal(previousPerson.id)}>← Önceki</button>
           <label>
             <span>Personel Seç</span>
@@ -3490,11 +3067,14 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
           <button type="button" className="btn" disabled={busy || !nextPerson} onClick={() => nextPerson && switchPersonInModal(nextPerson.id)}>Sonraki →</button>
           <small>Kişi değiştirildiğinde kaydedilmemiş alanlar bırakılır; önce Kaydet'e basın.</small>
         </div> : null}
-        <div className="modal-section-grid">
-          <div className="modal-section"><h3>Kimlik ve Çalışma Bilgileri</h3><div className="form"><Field label="Ad Soyad" half><input value={modalDraft.fullName||""} onChange={(event)=>setModalDraft((old)=>({...old,fullName:event.target.value}))}/></Field><Field label="TC Kimlik No"><input value={modalDraft.identityNo||""} maxLength={11} onChange={(event)=>setModalDraft((old)=>({...old,identityNo:event.target.value.replace(/\D/g,"")}))}/></Field><Field label="Personel Kodu"><input value={modalDraft.code||""} readOnly /></Field><Field label="Kart No"><input value={modalDraft.cardNo||""} onChange={(event)=>setModalDraft((old)=>({...old,cardNo:event.target.value}))}/></Field><Field label="İşe Giriş"><input type="date" value={modalDraft.startDate||""} onChange={(event)=>setModalDraft((old)=>({...old,startDate:event.target.value}))}/></Field><Field label="İşten Çıkış"><input type="date" value={modalDraft.exitDate||""} onChange={(event)=>setModalDraft((old)=>({...old,exitDate:event.target.value,status:event.target.value?"Pasif":"Aktif"}))}/></Field><Field label="Görev"><input value={modalDraft.title||""} onChange={(event)=>setModalDraft((old)=>({...old,title:event.target.value}))}/></Field><Field label="Bölüm"><input value={modalDraft.department||""} onChange={(event)=>setModalDraft((old)=>({...old,department:event.target.value}))}/></Field><Field label="Çalışma Durumu"><input value={modalDraft.exitDate ? "İşten ayrılmış / pasif" : "Aktif"} readOnly /><div className="employment-actions">{modalDraft.exitDate ? <button type="button" className="btn" onClick={()=>setModalDraft((old)=>({...old,exitDate:"",status:"Aktif",changeNote:old.changeNote||"Personel yeniden aktife alındı"}))}>Aktife Geri Al</button> : <button type="button" className="btn orange" onClick={()=>setModalDraft((old)=>({...old,exitDate:istanbulDateKey(),status:"Pasif",changeNote:old.changeNote||"İşten çıkış kaydı"}))}>İşten Çıkış Bugün</button>}</div></Field></div></div>
-          <div className="modal-section"><h3>SGK ve Bordro Kapsamı · {MONTHS[month-1]} {year}</h3><div className="form">
+        <nav className="ik-dialog-jump ik-card-tabs" role="tablist" aria-label="Personel kartı bölümleri">{[["ik-card-pay","Ücret ve Ödeme"],["ik-card-identity","Kimlik ve Çalışma"],["ik-card-sgk","SGK ve İzin"],...(modalDraft.id && canAdminMaintainPersonnel ? [["ik-card-admin","Yönetici İşlemleri"]] : [])].map(([id,label]) => <button type="button" className="btn" role="tab" id={id+"-tab"} aria-controls={id} aria-selected={personCardTab===id} disabled={operationBusy} key={id} onClick={() => setPersonCardTab(id)}>{label}</button>)}</nav></div>} onClose={() => setModal(null)} footer={<ModalFooter onClose={() => setModal(null)} actions={<><span className="ik-person-save-inline" role="status">{modalDraft.formMessage}</span><button type="button" className="btn primary" disabled={busy} onClick={savePerson}>{busy?saveBusyLabel:"Tüm Değişiklikleri Kaydet"}</button></>} />}>
+          <div className="modal-section ik-card-payment-section" id="ik-card-pay" role="tabpanel" aria-labelledby="ik-card-pay-tab" hidden={personCardTab !== "ik-card-pay"}><h3>Ücret ve Ödeme Planı · Kalıcı Kart</h3><div className="ik-card-payment-totals"><span>Sabit hakediş <b>{money(cardPlan.bank + cardPlan.cash)}</b></span><span>Banka <b>{money(cardPlan.bank)}</b></span><span>Elden <b>{money(cardPlan.cash)}</b></span></div><div className="form"><Field label={modalDraft.baseEmployeeId ? "Gerçek Maaş (Referans + EK)" : "Ana Maaş (EK hariç)"}><input type="number" min="0" step="0.01" value={modalDraft.salary ?? ""} onChange={(event)=>setModalDraft((old)=>{ const ref = rawMasterEmployees.find((item)=>item.id===old.baseEmployeeId); return {...old,salary:event.target.value,...(ref?{extraPaymentAmount:Math.max(0,round(num(event.target.value)-num(ref.salary)))}:{})}; })}/></Field><Field label="Referans Personel"><select value={modalDraft.baseEmployeeId||""} onChange={(event)=>setModalDraft((old)=>{ const nextId=event.target.value; const ref=rawMasterEmployees.find((item)=>item.id===nextId); const prevRef=rawMasterEmployees.find((item)=>item.id===old.baseEmployeeId); const beforeTotal=prevRef?num(old.salary):(num(old.salary)+num(old.extraPaymentAmount)); const extra=ref?(prevRef?num(old.extraPaymentAmount):Math.max(0,round(beforeTotal-num(ref.salary)))):num(old.extraPaymentAmount); return {...old,baseEmployeeId:nextId,salary:ref?round(num(ref.salary)+extra):(prevRef?round(beforeTotal-extra):old.salary),extraPaymentAmount:extra}; })}><option value="">Referans yok</option>{rawMasterEmployees.filter((item)=>item.id!==modalDraft.id).map((item)=><option key={item.id} value={item.id}>{item.fullName} - {money(item.salary)}{upper(item.status).includes("PAS") ? " · Pasif referans" : ""}</option>)}</select></Field><Field label="Referans Maaş"><input value={modalDraft.baseEmployeeId?money(rawMasterEmployees.find((item)=>item.id===modalDraft.baseEmployeeId)?.salary):"-"} readOnly/></Field><Field label="Sabit EK Ödeme (her ay)"><input type="number" min="0" step="0.01" value={modalDraft.extraPaymentAmount ?? ""} onChange={(event)=>setModalDraft((old)=>{ const ref=rawMasterEmployees.find((item)=>item.id===old.baseEmployeeId); return {...old,extraPaymentAmount:event.target.value,...(ref?{salary:round(num(ref.salary)+num(event.target.value))}:{})}; })}/></Field><Field label="Hedef Sabit Hakediş (Maaş + Yol + EK)" wide><div className="inline-action-field"><input type="number" min="0" step="0.01" placeholder="Örn. 50000 · mesai ve kesinti hariç" value={modalDraft.targetFixedPayment ?? ""} onChange={(event)=>setModalDraft((old)=>({...old,targetFixedPayment:event.target.value}))}/><button type="button" className="btn" onClick={()=>setModalDraft((old)=>{ const ref=rawMasterEmployees.find((item)=>item.id===old.baseEmployeeId); const base=ref?num(ref.salary):num(old.salary); const target=round(num(old.targetFixedPayment)); const fixedBase=round(base+num(old.roadAllowance)); if (old.targetFixedPayment==="" || target < fixedBase) return {...old,formMessage:`Hedef sabit tutar, Maaş + Yol (${money(fixedBase)}) değerinden düşük olamaz.`}; const extra=round(target-fixedBase); return {...old,extraPaymentAmount:extra,salary:ref?round(base+extra):old.salary,formMessage:`Sabit EK ${money(extra)} olarak hesaplandı. Kalıcı olması için Personel Kartını Kaydet'e basın.`}; })}>EK ile Düzle</button></div></Field><div className="wide warnline ok">Sabit EK personel kartında kalır ve her yeni ayın hakedişine otomatik eklenir. Referans varsa Gerçek Maaş = Referans + EK; yoksa Ana Maaş + EK. Yalnız o aya özel fark için Son Bordro Kontrolü kullanılır.</div><Field label="Yol Yardımı"><input type="number" value={modalDraft.roadAllowance||""} onChange={(event)=>setModalDraft((old)=>({...old,roadAllowance:event.target.value}))}/></Field><Field label="Mesai Saat Böleni"><input type="number" min="1" step="1" value={modalDraft.overtimeHourlyBase||225} onChange={(event)=>setModalDraft((old)=>({...old,overtimeHourlyBase:event.target.value}))}/></Field><Field label="Kesinti Saat Böleni"><input type="number" min="1" step="1" value={modalDraft.deductionHourlyBase||300} onChange={(event)=>setModalDraft((old)=>({...old,deductionHourlyBase:event.target.value}))}/></Field><Field label="Ödeme Tipi"><select value={cardPlan.mode === "ELDEN" ? "Elden" : cardPlan.mode === "BANKA" ? "Banka" : "BANKA_ELDEN"} onChange={(event)=>{ const paymentType=event.target.value; setModalDraft((old)=>{const next={...old,paymentType}; const plan=personCardPaymentPlan(next); return {...next,bankAmount:plan.bank,cashAmount:plan.cash};}); }}><option value="BANKA_ELDEN">Banka + Elden</option><option value="Banka">Sadece Banka</option><option value="Elden">Sadece Elden</option></select></Field>{modalDraft.sgkFollow !== "SGKLI" && <div className="wide warnline warn">SGK kaydı kontrol edilmeli. Ödeme yöntemi sigortalılık yükümlülüklerinin yerine geçmez.</div>}<Field label="Banka Planı"><input type="number" min="0" step="0.01" value={cardPlan.mode === "BANKA_ELDEN" && modalDraft.bankAmount === "" ? "" : cardPlan.bank} readOnly={cardPlan.mode !== "BANKA_ELDEN"} onChange={(event)=>setModalDraft((old)=>({...old,bankAmount:event.target.value}))}/></Field><Field label="Elden Planı (otomatik)"><input type="number" value={cardPlan.cash} readOnly/></Field><Field label="Resmi Bordro Net"><input value={money(rawMasterEmployees.find(item => item.id === modalDraft.id)?.sgkNet)} readOnly/></Field><Field label="Geçerlilik Tarihi"><input type="date" value={modalDraft.effectiveDate||""} onChange={(event)=>setModalDraft((old)=>({...old,effectiveDate:event.target.value}))}/><small>{modalDraft.effectiveDate > `${period}-${String(totalDays).padStart(2,"0")}` ? "Maaş/yol/EK seçili geçmiş aya uygulanmaz. Ödeme tipi açık bordrolarda ortaktır." : "Ücret bu tarihten itibaren geçerli; ödeme tipi açık bordrolarda ortaktır."}</small>{!data.close?.isLocked && <button type="button" className="btn" onClick={()=>setModalDraft(old=>({...old,effectiveDate:`${period}-01`}))}>Seçili ayın başı</button>}</Field><Field label="Değişiklik Açıklaması" wide><input value={modalDraft.changeNote||""} onChange={(event)=>setModalDraft((old)=>({...old,changeNote:event.target.value}))} placeholder="Örn. Ekim 2026 maaş/yol revizyonu"/></Field><Field label="Not" wide><textarea value={modalDraft.note||""} onChange={(event)=>setModalDraft((old)=>({...old,note:event.target.value}))}/></Field></div></div>
+        <div className="modal-section-grid ik-card-identity-grid ik-card-single-panel" hidden={!["ik-card-identity","ik-card-sgk","ik-card-admin"].includes(personCardTab)}>
+          <div className="modal-section" id="ik-card-identity" role="tabpanel" aria-labelledby="ik-card-identity-tab" hidden={personCardTab !== "ik-card-identity"}><h3>Kimlik ve Çalışma Bilgileri</h3><div className="form"><Field label="Ad Soyad" half><input value={modalDraft.fullName||""} onChange={(event)=>setModalDraft((old)=>({...old,fullName:event.target.value}))}/></Field><Field label="TC Kimlik No"><input value={modalDraft.identityNo||""} maxLength={11} onChange={(event)=>setModalDraft((old)=>({...old,identityNo:event.target.value.replace(/\D/g,"")}))}/></Field><Field label="Personel Kodu"><input value={modalDraft.code||""} readOnly /></Field><Field label="Kart No"><input value={modalDraft.cardNo||""} onChange={(event)=>setModalDraft((old)=>({...old,cardNo:event.target.value}))}/></Field><Field label="İşe Giriş"><input type="date" value={modalDraft.startDate||""} onChange={(event)=>setModalDraft((old)=>({...old,startDate:event.target.value}))}/></Field><Field label="İşten Çıkış"><input type="date" value={modalDraft.exitDate||""} onChange={(event)=>setModalDraft((old)=>({...old,exitDate:event.target.value,status:event.target.value?"Pasif":"Aktif"}))}/></Field><Field label="Görev"><input value={modalDraft.title||""} onChange={(event)=>setModalDraft((old)=>({...old,title:event.target.value}))}/></Field><Field label="Bölüm"><input value={modalDraft.department||""} onChange={(event)=>setModalDraft((old)=>({...old,department:event.target.value}))}/></Field><Field label="Çalışma Durumu"><input value={modalDraft.exitDate ? "İşten ayrılmış / pasif" : "Aktif"} readOnly /><div className="employment-actions">{modalDraft.exitDate ? <button type="button" className="btn" onClick={()=>setModalDraft((old)=>({...old,exitDate:"",status:"Aktif",changeNote:old.changeNote||"Personel yeniden aktife alındı"}))}>Aktife Geri Al</button> : <button type="button" className="btn orange" onClick={()=>setModalDraft((old)=>({...old,exitDate:istanbulDateKey(),status:"Pasif",changeNote:old.changeNote||"İşten çıkış kaydı"}))}>İşten Çıkış Bugün</button>}</div></Field></div></div>
+          <div className="modal-section" id="ik-card-sgk" role="tabpanel" aria-labelledby="ik-card-sgk-tab" hidden={personCardTab !== "ik-card-sgk"}><h3>SGK ve Bordro Kapsamı · {MONTHS[month-1]} {year}</h3><div className="form">
             <Field label="Personel Statüsü" half><select value={modalDraft.personnelStatus||"NORMAL"} onChange={(event)=>setModalDraft((old)=>({...old,personnelStatus:event.target.value}))}><option value="NORMAL">Normal</option><option value="RETIRED">Emekli</option></select></Field>
             <Field label="SGK Durumu" half><select value={modalDraft.sgkFollow||"BELIRTILMEMIS"} disabled={Boolean(data.close?.isLocked) || modalDraft.sgkDaySource==="RESMI_BORDRO"} onChange={(event)=>setModalDraft((old)=>({...old,sgkFollow:event.target.value,sgkDays:event.target.value==="SGKSIZ"?0:old.sgkDays,sgkDaySourceIntent:"MANUEL"}))}><option value="SGKLI">SGK'lı</option><option value="SGKSIZ">SGK'sız</option><option value="BELIRTILMEMIS">Seçiniz</option></select></Field>
+            {modalDraft.sgkFollow !== "SGKLI" && <div className="wide warnline warn" role="status">SGK kaydı yok veya belirsiz. Sigortalılık durumunu ve yasal ödeme yükümlülüklerini kontrol edin. Ödeme tipi SGK durumundan otomatik değiştirilmez.</div>}
             <Field label="SGK Gün (Kayıt)" half><input type="number" min="0" max={30} value={modalDraft.sgkDays??""} placeholder={modalDraft.suggestedSgkDays===null||modalDraft.suggestedSgkDays===undefined?"":String(modalDraft.suggestedSgkDays)} disabled={Boolean(data.close?.isLocked) || modalDraft.sgkFollow==="SGKSIZ" || modalDraft.sgkDaySource==="RESMI_BORDRO"} onChange={(event)=>setModalDraft((old)=>({...old,sgkDays:event.target.value,sgkDaySourceIntent:"MANUEL"}))}/></Field>
             <Field label="Önerilen SGK Gün" half><div className="inline-action-field"><input value={modalDraft.suggestedSgkDays??""} readOnly/><button type="button" className="btn" disabled={Boolean(data.close?.isLocked) || modalDraft.sgkFollow!=="SGKLI" || modalDraft.sgkDaySource==="RESMI_BORDRO" || modalDraft.suggestedSgkDays===null || modalDraft.suggestedSgkDays===undefined} onClick={()=>setModalDraft((old)=>({...old,sgkDays:old.suggestedSgkDays,sgkDaySourceIntent:"SISTEM_ONERISI"}))}>Öneriyi Kullan</button></div></Field>
             <Field label="PDKS Kartlı Gün (Kontrol)" half><input value={modalDraft.pdksCardDays??0} readOnly/></Field>
@@ -3507,9 +3087,8 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
             {modalDraft.sgkFollow==="SGKLI" && modalDraft.sgkDays!=="" && num(modalDraft.sgkDays)!==num(modalDraft.pdksCardDays) ? <div className="wide warnline warn">Kontrol farkı: SGK günü {num(modalDraft.sgkDays)}, PDKS kartlı gün {num(modalDraft.pdksCardDays)}. PDKS kartlı gün yalnız kontrol verisidir; izin/hafta tatili ve diğer yasal nedenlerle SGK günüyle bire bir aynı olmak zorunda değildir.</div> : null}
             {modalDraft.personnelStatus==="RETIRED" ? <div className="wide warnline">Emekli personel aktif çalışan olarak devam edebilir. Emekli statüsü SGK durumundan bağımsızdır.</div> : null}
           </div></div>
-          <div className="modal-section"><h3>Ücret ve Ödeme Planı</h3><div className="form"><Field label={modalDraft.baseEmployeeId ? "Gerçek Maaş (Referans + EK)" : "Ana Maaş (EK hariç)"}><input type="number" min="0" step="0.01" value={modalDraft.salary ?? ""} onChange={(event)=>setModalDraft((old)=>{ const ref = rawMasterEmployees.find((item)=>item.id===old.baseEmployeeId); return {...old,salary:event.target.value,...(ref?{extraPaymentAmount:Math.max(0,round(num(event.target.value)-num(ref.salary)))}:{})}; })}/></Field><Field label="Referans Personel"><select value={modalDraft.baseEmployeeId||""} onChange={(event)=>setModalDraft((old)=>{ const nextId=event.target.value; const ref=rawMasterEmployees.find((item)=>item.id===nextId); const prevRef=rawMasterEmployees.find((item)=>item.id===old.baseEmployeeId); const beforeTotal=prevRef?num(old.salary):(num(old.salary)+num(old.extraPaymentAmount)); const extra=ref?(prevRef?num(old.extraPaymentAmount):Math.max(0,round(beforeTotal-num(ref.salary)))):num(old.extraPaymentAmount); return {...old,baseEmployeeId:nextId,salary:ref?round(num(ref.salary)+extra):(prevRef?round(beforeTotal-extra):old.salary),extraPaymentAmount:extra}; })}><option value="">Referans yok</option>{rawMasterEmployees.filter((item)=>item.id!==modalDraft.id).map((item)=><option key={item.id} value={item.id}>{item.fullName} - {money(item.salary)}{upper(item.status).includes("PAS") ? " · Pasif referans" : ""}</option>)}</select></Field><Field label="Referans Maaş"><input value={modalDraft.baseEmployeeId?money(rawMasterEmployees.find((item)=>item.id===modalDraft.baseEmployeeId)?.salary):"-"} readOnly/></Field><Field label="Sabit EK Ödeme (her ay)"><input type="number" min="0" step="0.01" value={modalDraft.extraPaymentAmount ?? ""} onChange={(event)=>setModalDraft((old)=>{ const ref=rawMasterEmployees.find((item)=>item.id===old.baseEmployeeId); return {...old,extraPaymentAmount:event.target.value,...(ref?{salary:round(num(ref.salary)+num(event.target.value))}:{})}; })}/></Field><Field label="Hedef Sabit Hakediş (Maaş + Yol + EK)" wide><div className="inline-action-field"><input type="number" min="0" step="0.01" placeholder="Örn. 50000 · mesai ve kesinti hariç" value={modalDraft.targetFixedPayment ?? ""} onChange={(event)=>setModalDraft((old)=>({...old,targetFixedPayment:event.target.value}))}/><button type="button" className="btn" onClick={()=>setModalDraft((old)=>{ const ref=rawMasterEmployees.find((item)=>item.id===old.baseEmployeeId); const base=ref?num(ref.salary):num(old.salary); const target=round(num(old.targetFixedPayment)); const fixedBase=round(base+num(old.roadAllowance)); if (old.targetFixedPayment==="" || target < fixedBase) return {...old,formMessage:`Hedef sabit tutar, Maaş + Yol (${money(fixedBase)}) değerinden düşük olamaz.`}; const extra=round(target-fixedBase); return {...old,extraPaymentAmount:extra,salary:ref?round(base+extra):old.salary,formMessage:`Sabit EK ${money(extra)} olarak hesaplandı. Kalıcı olması için Personel Kartını Kaydet'e basın.`}; })}>EK ile Düzle</button></div></Field><div className="wide warnline ok">Sabit EK personel kartında kalır ve her yeni ayın hakedişine otomatik eklenir. Referans varsa Gerçek Maaş = Referans + EK; yoksa Ana Maaş + EK. Yalnız o aya özel fark için Son Bordro Kontrolü kullanılır.</div><Field label="Yol Yardımı"><input type="number" value={modalDraft.roadAllowance||""} onChange={(event)=>setModalDraft((old)=>({...old,roadAllowance:event.target.value}))}/></Field><Field label="Mesai Saat Böleni"><input type="number" min="1" step="1" value={modalDraft.overtimeHourlyBase||225} onChange={(event)=>setModalDraft((old)=>({...old,overtimeHourlyBase:event.target.value}))}/></Field><Field label="Kesinti Saat Böleni"><input type="number" min="1" step="1" value={modalDraft.deductionHourlyBase||300} onChange={(event)=>setModalDraft((old)=>({...old,deductionHourlyBase:event.target.value}))}/></Field><Field label="Ödeme Tipi"><select value={modalDraft.paymentType||"BANKA_ELDEN"} onChange={(event)=>setModalDraft((old)=>({...old,paymentType:event.target.value}))}><option value="BANKA_ELDEN">Banka + Elden</option><option value="Banka">Sadece Banka</option><option value="Elden">Sadece Elden</option></select></Field><Field label="Banka Planı"><input type="number" value={modalDraft.bankAmount||""} onChange={(event)=>setModalDraft((old)=>({...old,bankAmount:event.target.value}))}/></Field><Field label="Elden Planı"><input type="number" value={modalDraft.cashAmount||""} onChange={(event)=>setModalDraft((old)=>({...old,cashAmount:event.target.value}))}/></Field><Field label="Resmi Bordro Net"><input value={money(selected?.sgkNet)} readOnly/></Field><Field label="Geçerlilik Tarihi"><input type="date" value={modalDraft.effectiveDate||""} onChange={(event)=>setModalDraft((old)=>({...old,effectiveDate:event.target.value}))}/></Field><Field label="Değişiklik Açıklaması" wide><input value={modalDraft.changeNote||""} onChange={(event)=>setModalDraft((old)=>({...old,changeNote:event.target.value}))} placeholder="Örn. Ekim 2026 maaş/yol revizyonu"/></Field><Field label="Not" wide><textarea value={modalDraft.note||""} onChange={(event)=>setModalDraft((old)=>({...old,note:event.target.value}))}/></Field></div></div>
-          {modalDraft.id && canAdminMaintainPersonnel ? <div className="admin-personnel-box">
-            <div className="admin-personnel-head"><div><b>Yönetici İşlemleri</b><span>Yanlış veya mükerrer kayıtları doğrudan düzeltin. Yazılı onay kodu yok; butona basınca tek onay sorulur ve işlem loglanır.</span></div><span className="badge red">Yönetici</span></div>
+
+          {modalDraft.id && canAdminMaintainPersonnel ? <section className="admin-personnel-box" id="ik-card-admin" role="tabpanel" aria-labelledby="ik-card-admin-tab" hidden={personCardTab !== "ik-card-admin"}><div className="admin-personnel-head"><div><b>Yönetici İşlemleri</b><span>Yanlış veya mükerrer kayıtları doğrudan düzeltin. Yazılı onay kodu yok; butona basınca tek onay sorulur ve işlem loglanır.</span></div><span className="badge red">Yönetici</span></div>
             <div className="admin-personnel-grid">
               <Field label="Mevcut HKN"><input value={modalDraft.code||""} readOnly /></Field>
               <Field label="Yeni HKN Kodu"><input value={modalDraft.adminNewCode||""} onChange={(event)=>setModalDraft((old)=>({...old,adminNewCode:event.target.value.toLocaleUpperCase("tr-TR"),adminActionMessage:""}))} placeholder="HKN-23" /></Field>
@@ -3523,10 +3102,8 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
               <button type="button" className="btn red" disabled={busy} onClick={adminHardDeletePerson}>Sil</button>
               <span className="badge orange">Geçmiş işlem varsa Sil engellenir ve Birleştir kullanılır. Silinen/eski HKN kodu emekliye ayrılır; yeni personele tekrar otomatik verilmez.</span>
             </div>
-          </div> : null}
-          {modalDraft.formMessage ? <div className="person-save-message" role="alert">{modalDraft.formMessage}</div> : null}
+          </section> : null}
         </div>
-        <ModalFooter onClose={() => setModal(null)} actions={<button type="button" className="btn primary" disabled={busy} onClick={savePerson}>{busy?"Kaydediliyor":"Tüm Değişiklikleri Kaydet"}</button>} />
       </Modal>
       );
     }
@@ -3598,13 +3175,18 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
       });
       const setFinalValue = (key, value) => setModalDraft((old) => {
         const next = { ...(old.finalEditor || {}), [key]: value };
-        if (monthlySetup?.active && ["salary", "road", "extra", "overtime", "advance", "deduction", "garnishment", "bank"].includes(key)) {
+        if (["salary", "road", "extra", "overtime", "advance", "deduction", "garnishment", "bank", "cash"].includes(key)) {
           const net = calcRow(next).net;
-          const sgk = employees.find((item) => item.id === old.id)?.sgkFollow;
-          const manual = splitManualBankPayment(net, next.bank, sgk);
-          if (manual.valid) {
-            next.cash = manual.cash;
-            next.paymentType = manual.paymentType;
+          const channel = paymentLabel(masterEmployees.find(item => item.id === old.id) || {paymentType:next.paymentType});
+          next.paymentType = channel === "Banka + Elden" ? "BANKA_ELDEN" : channel;
+          if (channel === "Banka + Elden") {
+            const sgk = monthlySetup?.active ? employees.find(item => item.id === old.id)?.sgkFollow : undefined;
+            const manual = splitManualBankPayment(net, next.bank, sgk);
+            // Do not silently clamp an invalid input: the raw bank value stays visible.
+            next.cash = manual.valid ? manual.cash : "";
+          } else {
+            const plan = paymentSplitByType(channel, net, next.bank);
+            next.bank = plan.bank; next.cash = plan.cash;
           }
         }
         return { ...old, finalEditor: next, formMessage: "" };
@@ -3622,6 +3204,10 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
           deduction: finalEditor.deduction,
           garnishment: finalEditor.garnishment,
         }).net;
+        if (paymentLabel({paymentType:finalEditor.paymentType}) === "Banka + Elden") {
+          const manual = splitManualBankPayment(netOnly, finalEditor.bank, monthlySetup?.active ? employees.find(item => item.id === modalDraft.id)?.sgkFollow : undefined);
+          if (!manual.valid) return setModalDraft(old => ({...old,formMessage:manual.message}));
+        }
         const split = paymentSplitByType(finalEditor.paymentType || modalDraft.paymentType, netOnly, finalEditor.bank);
         setModalDraft((old) => ({
           ...old,
@@ -3630,9 +3216,19 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
         }));
       };
 
+      const applyPeriodPaymentPlan = () => {
+        const employee = masterEmployees.find((item) => item.id === modalDraft.id);
+        if (!employee) return;
+        const bankDeductions = (upper(finalEditor.advanceSource).includes("BANKA") ? num(finalEditor.advance) : 0) + (upper(finalEditor.deductionSource).includes("BANKA") ? num(finalEditor.deduction) : 0) + (upper(finalEditor.garnishmentSource).includes("BANKA") ? num(finalEditor.garnishment) : 0);
+        const plan = paymentSplitByType(employee.paymentType, finalTotals.net, employee.bankAmount, bankDeductions);
+        const paymentType = plan.mode === "ELDEN" ? "Elden" : plan.mode === "BANKA" ? "Banka" : "BANKA_ELDEN";
+        setModalDraft(old => ({ ...old, finalEditor: { ...old.finalEditor, bank: plan.bank, cash: plan.cash, paymentType }, formMessage: "Dönemsel personel ödeme planı uygulandı. Henüz kaydedilmedi; kontrol edip yalnız bu aya kaydedin." }));
+      };
+
       const applyOfficialBankSuggestion = () => {
         const employee = employees.find((item) => item.id === modalDraft.id);
         if (!employee) return;
+        if (paymentLabel(masterEmployees.find(item => item.id === modalDraft.id) || employee) !== "Banka + Elden") return applyPeriodPaymentPlan();
         const net = calcRow({
           salary: finalEditor.salary, road: finalEditor.road, extra: finalEditor.extra,
           overtime: finalEditor.overtime, advance: finalEditor.advance,
@@ -3672,7 +3268,7 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
         : `${MONTHS[month - 1]} ${year} · Salt okunur kontrol görünümü`;
 
       return (
-        <Modal title={modalTitle} sub={modalSub} size="wide prepayroll-dialog" onClose={() => { setModal(null); setMonthlySetup(null); }}>
+        <Modal title={modalTitle} sub={modalSub} size="wide prepayroll-dialog" onClose={() => { setModal(null); setMonthlySetup(null); }} footer={editableMode ? <div className="ik-final-footer"><div className="ik-final-footer-total"><span>Net ödenecek</span><strong>{money(finalTotals.net)}</strong></div><span className="ik-final-footer-status" role="status">{modalDraft.formMessage || (Math.abs(finalTotals.diff) <= 0.01 ? "Banka + elden dengeli" : "Ödeme farkı: " + money(Math.abs(finalTotals.diff)))}</span><div className="ik-final-footer-actions"><button type="button" className="btn" disabled={busy} onClick={() => {setModal(null);setMonthlySetup(null);}}>Kapat</button>{!monthlySetup?.active && <button type="button" className="btn primary" disabled={busy} onClick={() => saveFinalPayrollControl(false)}>{busy ? saveBusyLabel : "Yalnız Bu Ayı Kaydet"}</button>}{monthlySetup?.active && <button type="button" className="btn primary" disabled={busy} onClick={() => saveFinalPayrollControl(false, true)}>{busy ? saveBusyLabel : "Kaydet ve Sonraki Personel →"}</button>}</div></div> : null}>
           <div className={`payroll-final-layout ${editableMode ? "final-control-mode" : "entry-control-mode"}`}>
             <aside className="payroll-person-rail">
               <div className="payroll-person-rail-head">
@@ -3680,8 +3276,8 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
                 <small>{finalMode ? "Son kontrol için kişiyi seçin; kaydet sonrası pencere açık kalır." : "Aylık giriş kontrolü için personeli seçin."}</small>
               </div>
               <div className="payroll-person-rail-list">
-                {periodPeople.map((employee, index) => <button type="button" key={employee.id} data-employee-id={employee.id} className={employee.id === modalDraft.id ? "active" : ""} disabled={busy} onClick={() => switchPayPlanPerson(employee.id)}>
-                  <span><b>{index + 1}. {employee.fullName}</b><small>{employee.code || "HKN yok"}</small></span>
+                {periodPeople.map((employee, index) => <button type="button" key={employee.id} data-employee-id={employee.id} className={`${employee.id === modalDraft.id ? "active" : ""} ${sgkRosterTone(employee)}`} disabled={busy} onClick={() => switchPayPlanPerson(employee.id)}>
+                  <span><b>{index + 1}. {employee.fullName}</b><small>{employee.code || "HKN yok"} · {sgkLabel(employee)}</small></span>
                   <em className={monthlySetup?.reviewed?.includes(employee.id) ? "ready" : "pending"}>{monthlySetup?.reviewed?.includes(employee.id) ? "Kaydedildi ✓" : employmentPeriodLabel(employee, period)}</em>
                 </button>)}
               </div>
@@ -3701,12 +3297,37 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
 
               {editableMode ? (
                 <div className="modal-section-grid payroll-control-grid final-manual-grid">
+                  <div className="modal-section payroll-smart-check final-result-card">
+                    <h3>Son Bordro Sonucu</h3>
+                    {monthlySetup?.active && <div className="warnline"><b>Resmî SGK Bordrosu:</b> {employees.find((item)=>item.id===modalDraft.id)?.sgkFollow === true
+                      ? data.sgkImport && employees.find((item)=>item.id===modalDraft.id)?.sgkImportVersion
+                        ? `İsteğe bağlı muhasebe neti: ${money(employees.find((item)=>item.id===modalDraft.id)?.sgkNet)}. Bankaya ayrılacak tutarı elle kontrol edin.`
+                        : "Excel yüklenmesi zorunlu değil; bankaya ayrılacak tutarı elle girin."
+                      : "SGK dışı personel: banka 0 TL, elden tutar net ödemenin tamamı."}</div>}
+                    <div className="ik-final-payment-hero"><div><span>Net ödenecek</span><b>{money(finalTotals.net)}</b></div><div><span>Bankaya ayrılan</span><b>{money(finalEditor.bank)}</b></div><div><span>Elden ayrılan</span><b>{money(finalEditor.cash)}</b></div></div>
+                    <div className="import-summary payment-summary ik-final-result-lines">
+                      <div><span>Maaş</span><b>{money(finalEditor.salary)}</b></div>
+                      <div><span>Yol</span><b>{money(finalEditor.road)}</b></div>
+                      <div className={num(finalEditor.extra) > 0 ? "summary-highlight" : ""}><span>EK</span><b>{money(finalEditor.extra)}</b></div>
+                      <div><span>Mesai</span><b>{money(finalEditor.overtime)}</b></div>
+                      <div><span>Hak Ediş</span><b>{money(finalTotals.hakedis)}</b></div>
+                      <div><span>Toplam Kesinti</span><b>{money(num(finalEditor.advance) + num(finalEditor.deduction) + num(finalEditor.garnishment))}</b></div>
+                      <div><span>Fark</span><b>{money(Math.abs(finalTotals.diff))}</b></div>
+                    </div>
+                    <div className={`warnline ${Math.abs(finalTotals.diff) <= 0.01 ? "ok" : "warn"}`}>
+                      {Math.abs(finalTotals.diff) <= 0.01
+                        ? "Banka + Elden = Net Ödenecek. Son kontrol kayda hazır."
+                        : `Banka + Elden ile Net arasında ${money(Math.abs(finalTotals.diff))} fark var. Kaydetmeden önce düzeltin veya Otomatik Dengele kullanın.`}
+                    </div>
+                    <div className="warnline">Maaş/Yol/EK ve banka/elden düzeltmesi yalnız seçilen aya aittir. Mesai/Avans/Kesinti/İcra ilgili ayın hareket kaynağını günceller. Kalıcı ücret planı yalnız “Personel Kartını Güncelle” ile değişir.</div>
+                  </div>
                   <div className="modal-section final-manual-card">
                     <h3>{monthlySetup?.active ? "Bu Ayın Maaşlarını Hazırla" : finalMode ? "Son Kontrol" : "Bordro Öncesi Giriş Kontrolü"} · Düzenlenebilir</h3>
                     {monthlySetup?.active && <div className="warnline ok"><b>Sıralı kontrol: {(monthlySetup.reviewed || []).length} / {monthlySetup.total} personel kaydedildi.</b> Bu kişi için maaş, sabit EK, yol, mesai, avans, özel kesinti ve icra/haczi kontrol edin. Banka + Elden = Net eşleşince <b>Kaydet ve Sonraki</b> ile ilerleyin. Ödeme yapılmış sayılmaz.</div>}
                     <div className="form">
+                      <div className="wide"><button type="button" className="btn" disabled={busy} onClick={applyPeriodPaymentPlan}>Dönemsel Personel Ödeme Planını Kullan</button></div>
                       {monthlySetup?.active && <>
-                        <Field label="Bu Ayın Banka Tutarı · Elle Gir"><input type="number" min="0" step="0.01" value={finalEditor.bank ?? ""} onChange={(event) => setFinalValue("bank", event.target.value)} /></Field>
+                        <Field label="Bu Ayın Banka Tutarı · Elle Gir"><input type="number" min="0" step="0.01" value={finalEditor.bank ?? ""} readOnly={paymentLabel({paymentType:finalEditor.paymentType}) !== "Banka + Elden"} onChange={(event) => setFinalValue("bank", event.target.value)} /></Field>
                         <Field label="Elden Kalan · Otomatik"><input value={manualBankState.valid ? money(manualBankState.cash) : "Önce bankayı düzeltin"} readOnly /></Field>
                         <div className={`wide warnline ${manualBankState.valid ? "ok" : "warn"}`}>
                           {manualBankState.valid
@@ -3729,9 +3350,10 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
                       <Field label="Kesinti Kaynağı"><select value={finalEditor.deductionSource || "Elden"} onChange={(event) => setFinalValue("deductionSource", event.target.value)}><option>Elden</option><option>Banka</option></select></Field>
                       <Field label="İcra/Haciz Kaynağı"><select value={finalEditor.garnishmentSource || "Banka"} onChange={(event) => setFinalValue("garnishmentSource", event.target.value)}><option>Banka</option><option>Elden</option></select></Field>
                       {!monthlySetup?.active && <>
-                        <Field label="Ödeme Tipi"><select value={finalEditor.paymentType || "BANKA_ELDEN"} onChange={(event) => setFinalValue("paymentType", event.target.value)}><option value="BANKA_ELDEN">Banka + Elden</option><option value="Banka">Sadece Banka</option><option value="Elden">Sadece Elden</option></select></Field>
-                        <Field label="Bankadan Ödenecek"><input type="number" min="0" value={finalEditor.bank ?? ""} onChange={(event) => setFinalValue("bank", event.target.value)} /></Field>
-                        <Field label="Elden Ödenecek"><input type="number" min="0" value={finalEditor.cash ?? ""} onChange={(event) => setFinalValue("cash", event.target.value)} /></Field>
+                        <Field label="Ödeme Tipi · Personel Kartı"><input readOnly value={paymentLabel({paymentType:finalEditor.paymentType})}/></Field>
+                        <Field label="Bankadan Ödenecek"><input type="number" min="0" value={finalEditor.bank ?? ""} readOnly={paymentLabel({paymentType:finalEditor.paymentType}) !== "Banka + Elden"} onChange={(event) => setFinalValue("bank", event.target.value)} /></Field>
+                        <Field label="Elden Ödenecek"><input type="number" min="0" value={finalEditor.cash ?? ""} readOnly /></Field>
+                        {paymentLabel({paymentType:finalEditor.paymentType}) === "Banka + Elden" && !splitManualBankPayment(finalTotals.net, finalEditor.bank).valid && <div className="wide warnline warn" role="alert">{splitManualBankPayment(finalTotals.net, finalEditor.bank).message}</div>}
                       </>}
                         </div>
                       </details>
@@ -3741,42 +3363,15 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
                     <div className="row-actions">
                       {monthlySetup?.active && <button type="button" className="btn" disabled={busy} onClick={applyOfficialBankSuggestion}>{employees.find((item) => item.id === modalDraft.id)?.sgkFollow === false ? "SGK Dışı: Tamamı Elden" : "Varsa Excel Netini Öner"}</button>}
                       <button type="button" className="btn" disabled={busy} onClick={autoBalanceFinalPayment}>Banka / Elden Otomatik Dengele</button>
-                      {!monthlySetup?.active && <button type="button" className="btn primary" disabled={busy} onClick={() => saveFinalPayrollControl(false)}>{busy ? "Kaydediliyor" : "Yalnız Bu Ayı Kaydet"}</button>}
-                      {monthlySetup?.active && <button type="button" className="btn primary" disabled={busy} onClick={() => saveFinalPayrollControl(false, true)}>{busy ? "Kaydediliyor" : "Kaydet ve Sonraki Personel →"}</button>}
                     </div>
-                    <div className="ik-permanent-card-action">
+                    <details className="ik-permanent-card-disclosure"><summary>Kalıcı personel kartını ayrıca güncelle</summary><div className="ik-permanent-card-action">
                       <label>Personel kartı geçerlilik tarihi <input type="date" value={modalDraft.cardEffectiveDate || ""} disabled={busy} onChange={(event) => setModalDraft((old) => ({ ...old, cardEffectiveDate: event.target.value }))} /></label>
                       <button type="button" className="btn" disabled={busy} onClick={() => saveFinalPayrollControl(true)}>Personel Kartını Güncelle</button>
                       <small>Kalıcı kart değişikliği bu tarihten itibaren geçerli olur; önceki aylık bordrolar otomatik silinmez veya değiştirilmez.</small>
-                    </div>
+                    </div></details>
                   </div>
 
-                  <div className="modal-section payroll-smart-check final-result-card">
-                    <h3>Son Bordro Sonucu</h3>
-                    {monthlySetup?.active && <div className="warnline"><b>Resmî SGK Bordrosu:</b> {employees.find((item)=>item.id===modalDraft.id)?.sgkFollow === true
-                      ? data.sgkImport && employees.find((item)=>item.id===modalDraft.id)?.sgkImportVersion
-                        ? `İsteğe bağlı muhasebe neti: ${money(employees.find((item)=>item.id===modalDraft.id)?.sgkNet)}. Bankaya ayrılacak tutarı elle kontrol edin.`
-                        : "Excel yüklenmesi zorunlu değil; bankaya ayrılacak tutarı elle girin."
-                      : "SGK dışı personel: banka 0 TL, elden tutar net ödemenin tamamı."}</div>}
-                    <div className="import-summary payment-summary">
-                      <div><span>Maaş</span><b>{money(finalEditor.salary)}</b></div>
-                      <div><span>Yol</span><b>{money(finalEditor.road)}</b></div>
-                      <div className={num(finalEditor.extra) > 0 ? "summary-highlight" : ""}><span>EK</span><b>{money(finalEditor.extra)}</b></div>
-                      <div><span>Mesai</span><b>{money(finalEditor.overtime)}</b></div>
-                      <div><span>Hak Ediş</span><b>{money(finalTotals.hakedis)}</b></div>
-                      <div><span>Toplam Kesinti</span><b>{money(num(finalEditor.advance) + num(finalEditor.deduction) + num(finalEditor.garnishment))}</b></div>
-                      <div><span>Net Ödenecek</span><b>{money(finalTotals.net)}</b></div>
-                      <div><span>Banka</span><b>{money(finalEditor.bank)}</b></div>
-                      <div><span>Elden</span><b>{money(finalEditor.cash)}</b></div>
-                      <div><span>Fark</span><b>{money(Math.abs(finalTotals.diff))}</b></div>
-                    </div>
-                    <div className={`warnline ${Math.abs(finalTotals.diff) <= 0.01 ? "ok" : "warn"}`}>
-                      {Math.abs(finalTotals.diff) <= 0.01
-                        ? "Banka + Elden = Net Ödenecek. Son kontrol kayda hazır."
-                        : `Banka + Elden ile Net arasında ${money(Math.abs(finalTotals.diff))} fark var. Kaydetmeden önce düzeltin veya Otomatik Dengele kullanın.`}
-                    </div>
-                    <div className="warnline">Maaş/Yol/EK ve banka/elden düzeltmesi yalnız seçilen aya aittir. Mesai/Avans/Kesinti/İcra ilgili ayın hareket kaynağını günceller. Kalıcı ücret planı yalnız “Personel Kartını Güncelle” ile değişir.</div>
-                  </div>
+
                 </div>
               ) : (
                 <div className="modal-section-grid payroll-control-grid entry-readonly-grid">
@@ -3849,7 +3444,7 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
 
     if (["mesai", "avans", "kesinti"].includes(modal)) {
       const type = modal === "avans" ? "Avans" : modal === "kesinti" ? (modalDraft.adjustmentType || "Ozel kesinti") : "Mesai";
-      return <Modal title={modal === "avans" ? "Avans Girisi" : modal === "kesinti" ? "Kesinti Girisi" : "Mesai Girisi"} sub="Hizli hareket kaydi" onClose={() => setModal(null)}>{financeForm(type)}<ModalFooter onClose={() => setModal(null)} actions={<button className="btn primary" disabled={busy} onClick={saveFinance}>{busy ? "Kaydediliyor" : "Kaydet"}</button>} /></Modal>;
+      return <Modal title={modal === "avans" ? "Avans Girisi" : modal === "kesinti" ? "Kesinti Girisi" : "Mesai Girisi"} sub="Hizli hareket kaydi" onClose={() => setModal(null)}>{financeForm(type)}<ModalFooter onClose={() => setModal(null)} actions={<button className="btn primary" disabled={busy} onClick={saveFinance}>{busy ? saveBusyLabel : "Kaydet"}</button>} /></Modal>;
     }
 
     if (modal === "topluAvans") return (
@@ -3858,16 +3453,16 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
           <div className="steps"><div className="step active"><div className="num">1</div><div><b>Personel Sec</b><span>Grup veya tek tek secim</span></div></div><div className="step"><div className="num">2</div><div><b>Tutar ve Tarih</b><span>Kisi basi avans</span></div></div><div className="step"><div className="num">3</div><div><b>Onay</b><span>Toplam kontrol</span></div></div><div className="mini-summary"><div className="mini"><span>Secili</span><b>{safeList(modalDraft.employeeIds).length}</b></div><div className="mini"><span>Kisi basi</span><b>{money(modalDraft.amount)}</b></div><div className="mini"><span>Toplam</span><b>{money(safeList(modalDraft.employeeIds).length * num(modalDraft.amount))}</b></div></div></div>
           <div><label>Grup secimi</label><select onChange={(event) => setModalDraft((old) => ({ ...old, employeeIds: groupEmployeeIds(event.target.value) }))}><option value="selected">Secili personel</option><option value="all">Tum personel</option><option value="sgk">SGK'lilar</option><option value="nonsgk">SGK'sizlar</option><option value="cash">Elden alanlar</option><option value="bank">Banka alanlar</option></select><br /><br /><div className="selectlist">{filteredEmployees.map((employee) => <label className="selrow" key={employee.id}><input type="checkbox" checked={safeList(modalDraft.employeeIds).includes(employee.id)} onChange={(event) => setModalDraft((old) => ({ ...old, employeeIds: event.target.checked ? [...new Set([...safeList(old.employeeIds), employee.id])] : safeList(old.employeeIds).filter((id) => id !== employee.id) }))} /><b>{employee.fullName}<span className="code">{employee.code || "-"}</span></b><span>{sgkLabel(employee)}</span><span>{paymentLabel(employee)}</span></label>)}</div><br />{financeForm("Toplu avans", true)}<div className="warnline warn">Kaydetmeden once ayni gun / ayni tutar tekrar avans kontrolu yapilir.</div></div>
         </div>
-        <ModalFooter onClose={() => setModal(null)} actions={<button className="btn primary" disabled={busy} onClick={saveFinance}>{busy ? "Kaydediliyor" : "Onayla ve Kaydet"}</button>} />
+        <ModalFooter onClose={() => setModal(null)} actions={<button className="btn primary" disabled={busy} onClick={saveFinance}>{busy ? saveBusyLabel : "Onayla ve Kaydet"}</button>} />
       </Modal>
     );
 
     if (modal === "topluUcret") {
       const bulkIds = safeList(modalDraft.employeeIds);
-      const bulkPeople = filteredEmployees.filter((employee) => bulkIds.includes(employee.id));
+      const bulkPeople = filteredMasterEmployees.filter((employee) => bulkIds.includes(employee.id));
       const action = modalDraft.action || "SALARY_PERCENT";
       const previewValue = (employee) => {
-        if (action === "SALARY_PERCENT") return round(num(employee.salary) * (1 + num(modalDraft.percent) / 100));
+        if (action === "SALARY_PERCENT") return round(payrollCompensation(employee, rawMasterEmployees).actualSalary * (1 + num(modalDraft.percent) / 100));
         if (action === "ROAD_PERCENT") return round(num(employee.roadAllowance) * (1 + num(modalDraft.percent) / 100));
         return round(num(modalDraft.value));
       };
@@ -3877,12 +3472,12 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
             <div>
               <div className="modal-section"><h3>1. Personel Seçimi</h3>
                 <div className="group">
-                  <button type="button" className="btn" onClick={() => setModalDraft((old) => ({ ...old, employeeIds: filteredEmployees.map((item) => item.id) }))}>Görünenlerin Tümü</button>
-                  <button type="button" className="btn" onClick={() => setModalDraft((old) => ({ ...old, employeeIds: groupEmployeeIds("sgk") }))}>SGK'lılar</button>
-                  <button type="button" className="btn" onClick={() => setModalDraft((old) => ({ ...old, employeeIds: groupEmployeeIds("nonsgk") }))}>SGK'sızlar</button>
+                  <button type="button" className="btn" onClick={() => setModalDraft((old) => ({ ...old, employeeIds: filteredMasterEmployees.map((item) => item.id) }))}>Görünenlerin Tümü</button>
+                  <button type="button" className="btn" onClick={() => setModalDraft((old) => ({ ...old, employeeIds: filteredMasterEmployees.filter(item=>item.sgkFollow===true).map(item=>item.id) }))}>SGK'lılar</button>
+                  <button type="button" className="btn" onClick={() => setModalDraft((old) => ({ ...old, employeeIds: filteredMasterEmployees.filter(item=>item.sgkFollow===false).map(item=>item.id) }))}>SGK'sızlar</button>
                   <button type="button" className="btn" onClick={() => setModalDraft((old) => ({ ...old, employeeIds: [] }))}>Seçimi Temizle</button>
                 </div>
-                <div className="selectlist bulk-comp-list">{filteredEmployees.map((employee) => <label className="selrow" key={employee.id}><input type="checkbox" checked={bulkIds.includes(employee.id)} onChange={(event) => setModalDraft((old) => ({ ...old, employeeIds: event.target.checked ? [...new Set([...safeList(old.employeeIds), employee.id])] : safeList(old.employeeIds).filter((id) => id !== employee.id) }))}/><b>{employee.fullName}<span className="code">{employee.code || "-"}</span></b><span>{money(employee.salary)}</span><span>Yol {money(employee.roadAllowance)}</span></label>)}</div>
+                <div className="selectlist bulk-comp-list">{filteredMasterEmployees.map((employee) => <label className="selrow" key={employee.id}><input type="checkbox" checked={bulkIds.includes(employee.id)} onChange={(event) => setModalDraft((old) => ({ ...old, employeeIds: event.target.checked ? [...new Set([...safeList(old.employeeIds), employee.id])] : safeList(old.employeeIds).filter((id) => id !== employee.id) }))}/><b>{employee.fullName}<span className="code">{employee.code || "-"}</span></b><span>{money(payrollCompensation(employee, rawMasterEmployees).actualSalary)}</span><span>Yol {money(employee.roadAllowance)}</span></label>)}</div>
               </div>
             </div>
             <div>
@@ -3894,12 +3489,12 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
               </div></div>
               <div className="modal-section"><h3>3. Önizleme</h3>
                 <div className="import-summary"><div><span>Seçili</span><b>{bulkPeople.length}</b></div><div><span>İşlem</span><b>{action === "SALARY_PERCENT" ? "%" + num(modalDraft.percent) + " maaş" : action === "ROAD_SET" ? money(modalDraft.value) + " yol" : "%" + num(modalDraft.percent) + " yol"}</b></div><div><span>Geçerlilik</span><b>{modalDraft.effectiveDate || "-"}</b></div></div>
-                <div className="tw bulk-comp-preview"><table><thead><tr><th>Personel</th><th>Önce</th><th>Sonra</th><th>Fark</th></tr></thead><tbody>{bulkPeople.slice(0, 30).map((employee) => { const before = action === "SALARY_PERCENT" ? num(employee.salary) : num(employee.roadAllowance); const after = previewValue(employee); return <tr key={employee.id}><td>{employee.fullName}<span className="code">{employee.code || "-"}</span></td><td className="money">{money(before)}</td><td className="money">{money(after)}</td><td className="money">{money(after-before)}</td></tr>; })}<EmptyRow show={!bulkPeople.length} colSpan={4} text="Personel seçilmedi."/></tbody></table></div>
+                <div className="tw bulk-comp-preview"><table><thead><tr><th>Personel</th><th>Önce</th><th>Sonra</th><th>Fark</th></tr></thead><tbody>{bulkPeople.slice(0, 30).map((employee) => { const before = action === "SALARY_PERCENT" ? payrollCompensation(employee, rawMasterEmployees).actualSalary : num(employee.roadAllowance); const after = previewValue(employee); return <tr key={employee.id}><td>{employee.fullName}<span className="code">{employee.code || "-"}</span></td><td className="money">{money(before)}</td><td className="money">{money(after)}</td><td className="money">{money(after-before)}</td></tr>; })}<EmptyRow show={!bulkPeople.length} colSpan={4} text="Personel seçilmedi."/></tbody></table></div>
                 <div className="warnline ok">Değişiklik geçerlilik tarihiyle saklanır. Eski ay bordroları eski maaş/yol değerini kullanmaya devam eder. Banka/elden nihai dağılımı bordroda Net tutara göre dengelenir.</div>
               </div>
             </div>
           </div>
-          <ModalFooter onClose={() => setModal(null)} actions={<button className="btn primary" disabled={busy || !bulkPeople.length} onClick={saveBulkCompensation}>{busy ? "Kaydediliyor" : bulkPeople.length + " Personeli Güncelle"}</button>}/>
+          <ModalFooter onClose={() => setModal(null)} actions={<button className="btn primary" disabled={busy || !bulkPeople.length} onClick={saveBulkCompensation}>{busy ? saveBusyLabel : bulkPeople.length + " Personeli Güncelle"}</button>}/>
         </Modal>
       );
     }
@@ -3941,7 +3536,7 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
     if (modal === "gunluk") return (
       <Modal title="Gunluk Durum" sub="Gelmedi, rapor, erken cikma, gec gelme" size="medium" onClose={() => setModal(null)}>
         <div className="drawer-grid"><DayGrid /><div className="form">{dailyFields()}</div></div>
-        <ModalFooter onClose={() => setModal(null)} actions={<button className="btn primary" disabled={busy} onClick={saveLeave}>{busy ? "Kaydediliyor" : "Kaydet"}</button>} />
+        <ModalFooter onClose={() => setModal(null)} actions={<button className="btn primary" disabled={busy} onClick={saveLeave}>{busy ? saveBusyLabel : "Kaydet"}</button>} />
       </Modal>
     );
 
@@ -3984,15 +3579,21 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
           <div className="warnline ok">Bu SGK dosyasında işverenin evinde çalışanlar veya başka işyerleri de bulunabilir. Yalnız KY ERP'de kayıtlı, Hakan Emprime bordro kapsamına dahil personel alınır. İsim benzerliği otomatik eşleştirme değildir; dışarıda kalan kişilerin maaşları hesaplanmaz.</div>
           {!!safeList(sgkPreview?.supplementalPdfs).length && <div className="warnline">ZIP paketinde {safeList(sgkPreview?.supplementalPdfs).length} ücret pusulası PDF'i var. PDF'ler maaş tutarı olarak tekrar sayılmadı.</div>}
           <div className="tw import-table"><table><thead><tr><th>Sec</th><th>Dosya / Isyeri</th><th>Bordrodaki Kisi</th><th>TC Kimlik</th><th>KY ERP / Hakan Emprime Çalışanı</th><th>Giris</th><th>Cikis</th><th>Gun</th><th>Toplam Kazanc</th><th>Net Istihkak</th><th>Durum</th></tr></thead><tbody>{rows.map((row,index)=><tr key={`${row.sourceFile}-${row.rowNumber}`}><td><input type="checkbox" checked={Boolean(row.selected&&row.employeeId)} disabled={!row.employeeId} onChange={(event)=>updateSgkPreviewRow(index,{selected:event.target.checked})} /></td><td><span className="person">{row.sourceFile}</span><span className="code">{row.workplaceNo||row.workplace||"-"}</span></td><td>{row.fullName}</td><td>{row.identityNo||"-"}</td><td><select value={row.employeeId||""} onChange={(event)=>updateSgkPreviewRow(index,{employeeId:event.target.value||null,selected:Boolean(event.target.value),status:event.target.value?"MANUEL_ESLESTI":"HKN_DISI_ESLESMEDI"})}><option value="">Hakan Emprime dışı / alma</option>{employees.filter((employee)=>employee.payrollIncluded !== false).map((employee)=><option key={employee.id} value={employee.id}>{employee.fullName}</option>)}</select></td><td>{row.hireDate||"-"}</td><td>{row.exitDate||"-"}</td><td>{row.sgkDays}</td><td className="money">{money(row.gross)}</td><td className="money">{money(row.net)}</td><td><span className={`badge ${row.employeeId?"green":"orange"}`}>{row.employeeId?"Hakan Emprime":"Hariç / kontrol"}</span></td></tr>)}</tbody></table></div>
-          <ModalFooter onClose={() => setModal(null)} actions={<><button className="btn" onClick={()=>setSgkPreview((old)=>({...old,rows:safeList(old?.rows).map((row)=>({...row,selected:Boolean(row.employeeId && employees.some((employee)=>employee.id===row.employeeId && employee.payrollIncluded !== false) && row.net !== null && Number(row.net) >= 0)}))}))}>Eslesenleri Sec</button><button className="btn primary" disabled={busy} onClick={confirmPayrollFiles}>{busy?"Kaydediliyor":"Secili Personeli Aktar"}</button></>} />
+          <ModalFooter onClose={() => setModal(null)} actions={<><button className="btn" onClick={()=>setSgkPreview((old)=>({...old,rows:safeList(old?.rows).map((row)=>({...row,selected:Boolean(row.employeeId && employees.some((employee)=>employee.id===row.employeeId && employee.payrollIncluded !== false) && row.net !== null && Number(row.net) >= 0)}))}))}>Eslesenleri Sec</button><button className="btn primary" disabled={busy} onClick={confirmPayrollFiles}>{busy?saveBusyLabel:"Secili Personeli Aktar"}</button></>} />
         </Modal>
       );
     }
 
     if (modal === "evrak") return (
-      <Modal title="Evrak Yukle" sub="Belge baglantisi" size="small" onClose={() => setModal(null)}>
-        <div className="form"><Field label="Personel" half><select value={modalDraft.employeeId || selected?.id || ""} onChange={(event) => setModalDraft((old) => ({ ...old, employeeId: event.target.value }))}>{employees.map((employee) => <option key={employee.id} value={employee.id}>{employee.fullName}</option>)}</select></Field><Field label="Belge Turu" half><input value={modalDraft.documentType || ""} onChange={(event) => setModalDraft((old) => ({ ...old, documentType: event.target.value }))} /></Field><Field label="Dosya" wide><input ref={documentInput} type="file" onChange={(event) => uploadDocument(event.target.files?.[0])} /></Field><Field label="Not" wide><textarea value={modalDraft.note || ""} onChange={(event) => setModalDraft((old) => ({ ...old, note: event.target.value }))} /></Field></div>
-        <ModalFooter onClose={() => setModal(null)} actions={<button className="btn primary" onClick={() => documentInput.current?.click()}>Dosya Sec</button>} />
+      <Modal title="Evrak Yükle" sub="Özel personel arşivi" size="small" onClose={() => setModal(null)}>
+        <div className="form">
+          <Field label="Personel" half><select value={modalDraft.employeeId || selected?.id || ""} onChange={event=>setModalDraft(old=>({...old,employeeId:event.target.value}))}><option value="">Personel seçin</option>{employees.map(employee=><option key={employee.id} value={employee.id}>{employee.fullName}</option>)}</select></Field>
+          <Field label="Belge Türü" half><input value={modalDraft.documentType || ""} onChange={event=>setModalDraft(old=>({...old,documentType:event.target.value}))}/></Field>
+          <Field label="Dosya" wide><input ref={documentInput} type="file" onChange={event=>setDocumentFile(event.target.files?.[0]||null)}/></Field>
+          <Field label="Not" wide><textarea value={modalDraft.note || ""} onChange={event=>setModalDraft(old=>({...old,note:event.target.value}))}/></Field>
+          <div className="ik-private-storage-note">{["CONFIGURED_UNVERIFIED","FOLDER_VERIFIED"].includes(data.fileHubPersonnelStorage?.state) ? "Özel File Hub: dosya şifrelenir ve okunarak doğrulanır. ERP kurtarma kopyası korunur." : data.fileHubPersonnelStorage?.state==="BINDING_MISSING" ? "File Hub ataması yok; belge özel ERP arşivine kaydedilir." : "Depolama ataması doğrulanmadan File Hub kaydı yapılmaz."}</div>
+        </div>
+        <ModalFooter onClose={()=>setModal(null)} actions={<button className="btn primary" disabled={busy||!documentFile||!modalDraft.employeeId||!modalDraft.documentType?.trim()} onClick={()=>uploadDocument(documentFile)}>Kaydet</button>}/>
       </Modal>
     );
 
@@ -4013,7 +3614,7 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
       return (
         <Modal title={modal === "fis" ? "Tek Kişi Ödeme Fişi" : "Ayrılış Ödeme Özeti"} sub={modal === "fis" ? "Personeli seçin; yanlış tutar varsa son bordrodan düzeltip yalnız bu fişi tekrar alın." : "Yazdırmadan önce önizleme"} size="small" onClose={() => setModal(null)}>
           {modal === "fis" && <div className="form"><Field label="Fişi alınacak personel" wide><select value={row?.employee?.id || ""} onChange={(event)=>setSelectedId(event.target.value)}>{payrollRows.map((item)=><option key={item.employee.id} value={item.employee.id}>{item.employee.fullName} · {item.employee.code || "HKN yok"}</option>)}</select></Field></div>}
-          <div className="print-sheet"><h2>{modal === "fis" ? "ÖDEME FİŞİ" : "AYRILIŞ ÖDEME ÖZETİ"}</h2><div className="print-row"><span>Personel</span><b>{row?.employee?.fullName || "-"}</b></div><div className="print-row"><span>Dönem</span><b>{MONTHS[month - 1]} {year}</b></div>{modal === "fis" ? <><div className="print-row"><span>Maaş</span><b>{money(slip?.salary)}</b></div><div className="print-row"><span>Yol</span><b>{money(slip?.road)}</b></div><div className="print-row"><span>EK Ödeme · ayrı kupon</span><b>{money(slip?.extra)}</b></div><div className="print-row"><span>Mesai</span><b>{money(slip?.overtime)}</b></div><div className="print-row"><span>Hak Ediş · EK dahil</span><b>{money(slip?.gross)}</b></div><div className="print-row"><span>Avans</span><b>-{money(slip?.advance)}</b></div><div className="print-row"><span>Özel Kesinti</span><b>-{money(slip?.deduction)}</b></div><div className="print-row"><span>İcra / Haciz</span><b>-{money(slip?.garnishment)}</b></div><div className="print-row"><span>Toplam Kesinti</span><b>-{money(slip?.totalDeductions)}</b></div><div className="print-row"><span>Banka Toplamı</span><b>{money(slip?.bank)}</b></div><div className="print-row"><span>Elden Toplamı</span><b>{money(slip?.cash)}</b></div><div className="print-row"><span>Ana Ödeme · EK hariç</span><b>{money(slip?.mainNet)}</b></div>{num(slip?.extraCoupon) > 0 && <div className="print-row"><span>✂ EK Kuponu</span><b>{money(slip?.extraCoupon)}</b></div>}<div className="print-row" style={{fontSize:20,fontWeight:900,border:"2px solid #111",padding:8,marginTop:6}}><span>GENEL NET · EK DAHİL</span><b>{money(slip?.fullNet)}</b></div><div className="wide warnline ok">Maaş + Yol + EK + Mesai - Avans/Kesinti/İcra = Genel Net. EK kuponu bunun içindedir, ikinci ödeme değildir.</div></> : <><div className="print-row"><span>Maaş</span><b>{money(row?.salary)}</b></div><div className="print-row"><span>Yol</span><b>{money(row?.road)}</b></div><div className="print-row"><span>EK</span><b>{money(row?.extra)}</b></div><div className="print-row"><span>Mesai</span><b>{money(row?.overtime)}</b></div><div className="print-row"><span>Avans</span><b>{money(row?.advance)}</b></div><div className="print-row"><span>Özel Kesinti</span><b>{money(row?.deduction)}</b></div><div className="print-row"><span>İcra / Haciz</span><b>{money(row?.garnishment)}</b></div><div className="print-row"><span>Banka</span><b>{money(row?.bank)}</b></div><div className="print-row"><span>Elden</span><b>{money(row?.cash)}</b></div><div className="print-row"><span>Toplam</span><b>{money(row?.net)}</b></div></>}</div>
+          <div className="print-sheet"><h2>{modal === "fis" ? "ÖDEME FİŞİ" : "AYRILIŞ ÖDEME ÖZETİ"}</h2><div className="print-row"><span>Personel</span><b>{row?.employee?.fullName || "-"}</b></div><div className="print-row"><span>Dönem</span><b>{MONTHS[month - 1]} {year}</b></div>{modal === "fis" ? <><div className="print-row"><span>Ücret toplamı</span><b>{money(slip?.wageTotal)}</b></div><div className="print-row"><span>Yol</span><b>{money(slip?.road)}</b></div><div className="print-row"><span>Mesai</span><b>{money(slip?.overtime)}</b></div><div className="print-row"><span>Hak Ediş</span><b>{money(slip?.gross)}</b></div><div className="print-row"><span>Avans</span><b>-{money(slip?.advance)}</b></div><div className="print-row"><span>Özel Kesinti</span><b>-{money(slip?.deduction)}</b></div><div className="print-row"><span>İcra / Haciz</span><b>-{money(slip?.garnishment)}</b></div><div className="print-row"><span>Toplam Kesinti</span><b>-{money(slip?.totalDeductions)}</b></div><div className="print-row"><span>Banka</span><b>{money(slip?.bank)}</b></div><div className="print-row"><span>Elden</span><b>{money(slip?.cash)}</b></div><div className="print-row" style={{fontSize:20,fontWeight:900,border:"2px solid #111",padding:8,marginTop:6}}><span>TOPLAM TUTAR</span><b>{money(slip?.fullNet)}</b></div>{num(slip?.extraCoupon) > 0 && <div style={{borderTop:"2px dashed #667085",marginTop:16,paddingTop:8}}><div className="print-row"><span>✂ EK</span><b>{money(slip?.extraCoupon)}</b></div><div className="print-row"><small>{row?.employee?.code || row?.employee?.fullName} · {MONTHS[month - 1]} {year}</small><small>İmza: __________</small></div></div>}</> : <><div className="print-row"><span>Maaş</span><b>{money(row?.salary)}</b></div><div className="print-row"><span>Yol</span><b>{money(row?.road)}</b></div><div className="print-row"><span>EK</span><b>{money(row?.extra)}</b></div><div className="print-row"><span>Mesai</span><b>{money(row?.overtime)}</b></div><div className="print-row"><span>Avans</span><b>{money(row?.advance)}</b></div><div className="print-row"><span>Özel Kesinti</span><b>{money(row?.deduction)}</b></div><div className="print-row"><span>İcra / Haciz</span><b>{money(row?.garnishment)}</b></div><div className="print-row"><span>Banka</span><b>{money(row?.bank)}</b></div><div className="print-row"><span>Elden</span><b>{money(row?.cash)}</b></div><div className="print-row"><span>Toplam</span><b>{money(row?.net)}</b></div></>}</div>
           <ModalFooter onClose={() => setModal(null)} actions={modal === "fis" ? <><button className="btn" disabled={!row || data.close?.isLocked} onClick={()=>openPayroll(row)}>Yanlışsa Düzenle</button><button className="btn primary" disabled={!row} onClick={() => printSlip(row)}>Sadece Bu Fişi Yazdır / PDF</button></> : <button className="btn primary" disabled={!row} onClick={() => printSettlement(row)}>Yazdır / PDF</button>} />
         </Modal>
       );
@@ -4150,28 +3751,79 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
     if (group === "all") return employees.map((item) => item.id);
     if (group === "sgk") return employees.filter((item) => item.sgkFollow === true).map((item) => item.id);
     if (group === "nonsgk") return employees.filter((item) => item.sgkFollow === false).map((item) => item.id);
-    if (group === "cash") return employees.filter((item) => paymentLabel(item) === "Elden").map((item) => item.id);
-    if (group === "bank") return employees.filter((item) => paymentLabel(item) === "Banka").map((item) => item.id);
+    if (group === "cash") return employees.filter((item) => num(item.cashAmount) > 0).map((item) => item.id);
+    if (group === "bank") return employees.filter((item) => num(item.bankAmount) > 0).map((item) => item.id);
     return selected?.id ? [selected.id] : [];
   }
 }
 
-function Modal({ title, sub = "", size = "", children, onClose, scrollKey = "" }) {
+const IkOperationContext = React.createContext(false);
+
+function EmployeePaymentExplanation({ row, periodName, movements = [], onExplain, onReview }) {
+  if (!row) return <div className="ik-employee-explanation" role="status"><strong>Aylık maaş açıklaması</strong><p>Seçilen ayın doğrulanmış bordro hesabı henüz hazır değil. Kalıcı ücret planı, gerçekleşen aylık ödeme yerine gösterilmez.</p></div>;
+  const slip = payrollPresentation(row);
+  const verified = slip.reconciled && !row.saved?.paymentReviewRequired;
+  const channel = paymentLabel({paymentType:row.saved?.paymentType || row.employee.paymentType});
+  const paid = String(row.saved?.status || "").toUpperCase() === "PAID";
+  const historical = row.paidLocked;
+  const items = [
+    ["Ana maaş", slip.salary], ["Yol ücreti", slip.road], ["EK ödeme", slip.extra], ["Mesai", slip.overtime],
+  ];
+  const deductions = [["Avans", slip.advance], ["Özel kesinti", slip.deduction], ["İcra / haciz", slip.garnishment]];
+  const detailRows = historical ? [] : movements.filter(item => item.employeeId === row.employee.id && !upper(item.payrollEffect).includes("SADECE"));
+  return <section className="ik-employee-explanation" aria-label="Personel aylık maaş açıklaması">
+    <div className="ik-explain-heading"><div><span>PERSONEL MAAŞ AÇIKLAMASI · {periodName}</span><h2>{row.employee.fullName}</h2><p>Ödeme tipi: <b>{channel === "Elden" ? "Sadece Elden" : channel === "Banka" ? "Sadece Banka" : channel}</b> · {paid ? "Ödenmiş bordro kaydı" : historical ? "Kilitli dönem kaydı · ödeme durumu ayrı" : "Seçili aya ait bordro hesabı · ödeme yapıldığı anlamına gelmez"}</p></div>{onExplain && <button type="button" className="btn primary" onClick={onExplain}>Personele Göster</button>}</div>
+    <div className="ik-explain-money">
+      <div className="ik-explain-net"><span>{paid ? "Kayıtlı net ödeme" : "Net alacağınız"}</span><strong>{money(slip.fullNet)}</strong></div>
+      <div><span>{paid ? "Kayıtlı banka ödemesi" : "Bankaya ayrılan"}</span><strong>{money(slip.bank)}</strong></div>
+      <div><span>{paid ? "Kayıtlı elden ödeme" : "Elden ayrılan"}</span><strong>{money(slip.cash)}</strong></div>
+    </div>
+    <div className="ik-explain-columns">
+      <div><h3>Hakedişler</h3>{items.map(([label,value]) => <div className="ik-explain-line" key={label}><span>{label}</span><b>{money(value)}</b></div>)}<div className="ik-explain-line total"><span>Toplam hakediş</span><b>{money(slip.gross)}</b></div></div>
+      <div><h3>Kesintiler</h3>{deductions.map(([label,value]) => <div className="ik-explain-line" key={label}><span>{label}</span><b>{value ? "-" : ""}{money(value)}</b></div>)}<div className="ik-explain-line total"><span>Toplam kesinti</span><b>{money(slip.totalDeductions)}</b></div></div>
+    </div>
+    <div className="ik-explain-equation">Hakediş {money(slip.gross)} − Kesinti {money(slip.totalDeductions)} = Net {money(slip.fullNet)}</div>
+    {verified ? <p className="ik-explain-status">Banka + elden = net alacak. EK ödeme net tutara bir kez dahildir.</p> : <div className="warnline warn" role="alert">Ödeme veya kaynak kontrolü gerekli. Bu hesap kesin ödeme açıklaması olarak kullanılmamalıdır. {onReview && <button type="button" className="btn" onClick={onReview}>Son Kontrol</button>}</div>}
+    {detailRows.length > 0 && <details className="ik-explain-movements"><summary>Tarihli hareket ayrıntıları ({detailRows.length})</summary>{detailRows.map((item,index) => <div className="ik-explain-line" key={item.id || index}><span>{item.date || item.adjustmentDate} · {item.type || item.adjustmentType}{item.hourOrDay ? " · " + item.hourOrDay : ""}{item.note ? " · " + stripOvertimeMeta(item.note) : ""}</span><b>{money(item.amount)}</b></div>)}</details>}
+  </section>;
+}
+
+function Modal({ title, sub = "", size = "", children, onClose, scrollKey = "", footer = null, toolbar = null, resetKey = "" }) {
+  const operationBusy = React.useContext(IkOperationContext);
   const bodyRef = useRef(null);
+  const dialogRef = useRef(null);
+  useEffect(() => {
+    const previous = document.activeElement;
+    dialogRef.current?.focus();
+    return () => { if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
+  }, []);
+  const onDialogKey = (event) => {
+    if (event.key === "Escape" && !operationBusy) { event.preventDefault(); onClose?.(); return; }
+    if (event.key !== "Tab") return;
+    const nodes = [...(dialogRef.current?.querySelectorAll("button:not([disabled]),input:not([disabled]):not([type=hidden]),select:not([disabled]),textarea:not([disabled]),a[href],[tabindex='0']") || [])].filter(node => node.tabIndex >= 0 && !node.matches(":disabled") && node.getClientRects().length && getComputedStyle(node).visibility !== "hidden" && !node.closest("[inert]"));
+    if (!nodes.length) { event.preventDefault(); return; }
+    if (event.shiftKey && (document.activeElement === nodes[0] || document.activeElement === dialogRef.current)) { event.preventDefault(); nodes.at(-1)?.focus(); }
+    else if (!event.shiftKey && (document.activeElement === nodes.at(-1) || document.activeElement === dialogRef.current)) { event.preventDefault(); nodes[0]?.focus(); }
+  };
   useEffect(() => {
     if (!scrollKey || !bodyRef.current) return;
     try { bodyRef.current.scrollTop = Math.max(0, Number(window.sessionStorage.getItem(scrollKey)) || 0); }
     catch { bodyRef.current.scrollTop = 0; }
   }, [scrollKey]);
+  useEffect(() => {
+    if (resetKey && bodyRef.current) bodyRef.current.scrollTop = 0;
+  }, [resetKey]);
   return createPortal(
-    <div className="modal-bg show" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose?.(); }}>
-      <div className={`modal ${size}`}>
-        <div className="mh"><div><b>{title}</b>{sub ? <small>{sub}</small> : null}</div><button className="btn" onClick={onClose}>Kapat</button></div>
-        <div className="mb" ref={bodyRef} onScroll={(event) => {
+    <div className="modal-bg show" onMouseDown={(event) => { if (!operationBusy && event.target === event.currentTarget) onClose?.(); }}>
+      <div ref={dialogRef} tabIndex={-1} onKeyDown={onDialogKey} className={`modal ${size}`} role="dialog" aria-modal="true" aria-label={title} aria-busy={operationBusy}>
+        <div className="mh"><div><b>{title}</b>{sub ? <small>{sub}</small> : null}</div><button className="btn" disabled={operationBusy} onClick={onClose}>Kapat</button></div>
+        {toolbar && <div className="ik-dialog-toolbar" inert={operationBusy}>{toolbar}</div>}
+        <div className="mb" inert={operationBusy} ref={bodyRef} onScroll={(event) => {
           if (!scrollKey) return;
           try { window.sessionStorage.setItem(scrollKey, String(event.currentTarget.scrollTop)); }
           catch { /* Ignore storage-restricted browsers. */ }
         }}>{children}</div>
+        {footer && <div className="ik-dialog-fixed-footer" inert={operationBusy}>{footer}</div>}
       </div>
     </div>,
     document.body,
@@ -4179,7 +3831,8 @@ function Modal({ title, sub = "", size = "", children, onClose, scrollKey = "" }
 }
 
 function ModalFooter({ actions, onClose }) {
-  return <div className="mf"><button className="btn" onClick={onClose}>Vazgec</button><div className="group">{actions}</div></div>;
+  const operationBusy = React.useContext(IkOperationContext);
+  return <div className="mf"><button className="btn" disabled={operationBusy} onClick={onClose}>Vazgec</button><div className="group">{actions}</div></div>;
 }
 
 function Field({ label, children, wide = false, half = false }) {
@@ -4188,10 +3841,10 @@ function Field({ label, children, wide = false, half = false }) {
 
 function LogTable({ title, rows, onEdit }) {
   return (
-    <div className="card">
-      <div className="ch"><div><b>{title}</b><span>Denetim kayitlari silinmez; detay gorulur ve ilgili kaynak kayit duzeltilir.</span></div></div>
+    <details className="card ik-pro-log-panel">
+      <summary className="ch"><div><b>{title} · {rows.length}</b><span>İşlem geçmişi ve kaynak kayıt kontrolü</span></div><span aria-hidden="true">⌄</span></summary>
       <div className="tw"><table><thead><tr><th>Tarih</th><th>Personel</th><th>Islem</th><th>Aciklama</th><th>Kullanici</th><th>Islem</th></tr></thead><tbody>{rows.map((log, index) => <tr key={log.id || index}><td>{log.createdAt || log.date || "-"}</td><td>{log.personName || "-"}</td><td>{log.actionType || log.sourceScreen || "-"}</td><td>{log.reason || log.description || "-"}</td><td>{log.createdBy || log.userName || "Sistem"}</td><td><button className="btn" onClick={() => onEdit({ ...log, forceDetail: true })}>Detay</button> <button className="btn" onClick={() => onEdit(log)}>Kaydi Duzelt</button></td></tr>)}<EmptyRow show={!rows.length} colSpan={6} text="Log kaydi yok." /></tbody></table></div>
-    </div>
+    </details>
   );
 }
 

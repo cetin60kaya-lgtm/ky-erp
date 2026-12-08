@@ -35,6 +35,9 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm test
+      - name: Isolated IK monthly desktop and mobile browser acceptance
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'codex/ik-aylik-')
+        run: node scripts/ik-monthly-browser-qa.mjs
       - name: Verify one-screen KY ERP PRO approval flow
         run: node --test src/pro/single-screen-auth.contract.test.js
       - run: npm run build

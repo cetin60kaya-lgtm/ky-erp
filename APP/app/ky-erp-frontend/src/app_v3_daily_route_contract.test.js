@@ -14,12 +14,13 @@ test("Günlük Operasyon AppV3 içinde bağımsız çalışma alanına bağlanı
   assert.match(appV3, /activeModule\?\.key === "gunluk-operasyon"\) return <DailyHrWorkspace activeTab=\{activeTab\}/);
 });
 
-test("Günlük Operasyon dört canonical sayfayı sol menüden açar", () => {
+test("Günlük Operasyon beş canonical sayfayı sol menüden açar", () => {
   assert.match(registry, /key: "gunluk-operasyon"/);
-  assert.match(registry, /\["daily-entry", "Günlük Giriş", "takvim"\]/);
-  assert.match(registry, /\["daily-cards", "Personel Kartları", "users"\]/);
-  assert.match(registry, /\["daily-weekly", "Haftalık Özet", "raporlar"\]/);
-  assert.match(registry, /\["daily-payments", "Ödeme Fişleri", "odemeler"\]/);
+  assert.match(registry, /\["daily-dashboard", "Yönetim Özeti", "dashboard"\]/);
+  assert.match(registry, /\["daily-entry", "Günlük Personel Girişi", "takvim"\]/);
+  assert.match(registry, /\["daily-cards", "Personel & Ücret Kartları", "users"\]/);
+  assert.match(registry, /\["daily-weekly", "Dönem Kontrolü", "raporlar"\]/);
+  assert.match(registry, /\["daily-payments", "Hakediş & Ödeme", "odemeler"\]/);
 });
 
 test("Günlük Operasyon legacy IkPage ve ikApi bağı olmadan çalışır", () => {

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { splitPayment } from "../../../../../../../shared/ik-payroll-core.mjs";
+import { readIkContractFile as readFileSync } from "./ikContractSource.mjs";
 
 const monthly = readFileSync(new URL("./IkAdvancedMonthly.jsx", import.meta.url), "utf8");
 const app = readFileSync(new URL("../../../../AppV3.jsx", import.meta.url), "utf8");
@@ -18,8 +19,8 @@ test("reference salary is printed in main payslip while detachable EK is paid on
   assert.match(monthly, /import \{ payrollPresentation \} from "\.\/ikPayrollPresentation"/);
   assert.match(presentation, /const mainNet = net - coupon/);
   assert.match(presentation, /const gross = salary \+ road \+ extra \+ overtime/);
-  assert.match(monthly, /GENEL NET ÖDEME \(EK DAHİL\)/);
-  assert.match(monthly, /money\(slip\.mainNet\)/);
+  assert.match(monthly, /<span>TOPLAM TUTAR<\/span><b>\$\{money\(slip\.fullNet\)\}/);
+  assert.match(monthly, /money\(slip\.fullNet\)/);
   assert.match(monthly, /money\(slip\.extraCoupon\)/);
   assert.doesNotMatch(monthly, /\["EK", money\(row\.extra\)\]/);
   assert.doesNotMatch(monthly, /Personel: \$\{escapeHtml\(row\.employee\.fullName\)\} · İmza/);
@@ -33,7 +34,8 @@ test("monthly HR uses the professional command shell without replacing payroll r
   assert.match(monthly, /IkMonthlyProShell/);
   assert.match(monthly, /periodPrepared=\{periodPrepared\}/);
   assert.match(monthly, /balanced=\{periodPrepared && balanced\}/);
-  assert.match(monthly, /payrollCount=\{payrollRows\.length\}/);
+  assert.match(monthly, /payrollCount=\{scopeReady \? payrollRows\.length : 0\}/);
+  assert.match(monthly, /scopeReady && page === "personel"/);
   assert.doesNotMatch(monthly, /paidCount=/);
   assert.match(monthly, /renderBordro\(\)/);
   assert.match(monthly, /renderEvrak\(\)/);
@@ -42,13 +44,13 @@ test("monthly HR uses the professional command shell without replacing payroll r
 
 test("professional shell exposes the seven canonical HR work areas", () => {
   const labels = [
-    "Kontrol Merkezi",
-    "Personel",
-    "Ücret Planı",
-    "Mesai / Avans",
-    "Yıllık İzin",
-    "Bordro / Ödeme",
-    "SGK / Ay Sonu",
+    "İK Yönetim Merkezi",
+    "Personel Kartları",
+    "Ücret ve Yan Haklar",
+    "Mesai ve Mali Hareketler",
+    "İzin Yönetimi",
+    "Bordro ve Ödeme Merkezi",
+    "SGK, Evrak ve Dönem Kapanışı",
   ];
   labels.forEach((label) => assert.ok(shell.includes(label), label));
   assert.ok(shell.includes("Dönem Hazırlığı"));
@@ -98,7 +100,8 @@ test("personnel cards use the complete HKN master roster while payroll stays per
 
 test("person card save keeps the modal open for serial personnel editing", () => {
   assert.match(monthly, /const successMessage = savedCard\?\.periodComplianceSkipped/);
-  assert.match(monthly, /formMessage: successMessage/);
+  assert.match(monthly, /await refreshAfterWrite\(successMessage\)/);
+  assert.doesNotMatch(monthly, /formMessage: successMessage/);
   assert.match(monthly, /version: savedCard\?\.version \|\| savedCard\?\.updatedAt \|\| old\.version/);
   assert.match(monthly, /await load\(\{ force: true, silent: true \}\)/);
   assert.doesNotMatch(monthly, /setSelectedId\(employeeId\);\s*setModal\(null\);\s*setNotice\(/);
@@ -131,12 +134,11 @@ test("entry control and final payroll control share the same editable source edi
 
 test("pre-payroll control keeps EK explicit and auto-balances payment channels", () => {
   assert.match(monthly, /function paymentSplitByType\(paymentType, netValue, bankValue = 0, bankDeductionsValue = 0\)/);
-  assert.match(monthly, /if \(onlyCash\) return \{ bank: 0, cash: net, mode: "ELDEN" \}/);
-  assert.match(monthly, /if \(onlyBank\) return \{ bank: net, cash: 0, mode: "BANKA" \}/);
-  assert.match(monthly, /const bankPlan = Math\.max\(round\(bankValue\), 0\)/);
-  assert.match(monthly, /const bankDeductions = Math\.max\(round\(bankDeductionsValue\), 0\)/);
-  assert.match(monthly, /const bank = Math\.min\(Math\.max\(round\(bankPlan - bankDeductions\), 0\), net\)/);
-  assert.match(monthly, /cash: round\(net - bank\)/);
+  assert.match(monthly, /return coreSplitPayment\(paymentType, netValue, bankValue, bankDeductionsValue\)/);
+  assert.deepEqual(splitPayment("Elden",1000,800),{bank:0,cash:1000,mode:"ELDEN"});
+  assert.deepEqual(splitPayment("Banka",1000,800),{bank:1000,cash:0,mode:"BANKA"});
+  assert.deepEqual(splitPayment("Banka + Elden",1000,800,100),{bank:700,cash:300,mode:"BANKA_ELDEN"});
+  assert.deepEqual(splitPayment("Banka + Elden",1000,2000,0),{bank:1000,cash:0,mode:"BANKA_ELDEN"});
   assert.match(monthly, /extraPaymentAmount: sourceExtra/);
   assert.match(monthly, /<Field label="EK Ödeme"/);
   assert.match(monthly, /Bordro Öncesi Giriş Kontrolü/);
@@ -205,7 +207,9 @@ test("monthly mutation buttons are guarded against duplicate submit while busy",
 
 test("live sync is quiet, slower and does not show loading loops for background refresh", () => {
   assert.match(monthly, /const IK_LIVE_SYNC_INTERVAL_MS = 15000/);
-  assert.match(monthly, /lastSuccessfulLoadStartedAtRef/);
+  assert.match(monthly, /ikSyncDecision\(liveVersionRef.current, companyId, version\)/);
+  assert.doesNotMatch(monthly, /updatedAtMs|lastSuccessfulLoadStartedAtRef/);
+  assert.match(monthly, /cancelled \|\| currentDataScopeRef.current !== scope/);
   assert.match(monthly, /silent = false/);
   assert.match(monthly, /load\(\{ force: true, silent: true \}\)/);
   assert.doesNotMatch(monthly, /readPreparedPeriods|ikPreparedStorageKey/);
@@ -229,7 +233,8 @@ test("final payroll save uses one backend mutation and keeps the modal open", ()
   const block = monthly.slice(start, end);
   assert.match(block, /const savedFinal = await saveIkAdvancedFinalPayrollControl/);
   assert.doesNotMatch(block, /saveIkAdvancedPersonCard/);
-  assert.match(block, /Kaydedildi ✓ Yalnız seçili ayın bordrosu/);
+  assert.match(block, /const refreshed = await refreshAfterWrite\(\)/);
+  assert.doesNotMatch(block, /setNotice\("Bordro kontrolü kaydedildi/);
   assert.match(block, /updatePersonnelCard/);
   assert.doesNotMatch(block, /setModal\(null\)/);
 });
@@ -397,5 +402,110 @@ test("fixed EK remains a permanent monthly personnel setting and can normalize a
   assert.match(monthly, /const sourceExtra = Math\.max\(round\(num\(modalDraft\.extraPaymentAmount\)\), 0\)/);
   assert.match(monthly, /const compensation = payrollCompensation\(employee, allEmployees\)/);
   assert.match(monthly, /draftPerson\(employee, rawMasterEmployees\)/);
-  assert.match(monthly, /Kaydedildi ✓ Yalnız seçili ayın bordrosu/);
+  assert.match(monthly, /const refreshed = await refreshAfterWrite\(\)/);
+});
+
+
+test("personnel payment plan updates immediately and preserves one calculated remainder", () => {
+  assert.match(monthly, /function personCardPaymentPlan\(/);
+  assert.match(monthly, /const cardPlan = personCardPaymentPlan\(modalDraft\)/);
+  assert.match(monthly, /const plan=personCardPaymentPlan\(next\)/);
+  assert.match(monthly, /bankAmount:plan.bank,cashAmount:plan.cash/);
+  assert.match(monthly, /readOnly=\{cardPlan.mode !== "BANKA_ELDEN"\}/);
+  assert.match(monthly, /value=\{cardPlan.cash\} readOnly/);
+  assert.match(monthly, /await printPayrollReport\(groupRows\)/);
+  assert.match(monthly, /await validatePayrollOutput\(groupRows\)/);
+});
+
+ test("workspace navigation is only on home and payment provenance is visible", () => {
+  assert.ok(shell.includes('page === "ozet" && <nav'));
+  assert.ok(shell.includes('page === "ozet" && <div className="ik-pro-overview-strip"'));
+  assert.ok(monthly.includes('paymentSource === "MONTH_OVERRIDE"'));
+  assert.match(css,/ik-explain-money/);
+});
+
+ test("unconfirmed legacy payment channel cannot be treated as ready or printed", () => {
+  assert.match(monthly,/!payrollRows\.some\(row => row\.saved\?\.paymentReviewRequired\)/);
+  assert.match(monthly,/targetRows\.some\(row => row\.saved\?\.paymentReviewRequired\)/);
+  assert.match(monthly,/paymentChannelConfirmed,/);
+  assert.match(monthly,/Dönemsel Personel Ödeme Planını Kullan/);
+});
+
+ test("employee explanation uses the canonical payroll row in card and single-person dialog", () => {
+  assert.match(monthly,/function EmployeePaymentExplanation\(/);
+  assert.match(monthly,/const slip = payrollPresentation\(row\)/);
+  assert.match(monthly,/modal === "personelMaasAciklama"/);
+  assert.match(monthly,/Personele Göster/);
+  assert.match(monthly,/const detailRows = historical \? \[\]/);
+  assert.match(css,/ik-explain-money/);
+});
+
+ test("live acceptance separates verified roster paint from the pending payroll gate and renders every roster row", () => {
+  assert.ok(monthly.indexOf("setLoadedScope(requestKey);") < monthly.indexOf("await periodResults"));
+  assert.match(monthly,/const payrollReady = periodPrepared && !periodLoading/);
+  assert.match(monthly,/Firma verisi yüklenemedi/);
+  assert.match(monthly,/Geçmiş dönem ve güncel kart farklı/);
+  assert.match(css,/\.ik-pro-roster-scroll,\.ik-monthly-pro \.ik-leave-roster-list\{max-height:none;height:auto;overflow:visible/);
+  assert.match(css,/\.ik-dashboard-main\{display:grid/);
+  assert.match(monthly,/aria-label="İzin personeli değiştir"/);
+});
+
+ test("two HR editing dialogs reserve a separate footer and avoid truncating names and payment totals", () => {
+  assert.match(monthly,/footer = null/);
+  assert.match(monthly,/ik-dialog-fixed-footer/);
+  assert.match(monthly,/ik-dialog-jump/);
+  assert.match(monthly,/ik-final-payment-hero/);
+  assert.match(monthly,/ik-final-footer/);
+  assert.match(monthly,/ik-permanent-card-disclosure/);
+  assert.match(css,/\.ik-final-payment-hero b\{[^}]*white-space:nowrap/);
+  assert.match(css,/\.payroll-person-rail-list button b\{white-space:normal;overflow:visible;text-overflow:clip/);
+  assert.match(css,/\.ik-dialog-fixed-footer\{flex:0 0 auto/);
+});
+
+test("single card channel and nonsticky modal navigation", () => {
+ assert.match(monthly,/Ödeme Tipi · Personel Kartı/);
+ assert.match(monthly,/!updatePersonnelCard && !paymentChannelConfirmed/);
+ assert.match(css,/\.ik-dialog-jump,\.modal-bg \.prepayroll-dialog \.person-modal-nav\{position:static/);
+});
+
+ test("mixed payment keeps invalid raw bank input and blocks save before normalization", () => {
+   assert.match(monthly,/next\.cash = manual\.valid \? manual\.cash : ""/);
+   assert.ok(monthly.indexOf("const selectedMaster = masterEmployees.find") < monthly.indexOf("const bankBasis = num(editor.bank)"));
+   assert.match(monthly,/if \(!manual\.valid\) return setModalDraft/);
+ });
+
+test("person and final payroll successful writes use only one short auto-dismissed acknowledgement", () => {
+  const person = monthly.slice(monthly.indexOf("const savePerson = async"), monthly.indexOf("const overtimeAmountFor ="));
+  const payroll = monthly.slice(monthly.indexOf("const saveFinalPayrollControl = async"), monthly.indexOf("const openLeave ="));
+  assert.match(person, /savedCard\?\.saved !== true/);
+  assert.match(person, /formMessage: "",\s*changeNote: "",/);
+  assert.match(person, /setNotice\(""\);\s*await refreshAfterWrite\(successMessage\)/);
+  assert.match(payroll, /formMessage: "",\s*\}\)\);\s*setNotice\(""\);\s*const refreshed = await refreshAfterWrite\(\)/);
+  assert.match(monthly, /saveFeedback\?\.phase !== "saved" \|\| saveFeedback\.message !== "Kaydedildi ✓"/);
+  assert.match(monthly, /2200/);
+  assert.match(monthly, /\["refresh-error","write-uncertain"\]/);
+  assert.match(css, /\.ik-operation-feedback\.compact-success/);
+});
+
+test("person card uses separate tab panels with shared draft and navigation-only scroll reset", () => {
+ assert.match(monthly,/aria-selected=\{personCardTab===id\}/);
+ for (const id of ["ik-card-pay","ik-card-identity","ik-card-sgk","ik-card-admin"]) {
+   assert.ok(monthly.includes('hidden={personCardTab !== "'+id+'"}'));
+ }
+ assert.match(monthly,/resetKey=\{\x60\$\{modalDraft.id/);
+ assert.match(monthly,/if \(resetKey && bodyRef.current\) bodyRef.current.scrollTop = 0/);
+ assert.match(css,/\[role="tabpanel"\]\[hidden\]/);
+ assert.match(monthly,/cancelled \|\| operationRef.current \|\| busy \|\| modal/);
+ assert.match(monthly,/sgkRosterTone/);
+ assert.match(css,/\.ik-sgk-missing/);
+});
+
+ test("IK section picker retains all canonical routes and keyboard-accessible modal", () => {
+  assert.match(shell, /className="ik-section-picker"/);
+  assert.match(shell, /SECTION_ICONS/);
+  assert.match(monthly, /onKeyDown=\{onDialogKey\}/);
+  assert.match(monthly, /event\.key === "Escape"/);
+  assert.match(monthly, /className="card ik-pro-log-panel"/);
+  assert.match(monthly, /mergeServerPayrollTotal\(calcRow\(final\), saved\.final\)/);
+  assert.match(monthly, /const needsReview = needsPayrollReview\(row\)/);
 });

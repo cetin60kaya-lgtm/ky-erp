@@ -69,9 +69,7 @@ export const MODULES = [
     label: "İK",
     icon: "ik",
     groups: [
-      { label: "Personel", tabs: [["ozet", "İK Özet", "dashboard"], ["personel-kartlari", "Personel Kartları", "users"]] },
-      { label: "Ücret & İzin", tabs: [["ucret-odeme-plani", "Maaş / Yol / Banka / Elden", "odemeler"], ["mesai-avans", "Mesai / Avans / Kesinti", "takvim"], ["yillik-izin", "Yıllık İzin / İzin Sicili", "takvim"], ["bordro-odeme", "Bordro & Ödeme", "odemeler"]] },
-      { label: "Evrak & Kapanış", tabs: [["sgk-evrak-kontrol", "SGK / Evrak / Ay Sonu", "file-check"]] },
+      { label: "İK Aylık İşlemleri", tabs: [["ozet", "İK Yönetim Merkezi", "dashboard"], ["personel-kartlari", "Personel Kartları", "users"], ["ucret-odeme-plani", "Ücret ve Yan Haklar", "odemeler"], ["mesai-avans", "Mesai ve Mali Hareketler", "takvim"], ["yillik-izin", "İzin Yönetimi", "takvim"], ["bordro-odeme", "Bordro ve Ödeme Merkezi", "odemeler"], ["sgk-evrak-kontrol", "SGK, Evrak ve Dönem Kapanışı", "file-check"]] },
     ],
     hiddenTabs: [
       ["denetim-raporu", "Denetim Raporları", "raporlar"],

@@ -52,7 +52,7 @@ test("desktop dialog sizes never override responsive mode or native inline sizes
     querySelectorAll: () => [element],
   };
   const window = { innerWidth: 1200, innerHeight: 900, matchMedia: () => ({ matches: false }) };
-  const code = runtime.replace(/^import .*\n/, "").replace(/export function /g, "function ");
+  const code = runtime.replace(/^import [^\r\n]*\r?\n/, "").replace(/export function /g, "function ");
   const { applySize, clampOpenDialogs } = runInNewContext(code + "\n({applySize, clampOpenDialogs})", { document, window });
   applySize(element, { width: 900, height: 700 });
   assert.equal(values.get("width")[0], "900px");

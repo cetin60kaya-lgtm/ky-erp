@@ -1,6 +1,6 @@
 import test from "node:test";import assert from "node:assert/strict";
 // @ts-expect-error native mjs has no declaration file
-import {readOfficeTask,readOfficeArchiveTask} from "../../../../TOOLS/isnet/office-live-read.mjs";
+import {readOfficeTask,readOfficeArchiveTask,parseSoapXml,verifyOperation} from "../../../../TOOLS/isnet/office-live-read.mjs";
 const S="http://schemas.xmlsoap.org/soap/envelope/",T="http://tempuri.org/",M="http://schemas.datacontract.org/2004/07/EInvoice.Service.Model",W="http://schemas.xmlsoap.org/wsdl/",X="http://www.w3.org/2001/XMLSchema",B="http://schemas.xmlsoap.org/wsdl/soap/";
 const id="11111111-2222-3333-4444-555555555555",tax="12345678901",jobId="22222222-2222-3333-4444-555555555555",fence="33333333-2222-3333-4444-555555555555";
 const task={jobId,fence,taxCode:tax,source:"INVOICE_IN",page:1,from:"2026-11-01",to:"2026-11-28"};
@@ -11,3 +11,20 @@ const p='<a:PagingResponse><a:PageNumber>1</a:PageNumber><a:RecordsPerPage>20</a
 const item=(extra="")=>'<a:Invoices><a:Invoice><a:ETTN>'+id+'</a:ETTN><a:InvoiceDate>2026-11-19T00:00:00</a:InvoiceDate>'+extra+'</a:Invoice></a:Invoices>';
 test("office agent only fixed production read requests; report contains no tax or document bytes",async()=>{let calls=0;const fetcher=async(url:string,init:any)=>{assert.match(url,/^https:\/\/einvoiceservice\.isnet\.net\.tr\/InvoiceService\//);calls++;if(init.method==="GET")return new Response(wsdl);assert.doesNotMatch(init.body,/SendInvoice|SendDespatch/);if(init.body.includes("<GetCompany"))return new Response(envelope("GetCompany","<a:VknTckn>"+tax+"</a:VknTckn>"));return new Response(envelope("SearchInvoice",item()+p))};const a=await readOfficeTask({...task,source:"COMPANY"},fetcher);assert.equal(a.companyVerified,true);const b=await readOfficeTask(task,fetcher);assert.equal(b.ok,true);assert.deepEqual(b.ids,[id]);assert.doesNotMatch(JSON.stringify(b),new RegExp(tax));assert.ok(calls>=2)});
 test("wrong ETTN or missing original cannot become an upload; PDF absence stays distinct",async()=>{const original='<Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2" xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"><cbc:UUID>'+id+'</cbc:UUID></Invoice>';const fetcher=async(_url:string,init:any)=>{if(init.method==="GET")return new Response(wsdl);return new Response(envelope("SearchInvoice",item("<a:InvoiceXml>"+Buffer.from(original).toString("base64")+"</a:InvoiceXml><a:InvoicePdf/>")))};const f=await readOfficeArchiveTask({...task,ettn:id},fetcher);assert.equal(f.get("result"),"OK");assert.ok(f.get("xml") instanceof Blob);assert.equal(f.get("pdf"),null);const bad=await readOfficeArchiveTask({...task,ettn:crypto.randomUUID()},fetcher);assert.equal(bad.get("result"),"FAILED");assert.equal(bad.get("xml"),null);assert.equal(bad.get("errorCode"),"DOCUMENT_IDENTITY_INVALID")});
+
+test("known read fields follow current WSDL order but missing, duplicate and unknown required fields stay blocked",()=>{const names=["CompanyTaxCode","Ettn","InvoiceDirection","MaxInvoiceDate","MinInvoiceDate","PagingRequest","ResultSet"];const reorder=[names[0],names[2],names[1],...names.slice(3)];const changed=wsdl.replace(fields(names),fields(reorder));assert.deepEqual(verifyOperation(parseSoapXml(changed),"SearchInvoice",names),reorder);assert.throws(()=>verifyOperation(parseSoapXml(changed.replace(fields(["Ettn"]),"")),"SearchInvoice",names),/WSDL_FIELD_ORDER_CHANGED/);assert.throws(()=>verifyOperation(parseSoapXml(changed.replace(fields(["Ettn"]),fields(["Ettn","Ettn"]))),"SearchInvoice",names),/WSDL_FIELD_ORDER_CHANGED/);assert.throws(()=>verifyOperation(parseSoapXml(changed.replace(fields(["Ettn"]),fields(["Ettn"])+'<x:element name="UnknownRequired" type="x:string"/>')),"SearchInvoice",names),/WSDL_REQUIRED_FIELD_CHANGED/);});
+
+test("live WCF BaseRequest extension accepts inherited request order, rejects unknown base and changed base fields",()=>{
+ const names=["CompanyTaxCode","Ettn","InvoiceDirection","MaxInvoiceDate","MinInvoiceDate","PagingRequest","ResultSet"];
+ const base='<x:complexType name="BaseRequest"><x:sequence/></x:complexType>';
+ const inherited=wsdl.replace('<x:complexType name="SearchInvoiceRequest"><x:sequence>'+fields(names)+'</x:sequence></x:complexType>',base+'<x:complexType name="SearchInvoiceRequest"><x:complexContent><x:extension base="m:BaseRequest"><x:sequence>'+fields(names)+'</x:sequence></x:extension></x:complexContent></x:complexType>');
+ assert.notEqual(inherited,wsdl);
+ assert.deepEqual(verifyOperation(parseSoapXml(inherited),"SearchInvoice",names),names);
+ const reordered=[names[0],names[2],names[1],...names.slice(3)];
+ assert.deepEqual(verifyOperation(parseSoapXml(inherited.replace(fields(names),fields(reordered))),"SearchInvoice",names),reordered);
+ assert.throws(()=>verifyOperation(parseSoapXml(inherited.replace('base="m:BaseRequest"','base="t:BaseRequest"')),"SearchInvoice",names),/WSDL_REQUEST_CHANGED/);
+ assert.throws(()=>verifyOperation(parseSoapXml(inherited.replace('base="m:BaseRequest"','base="m:SearchInvoiceRequest"')),"SearchInvoice",names),/WSDL_REQUEST_CHANGED/);
+ assert.throws(()=>verifyOperation(parseSoapXml(inherited.replace(base,base.replace('<x:sequence/>','<x:sequence><x:element name="Unexpected" type="x:string"/></x:sequence>'))),"SearchInvoice",names),/WSDL_REQUIRED_FIELD_CHANGED/);
+ assert.throws(()=>verifyOperation(parseSoapXml(inherited.replace(fields(["Ettn"]),fields(["Ettn","Ettn"]))),"SearchInvoice",names),/WSDL_FIELD_ORDER_CHANGED/);
+ assert.throws(()=>verifyOperation(parseSoapXml(inherited.replace(fields(["Ettn"]),fields(["Ettn"])+'<x:element name="Required" type="x:string"/>')),"SearchInvoice",names),/WSDL_REQUIRED_FIELD_CHANGED/);
+});

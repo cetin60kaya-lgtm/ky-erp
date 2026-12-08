@@ -103,7 +103,7 @@ export function buildProductionCanonicalReport(payload = {}, filters = {}) {
       makineNo: items[0].makineNo, makineAdi: items[0].makineAdi,
       operasyonAdedi: items.length,
       tamamlananModelAdedi: new Set(items.filter((v) => completedModelIds.has(v.modelId)).map((v) => v.modelId)).size,
-      eksik: auditRows.filter((r) => items.some((v) => v.model === r.model && v.baskiBolgesi === r.baskiBolgesi))
+      eksik: auditRows.filter((r) => items.some((v) => v.modelId === r.modelId && v.baskiBolgesi === r.baskiBolgesi))
         .reduce((sum, r) => sum + r.eksik, 0),
     }));
   const operatorRows = group(records, (row) => [row.makinaci, row.vardiya].join("|"))
@@ -116,7 +116,7 @@ export function buildProductionCanonicalReport(payload = {}, filters = {}) {
   const activeMachines = machines.filter((m) => m.isActive !== false).length;
   const todayTotal = records.filter((r) => r.tarih === now).reduce((sum, r) => sum + r.basilan, 0);
   const auditSummary = {
-    acikParti: auditRows.filter((r) => r.durum !== "Tamam" && (r.planlanan > 0 || r.basilan > 0)).length,
+    acikParti: auditRows.filter((r) => !r.legacyApproved && r.durum !== "Tamam" && (r.planlanan > 0 || r.basilan > 0)).length,
     kontrolGereken: auditRows.filter((r) => r.durum === "Kontrol Gerekli").length,
     eksikBolge: auditRows.filter((r) => r.durum === "Eksik Operasyon").length,
     bugunBasilanAdet: todayTotal,

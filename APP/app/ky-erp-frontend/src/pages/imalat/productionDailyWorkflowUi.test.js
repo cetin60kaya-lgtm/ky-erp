@@ -50,10 +50,13 @@ test("Günlük girişte model ID + görsel ve doğru baskı bölgeleri görünü
   assert.match(entry, /Makine No \/ Adı/);
 });
 
-test("Kaydedilmemiş seri satırları varken modal kapanışı onay ister", () => {
-  assert.match(entry, /queue\.length > 0 && !window\.confirm/);
-  assert.match(entry, /if \(saveLock\.current \|\| saving \|\| creatingModel \|\| !queue\.length\) return/);
-  assert.match(entry, /requestId: row\.requestId/);
+test("Seri satırlar kalıcı taslakta korunur; depolama hatasında modal kapanışı onay ister", () => {
+  assert.match(entry, /useProductionDraft\(draftKey\)/);
+  assert.match(entry, /storageError&&queue\.length&&!window\.confirm/);
+  assert.match(entry, /markProductionPending\(current,payload\)/);
+  assert.match(entry, /applyProductionReceipt\(current,payload,result\)/);
+  assert.match(entry, /if \(saveLock\.current \|\| saving \|\| creatingModel \|\| !queue\.length \|\| blocked\) return/);
+  assert.match(entry, /requestId:\s*row\.requestId/);
   assert.match(entry, /onClick=\{saveAll\}/);
 });
 

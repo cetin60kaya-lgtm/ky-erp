@@ -22,7 +22,10 @@ test("imalat raporunda xls olmayan veri xls diye indirilmez, güncel filtre şar
   assert.match(ui, /\.tsv/);
   assert.doesNotMatch(ui, /imalat-denetim-\$\{date\}\.xls/);
   const settings = readFileSync(new URL("./ProductionSettingsPage.jsx", import.meta.url), "utf8");
-  assert.match(settings, /saved.length.*prepared.length/);
+  assert.match(settings, /const changed = prepared\.map/);
+  assert.match(settings, /for \(const \{ row, index \} of changed\)/);
+  assert.match(settings, /\$\{saved\}\/\$\{changed\.length\} değişiklik kaydedildi/);
+  assert.match(settings, /savedSnapshot\.current = confirmedSnapshot/);
   assert.match(settings, /saveLock\.current = true/);
   assert.match(settings, /Değişiklikleri Geri Al/);
   assert.match(settings, /Ana firma seçin|ana firma seçin/);

@@ -53,3 +53,26 @@ test("source-linked draft never becomes an unsigned send candidate by dropping s
  assert.throws(()=>buildTestUblFromOperatorDraft({...invoice,draft:{...invoice.draft,lines:[{...invoice.draft.lines[0],...link},...invoice.draft.lines.slice(1)]}}),/UBL_SOURCE_RECONCILIATION_REQUIRED/);
  assert.throws(()=>buildTestUblFromOperatorDraft({...dispatch,draft:{...dispatch.draft,lines:[{...dispatch.draft.lines[0],...link}]}}),/UBL_SOURCE_RECONCILIATION_REQUIRED/);
 });
+
+test("unsigned TCKN party uses explicit person names and identity scheme for invoice and dispatch",()=>{
+ const person={...sender,taxNo:"00000000000",firstName:"SENTETIK",familyName:"KISI"};
+ for(const input of [invoice,dispatch]){
+  const r=buildTestUblFromOperatorDraft({...input,sender:person});
+  assert.equal(r.sendAllowed,false);
+  assert.match(r.xml,/schemeID="TCKN">00000000000<\/cbc:ID>/);
+  assert.match(r.xml,/<cac:Person><cbc:FirstName>SENTETIK<\/cbc:FirstName><cbc:FamilyName>KISI<\/cbc:FamilyName><\/cac:Person>/);
+  assert.doesNotMatch(r.xml,/schemeID="VKN">00000000000</);
+  assert.throws(()=>buildTestUblFromOperatorDraft({...input,sender:{...person,firstName:undefined}}),/UBL_FIELD_REQUIRED:firstName/);
+  assert.throws(()=>buildTestUblFromOperatorDraft({...input,environment:"PROD" as "TEST",sender:person}),/UBL_TEST_ONLY/);
+ }
+});
+
+test("carrier company dispatch preserves exact saved carrier identity, no fabricated driver",()=>{
+ const input={...dispatch,draft:{...dispatch.draft,driver:"",plate:"",transportMode:"CARRIER",carrier:"SENTETIK TASIMACI",carrierTaxNo:"0000000000"},shipment:{value:"0",currency:"TRY" as const,deliveryAddress:address,carrier:{name:"SENTETIK TASIMACI",taxNo:"0000000000"}}};
+ const r=buildTestUblFromOperatorDraft(input);
+ assert.match(r.xml,/<cac:CarrierParty><cac:PartyIdentification><cbc:ID schemeID="VKN">0000000000/);
+ assert.doesNotMatch(r.xml,/<cac:DriverPerson>|<cbc:LicensePlateID/);
+ assert.equal(r.sendAllowed,false);
+ assert.doesNotThrow(()=>requireProviderUnsignedStructure(new TextEncoder().encode(r.xml),"E_IRSALIYE"));
+ assert.throws(()=>buildTestUblFromOperatorDraft({...input,shipment:{...input.shipment,carrier:{name:"OTHER",taxNo:"0000000000"}}}),/UBL_CARRIER_MISMATCH/);
+});

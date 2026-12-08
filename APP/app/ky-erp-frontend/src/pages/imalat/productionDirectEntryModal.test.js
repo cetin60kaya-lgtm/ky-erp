@@ -34,7 +34,9 @@ test("seri giriş ve son kaydedilenler aynı modal içinde, alt aksiyon sabit", 
   const footer = panel.indexOf('<footer className="pde-modal-footer">', recent);
   assert.ok(modal >= 0 && scroll > modal && queue > scroll && recent > queue && footer > recent);
   assert.match(panel, /onClick=\{saveAll\}/);
-  assert.match(panel, /const \[queue, setQueue\] = useState\(\[\]\)/);
+  assert.match(panel, /useProductionDraft\(draftKey\)/);
+  assert.match(panel, /const queue=draft\.rows/);
+  assert.match(panel, /const setQueue=\(fn,required=false\)=>updateDraft/);
   assert.match(panel, /if \(saving \|\| creatingModel\) return/);
 });
 test("modal kapatıldığında beden scroll ve odak iade edilir", () => {

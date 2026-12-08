@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readIkContractFile as readFileSync } from "../../../app/ky-erp-frontend/src/pages/modules/ik/monthly/ikContractSource.mjs";
 
 const api = readFileSync(new URL("./ik-relational-cloud.ts", import.meta.url), "utf8");
 const front = readFileSync(new URL("../../../app/ky-erp-frontend/src/pages/modules/ik/monthly/IkAdvancedMonthly.jsx", import.meta.url), "utf8");

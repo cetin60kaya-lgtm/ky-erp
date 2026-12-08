@@ -27,7 +27,10 @@ test("0, 1, 50, 100, 101 belge ve son sayfa; filtreli total kaybolmaz", () => {
 });
 test("e-Belge tenant değişiminde liste kalıntısı ve provider sahte bağlantı engellenir", () => {
   const page=readFileSync(new URL("./EBelgeCenterPage.jsx",import.meta.url),"utf8");
-  assert.match(page,/providerDisplayStatus\(provider\)/);
+  const manager=readFileSync(new URL("./EBelgeAdapterManager.jsx",import.meta.url),"utf8");
+  assert.match(page,/<EBelgeAdapterManager key=\{mainCompanySlug\}[^>]*providerStatuses=\{providers\}/);
+  assert.match(manager,/x\.key==="ISNET"&&choice\(x\.key\)\?\.enabled!==false&&provider\(x\)\?\.connected===true/);
+  assert.match(manager,/verified&&providerStatuses\.length\?connected:"—"/);
   assert.match(page,/setPool\(\{ items: \[\], stats: \{\}, total: 0 \}\)/);
   assert.match(page,/setSelectedId\(""\)/);
   assert.match(page,/e-Belge için ana firma seçin/);

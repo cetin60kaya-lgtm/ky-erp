@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { splitPayment } from "../../../shared/ik-payroll-core.mjs";
+import { readIkContractFile as readFileSync } from "../../../app/ky-erp-frontend/src/pages/modules/ik/monthly/ikContractSource.mjs";
 import { dirname, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -61,13 +62,28 @@ test("IK bulk slips are compact ten-up A4 cards with strong cash and total field
   assert.match(page, /<span>AVANS<\/span>/);
   assert.match(page, /<span>KESİNTİ<\/span>/);
   assert.ok(page.includes("ELDEN"));
-  assert.ok(page.includes("GENEL NET · EK DAHİL"));
+  assert.ok(page.includes("TOPLAM TUTAR"));
   assert.ok(page.includes("Personel İmza"));
   assert.ok(page.includes("Ödeme Yapan"));
   assert.match(page, /<span>YOL<\/span>/);
-  assert.match(page, /<span>EK \(KUPON\)<\/span>/);
-  assert.match(page, /GENEL NET · EK DAHİL/);
-  assert.match(page, /GENEL NET ÖDEME \(EK DAHİL\)/);
+  const slips = page.slice(page.indexOf("const slipCardHtml ="),page.indexOf("const slipCss ="));
+  assert.doesNotMatch(slips, /slip\.(mainNet|mainGross|mainBank|mainCash|extra)\b/);
+  assert.doesNotMatch(slips, /EK HARİÇ|EK DAHİL|EK \(KUPON\)/);
+  assert.equal((slips.match(/<span>TOPLAM TUTAR<\/span>/g)||[]).length,2);
+  assert.match(slips, /money\(slip\.gross\)/);
+  assert.match(slips, /money\(slip\.bank\)/);
+  assert.match(slips, /money\(slip\.cash\)/);
+  assert.match(slips, /money\(slip\.extraCoupon\)/);
+  assert.match(slips, /money\(slip\.wageTotal\)/);
+  assert.match(slips, /money\(slip\.fullNet\)/);
+  assert.match(slips, /class="compact-legal"[\s\S]*?<span>BANKA<\/span>[\s\S]*?<div class="cash"><span>ELDEN<\/span>/);
+  assert.match(page, /\.compact-grid \.compact-legal\{grid-column:1\/-1\}/);
+  assert.equal((slips.match(/<span>✂ EK<\/span>/g)||[]).length,2);
+  assert.doesNotMatch(slips, /Toplama dahil|Toplam tutara dahil|slip\.(couponBank|couponCash)\b/);
+  const preview = page.slice(page.indexOf('<div className="print-sheet"><h2>{modal === "fis"'),page.indexOf('<ModalFooter onClose={() => setModal(null)} actions={modal === "fis"'));
+  assert.match(preview, /<span>TOPLAM TUTAR<\/span><b>\{money\(slip\?\.fullNet\)\}/);
+  assert.match(preview, /<span>✂ EK<\/span><b>\{money\(slip\?\.extraCoupon\)\}/);
+  assert.doesNotMatch(preview, /Toplama dahil|Toplam tutara dahil/);
   assert.match(page, /payrollPresentation\(row\)\.reconciled/);
   assert.match(page, /index \+= 10/);
   assert.match(page, /grid-template-rows:repeat\(5,1fr\)/);
@@ -82,7 +98,7 @@ test("IK refresh uses canonical personnel and latest-wins request guard", () => 
 
   assert.match(page, /loadRequestRef = useRef/);
   assert.match(page, /if \(activeRequest\.promise\) \{/);
-  assert.match(page, /if \(!force && activeRequest\.key === requestKey\) return activeRequest\.promise/);
+  assert.match(page, /if \(!afterWrite && activeRequest\.key === requestKey\) return activeRequest\.promise/);
   assert.match(page, /loadRequestRef\.current\.seq !== requestId/);
   assert.match(page, /canonicalEmployeeIds/);
   assert.match(page, /currentIds\.has\(item\.employeeId\)/);
@@ -100,7 +116,7 @@ test("IK reference person stays informational while overtime uses the employee r
 
   assert.match(page, /baseEmployeeId \? rawEmployees\.find/);
   assert.match(page, /const employee = rawEmployees\.find/);
-  assert.match(page, /const baseSalary = num\(employee\.salary\)/);
+  assert.match(page, /const baseSalary = payrollCompensation\(employee, rawEmployees\)\.actualSalary/);
   assert.match(cloud, /async function currentRealSalary/);
   assert.match(cloud, /SELECT base_employee_id,extra_payment_amount FROM ik_person_card_settings/);
   assert.match(cloud, /const real = resolveReferencePay\(employee\.salary, reference\?\.salary/);
@@ -120,7 +136,7 @@ test("payroll print HTML escapes employee-entered text and shows every payment c
   assert.match(page, /escapeHtml\(row\.employee\.code \|\| "-"\)/);
   assert.match(page, /escapeHtml\(row\.employee\.department \|\| "Bölüm yok"\)/);
 
-  for (const label of ["Maaş", "Yol", "EK", "Mesai", "Avans", "Kesinti", "İcra/Haciz", "BANKA", "ELDEN", "GENEL NET"]) {
+  for (const label of ["Maaş", "Yol", "EK", "Mesai", "Avans", "Kesinti", "İcra/Haciz", "BANKA", "ELDEN", "TOPLAM TUTAR"]) {
     assert.ok(page.includes(label), `Eksik fiş/rapor alanı: ${label}`);
   }
 });
@@ -131,7 +147,9 @@ test("payroll print checks bank, cash and earnings without faking a balanced net
 
   assert.match(page, /import \{ payrollPresentation \}/);
   assert.match(page, /function paymentSplitByType\(paymentType, netValue, bankValue = 0, bankDeductionsValue = 0\)/);
-  assert.match(page, /const bank = Math\.min\(Math\.max\(round\(bankPlan - bankDeductions\), 0\), net\)/);
+  assert.match(page, /return coreSplitPayment\(paymentType, netValue, bankValue, bankDeductionsValue\)/);
+  assert.deepEqual(splitPayment("Banka + Elden",1000,800,100),{bank:700,cash:300,mode:"BANKA_ELDEN"});
+  assert.deepEqual(splitPayment("Banka + Elden",1000,2000,0),{bank:1000,cash:0,mode:"BANKA_ELDEN"});
   assert.match(page, /const slipPayment = \(row\) => payrollPresentation\(row\)/);
   assert.match(page, /const autoBalanceFinalPayment = \(\) =>/);
   assert.match(page, /const modalPayment = paymentSplitByType\(modalDraft\.paymentType, preBaseTotals\.net, modalDraft\.bankAmount, movementBankDeductions\)/);
@@ -140,7 +158,7 @@ test("payroll print checks bank, cash and earnings without faking a balanced net
   assert.match(cloud, /PAYMENT_TOTAL_MISMATCH/);
   assert.match(cloud, /PAYMENT_SOURCE_MISMATCH/);
   assert.match(cloud, /function paymentSplitByTypeAndSource/);
-  assert.match(cloud, /bankPlan - bankDeductions/);
+  assert.match(cloud, /return coreSplitPayment\(paymentTypeValue, netValue, bankPlanValue, bankDeductionsValue\)/);
   assert.match(cloud, /calculatePayrollAmounts/);
 });
 
@@ -153,7 +171,8 @@ test("payment list PDF is a compact single-row list and prints one totals row on
   assert.match(page, /const exportPayroll = async \(\) =>/);
   assert.match(page, /excelRows\.push\(\{/);
   assert.match(page, /personel: "TOPLAM"/);
-  assert.match(block, /const rows = payrollRows\.filter/);
+  assert.match(block, /const rows = Array\.isArray\(explicitRows\) \? explicitRows : payrollRows\.filter/);
+  assert.match(page, /await printPayrollReport\(groupRows\)/);
   assert.match(block, /<h1>İK Ödeme Listesi<\/h1>/);
   assert.match(block, /Personel \/ HKN/);
   for (const label of ["Maaş","Yol","EK","Mesai","Avans","Kesinti","İcra/Haciz","Banka","Elden","Net"]) {
@@ -204,21 +223,24 @@ test("bordro Excel exports the same core amounts shown on screen", () => {
 });
 
 
-test("forced refresh waits for an active read before starting the canonical reread", () => {
+test("ordinary refresh serializes active reads; confirmed write refresh supersedes the obsolete snapshot", () => {
   const page = frontend("pages/modules/ik/monthly/IkAdvancedMonthly.jsx");
 
-  assert.match(page, /const load = useCallback\(async \(\{ force = false, silent = false \} = \{\}\) =>/);
-  assert.match(page, /if \(!force && activeRequest\.key === requestKey\) return activeRequest\.promise/);
-  assert.match(page, /await activeRequest\.promise/);
-  assert.match(page, /await load\(\{ force: true \}\)/);
+  assert.match(page, /const load = useCallback\(async \(\{ force = false, silent = false, afterWrite = false \} = \{\}\) =>/);
+  assert.match(page, /if \(!afterWrite && activeRequest\.key === requestKey\) return activeRequest\.promise/);
+  assert.match(page, /const requestId = activeRequest\.seq \+ 1/);
+  assert.match(page, /load\(\{ force: true, silent: true, afterWrite: true \}\)/);
+  assert.match(page, /loadRequestRef\.current\.seq !== requestId \|\| currentDataScopeRef\.current !== requestKey/);
   assert.match(page, /const go = \(target\) => \{[\s\S]*load\(\{ force: true \}\)/);
 });
 
 
-test("serialized refresh stays single-active across period changes", () => {
+test("same-scope reads coalesce; a new period invalidates obsolete responses without waiting", () => {
   const page = frontend("pages/modules/ik/monthly/IkAdvancedMonthly.jsx");
   assert.match(page, /if \(activeRequest\.promise\) \{/);
-  assert.match(page, /try \{ await activeRequest\.promise; \}/);
+  assert.match(page, /if \(!afterWrite && activeRequest\.key === requestKey\) return activeRequest\.promise/);
+  assert.match(page, /const requestId = activeRequest\.seq \+ 1/);
+  assert.match(page, /currentDataScopeRef\.current !== requestKey/);
   assert.match(page, /loadRequestRef\.current\.seq !== requestId/);
 });
 
@@ -246,7 +268,11 @@ test("SGK status no longer forces bank payment or legacy fixed bank amount", () 
 
   assert.doesNotMatch(cloud, /enteredBank \|\| 28075\.5/);
   assert.doesNotMatch(cloud, /sgk === "YOK" \|\| cashOnly/);
-  assert.match(cloud, /const bank = cashOnly \? 0 : bankOnly \? total : Math\.min\(total, enteredBank\)/);
+  assert.match(cloud, /const plan = calculatePermanentPaymentPlan\(salary, road, body\.extraPaymentAmount, Boolean\(text\(body\.baseEmployeeId\)\), requestedPayment, enteredBank\)/);
+  assert.match(cloud, /const split = paymentSplitByTypeAndSource\(paymentType, total, bankPlan\)/);
+  assert.match(cloud, /return coreSplitPayment\(paymentTypeValue, netValue, bankPlanValue, bankDeductionsValue\)/);
+  assert.deepEqual(splitPayment("Elden",49780,28075),{bank:0,cash:49780,mode:"ELDEN"});
+  assert.deepEqual(splitPayment("Banka",49780,28075),{bank:49780,cash:0,mode:"BANKA"});
 });
 
 
@@ -275,7 +301,7 @@ test("IK overview is finance-focused and leaves live attendance operations to PD
   assert.doesNotMatch(page, /Bugün gelmeyen/);
   assert.doesNotMatch(page, /Eksik basım/);
   assert.doesNotMatch(page, /Bugün yıllık izinde/);
-  assert.match(page, /Akıllı İK Kontrol Merkezi/);
+  assert.match(page, /Kontrol ve yapılacak işler/);
   assert.match(page, /Hızlı Finans İşlemleri/);
   assert.match(page, /Giriş\/çıkış, puantaj, vardiya, terminal ve izin hareketleri PDKS bölümündedir/);
   assert.match(page, /Mesai Ekle/);

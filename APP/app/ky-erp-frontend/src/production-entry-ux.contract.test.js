@@ -14,10 +14,12 @@ test("üretim girişi makine ve vardiya tercihini bu istasyonda hatırlar", () =
   assert.match(page, /readProductionEntryPreferences\(activeMainCompany\)/);
 });
 
-test("operatör formu tekrar bilinen model ve makinacıyı elle istemez", () => {
+test("operatör formu modeli sabit tutar, makinacıyı makine/vardiyadan doldurur ve fiş etiketini ayrı tutar", () => {
   assert.match(page, /Model<input value=\{entryModel\?\.modelName/);
-  assert.match(page, /Makinacı<input value=\{entry\.operatorName\} readOnly/);
-  assert.match(page, /readOnly=\{Boolean\(entry\.dispatchNo\)\}/);
+  assert.match(page, /operatorName: operatorFor\(machine, current\.shift\)/);
+  assert.match(page, /operatorName: operatorFor\(machine, nextShift\)/);
+  assert.match(page, /Makinacı<input value=\{entry\.operatorName\}/);
+  assert.match(page, /Bu fişin parti etiketi; asıl irsaliye belgesi değişmez/);
   assert.doesNotMatch(page, /Model<select value=\{entry\.modelId\}/);
 });
 

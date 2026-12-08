@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readIkContractFile as readFileSync } from "../../../app/ky-erp-frontend/src/pages/modules/ik/monthly/ikContractSource.mjs";
 import { dirname, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -12,12 +12,13 @@ test("IK visible navigation is personnel and finance only; PDKS attendance dupli
   const registry = frontend("app/moduleRegistryBase.js");
 
   for (const label of [
-    "İK Özet",
+    "İK Yönetim Merkezi",
     "Personel Kartları",
-    "Maaş / Yol / Banka / Elden",
-    "Mesai / Avans / Kesinti",
-    "Bordro & Ödeme",
-    "SGK / Evrak / Ay Sonu",
+    "Ücret ve Yan Haklar",
+    "Mesai ve Mali Hareketler",
+    "İzin Yönetimi",
+    "Bordro ve Ödeme Merkezi",
+    "SGK, Evrak ve Dönem Kapanışı",
   ]) assert.ok(registry.includes(label), `Eksik İK menüsü: ${label}`);
 
   assert.doesNotMatch(registry, /\["puantaj-izin",\s*"Yıllık İzin \/ Günlük Durum"/);
@@ -100,7 +101,10 @@ test("IK payment outputs keep EK visible and A4 outputs readable", () => {
   assert.match(monthly, /✂ EK/);
   const calculation = frontend("pages/modules/ik/monthly/ikPayrollPresentation.js");
   assert.match(calculation, /const mainNet = net - coupon/);
-  assert.match(monthly, /GENEL NET · EK DAHİL/);
+  const slips = monthly.slice(monthly.indexOf("const slipCardHtml ="), monthly.indexOf("const slipCss ="));
+  assert.equal((slips.match(/<span>TOPLAM TUTAR<\/span><b>\$\{money\(slip\.fullNet\)\}/g)||[]).length, 2);
+  assert.equal((slips.match(/<span>✂ EK<\/span>/g)||[]).length, 2);
+  assert.doesNotMatch(slips, /EK HARİÇ|EK DAHİL|Toplama dahil|Toplam tutara dahil/);
   assert.match(monthly, /index \+= 10/);
   assert.match(monthly, /A4 başına 10 adet kesimli toplu ödeme fişi/);
 });

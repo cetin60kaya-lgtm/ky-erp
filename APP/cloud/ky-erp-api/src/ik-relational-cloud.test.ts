@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import {
+  calculatePermanentPaymentPlan,
+  projectIkPermanentPlans,
+  IK_PERSON_CARD_VERSION_GUARD_SQL,
   canonicalHrCompanyId,
   hrDateOnly,
   hrTodayIstanbul,
@@ -13,6 +17,8 @@ import {
   calculatePayrollAmounts,
   resolveReferencePay,
   resolveMonthlyExtra,
+  resolveMonthlyPaymentSource,
+  projectOpenPaymentChannel,
   validatePayrollBatchTransition,
 } from "./ik-relational-cloud.ts";
 
@@ -294,4 +300,60 @@ test("half-day public holiday deducts only half a leave day when the weekday is 
   assert.equal(result.dayDetails[0]?.status, "PARTIAL");
   assert.equal(result.dayDetails[1]?.counted, 0);
   assert.equal(result.dayDetails[1]?.status, "EXCLUDED");
+});
+
+
+test("permanent payroll plan includes EK exactly once and uses a single payment split", () => {
+  assert.deepEqual(calculatePermanentPaymentPlan(36000, 1000, 500, false, "Elden", 30000), { bank: 0, cash: 37500, paymentType: "Elden" });
+  assert.deepEqual(calculatePermanentPaymentPlan(36000, 1000, 500, false, "Banka", 30000), { bank: 37500, cash: 0, paymentType: "Banka" });
+  assert.deepEqual(calculatePermanentPaymentPlan(36000, 1000, 500, false, "BANKA_ELDEN", 30000), { bank: 30000, cash: 7500, paymentType: "Banka + Elden" });
+  assert.deepEqual(calculatePermanentPaymentPlan(36500, 1000, 500, true, "Elden", 30000), { bank: 0, cash: 37500, paymentType: "Elden" });
+  assert.deepEqual(calculatePermanentPaymentPlan(100, 0, 0, false, "BANKA_ELDEN", 200), { bank: 100, cash: 0, paymentType: "Banka + Elden" });
+});
+
+test("master and historical payment projections share the selected channel and reference EK", () => {
+ const employee={id:"synthetic",salary:55000,roadAllowance:1680,extraPaymentAmount:0,bankPaymentType:"Elden",paymentType:"Banka + Elden",bankAmount:30000,cashAmount:25000};
+ const [master]=projectIkPermanentPlans([employee]);
+ assert.equal(master.paymentType,"Elden");assert.equal(master.bankAmount,0);assert.equal(master.cashAmount,56680);
+ const historical=applyHistoricalEmployeeValues(employee,[{employee_id:"synthetic",field_name:"bankPaymentType",old_value:"Banka",effective_date:"2026-12-07"}],"2026-10-31");
+ const [october]=projectIkPermanentPlans([historical]);
+ assert.equal(october.paymentType,"Banka");assert.equal(october.bankAmount,56680);assert.equal(october.cashAmount,0);
+ const linked=projectIkPermanentPlans([{id:"reference",salary:40000,bankPaymentType:"Banka"},{id:"linked",salary:42000,baseEmployeeId:"reference",extraPaymentAmount:2000,roadAllowance:1000,bankPaymentType:"Elden"}])[1];
+ assert.equal(linked.effectiveBaseSalary,40000);assert.equal(linked.effectiveExtra,2000);assert.equal(linked.cashAmount,43000);
+});
+
+test("card version guard aborts the transaction for stale, missing and foreign tenant rows", () => {
+ const db = new DatabaseSync(":memory:");
+ try {
+  db.exec("CREATE TABLE hr_monthly_employees (id TEXT PRIMARY KEY,main_company_id TEXT NOT NULL,full_name TEXT NOT NULL,updated_at TEXT); CREATE TABLE ik_person_card_settings(employee_id TEXT PRIMARY KEY,main_company_id TEXT NOT NULL,updated_at TEXT); CREATE TABLE history(value TEXT); INSERT INTO hr_monthly_employees VALUES('synthetic','firm','Synthetic','v2'); INSERT INTO ik_person_card_settings VALUES('synthetic','firm','v2');");
+  for (const [id,firm,version] of [["synthetic","firm","v1"],["missing","firm","v2"],["synthetic","other","v2"]]) {
+    db.exec("BEGIN");
+    db.exec("INSERT INTO history VALUES('must roll back')");
+    assert.throws(()=>db.prepare(IK_PERSON_CARD_VERSION_GUARD_SQL).run(id,firm,id,firm,version,version));
+    db.exec("ROLLBACK");
+  }
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM history").get()?.n,0);
+  db.exec("BEGIN");
+  db.prepare(IK_PERSON_CARD_VERSION_GUARD_SQL).run("synthetic","firm","synthetic","firm","v2","v2");
+  db.exec("INSERT INTO history VALUES('confirmed'); COMMIT");
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM history").get()?.n,1);
+ } finally { db.close(); }
+});
+
+ test("open monthly payment channel follows the effective card unless a different channel is explicitly confirmed", () => {
+  assert.deepEqual(resolveMonthlyPaymentSource("Elden", 0, {paymentType:"BANKA_ELDEN", bankPlan:22000}), {paymentType:"Elden",bankPlan:0,source:"PERIOD_PLAN",reviewRequired:true});
+  assert.deepEqual(resolveMonthlyPaymentSource("Elden", 0, {paymentType:"BANKA_ELDEN", bankPlan:22000,paymentChannelConfirmed:true}), {paymentType:"Elden",bankPlan:0,source:"PERIOD_PLAN",reviewRequired:true});
+  assert.deepEqual(resolveMonthlyPaymentSource("Elden", 0, null), {paymentType:"Elden",bankPlan:0,source:"PERIOD_PLAN",reviewRequired:false});
+  assert.deepEqual(resolveMonthlyPaymentSource("Banka + Elden", 20000, {paymentType:"BANKA_ELDEN",bankPlan:19000}), {paymentType:"Banka + Elden",bankPlan:19000,source:"MONTH_OVERRIDE",reviewRequired:false});
+  assert.equal(resolveMonthlyPaymentSource("Banka",50000,{paymentType:"Elden",bankPlan:0}).reviewRequired,true);
+});
+
+test("open period shares master routing without changing dated wages; frozen history stays intact", () => {
+ const past={id:"synthetic",salary:55000,roadAllowance:1680,bankPaymentType:"Banka + Elden",bankAmount:22405.5,cashAmount:34274.5};
+ const master={...past,salary:60000,bankPaymentType:"Elden",bankAmount:0,cashAmount:61680};
+ const [open]=projectIkPermanentPlans([projectOpenPaymentChannel(past,master,false)]);
+ assert.equal(open.salary,55000);assert.equal(open.bankAmount,0);assert.equal(open.cashAmount,56680);assert.equal(open.paymentType,"Elden");
+ assert.deepEqual(projectOpenPaymentChannel(past,master,true),past);
+ const [bank]=projectIkPermanentPlans([projectOpenPaymentChannel(past,{...master,bankPaymentType:"Banka"},false)]);
+ assert.equal(bank.bankAmount,56680);assert.equal(bank.cashAmount,0);
 });

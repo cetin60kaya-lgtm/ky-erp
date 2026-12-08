@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readIkContractFile as readFileSync } from "../../../app/ky-erp-frontend/src/pages/modules/ik/monthly/ikContractSource.mjs";
 import { dirname, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -29,7 +29,11 @@ test("accountant review is required before period lock, even for generated payro
 test("save only period payroll: approved bank and cash remain a single balanced final control", () => {
   assert.match(frontend, /desired\.bank = manual\.bank/);
   assert.match(frontend, /desired\.cash = manual\.cash/);
-  assert.match(frontend, /editor\.paymentType = manual\.paymentType/);
+  assert.match(frontend, /editor\.paymentType = masterEmployees\.find/);
+  assert.match(frontend, /!updatePersonnelCard && !paymentChannelConfirmed/);
+  assert.match(backend, /PAYMENT_CHANNEL_CARD_REQUIRED/);
+  assert.match(backend, /projectOpenPaymentChannel/);
+  assert.match(frontend, /next\.cash = manual\.valid \? manual\.cash : ""/);
   assert.match(backend, /"PAYMENT_TOTAL_MISMATCH"/);
   assert.match(frontend, /updatePersonnelCard,/);
 });

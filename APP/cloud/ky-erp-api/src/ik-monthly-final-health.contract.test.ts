@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readIkContractFile as readFileSync } from "../../../app/ky-erp-frontend/src/pages/modules/ik/monthly/ikContractSource.mjs";
 import { dirname, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -15,13 +15,13 @@ test("monthly IK exposes one canonical seven-tab workspace", () => {
   const finance = frontend("pages/modules/ik/monthly/IkFinancePage.jsx");
 
   for (const tab of [
-    "İK Özet",
+    "İK Yönetim Merkezi",
     "Personel Kartları",
-    "Maaş / Yol / Banka / Elden",
-    "Mesai / Avans / Kesinti",
-    "Yıllık İzin / İzin Sicili",
-    "Bordro & Ödeme",
-    "SGK / Evrak / Ay Sonu",
+    "Ücret ve Yan Haklar",
+    "Mesai ve Mali Hareketler",
+    "İzin Yönetimi",
+    "Bordro ve Ödeme Merkezi",
+    "SGK, Evrak ve Dönem Kapanışı",
   ]) assert.ok(registry.includes(tab), `Eksik İK sekmesi: ${tab}`);
 
   assert.doesNotMatch(app, /IkPersonnelFinancePage/);
@@ -153,13 +153,15 @@ test("current monthly movement source recalculates period override, but paid and
   assert.match(page, /sourceChangedSinceSave: Boolean\(saved\.sourceChangedSinceSave\)/);
 });
 
-test("monthly employee and modal scroll selections restore without changing canonical employee data", () => {
+test("monthly employee selection persists, while editing dialogs start at the top without changing canonical data", () => {
   const page = frontend("pages/modules/ik/monthly/IkAdvancedMonthly.jsx");
   const css = frontend("pages/modules/ik/monthly/ik.monthly.pro.css");
   assert.match(page, /ikSelectedPersonKey/);
   assert.match(page, /readIkSelectedPerson\(companyId, period\)/);
-  assert.match(page, /ik\.payroll-scroll\.v1/);
-  assert.match(page, /ik\.person-scroll\.v1/);
+  assert.match(page, /main\.scrollTop = 0/);
+  assert.match(page, /scrollKey=""/);
+  assert.doesNotMatch(page, /ik\.person-scroll\.v1/);
+  assert.match(css, /\.ik-dialog-jump,\.modal-bg \.prepayroll-dialog \.person-modal-nav\{position:static/);
   assert.match(page, /size="wide personnel-card-dialog"/);
   assert.match(css, /\.modal-bg \.modal\.personnel-card-dialog/);
   assert.match(css, /\.ik-permanent-card-action/);
@@ -191,7 +193,7 @@ test("every authorized company account reads one canonical personnel and monthly
 test("when another user changes HR data, a modal never silently overwrites a pending draft", () => {
   const monthly = frontend("pages/modules/ik/monthly/IkAdvancedMonthly.jsx");
   assert.match(monthly, /const refreshed = await load\(\{ force: true, silent: true \}\)/);
-  assert.match(monthly, /if \(modal\) setNotice\("Başka oturumda İK verileri güncellendi/);
+  assert.match(monthly, /if \(cancelled \|\| operationRef.current \|\| busy \|\| modal\) \{[\s\S]*?setNotice\(previous => previous \|\| "Başka oturumda İK verileri güncellendi[\s\S]*?return;[\s\S]*?const refreshed = await load/);
   assert.doesNotMatch(monthly, /if \(busy \|\| modal\) return/);
   assert.match(monthly, /expectedVersion: modalDraft\.version/);
   assert.match(monthly, /expectedPayrollVersion: modalDraft\.payrollVersion/);
@@ -203,7 +205,8 @@ test("permanent fixed EK wins over stale open-month override while paid and clos
   assert.match(api, /const sourceChangedAt = \[/);
   assert.match(api, /text\(employee\.cardUpdatedAt\)/);
   assert.match(api, /text\(reference\?\.updatedAt\)/);
-  assert.match(api, /const newerPermanentSource = Boolean\(row && savedControlAt && sourceChangedAt > savedControlAt\)/);
+  assert.match(api, /relatedChanges\.filter\(change => hrDateOnly\(change\.effective_date\) <= periodEnd\)/);
+  assert.match(api, /const newerPermanentSource = Boolean\(row && savedControlAt && effectiveChangeAt > savedControlAt\)/);
   assert.match(api, /const monthlyOverride = Boolean\(row && !newerPermanentSource &&/);
   assert.match(api, /const currentExtra = resolveMonthlyExtra\(extra, row\?\.premiumAmount, monthlyOverride/);
   assert.match(api, /latestMonthPlan\?\.allowMonthlyZeroExtra === true/);

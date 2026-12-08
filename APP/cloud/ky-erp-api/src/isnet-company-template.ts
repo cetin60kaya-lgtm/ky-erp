@@ -60,6 +60,26 @@ async function profileBytes(c:Context<Env>,tenant:string,p:Row){
  if(p.source!=="XML_UPLOAD"||!key.startsWith("e-belge/isnet-company-template/"+tenant+"/"))throw Error("Şablon kaynak kapsamı geçersiz.");
  const blob=await c.env.FILES.get(key);if(!blob||blob.size>MAX)throw Error("Kayıtlı XML okunamadı.");return new Uint8Array(await blob.arrayBuffer())
 }
+// Private, replaceable preview acceleration only. The original archive is still the authority
+// during setup and approval. A cache hit must match the already approved immutable XML digest.
+async function approvedPreviewBytes(c:Context<Env>,tenant:string,kind:string,p:Row){
+ if(p.source!=="ARCHIVE"||!p.approvedAt)return profileBytes(c,tenant,p);
+ if(!kindOk(kind)||p.kind!==kind||!/^([a-f0-9]{64})$/.test(clean(p.xmlHash)))throw Error("Onaylı şablon önizleme kimliği geçersiz.");
+ const key="e-belge/isnet-preview-cache/"+encodeURIComponent(tenant)+"/"+kind+".xml";
+ try{
+  const cached=await c.env.FILES.get(key);
+  if(cached&&cached.size>0&&cached.size<=MAX&&cached.customMetadata?.xmlHash===p.xmlHash){
+   const bytes=new Uint8Array(await cached.arrayBuffer());
+   if(await hash(bytes)===p.xmlHash)return bytes;
+  }
+ }catch{/* A cache outage must not block the verified original archive. */}
+ const bytes=await profileBytes(c,tenant,p);
+ if(await hash(bytes)!==p.xmlHash)throw Error("Şablon XML içeriği değişmiş.");
+ validateXml(bytes,p.issuerTaxNo,kind);
+ // One replaceable object per tenant and kind; never create an independent archive.
+ try{await c.env.FILES.put(key,new Uint8Array(bytes),{httpMetadata:{contentType:"application/xml",cacheControl:"private, no-store"},customMetadata:{xmlHash:p.xmlHash}})}catch{/* Preview still works from the verified source. */}
+ return bytes
+}
 export async function activeIsnetTemplate(c:Context<Env>,tenant:string,issuer:string,kind:string){
  const s=(await state(c,tenant,kind)).value,p=s.active;
  if(!p)return null;
@@ -111,7 +131,7 @@ export function registerIsnetCompanyTemplateRoutes(app:Hono<Env>){
  app.get("/api/e-belge/visual-profiles/isnet/:kind/xml",async c=>{
   const a=await permit(c,"GET"),kind=c.req.param("kind");if(!a||!kindOk(kind))return c.json(failure("Şablon okuma yetkisi gerekli."),403);
   try{const s=(await state(c,a.tenant,kind)).value,p=c.req.query("pending")==="1"?s.pending:s.active;if(!p||p.issuerTaxNo!==a.issuer||Number(c.req.query("revision"))!==p.revision)throw Error("Şablon sürümü veya kimliği uyuşmuyor.");
-   const bytes=await profileBytes(c,a.tenant,p);if(await hash(bytes)!==p.xmlHash)throw Error("Şablon XML içeriği değişmiş.");validateXml(bytes,a.issuer,kind);
+   const bytes=c.req.query("pending")==="1"?await profileBytes(c,a.tenant,p):await approvedPreviewBytes(c,a.tenant,kind,p);if(await hash(bytes)!==p.xmlHash)throw Error("Şablon XML içeriği değişmiş.");validateXml(bytes,a.issuer,kind);
    return new Response(new Uint8Array(bytes),{headers:{"Content-Type":"application/xml","Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","Content-Disposition":"attachment; filename=sample.xml"}})
   }catch(e){return c.json(failure((e as Error).message||"Şablon XML okunamadı."),409)}
  });
