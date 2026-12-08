@@ -16,3 +16,12 @@ export function selectMonthlyOutputRows(rows, group, selectedIds, action) {
     : group === "CASH" ? rows.filter(row => row.cash > 0) : rows;
   return action === "BANK_LIST" ? selected.filter(row => row.bank > 0 && row.saved?.status !== "PAID") : selected;
 }
+
+// Current master roster is independent of the selected historical payroll month.
+export function isCurrentPersonnel(employee = {}, today) {
+  const status = [employee.status, employee.activePassive, employee.active_passive].map(value => String(value || "").toLocaleUpperCase("tr-TR").replaceAll("İ","I")).join(" ");
+  if (/(?:PASIF|PASSIVE|INACTIVE|TERMINATED|EXITED|AYRILMIS|AYRILMIŞ)/.test(status)) return false;
+  const exit = String(employee.exitDate || employee.exit_date || "").slice(0,10);
+  const hire = String(employee.startDate || employee.hireDate || employee.hire_date || "").slice(0,10);
+  return !(exit && exit <= today) && !(hire && hire > today);
+}

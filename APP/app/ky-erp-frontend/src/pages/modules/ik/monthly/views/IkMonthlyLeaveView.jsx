@@ -2,7 +2,8 @@
 export default function IkMonthlyLeaveView({ EmptyRow, LogTable, MONTHS, addDateDays, busy, cancelLeave, durationLabel, editFromLog, editLeavePlan, employeeHireDate, exportRowsToExcelFile, filters, financeKey, istanbulDateKey, leaveCashDraft, leaveCenter, leaveCenterWarning, leaveDeskTab, leaveDetailPlanId, leavePlanStatusLabel, leaveProfileDraft, leaveRoster, leaveSelected, load, masterLeaves, money, num, openLeave, policyDraft, printLeaveForm, quickLeaveDraft, quickLeavePreview, runQuickLeavePreview, safeList, saveLeaveCashRequest, saveLeavePolicy, saveLeaveProfile, saveQuickLeave, scopedLogs, setLeaveCashDraft, setLeaveDeskTab, setLeaveDetailPlanId, setLeaveProfileDraft, setModal, setPolicyDraft, setQuickLeaveDraft, setQuickLeavePreview, setSelectedId, sgkLabel, sgkRosterTone, updateLeaveCashRequestStatus, upper, year }) {
     const today = istanbulDateKey();
     const plans = safeList(leaveCenter.plans).filter((item) => item.status !== "CANCELLED");
-    const currentPlans = plans.filter((item) => item.startDate <= today && item.endDate >= today);
+    const currentIds = new Set(leaveRoster.map(item => item.id));
+    const currentPlans = plans.filter((item) => currentIds.has(item.employeeId) && item.startDate <= today && item.endDate >= today);
     const person = leaveSelected;
     const personPlans = person
       ? plans.filter((item) => item.employeeId === person.id).sort((a, b) => String(b.startDate).localeCompare(String(a.startDate)))
@@ -10,15 +11,15 @@ export default function IkMonthlyLeaveView({ EmptyRow, LogTable, MONTHS, addDate
     const personCashRequests = person
       ? safeList(leaveCenter.cashRequests).filter((item) => item.employeeId === person.id)
       : [];
-    const waitingApprovals = plans.filter((item) => item.status === "PLANNED");
-    const deficitPeople = safeList(leaveCenter.employees).filter((item) => num(item.balance) < 0);
-    const missingBirthDates = safeList(leaveCenter.employees).filter((item) => !item.birthDate);
+    const waitingApprovals = plans.filter((item) => currentIds.has(item.employeeId) && item.status === "PLANNED");
+    const deficitPeople = safeList(leaveCenter.employees).filter((item) => currentIds.has(item.id) && num(item.balance) < 0);
+    const missingBirthDates = safeList(leaveCenter.employees).filter((item) => currentIds.has(item.id) && !item.birthDate);
     const selectedPlan = personPlans.find((item) => item.id === leaveDetailPlanId) || personPlans[0] || null;
     const personOtherLeaves = person
       ? masterLeaves.filter((item) => item.employeeId === person.id && !financeKey(item.recordType || item.type).includes("YILLIK"))
       : [];
     const departmentPlans = person
-      ? plans.filter((item) => item.employeeId !== person.id && item.department && item.department === person.department && item.endDate >= today)
+      ? plans.filter((item) => currentIds.has(item.employeeId) && item.employeeId !== person.id && item.department && item.department === person.department && item.endDate >= today)
       : [];
     const personConflicts = person
       ? safeList(leaveCenter.conflicts).filter((item) => safeList(item.people).includes(person.fullName))
