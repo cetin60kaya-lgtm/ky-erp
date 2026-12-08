@@ -883,21 +883,22 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     || leaveRoster[0]
     || null;
 
+  const leaveSelectedId = leaveSelected?.id || "";
+  const leaveBirthDate = leaveSelected?.birthDate || "";
+  const leaveEntitlement = leaveSelected?.recordedEntitlement ?? leaveSelected?.annualLeaveEntitlement ?? "";
+  const leaveCarryover = leaveSelected?.annualCarryover ?? leaveSelected?.annualLeaveCarryover ?? "";
   useEffect(() => {
-    if (!leaveSelected) return;
+    if (!leaveSelectedId) return;
+    setLeaveProfileDraft({ birthDate: leaveBirthDate, annualLeaveEntitlement: leaveEntitlement, annualLeaveCarryover: leaveCarryover, adjustmentDays: "", adjustmentReason: "" });
+  }, [companyId, year, leaveSelectedId, leaveBirthDate, leaveEntitlement, leaveCarryover]);
+
+  useEffect(() => {
     const today = istanbulDateKey();
-    setLeaveProfileDraft({
-      birthDate: leaveSelected.birthDate || "",
-      annualLeaveEntitlement: leaveSelected.recordedEntitlement ?? leaveSelected.annualLeaveEntitlement ?? "",
-      annualLeaveCarryover: leaveSelected.annualCarryover ?? leaveSelected.annualLeaveCarryover ?? "",
-      adjustmentDays: "",
-      adjustmentReason: "",
-    });
     setQuickLeaveDraft({ startDate: today, returnDate: addDateDays(today, 1), status: "APPROVED", note: "", advanceLeaveApproved: false, advanceLeaveReason: "" });
     setQuickLeavePreview(null);
     setLeaveCashDraft({ requestType: "ACTIVE_EMPLOYMENT_REQUEST", requestDate: today, requestedDays: "", note: "" });
     setLeaveDetailPlanId("");
-  }, [leaveSelected]);
+  }, [companyId, year, leaveSelectedId]);
 
   const movements = useMemo(() => rawAdjustments
     .map((item) => ({ ...item, type: normalizeFinanceType(item.adjustmentType || item.type) }))
@@ -1999,7 +2000,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
   const saveLeave = async () => {
     if (leaveCenterWarning && modal === "yillik") return setNotice(leaveCenterWarning);
     if (!modalDraft.employeeId) return setNotice("Personel secilmeden kayit yapilamaz.");
-    if (modal === "yillik" && (!modalDraft.startDate || !modalDraft.endDate)) return setNotice("Izin baslangic ve bitis tarihleri zorunludur.");
+    if (modal === "yillik" && (!modalDraft.startDate || !modalDraft.endDate || modalDraft.endDate <= modalDraft.startDate)) return setNotice("İzne çıkış ve işe dönüş tarihlerini kontrol edin.");
     if (modal === "gunluk" && !selectedDays.length) return setNotice("Gun secilmeden kayit yapilamaz.");
     if (modal === "gunluk" && modalDraft.payrollEffect !== "Yok") return setNotice("Gunluk durum kaydi bordro kesintisi yapmaz. Devamsizlik icin Mesai / Avans / Kesinti ekranindaki Devamsizlik Kesintisi kullanilmalidir.");
     if (!beginOperation()) return;
@@ -2007,7 +2008,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       const recordType = modal === "yillik" ? modalDraft.leaveType : modalDraft.statusType;
       const officialLeave = modal === "yillik" || ["Rapor", "Normal izin", "Ucretsiz izin", "Dogum izni", "Olum izni"].includes(recordType);
       if (officialLeave) {
-        const preview = modal === "yillik" ? (leavePreview || await previewIkAdvancedLeave({ mainCompanyId: companyId, ...modalDraft, returnDate: modalDraft.endDate, recordType })) : null;
+        const preview = modal === "yillik" ? (await previewIkAdvancedLeave({ mainCompanyId: companyId, ...modalDraft, returnDate: modalDraft.endDate, recordType })) : null;
         if (preview?.hasCriticalConflict) return setNotice("Bu personelin ayni tarihlerde baska izin kaydi var. Kayit engellendi.");
         let advanceLeaveReason = "";
       if (modal === "yillik" && modalDraft.status !== "PLANNED" && num(preview?.annualExcessDays) > 0) {
@@ -2067,6 +2068,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       return undefined;
     }
     const seq = ++leaveAutoPreviewSeq.current;
+    setLeavePreview(null);
     const timer = window.setTimeout(async () => {
       try {
         const result = await previewIkAdvancedLeave({
@@ -2087,7 +2089,10 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
         setNotice(error?.message || "İzin günleri hesaplanamadı. Tarihleri kontrol edip tekrar deneyin.");
       }
     }, 220);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      if (leaveAutoPreviewSeq.current === seq) leaveAutoPreviewSeq.current++;
+    };
   }, [modal, modalDraft.id, modalDraft.employeeId, modalDraft.startDate, modalDraft.endDate, modalDraft.leaveType, companyId]);
 
   const saveLeavePolicy = async () => {
@@ -2131,9 +2136,10 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
   const saveQuickLeave = async () => {
     if (leaveCenterWarning) return setNotice(leaveCenterWarning);
     if (!leaveSelected?.id) return setNotice("Önce personel seçin.");
+    if (!quickLeaveDraft.startDate || !quickLeaveDraft.returnDate || quickLeaveDraft.returnDate <= quickLeaveDraft.startDate) return setNotice("İzne çıkış ve işe dönüş tarihlerini kontrol edin.");
     if (!beginOperation()) return;
     try {
-      const preview = quickLeavePreview || await previewIkAdvancedLeave({
+      const preview = await previewIkAdvancedLeave({
         mainCompanyId: companyId,
         employeeId: leaveSelected.id,
         startDate: quickLeaveDraft.startDate,
@@ -2164,8 +2170,11 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       });
       setQuickLeavePreview(null);
       setLeaveDetailPlanId(saved?.planId || "");
-      setNotice("Yıllık izin kaydı gün gün hesaplanarak kaydedildi.");
-      await refreshAfterWrite();
+      const refreshed = await refreshAfterWrite();
+      if (refreshed) {
+        setQuickLeaveDraft(old => ({...old, note:"", advanceLeaveApproved:false, advanceLeaveReason:""}));
+        setNotice("Yıllık izin kaydı gün gün hesaplanarak kaydedildi.");
+      }
     } catch (error) { handleWriteFailure(error);
       setNotice(error?.message || "Yıllık izin kaydedilemedi.");
     } finally {
@@ -2189,8 +2198,8 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
         adjustmentDate: istanbulDateKey(),
         userName: user?.fullName || user?.name || user?.email || "IK",
       });
-      setNotice("İzin hesabı, doğum tarihi ve gerekçeli bakiye bilgileri kaydedildi.");
-      await refreshAfterWrite();
+      setLeaveProfileDraft(old => ({...old, adjustmentDays:"", adjustmentReason:""}));
+      if (await refreshAfterWrite()) setNotice("İzin hesabı, doğum tarihi ve gerekçeli bakiye bilgileri kaydedildi.");
     } catch (error) { handleWriteFailure(error);
       setNotice(error?.message || "İzin hesap ayarları kaydedilemedi.");
     } finally {
@@ -2398,7 +2407,9 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       const receipt = await verifyIkAdvancedDocumentStorage({mainCompanyId:companyId});
       if(currentDataScopeRef.current!==scope)return;
       setData(previous=>({...previous,fileHubPersonnelStorage:receipt}));
-      setNotice("Özel File Hub klasörü doğrulandı. Fiziksel yazma ilk gerçek evrak kaydında doğrulanır.");
+      setNotice(receipt?.state === "FOLDER_VERIFIED" && receipt.providerVerified === true
+        ? "Özel File Hub klasörü doğrulandı. Fiziksel yazma ilk gerçek evrak kaydında doğrulanır."
+        : "Özel File Hub klasör erişimi doğrulanmadı. Atama ve sağlayıcı durumunu kontrol edin.");
     } catch(error) {
       if(currentDataScopeRef.current!==scope)return;
       setData(previous=>({...previous,fileHubPersonnelStorage:{state:"UNKNOWN",providerVerified:false}}));
@@ -2427,12 +2438,19 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
             : "Ay sonu kontrolü",
       });
       setData((old) => ({ ...old, close: { ...(old.close || {}), ...result }, checks: result?.checks || old.checks }));
+      if (lock || unlock) {
+        if (result?.isLocked !== lock || Number(result?.year) !== year || Number(result?.month) !== month) {
+          setRefreshBlocked(true);
+          setNotice("Dönem kilidi sonucu doğrulanamadı. Tekrar işlem yapmadan önce yenileyin.");
+          return;
+        }
+        if (!(await refreshAfterWrite())) return;
+      }
       setNotice(lock
         ? "Ay kilitlendi. Düzenleme kapandı; çıktılar alınabilir."
         : unlock
           ? "Ay kilidi açıldı. Bordro ve aylık kaynaklar yeniden düzenlenebilir."
           : "Ay sonu kontrolü çalıştırıldı.");
-      if (lock || unlock) await refreshAfterWrite();
     } catch (error) { handleWriteFailure(error);
       setNotice(error?.message || (lock ? "Ay kilitlenemedi." : unlock ? "Ay kilidi açılamadı." : "Ay sonu kontrolü çalışmadı."));
     } finally {
@@ -3022,9 +3040,10 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
           : null;
     return (
       <div className="filters ik-essential-filters">
-        <div className="ik-search-filter"><label>{third}</label><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Ad, kod, kart no" /></div>
+        <div className="ik-search-filter"><label>{third}</label><input aria-label={third} disabled={operationBusy} value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Ad, kod, kart no" /></div>
         {fourthControl}
         {fifthControl}
+        <button className="btn ik-filter-reset" disabled={operationBusy} onClick={() => {setSearch("");setEmployeeStatusFilter("ALL");setSgkFilter("ALL");setMovementTypeFilter("ALL");setMovementEffectFilter("ALL");setPayrollPaymentFilter("ALL");setPayrollStatusFilter("ALL");setDocumentFilter("ALL");}}>Filtreleri Temizle</button>
         <button className="btn" disabled={readBusy || operationBusy} onClick={() => load({ force: true })}>{readBusy ? "Yükleniyor" : "Yenile"}</button>
       </div>
     );
