@@ -5,6 +5,7 @@ import {createOperatorLivePreparation,nextOperatorLivePreparation,settleOperator
 import {authorizeOfficeDevice,heartbeatOfficeDevice} from "./isnet-office-coordinator.ts";
 import {nextLiveOfficeSend,grantQueuedLiveSend,settleQueuedLiveSend,nextLiveReconcileTask,acceptLiveReconcileOriginal,liveSendStatus} from "./isnet-prod-send-queue.ts";
 import {LIVE_SEND_CONTRACT_SHA256} from "./isnet-live-send-contract.ts";
+import {expectedOfficialQr} from "./isnet-official-qr.ts";
 const sha=async(v:string)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(v))),x=>x.toString(16).padStart(2,"0")).join("");
 class DB{
  sql=new DatabaseSync(":memory:");
@@ -83,7 +84,7 @@ test("post-send exact provider ETTN readback imports original only after final d
  assert.equal(pending.state,"WAITING");assert.equal(calls,0);assert.equal((await liveSendStatus(f.db,f.tenant,f.id))?.finalStatusVerified,false);
  const later=now+61000,lease=(await heartbeatOfficeDevice(f.db,f.d,later,null,1,1)).lease!;const next=await nextLiveReconcileTask(f.db,f.bucket,lease,later);assert.ok(next);
  const form=readbackForm(next,f.original);const result=await acceptLiveReconcileOriginal(f.db,f.bucket,lease,form,intake,later);
- assert.equal(result.state,"COMPLETE");assert.equal(calls,1);
+ assert.equal(result.state,"WAITING");assert.equal(calls,1);
  const view=await liveSendStatus(f.db,f.tenant,f.id);assert.equal(view?.finalStatusVerified,true);assert.equal(view?.readback?.canonicalIntake,true);assert.equal(view?.readback?.driveArchiveVerified,false);assert.equal(view?.readback?.qrVerified,false);
  await assert.rejects(()=>acceptLiveReconcileOriginal(f.db,f.bucket,lease,form,intake,later),/LIVE_READBACK_TASK_MISMATCH/);assert.equal(calls,1);
  assert.equal(await nextLiveOfficeSend(f.db,f.bucket,lease),null);
@@ -95,4 +96,12 @@ test("provider final status cannot hide changed line, tax, wrong identity or con
   let calls=0;const r=await acceptLiveReconcileOriginal(f.db,f.bucket,f.f,readbackForm(t,original,status),async()=>{calls++;return {existing:false,pdf:false}});
   assert.equal(r.state,"REVIEW_REQUIRED");assert.equal(calls,0);assert.equal((await liveSendStatus(f.db,f.tenant,f.id))?.finalStatusVerified,false);
  }
+});
+
+test("exact PDF digest and QR evidence are needed before attaching PDF",async()=>{
+ const f=await acknowledgedFixture(),t=await nextLiveReconcileTask(f.db,f.bucket,f.f);assert.ok(t);
+ const form=readbackForm(t,f.original),pdf="%PDF-1.4\n"+"x".repeat(100)+"\n%%EOF\n";
+ form.set("pdf",new File([pdf],"original.pdf",{type:"application/pdf"}));form.set("pdfState","AVAILABLE");form.set("qrPdfSha256",await sha(pdf));form.set("qrText",JSON.stringify(expectedOfficialQr(f.original,"E_FATURA")));
+ let calls=0;const result=await acceptLiveReconcileOriginal(f.db,f.bucket,f.f,form,async input=>{calls++;assert.ok(input.pdf);assert.equal(input.strictPdf,true);return {existing:false,pdf:true}});
+ assert.equal(result.state,"COMPLETE");assert.equal(calls,1);assert.equal((await liveSendStatus(f.db,f.tenant,f.id))?.readback?.qrVerified,true);
 });
