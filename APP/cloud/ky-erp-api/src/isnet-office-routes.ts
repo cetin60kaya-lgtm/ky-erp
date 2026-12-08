@@ -10,7 +10,8 @@ import {getOfficeIntakeJob,isOfficeIntakeTask,officeIntakeTick,maybeQueueOfficeD
 import {ingestVerifiedOfficeEBelge} from "./e-belge-center-cloud.ts";
 import {getOfficeReadJob,queueOfficeReadJob,officeReadTick,getOfficeAutomation,saveOfficeAutomation,maybeQueueOfficeScheduledRead,OFFICE_AUTOMATION_POLICY} from "./isnet-office-read-jobs.ts";
 import {LIVE_ENDPOINTS,LIVE_NOT_BEFORE,normalizeLiveProbe} from "./isnet-live-contract.ts";
-import {nextLiveOfficeSend,grantQueuedLiveSend,settleQueuedLiveSend,liveSendStatus} from "./isnet-prod-send-queue.ts";
+import {nextLiveOfficeSend,grantQueuedLiveSend,settleQueuedLiveSend,liveSendStatus,nextLiveReconcileTask,isLiveReconcileTask,acceptLiveReconcileOriginal} from "./isnet-prod-send-queue.ts";
+import {processLiveDocumentArchive} from "./isnet-prod-drive-proof.ts";
 import {nextOperatorLivePreparation,settleOperatorLivePreparation} from "./isnet-prod-operator-preflight.ts";
 import {requestIsnetDriveScope,verifyIsnetDriveScopeStep,requireIsnetDriveScope,repairIsnetDriveScopeStep,maintainIsnetDriveScope,reconcileIsnetScopeXml,isnetScopeXmlReadSteps,isnetScopeConflictEvidenceSource} from "./file-hub-cloud-oauth.ts";
 import {getScopeIndexConflictDetails,getScopeProofView} from "./isnet-archive-scope.ts";
@@ -47,11 +48,11 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
    const enabled=await selections(c,d.tenant);
    if(enabled.selected.ISNET!==true||enabled.enabled.ISNET!==true)return c.json(error("ISNET_ADAPTER_INACTIVE"),409);
    // Optional bounded metadata only; old heartbeat agents without body remain compatible.
-   let probe=null,readReport:unknown=null,readProtocol=0,sendProtocol=0,prepareProtocol=0;
+   let probe=null,readReport:unknown=null,readProtocol=0,sendProtocol=0,prepareProtocol=0,reconcileProtocol=0;
    if(c.req.raw.body){
     const reader=c.req.raw.body.getReader();let size=0,raw="";const decoder=new TextDecoder();
     try{while(true){const x=await reader.read();if(x.done)break;size+=x.value.byteLength;if(size>4096){await reader.cancel();return c.json(error("OFFICE_PROBE_TOO_LARGE"),400)}raw+=decoder.decode(x.value,{stream:true})}raw+=decoder.decode()}finally{reader.releaseLock()}
-    if(raw){try{const value=JSON.parse(raw);readReport=value.readReport??null;readProtocol=value.readProtocol===1?1:0;sendProtocol=value.sendProtocol===1?1:0;prepareProtocol=value.prepareProtocol===1?1:0;if(value.liveProbe!=null){probe=normalizeLiveProbe(value.liveProbe,Date.now());if(!probe)return c.json(error("OFFICE_PROBE_INVALID"),400)}}catch{return c.json(error("OFFICE_PROBE_INVALID"),400)}}
+    if(raw){try{const value=JSON.parse(raw);readReport=value.readReport??null;readProtocol=value.readProtocol===1?1:0;sendProtocol=value.sendProtocol===1?1:0;prepareProtocol=value.prepareProtocol===1?1:0;reconcileProtocol=value.reconcileProtocol===1?1:0;if(value.liveProbe!=null){probe=normalizeLiveProbe(value.liveProbe,Date.now());if(!probe)return c.json(error("OFFICE_PROBE_INVALID"),400)}}catch{return c.json(error("OFFICE_PROBE_INVALID"),400)}}
    }
    const result=await heartbeatOfficeDevice(c.env.DB,d,Date.now(),probe,readProtocol,prepareProtocol);
    // Only a previously authorized, immutable, durable reservation can become a send task.
@@ -62,6 +63,9 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
    // Preparation is read-only with respect to the provider; never returns sendEnabled.
    if(result.lease&&prepareProtocol===1&&!readReport){
     try{const preparationTask=await nextOperatorLivePreparation(c.env.DB,c.env.FILES,result.lease);if(preparationTask)return c.json({ok:true,data:{...result,preparationTask,readTask:null,archiveTask:null,providerAuthorized:false,sendEnabled:false,pollAfterMs:1000}})}catch{/* Failed preparation leaves the existing read service available. */}
+   }
+   if(result.lease&&reconcileProtocol===1&&!readReport){
+    try{const archiveTask=await nextLiveReconcileTask(c.env.DB,c.env.FILES,result.lease);if(archiveTask)return c.json({ok:true,data:{...result,readTask:null,archiveTask,providerAuthorized:false,sendEnabled:false,pollAfterMs:1000}})}catch{/* No resubmit or fallback write on a failed reconciliation. */}
    }
    let readTask=null,archiveTask=null,archiveBusy=false;if(result.lease&&readProtocol===1){try{const a=await officeArchiveTick(c.env.DB,result.lease);archiveTask=a.task;archiveBusy=a.busy;if(!archiveBusy){const direct=await officeIntakeTick(c.env.DB,result.lease);archiveTask=direct.task;archiveBusy=direct.busy;if(!archiveBusy){readTask=await officeReadTick(c.env.DB,result.lease,readReport);if(!readTask){await maybeQueueOfficeDirectIntake(c.env.DB,result.lease);await maybeQueueOfficeAutoArchive(c.env.DB,result.lease,Date.now(),(binding,ready)=>requireIsnetDriveScope(c,d.tenant,binding,ready));const intake=await getOfficeIntakeJob(c.env.DB,d.tenant);if(!["QUEUED","RUNNING"].includes(intake?.state||""))await maybeQueueOfficeScheduledRead(c.env.DB,d.tenant,await getOfficeArchiveJob(c.env.DB,d.tenant),Date.now(),result.lease,true,intake?.autoPaused===true)}}}}catch(e){const code=e instanceof Error?e.message:"";console.info(JSON.stringify({event:"ISNET_OFFICE_TICK",phase:"READ_OR_ARCHIVE_STORAGE_FAILED",code:/^[A-Z_]{3,70}$/.test(code)?code:"OFFICE_STORAGE_UNAVAILABLE"}))}}
    // Only the verified idle leader can advance an existing read-only proof.
@@ -271,7 +275,12 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
    try{while(true){const part=await reader.read();if(part.done)break;size+=part.value.byteLength;if(size>limit){await reader.cancel();return c.json(error("ARCHIVE_FILE_TOO_LARGE"),413)}chunks.push(part.value)}}finally{reader.releaseLock()}
    const bytes=new Uint8Array(size);let off=0;for(const p of chunks){bytes.set(p,off);off+=p.length}
    const form=await new Response(bytes,{headers:{"Content-Type":ct}}).formData();
-   for(const k of ["jobId","source","ettn","fence","result","xml","pdf","pdfState","errorCode"])if(form.getAll(k).length>1)return c.json(error("ARCHIVE_FORM_INVALID"),400);
+   for(const k of ["jobId","source","ettn","fence","result","xml","pdf","pdfState","errorCode","providerStatus","providerDetailStatus","qrText","qrPdfSha256"])if(form.getAll(k).length>1)return c.json(error("ARCHIVE_FORM_INVALID"),400);
+   if(await isLiveReconcileTask(c.env.DB,d.tenant,form.get("jobId"))){
+    const result=await acceptLiveReconcileOriginal(c.env.DB,c.env.FILES,lease,form,input=>ingestVerifiedOfficeEBelge(c,d.tenant,input));
+    if(result.state==="COMPLETE"&&result.canonicalPdf&&result.documentId)c.executionCtx.waitUntil(processLiveDocumentArchive(c,d.tenant,result.documentId).catch(()=>{}));
+    return c.json({ok:true,data:{job:{state:result.state}}});
+   }
    const job=await isOfficeIntakeTask(c.env.DB,d.tenant,form.get("jobId"))?await acceptOfficeIntakeDocument(c.env.DB,lease,form,input=>ingestVerifiedOfficeEBelge(c,d.tenant,input)):await acceptOfficeArchiveDocument(c,lease,form);
    return c.json({ok:true,data:{job}});
   }catch{return c.json(error("ARCHIVE_REVIEW_REQUIRED"),409)}

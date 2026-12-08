@@ -322,7 +322,7 @@ async function stageOfficeOriginal(c:Context<AppEnv>,slug:string,ettn:string,no:
  if(Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",actual.bytes)),b=>b.toString(16).padStart(2,"0")).join("")!==sha)throw Object.assign(Error("Office original readback failed"),{code:"INTAKE_ORIGINAL_CONFLICT"});
  return {id:text(row.id),ext,fileName};
 }
-export async function ingestVerifiedOfficeEBelge(c:Context<AppEnv>,slug:string,input:{entry:{source:string;ettn:string};identity:{no:string;date:string;ettn:string;direction:string};xml:ArrayBuffer;pdf:ArrayBuffer|null}){
+export async function ingestVerifiedOfficeEBelge(c:Context<AppEnv>,slug:string,input:{entry:{source:string;ettn:string};identity:{no:string;date:string;ettn:string;direction:string};xml:ArrayBuffer;pdf:ArrayBuffer|null;strictPdf?:boolean}){
  const {identity,entry,xml,pdf}=input;
  const parsed=parseCanonicalEBelgeUbl(new TextDecoder("utf-8",{fatal:true}).decode(xml),identity.direction);
  if(normalizedEttn(parsed.uuid)!==identity.ettn||parsed.documentNo!==identity.no||parsed.issueDate!==identity.date||!safeJson(parsed.rawMetadata).ublVerified||!parsed.lines.length)throw Object.assign(Error("UBL identity or lines not verified"),{code:"INTAKE_XML_REVIEW"});
@@ -353,9 +353,17 @@ export async function ingestVerifiedOfficeEBelge(c:Context<AppEnv>,slug:string,i
  if(!pdfReady&&!doc.pdf_file_asset_id&&pdf){
   try{const a=await stageOfficeOriginal(c,slug,identity.ettn,identity.no,"PDF",pdf);await attachDuplicateFile(c,slug,doc,a);
    pdfReady=Boolean((await c.env.DB.prepare("SELECT 1 ok FROM accounting_documents d WHERE d.id=? AND d.main_company_slug=? AND d.pdf_file_asset_id=? AND "+originalPresentSql("PDF")).bind(id,slug,a.id).first<Row>())?.ok);
-  }catch{/* XML is already canonical; PDF remains pending for a later verified retry. */}
+  }catch(e){if(input.strictPdf)throw Object.assign(Error("Verified PDF intake result needs review"),{code:"INTAKE_PDF_RESULT_UNCERTAIN"});/* XML is already canonical; PDF remains pending for a later verified retry. */}
  }
- return {existing,pdf:pdfReady};
+ if(input.strictPdf&&pdf){
+  if(!pdfReady)throw Object.assign(Error("Verified PDF link missing"),{code:"INTAKE_PDF_LINK_REVIEW"});
+  const linked=await c.env.DB.prepare("SELECT pdf_file_asset_id FROM accounting_documents WHERE id=? AND main_company_slug=? AND deleted_at IS NULL").bind(id,slug).first<Row>();
+  if(!text(linked?.pdf_file_asset_id))throw Object.assign(Error("Verified PDF link missing"),{code:"INTAKE_PDF_LINK_REVIEW"});
+  const actual=await readFileHubAssetForMail(c,slug,text(linked!.pdf_file_asset_id),8*1024*1024);
+  const digest=async(v:ArrayBuffer|Uint8Array)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",v)),b=>b.toString(16).padStart(2,"0")).join("");
+  if(await digest(actual.bytes)!==await digest(pdf))throw Object.assign(Error("Existing original PDF differs"),{code:"INTAKE_PDF_ORIGINAL_CONFLICT"});
+ }
+ return {existing,pdf:pdfReady,documentId:id};
 }
 
 async function stageProviderR2Asset(c:Context<AppEnv>,slug:string,input:Row){const providerType=upper(input.providerType)||"ISNET",providerDocumentId=text(input.providerDocumentId||input.sourceId||input.documentNo),storageKey=text(input.storageKey),ext=upper(input.ext),fileName=text(input.fileName)||`${text(input.documentNo)||providerDocumentId||crypto.randomUUID()}.${ext.toLowerCase()}`,logicalKey=`e-belge-provider:${providerType}:${providerDocumentId||normalize(fileName)}:${ext}`;const existing=await c.env.DB.prepare(`SELECT id,main_company_slug,logical_key,file_name,extension,mime_type,size_bytes,status,source_type,preview_status,preview_storage_key FROM file_hub_assets WHERE main_company_slug=? AND logical_key=? LIMIT 1`).bind(slug,logicalKey).first<Row>();if(existing)return{...existing,ext};let sizeBytes=0;try{const head=storageKey?await c.env.FILES.head(storageKey):null;sizeBytes=Number(head?.size||0)}catch{}const id=crypto.randomUUID(),ts=now(),mimeType=text(input.mimeType)||(ext==="XML"?"application/xml":ext==="PDF"?"application/pdf":"application/octet-stream");await c.env.DB.prepare(`INSERT INTO file_hub_assets(id,main_company_slug,logical_key,file_name,extension,mime_type,size_bytes,status,source_type,preview_status,preview_storage_key,metadata,first_seen_at,last_seen_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'AVAILABLE','E_DOCUMENT_PROVIDER','READY',?,?,?,?,?,?)`).bind(id,slug,logicalKey,fileName,ext,mimeType,sizeBytes,storageKey||null,JSON.stringify({providerType,providerDocumentId,providerManaged:true,sourceKey:storageKey||null}),ts,ts,ts,ts).run();return{id,ext,fileName,preview_storage_key:storageKey,mime_type:mimeType,size_bytes:sizeBytes}}
