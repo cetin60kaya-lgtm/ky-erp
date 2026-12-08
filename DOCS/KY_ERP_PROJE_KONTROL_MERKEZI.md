@@ -6,6 +6,11 @@
 - İlk R08 CI 48091813289 başarılı: genel frontend/Worker, masaüstü/mobil, sentetik COMPANY_ADMIN ve ACCOUNTANT görünümü, avans kaydet/logdan düzelt/sil, PDF HTML ve Excel veri kontrolü, PAID/kapalı dönem koruması. İç klasördeki tüm İK birim ve sözleşme testleri için mevcut canonical CI'a ayrı adım eklendi. Son commit CI ve gerçek Pages/Worker kimliği PR üzerinden doğrulanır.
 - Açık saha kabulü: gerçek yetkili oturum, fiziksel Drive klasörü/yazma/okuma, gerçek PDF/Excel dosyası ve PDKS/Günlük İK mutabakatı. Bunlar sentetik PASS ile kapatılmaz. Eski squash/ayrışmış dallar kör birleştirilmez; kalan büyük controller/Worker ayrıştırması kapsam dışı kalmış teknik borç olarak izlenir.
 
+
+## 07.12.2026 — KY DESEN tek model havuzu
+Kullanıcının onayladığı yeni kapsam: ortak DESEN hesabı ve imzalı onaylı cihaz aynı tenant'ın aktif canonical model_records listesini dosya yayını olmasa da görür. Diğer personel rollerinin önceki katalog kapsamı korunur. Ayrı model/DB/Drive kopyası yok. Dosyalar mevcut geçerli açık yayından veya yayın işareti olmayan güvenli canonical kapak/kanıtlı APPROVED revizyon/STD02 bağlantısından dinamik olarak gelir; Google Drive provider kimliği, SHA-256, tekil konum, rol ve canlı kaynak kontrolü korunur. Açık iptal (viewerPublished=0), geçersiz/eski yayın, aday/geçmiş/kaldırılmış revizyon, arşiv incelemesi bekleyen veya çok modele bağlı dosya otomatik açılmaz. Ham PSD değil doğrulanmış PNG. Model varsa dosya yok durumu ayrı gösterilir. Canlı D1'e toplu yayın yazımı yapılmaz. PAWAT ve gerçek telefon kabulü ayrıca doğrulanacak.
+
+
 ## 08.12.2026 — İK Aylık R05 kabul ve servis ayrımı
 R04 Pages/Worker yayınlandı. R05: evrak servisi ve 13-probe senkron servisi ayrı modüller; D1 yanıt belirsizse R2 kurtarma kopyası tutulur, yeni kopyaların SHA-256 okuma kontrolü yapılır. Eski aynı CSS kaynağı canonical aylık stiline yönlenir. Gerçek Chromium ile localhost sentetik İK denetimi, mevcut canonical CI içinde masaüstü/mobil yedi ekran, dört personel sekmesi, temsilci modal ve evrak kaydet/yenile/indir kontrolü. Canlı kullanıcı oturumu, gerçek Google Drive yazımı, tüm bireysel butonlar ve kalan büyük API/CSS iç bölümlerin tam ayrıştırması ayrı kabul kapsamıdır. Sentetik test gerçek fiziksel provider PASS değildir.
 
