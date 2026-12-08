@@ -91,7 +91,7 @@ function approvedXml(t:Task){return new TextDecoder("utf-8",{fatal:true}).decode
 async function taxAndDate(db:DB,t:Task){
  const q=expectedOfficialQr(approvedXml(t),t.kind);
  const row=await db.prepare("SELECT tax_number FROM main_companies WHERE slug=? AND is_active=1 LIMIT 1").bind(t.tenant).first<{tax_number:string}>();
- if(row?.tax_number!==q.vkntckn||await digest(q.vkntckn!)!==t.senderHash||await digest(q.avkntckn!)!==t.receiverHash)throw Error("LIVE_READBACK_COMPANY_CHANGED");
+ if(!row||row.tax_number!==q.vkntckn||await digest(q.vkntckn!)!==t.senderHash||await digest(q.avkntckn!)!==t.receiverHash)throw Error("LIVE_READBACK_COMPANY_CHANGED");
  return {taxCode:row.tax_number,from:q.tarih!,to:q.tarih!};
 }
 /** Reuse existing exact ETTN read-only provider operation. Never send or requeue a
@@ -140,6 +140,7 @@ export async function acceptLiveReconcileOriginal(db:DB,bucket:Bucket,lease:Offi
   const pdf=form.get("pdf");
   if(pdf instanceof File&&pdf.size&&pdf.size+file.size<=OFFICE_ARCHIVE_MAX_BYTES){try{const bytes=await pdf.arrayBuffer();verifyIsnetDownloadedFile("pdf",bytes,"application/pdf");pdfSha256=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),v=>v.toString(16).padStart(2,"0")).join("");pdfState="AVAILABLE_UNVERIFIED"}catch{/* not a verified PDF */}}
   proof={...r,providerStatus:p.status,providerDetailStatus:p.detail,provider1300Reported:p.provider1300Reported,xmlVerified:true,xmlSha256,pdfState,pdfSha256,checkedAt:now,code:undefined};
+  if(p.reviewRequired)return save({...proof,state:"REVIEW_REQUIRED",code:"LIVE_PROVIDER_STATUS_REVIEW_REQUIRED"});
  }catch(e){return save({...r,state:"REVIEW_REQUIRED",checkedAt:now,code:safeCode((e as Error).message)})}
  if(!proof.provider1300Reported)return save(wait(proof,now,"LIVE_GIB_STATUS_PENDING"));
  // First immutable, verified XML readback can enter the existing canonical intake.
