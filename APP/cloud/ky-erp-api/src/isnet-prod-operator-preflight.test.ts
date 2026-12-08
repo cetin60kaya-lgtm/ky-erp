@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
 import {createOperatorLivePreparation,nextOperatorLivePreparation,settleOperatorLivePreparation,operatorLivePreparationView,approveOperatorLivePreparation} from "./isnet-prod-operator-preflight.ts";
 import {authorizeOfficeDevice,heartbeatOfficeDevice} from "./isnet-office-coordinator.ts";
-import {nextLiveOfficeSend,grantQueuedLiveSend} from "./isnet-prod-send-queue.ts";
+import {nextLiveOfficeSend,grantQueuedLiveSend,settleQueuedLiveSend,nextLiveReconcileTask,acceptLiveReconcileOriginal,liveSendStatus} from "./isnet-prod-send-queue.ts";
 import {LIVE_SEND_CONTRACT_SHA256} from "./isnet-live-send-contract.ts";
 const sha=async(v:string)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(v))),x=>x.toString(16).padStart(2,"0")).join("");
 class DB{
@@ -57,4 +57,42 @@ test("failed GIB evidence cannot approve; changed party blocks already validated
  f.local.sql.prepare("UPDATE companies SET address='changed'").run();
  await assert.rejects(()=>approveOperatorLivePreparation(f.db,f.bucket,f.tenant,"actor",f.id,{version:1,preparationId:next.preparationId,contentSha256:next.contentSha256,explicit:true,confirmLegalSend:true}),/LIVE_APPROVAL_CHANGED/);
  assert.equal(await nextLiveOfficeSend(f.db,f.bucket,f.f),null);
+});
+
+const assignedEttn="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",assignedNo="ABC2026000000001";
+async function acknowledgedFixture(){
+ const f=await fixture(),t=await prepare(f);
+ await settleOperatorLivePreparation(f.db,f.bucket,f.d,await report(f,t));
+ await approveOperatorLivePreparation(f.db,f.bucket,f.tenant,"actor",f.id,{version:1,preparationId:t.preparationId,contentSha256:t.contentSha256,explicit:true,confirmLegalSend:true});
+ const task=await nextLiveOfficeSend(f.db,f.bucket,f.f);assert.ok(task);
+ const grant=await grantQueuedLiveSend(f.db,f.bucket,f.d,f.f,f.id,{claimId:task.claimId,tenant:task.tenant,deviceId:task.deviceId,instanceId:task.instanceId,fence:task.fence,localEttn:task.ettn,contentSha256:task.contentSha256,contractHash:task.contractHash,requestSha256:task.requestSha256});
+ assert.equal(grant.granted,true);
+ await settleQueuedLiveSend(f.db,f.bucket,f.d,f.id,task.claimId,{status:"PROVIDER_ACCEPTED",providerEttn:assignedEttn,documentNo:assignedNo,responseEvidenceSha256:"b".repeat(64)});
+ const original=t.xml.replace(/<cbc:ID>LOC[0-9]{13}<\/cbc:ID>/,"<cbc:ID>"+assignedNo+"</cbc:ID>").replace(/<cbc:UUID>[^<]+<\/cbc:UUID>/,"<cbc:UUID>"+assignedEttn+"</cbc:UUID>");
+ return {...f,original};
+}
+function readbackForm(t:NonNullable<Awaited<ReturnType<typeof nextLiveReconcileTask>>>,xml:string,status="Gibe_Iletildi",detail="Basariyla_Tamamlandi"){
+ const form=new FormData();for(const [k,v] of Object.entries({jobId:t.jobId,source:t.source,ettn:t.ettn,fence:t.fence,result:"OK",providerStatus:status,providerDetailStatus:detail,pdfState:"MISSING"}))form.set(k,v);
+ form.set("xml",new File([xml],"original.xml",{type:"application/xml"}));return form;
+}
+test("post-send exact provider ETTN readback imports original only after final detail and matching approved UBL; no PDF/Drive claim",async()=>{
+ const f=await acknowledgedFixture(),now=Date.now(),t=await nextLiveReconcileTask(f.db,f.bucket,f.f,now);assert.ok(t);assert.equal(t.ettn,assignedEttn);
+ assert.equal(await nextLiveReconcileTask(f.db,f.bucket,f.f,now),null);
+ let calls=0;const intake=async(input:any)=>{calls++;assert.equal(input.identity.no,assignedNo);assert.equal(input.pdf,null);return {existing:false,pdf:false}};
+ const pending=await acceptLiveReconcileOriginal(f.db,f.bucket,f.f,readbackForm(t,f.original,"Gibe_Iletildi","Zarf_Isleniyor"),intake,now);
+ assert.equal(pending.state,"WAITING");assert.equal(calls,0);assert.equal((await liveSendStatus(f.db,f.tenant,f.id))?.finalStatusVerified,false);
+ const later=now+61000,lease=(await heartbeatOfficeDevice(f.db,f.d,later,null,1,1)).lease!;const next=await nextLiveReconcileTask(f.db,f.bucket,lease,later);assert.ok(next);
+ const form=readbackForm(next,f.original);const result=await acceptLiveReconcileOriginal(f.db,f.bucket,lease,form,intake,later);
+ assert.equal(result.state,"COMPLETE");assert.equal(calls,1);
+ const view=await liveSendStatus(f.db,f.tenant,f.id);assert.equal(view?.finalStatusVerified,true);assert.equal(view?.readback?.canonicalIntake,true);assert.equal(view?.readback?.driveArchiveVerified,false);assert.equal(view?.readback?.qrVerified,false);
+ await assert.rejects(()=>acceptLiveReconcileOriginal(f.db,f.bucket,lease,form,intake,later),/LIVE_READBACK_TASK_MISMATCH/);assert.equal(calls,1);
+ assert.equal(await nextLiveOfficeSend(f.db,f.bucket,lease),null);
+});
+test("provider final status cannot hide changed line, tax, wrong identity or contradictory status",async()=>{
+ for(const mode of ["line","party","status"]){
+  const f=await acknowledgedFixture(),t=await nextLiveReconcileTask(f.db,f.bucket,f.f);assert.ok(t);
+  let original=f.original,status="Gibe_Iletildi";if(mode==="line")original=original.replace("<cbc:Name>Service</cbc:Name>","<cbc:Name>Changed</cbc:Name>");if(mode==="party")original=original.replace("1111111111","2222222222");if(mode==="status")status="Gib_Tarafinda_Hata_Olustu";
+  let calls=0;const r=await acceptLiveReconcileOriginal(f.db,f.bucket,f.f,readbackForm(t,original,status),async()=>{calls++;return {existing:false,pdf:false}});
+  assert.equal(r.state,"REVIEW_REQUIRED");assert.equal(calls,0);assert.equal((await liveSendStatus(f.db,f.tenant,f.id))?.finalStatusVerified,false);
+ }
 });
