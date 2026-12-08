@@ -14,13 +14,19 @@ test("old invoice and despatch writes blocked; historical reads and intake prese
  for(const path of ["/api/isnet/local/intake","/api/isnet/settings/test","/api/isnet/full-sync","/api/isnet/office/heartbeat","/api/isnet/read-only-xml-download","/api/e-belge/operator-drafts"])assert.equal(retiredIsnetMutation(path,"POST"),false,path);
  assert.match(main,/retiredIsnetMutation\(c.req.path,c.req.method\)\?c.json\(retiredIsnetResponse,410\)/);
 });
-test("native office heartbeat and original intake are exempt only at their exact routes; independent machine auth",()=>{
+test("native office heartbeat, original intake and one-shot send are exempt only at exact POST routes; independent machine auth",()=>{
  assert.match(main,/isOfficeNativeRequest\(path, c.req.method\)/);
  assert.match(guard,/isOfficeNativeRequest\(c.req.path,c.req.method\)/);
  assert.match(activation,/isOfficeNativeRequest\(path,method\)/);
  const routes=readFileSync(new URL("./isnet-office-routes.ts",import.meta.url),"utf8");
  assert.match(routes,/path===OFFICE_HEARTBEAT_PATH&&method==="POST"/);
  assert.match(routes,/path===OFFICE_ARCHIVE_PATH&&method==="POST"/);
+ assert.match(routes,/path===OFFICE_SEND_GRANT_PATH&&method==="POST"/);
+ assert.match(routes,/path===OFFICE_SEND_RECEIPT_PATH&&method==="POST"/);
+ assert.match(routes,/app\.post\(OFFICE_SEND_GRANT_PATH/);
+ assert.match(routes,/app\.post\(OFFICE_SEND_RECEIPT_PATH/);
+ assert.match(routes,/grantQueuedLiveSend\(c.env.DB,c.env.FILES,d,lease,b.draftId,b.binding\)/);
+ assert.match(routes,/settleQueuedLiveSend\(c.env.DB,c.env.FILES,d,b.draftId,b.claimId,b.receipt\)/);
  assert.match(routes,/lease\.instanceId!==d\.instanceId/);
  assert.match(routes,/authorizeOfficeDevice\(officeRegistry/);
  assert.match(routes,/enabled.selected.ISNET!==true\|\|enabled.enabled.ISNET!==true/);
