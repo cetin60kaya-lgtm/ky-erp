@@ -761,7 +761,13 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
           liveVersionRef.current = { companyId, version };
           return;
         }
-        if (cancelled || operationRef.current || busy || modal) return;
+        if (cancelled || operationRef.current || busy || modal) {
+          // Keep an existing validation/error notice; do not overwrite the open draft.
+          if (!cancelled && !operationRef.current && !busy && modal) {
+            setNotice(previous => previous || "Başka oturumda İK verileri güncellendi. Açık formdaki değişiklikler korunuyor; güncel kayıt için pencereyi kapatıp yeniden açın.");
+          }
+          return;
+        }
         // An open editor owns its draft and scroll position. The explicit save refresh
         // already reconciles its receipt; defer unrelated polling until it closes.
         const refreshed = await load({ force: true, silent: true });

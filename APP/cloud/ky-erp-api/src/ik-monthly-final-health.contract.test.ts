@@ -193,7 +193,7 @@ test("every authorized company account reads one canonical personnel and monthly
 test("when another user changes HR data, a modal never silently overwrites a pending draft", () => {
   const monthly = frontend("pages/modules/ik/monthly/IkAdvancedMonthly.jsx");
   assert.match(monthly, /const refreshed = await load\(\{ force: true, silent: true \}\)/);
-  assert.match(monthly, /if \(modal\) setNotice\("Başka oturumda İK verileri güncellendi/);
+  assert.match(monthly, /if \(cancelled \|\| operationRef.current \|\| busy \|\| modal\) \{[\s\S]*?setNotice\(previous => previous \|\| "Başka oturumda İK verileri güncellendi[\s\S]*?return;[\s\S]*?const refreshed = await load/);
   assert.doesNotMatch(monthly, /if \(busy \|\| modal\) return/);
   assert.match(monthly, /expectedVersion: modalDraft\.version/);
   assert.match(monthly, /expectedPayrollVersion: modalDraft\.payrollVersion/);
