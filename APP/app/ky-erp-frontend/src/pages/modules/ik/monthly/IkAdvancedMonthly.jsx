@@ -2068,6 +2068,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       return undefined;
     }
     const seq = ++leaveAutoPreviewSeq.current;
+    let cancelled = false;
     setLeavePreview(null);
     const timer = window.setTimeout(async () => {
       try {
@@ -2080,18 +2081,18 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
           returnDate,
           recordType,
         });
-        if (leaveAutoPreviewSeq.current !== seq) return;
+        if (cancelled || leaveAutoPreviewSeq.current !== seq) return;
         setLeavePreview(result);
         setNotice("");
       } catch (error) {
-        if (leaveAutoPreviewSeq.current !== seq) return;
+        if (cancelled || leaveAutoPreviewSeq.current !== seq) return;
         setLeavePreview(null);
         setNotice(error?.message || "İzin günleri hesaplanamadı. Tarihleri kontrol edip tekrar deneyin.");
       }
     }, 220);
     return () => {
       window.clearTimeout(timer);
-      if (leaveAutoPreviewSeq.current === seq) leaveAutoPreviewSeq.current++;
+      cancelled = true;
     };
   }, [modal, modalDraft.id, modalDraft.employeeId, modalDraft.startDate, modalDraft.endDate, modalDraft.leaveType, companyId]);
 
