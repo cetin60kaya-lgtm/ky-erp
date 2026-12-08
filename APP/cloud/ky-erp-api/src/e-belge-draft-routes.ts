@@ -15,6 +15,8 @@ import {normalizeDraft,type DraftKind} from "./e-belge-draft-core";
 import {sourceBrowseSql,incomingSourceBrowseSql,sourceReservationGuard} from "./e-belge-source-reservation";
 import {prodDraftEditGuard} from "./isnet-prod-send-journal.ts";
 import {operatorLivePreparationView,createOperatorLivePreparation,approveOperatorLivePreparation} from "./isnet-prod-operator-preflight.ts";
+import {liveArchiveProofTarget} from "./isnet-prod-send-queue.ts";
+import {verifyLiveDrivePair} from "./isnet-prod-drive-proof.ts";
 type Env={Bindings:Cloudflare.Env;Variables:{requestId:string}};
 type Row=Record<string,any>;
 const clean=(v:unknown)=>String(v??"").trim();
@@ -104,7 +106,11 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
   app.get(liveBase,async c=>{
     c.header("Cache-Control","private, no-store");const a=await operatorAccess(c,"GET"),id=clean(c.req.param("id"));
     if(!a||!idOk(id))return c.json(err("FORBIDDEN","Firma/taslak erişimi gerekli."),403);
-    try{const data=await operatorLivePreparationView(c.env.DB,c.env.FILES,a.tenant,id);return c.json({ok:true,data:{mainCompanySlug:a.tenant,...data}})}catch(e){return c.json(liveError(e),409)}
+    try{const data=await operatorLivePreparationView(c.env.DB,c.env.FILES,a.tenant,id);
+      const target=await liveArchiveProofTarget(c.env.DB,a.tenant,id);
+      if(target&&"send" in data&&data.send?.readback){try{data.send.readback.driveArchiveVerified=await verifyLiveDrivePair(c,a.tenant,target)}catch{/* Do not report Drive success without actual provider bytes. */}}
+      return c.json({ok:true,data:{mainCompanySlug:a.tenant,...data}})
+    }catch(e){return c.json(liveError(e),409)}
   });
   app.post(liveBase+"/prepare",async c=>{
     const body=await c.req.json<Row>().catch(()=>null);if(!body)return c.json(err("INVALID_BODY","Belge hazırlığı gerekli."),400);
