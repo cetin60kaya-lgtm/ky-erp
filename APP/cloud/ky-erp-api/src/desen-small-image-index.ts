@@ -1,4 +1,5 @@
 import {verifiedDesignImageSignature} from "./desen-source-health-core.ts";
+import {selectCloudModelBinding} from "./file-hub-cloud-model-binding.ts";
 import {viewerRealModelSql} from "./desen-viewer-catalog-scope.ts";
 export const SMALL_IMAGE_SCOPE="DESEN_SMALL_IMAGE_V1";
 export const SMALL_IMAGE_LIMIT=160000;
@@ -21,17 +22,22 @@ const sourceWhere=` WHERE a.main_company_slug=? AND a.status='AVAILABLE' AND a.s
  AND EXISTS(SELECT 1 FROM file_hub_relations r JOIN model_records m ON m.id=r.entity_id AND m.main_company_slug=r.main_company_slug AND m.deleted_at IS NULL
  WHERE r.main_company_slug=a.main_company_slug AND r.file_asset_id=a.id AND r.entity_type='MODEL' AND r.relation_type='MODEL_IMAGE' AND m.image_url='/api/file-hub/files/'||a.id||'/preview')
  AND NOT EXISTS(SELECT 1 FROM file_hub_locations v WHERE v.main_company_slug=a.main_company_slug AND v.file_asset_id=a.id AND v.is_available=1 AND v.id<>l.id)`;
-const fields="a.id,a.file_name,a.extension,l.provider_file_id,l.provider_modified_at,l.storage_connection_id,json_extract(CASE WHEN json_valid(a.metadata) THEN a.metadata ELSE '{}' END,'$.providerSha256') source_sha";
+const fields="a.id,a.file_name,a.extension,l.provider_file_id,l.provider_modified_at,l.storage_connection_id,l.relative_path,json_extract(CASE WHEN json_valid(a.metadata) THEN a.metadata ELSE '{}' END,'$.providerSha256') source_sha";
+async function allowedSmallImageSources(db:any,slug:string,rows:any[]){
+ const ids=[...new Set(rows.map(r=>r.storage_connection_id).filter(Boolean))];if(!ids.length)return [];
+ const bindings=(await db.prepare("SELECT storage_connection_id,module_code,purpose_code,root_path FROM file_hub_bindings WHERE main_company_slug=? AND module_code='DESEN' AND read_enabled=1 AND sync_enabled=1 AND storage_connection_id IN ("+ids.map(()=>"?").join(",")+")").bind(slug,...ids).all()).results||[];
+ return rows.filter(r=>selectCloudModelBinding(bindings.filter((b:any)=>b.storage_connection_id===r.storage_connection_id),r.relative_path,r.file_name)?.purpose_code==="MODEL_IMAGE");
+}
 export async function currentSmallImageSource(db:any,slug:string,id:string){
  const rows=(await db.prepare("SELECT "+fields+sourceFrom+sourceWhere+" AND a.id=? LIMIT 2").bind(slug,id).all()).results||[];const r=rows[0];
- if(rows.length!==1||!r||!r.provider_file_id||!r.provider_modified_at||!/^[a-f0-9]{64}$/.test(r.source_sha))return null;
+ if(rows.length!==1||!r||!r.provider_file_id||!r.provider_modified_at||!/^[a-f0-9]{64}$/.test(r.source_sha)||!(await allowedSmallImageSources(db,slug,rows)).length)return null;
  return r;
 }
 export async function readSmallImages(db:any,slug:string,ids:string[]){
  const unique=[...new Set(ids.filter(Boolean))].slice(0,32),out=new Map<string,any>();if(!unique.length)return out;
  const sql="SELECT "+fields+",j.data"+sourceFrom+" JOIN json_store j ON j.scope=? AND j.main_company_slug=a.main_company_slug AND j.file_name=a.id"+sourceWhere+" AND a.id IN ("+unique.map(()=>"?").join(",")+")";
  const rows=(await db.prepare(sql).bind(SMALL_IMAGE_SCOPE,slug,...unique).all()).results||[];
- for(const r of rows){const small=smallImageData(json(r.data),smallImageVersion(r));if(small&&/^[a-f0-9]{64}$/.test(r.source_sha))out.set(r.id,small);}
+ for(const r of await allowedSmallImageSources(db,slug,rows)){const small=smallImageData(json(r.data),smallImageVersion(r));if(small&&/^[a-f0-9]{64}$/.test(r.source_sha))out.set(r.id,small);}
  return out;
 }
 export async function readSmallImage(db:any,slug:string,id:string){return (await readSmallImages(db,slug,[id])).get(id)||null;}

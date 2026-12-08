@@ -798,12 +798,16 @@ export async function streamPublishedDesignViewerFile(c:Context<AppEnv>,slug:str
 export async function readOrBuildDesenSmallImage(c:Context<AppEnv>,slug:string,id:string){
  const cached=await readSmallImage(c.env.DB,slug,id);if(cached)return cached;
  const source=await currentSmallImageSource(c.env.DB,slug,id);if(!source)return null;
- const {accessToken}=await connectionAccount(c,slug,text(source.storage_connection_id));
+ const {link,accessToken}=await connectionAccount(c,slug,text(source.storage_connection_id));
  const fileId=text(source.provider_file_id);
- const url="https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(fileId)+"?fields=id,trashed,modifiedTime,sha256Checksum,thumbnailLink&supportsAllDrives=true";
+ const url="https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(fileId)+"?fields=id,name,parents,trashed,modifiedTime,sha256Checksum,thumbnailLink&supportsAllDrives=true";
  const meta=await providerJson(url,accessToken);
  const valid=(m:Row)=>text(m.id)===fileId&&m.trashed===false&&text(m.modifiedTime)===source.provider_modified_at&&text(m.sha256Checksum).toLowerCase()===source.source_sha;
- if(!valid(meta)||!meta.thumbnailLink)return null;
+ if(!valid(meta)||!meta.thumbnailLink||text(meta.name)!==source.file_name||!Array.isArray(meta.parents)||meta.parents.length!==1)return null;
+ const root=text(link.remote_root_id)||"root",rootId=root==="root"?text((await providerJson("https://www.googleapis.com/drive/v3/files/root?fields=id",accessToken)).id):root;
+ if(!rootId)return null;
+ const folder=await googleRelativeFolderPath(accessToken,text(meta.parents[0]),rootId,new Map<string,Row|null>());
+ if(folder===null||(folder?folder+"/"+text(meta.name):text(meta.name))!==source.relative_path)return null;
  const thumb=new URL(text(meta.thumbnailLink));
  if(thumb.protocol!=="https:"||!(thumb.hostname==="googleusercontent.com"||thumb.hostname.endsWith(".googleusercontent.com")))return null;
  const response=await fetch(thumb.toString(),{headers:{Authorization:"Bearer "+accessToken},redirect:"error"});
@@ -812,7 +816,7 @@ export async function readOrBuildDesenSmallImage(c:Context<AppEnv>,slug:string,i
  const reader=response.body.getReader(),parts:Uint8Array[]=[];let size=0;
  try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>SMALL_IMAGE_LIMIT)return null;parts.push(value);}}finally{await reader.cancel().catch(()=>{});}
  const bytes=new Uint8Array(size);let offset=0;for(const p of parts){bytes.set(p,offset);offset+=p.byteLength;}
- if(!valid(await providerJson(url,accessToken)))return null;
+ const after=await providerJson(url,accessToken);if(!valid(after)||text(after.name)!==text(meta.name)||JSON.stringify(after.parents)!==JSON.stringify(meta.parents))return null;
  return writeSmallImage(c.env.DB,slug,id,source,bytes,mime);
 }
 async function warmDesenSmallImages(c:Context<AppEnv>,slug:string,connectionId:string){

@@ -1,5 +1,6 @@
 // Shared viewer file contract. No private Drive IDs or URLs are returned.
 import {viewerPsdProof,psdMetadata} from "./file-hub-psd-proof.ts";
+import {technicalPreviewName} from "./desen-cover-policy.ts";
 import {readyDrivePreview} from "./desen-drive-ready-preview.ts";
 type Row=Record<string,any>;
 const text=(v:unknown)=>v==null?"":String(v).trim();
@@ -19,6 +20,7 @@ export function viewerFileView(row:Row,canonicalImageUrl:unknown){
      text(row.publication_modified_at)!==text(row.provider_modified_at)||!/^([0-9a-f]{64})$/.test(text(row.publication_sha256)))return null;
   const extraImage=group==="IMAGE"&&text(canonicalImageUrl)!=="/api/file-hub/files/"+encodeURIComponent(id)+"/preview";
   if(extraImage&&row.archive_image_reviewed!==1)return null;
+  if(group==="IMAGE"&&!extraImage&&technicalPreviewName(row.file_name))return null;
   const extension=upper(row.extension);
   // Source JPG duplicate is kept in Drive, not shown twice in the staff view.
   if(group==="DESIGN"&&/^MODEL\.(?:JPE?G|PNG|WEBP)$/i.test(text(row.file_name)))return null;
