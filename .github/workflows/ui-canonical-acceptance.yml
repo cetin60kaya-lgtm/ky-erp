@@ -35,6 +35,9 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm test
+      - name: Complete nested IK monthly unit and contract acceptance
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'codex/ik-aylik-')
+        run: node --test src/pages/modules/ik/monthly/*.test.js
       - name: Isolated IK monthly desktop and mobile browser acceptance
         if: github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'codex/ik-aylik-')
         run: node scripts/ik-monthly-browser-qa.mjs
