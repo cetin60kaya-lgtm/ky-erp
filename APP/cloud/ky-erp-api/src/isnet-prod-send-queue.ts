@@ -3,13 +3,17 @@
 import {reserveLiveOfficeSend,consumeLiveOfficeSend,settleLiveOfficeSend,PROD_SEND_SCOPE} from "./isnet-prod-send-journal.ts";
 import {officeFenceCondition,type VerifiedOfficeDevice,type OfficeFence} from "./isnet-office-coordinator.ts";
 import {LIVE_SEND_CONTRACT_SHA256} from "./isnet-live-send-contract.ts";
+import {compareApprovedOriginal,readbackProviderState} from "./isnet-prod-reconcile-identity.ts";
+import {expectedOfficialQr} from "./isnet-official-qr.ts";
+import {validateOfficeArchiveXml,OFFICE_ARCHIVE_MAX_BYTES} from "./isnet-office-archive-identity.ts";
+import {verifyIsnetDownloadedFile} from "./isnet-file-validation.ts";
 type DB=Cloudflare.Env["DB"];
 type Bucket=Cloudflare.Env["FILES"];
 type Task=NonNullable<Awaited<ReturnType<typeof reserveLiveOfficeSend>>>;
 type Reserve=Parameters<typeof reserveLiveOfficeSend>[1];
 type Binding=Parameters<typeof consumeLiveOfficeSend>[4];
 type Receipt=Parameters<typeof settleLiveOfficeSend>[3];
-type Row={claimId:string;tenant:string;draftId:string;deviceId:string;instanceId:string;fence:string;environment:string;kind:string;version:string;ettn:string;contentSha256:string;contractHash:string;requestSha256:string;expectedSeries:string;expiresAt:number;status:string;payloadSha256?:string;documentNo?:string;providerEttn?:string};
+type Row={claimId:string;tenant:string;draftId:string;deviceId:string;instanceId:string;fence:string;environment:string;kind:string;version:string;ettn:string;contentSha256:string;contractHash:string;requestSha256:string;expectedSeries:string;expiresAt:number;status:string;payloadSha256?:string;documentNo?:string;providerEttn?:string;reconcile?:Reconcile};
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i,hex=/^[a-f0-9]{64}$/,tenantId=/^[A-Za-z0-9_-]{1,100}$/;
 const digest=async(v:string)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(v))),x=>x.toString(16).padStart(2,"0")).join("");
 const key=(tenant:string,draft:string)=>PROD_SEND_SCOPE+":"+JSON.stringify([tenant,draft]);
@@ -70,5 +74,84 @@ export async function settleQueuedLiveSend(db:DB,bucket:Bucket,device:VerifiedOf
 export async function liveSendStatus(db:DB,tenant:string,draftId:string,now=Date.now()){
  const j=await readRow(db,tenant,draftId);if(!j)return null;
  const status=j.status==="READY"&&j.expiresAt<=now?"EXPIRED_REVIEW_REQUIRED":j.status==="DISPATCHED"&&j.expiresAt+90000<=now?"UNKNOWN_REVIEW_REQUIRED":j.status;
- return {claimId:j.claimId,draftId:j.draftId,version:j.version,kind:j.kind,status,expiresAt:j.expiresAt,documentNo:j.documentNo??null,providerEttn:j.providerEttn??null,finalStatusVerified:false};
+ const r=j.reconcile;
+ return {claimId:j.claimId,draftId:j.draftId,version:j.version,kind:j.kind,status,expiresAt:j.expiresAt,documentNo:j.documentNo??null,providerEttn:j.providerEttn??null,finalStatusVerified:r?.provider1300Reported===true&&r?.xmlVerified===true,readback:r?{state:r.state,attempts:r.attempts,providerStatus:r.providerStatus??null,providerDetailStatus:r.providerDetailStatus??null,provider1300Reported:r.provider1300Reported===true,xmlVerified:r.xmlVerified===true,pdfState:r.pdfState??null,canonicalIntake:r.canonicalIntake===true,driveArchiveVerified:false,qrVerified:false,code:r.code??null,checkedAt:r.checkedAt??null}:null};
+}
+
+type Reconcile={state:"READING"|"WAITING"|"INTAKING"|"COMPLETE"|"REVIEW_REQUIRED";attempts:number;nextAt:number;attemptId?:string;fence?:string;deviceId?:string;instanceId?:string;checkedAt?:number;providerStatus?:string;providerDetailStatus?:string;provider1300Reported?:boolean;xmlVerified?:boolean;xmlSha256?:string;pdfState?:"AVAILABLE_UNVERIFIED"|"MISSING"|"INVALID";pdfSha256?:string;canonicalIntake?:boolean;code?:string};
+const MAX_RECONCILE_ATTEMPTS=16,READ_CLAIM_MS=120000;
+async function saveReconcile(db:DB,lease:OfficeFence,j:Row,previous:string,next:Reconcile,now=Date.now()){
+ const g=officeFenceCondition(lease,lease.tenant,now);
+ const q=await db.prepare("UPDATE json_store SET data=json_set(data,'$.reconcile',json(?)),updated_at=? WHERE id=? AND scope=? AND main_company_slug=? AND data=?"+g.sql).bind(JSON.stringify(next),new Date(now).toISOString(),key(j.tenant,j.draftId),PROD_SEND_SCOPE,j.tenant,previous,...g.args).run();
+ return Number(q.meta.changes)===1;
+}
+const safeCode=(v:unknown)=>typeof v==="string"&&/^[A-Z][A-Z0-9_]{1,79}$/.test(v)?v:"LIVE_READBACK_REVIEW_REQUIRED";
+const wait=(r:Reconcile,now:number,code:string):Reconcile=>({...r,state:r.attempts>=MAX_RECONCILE_ATTEMPTS?"REVIEW_REQUIRED":"WAITING",nextAt:now+Math.min(900000,60000*2**Math.min(r.attempts-1,4)),checkedAt:now,code,attemptId:undefined,fence:undefined,deviceId:undefined,instanceId:undefined});
+function approvedXml(t:Task){return new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.from(atob(t.base64),c=>c.charCodeAt(0)))}
+async function taxAndDate(db:DB,t:Task){
+ const q=expectedOfficialQr(approvedXml(t),t.kind);
+ const row=await db.prepare("SELECT tax_number FROM main_companies WHERE slug=? AND is_active=1 LIMIT 1").bind(t.tenant).first<{tax_number:string}>();
+ if(row?.tax_number!==q.vkntckn||await digest(q.vkntckn!)!==t.senderHash||await digest(q.avkntckn!)!==t.receiverHash)throw Error("LIVE_READBACK_COMPANY_CHANGED");
+ return {taxCode:row.tax_number,from:q.tarih!,to:q.tarih!};
+}
+/** Reuse existing exact ETTN read-only provider operation. Never send or requeue a
+ * document, never overwrite an existing uncertain intake. A timed-out READ may
+ * retry; an interrupted INTAKING must be reviewed instead. */
+export async function nextLiveReconcileTask(db:DB,bucket:Bucket,lease:OfficeFence,now=Date.now()){
+ const g=officeFenceCondition(lease,lease.tenant,now);
+ const row=await db.prepare("SELECT data FROM json_store WHERE scope=? AND main_company_slug=? AND json_extract(data,'$.status')='PROVIDER_ACCEPTED' AND COALESCE(json_extract(data,'$.reconcile.state'),'') NOT IN ('COMPLETE','REVIEW_REQUIRED') AND COALESCE(json_extract(data,'$.reconcile.nextAt'),0)<=?"+g.sql+" ORDER BY updated_at,id LIMIT 1").bind(PROD_SEND_SCOPE,lease.tenant,now,...g.args).first<{data:string}>();
+ if(!row)return null;
+ const j=JSON.parse(row.data) as Row;
+ if(j.tenant!==lease.tenant||j.environment!=="PROD"||!uuid.test(j.providerEttn||"")||!uuid.test(j.draftId)||!uuid.test(j.claimId))return null;
+ const prior=j.reconcile;
+ if(prior?.state==="INTAKING"){await saveReconcile(db,lease,j,row.data,{...prior,state:"REVIEW_REQUIRED",code:"LIVE_INTAKE_RESULT_UNCERTAIN"},now);return null}
+ if((prior?.attempts||0)>=MAX_RECONCILE_ATTEMPTS){await saveReconcile(db,lease,j,row.data,{...prior!,state:"REVIEW_REQUIRED",code:"LIVE_READBACK_RETRY_LIMIT"},now);return null}
+ try{
+  const t=await readTask(bucket,j),scope=await taxAndDate(db,t),attemptId=crypto.randomUUID();
+  const next:Reconcile={...prior,state:"READING",attempts:(prior?.attempts||0)+1,nextAt:now+READ_CLAIM_MS,attemptId,fence:lease.fence,deviceId:lease.deviceId,instanceId:lease.instanceId};
+  if(!await saveReconcile(db,lease,j,row.data,next,now))return null;
+  return {jobId:attemptId,source:j.kind==="E_FATURA"?"INVOICE_OUT" as const:"DISPATCH_OUT" as const,ettn:j.providerEttn!,fence:lease.fence,reconcile:true,...scope};
+ }catch(e){await saveReconcile(db,lease,j,row.data,{...prior,state:"REVIEW_REQUIRED",attempts:prior?.attempts||0,nextAt:now,code:safeCode((e as Error).message)},now);return null}
+}
+async function reconcileByAttempt(db:DB,tenant:string,attempt:unknown){
+ if(typeof attempt!=="string"||!uuid.test(attempt))return null;
+ const r=await db.prepare("SELECT data FROM json_store WHERE scope=? AND main_company_slug=? AND json_extract(data,'$.status')='PROVIDER_ACCEPTED' AND json_extract(data,'$.reconcile.attemptId')=? LIMIT 1").bind(PROD_SEND_SCOPE,tenant,attempt).first<{data:string}>();
+ return r?{raw:r.data,j:JSON.parse(r.data) as Row}:null;
+}
+export async function isLiveReconcileTask(db:DB,tenant:string,attempt:unknown){return Boolean(await reconcileByAttempt(db,tenant,attempt))}
+type Intake=(input:{entry:{source:"INVOICE_OUT"|"DISPATCH_OUT";ettn:string};identity:ReturnType<typeof validateOfficeArchiveXml>;xml:ArrayBuffer;pdf:ArrayBuffer|null})=>Promise<{existing:boolean;pdf:boolean}>;
+export async function acceptLiveReconcileOriginal(db:DB,bucket:Bucket,lease:OfficeFence,form:FormData,intake:Intake,now=Date.now()){
+ const saved=await reconcileByAttempt(db,lease.tenant,form.get("jobId")),j=saved?.j,r=j?.reconcile;
+ if(!saved||!j||!r||j.tenant!==lease.tenant||r.state!=="READING"||r.nextAt<=now||r.fence!==lease.fence||r.deviceId!==lease.deviceId||r.instanceId!==lease.instanceId||form.get("fence")!==lease.fence||form.get("ettn")!==j.providerEttn)throw Error("LIVE_READBACK_TASK_MISMATCH");
+ const source=j.kind==="E_FATURA"?"INVOICE_OUT" as const:"DISPATCH_OUT" as const;
+ if(form.get("source")!==source)throw Error("LIVE_READBACK_TASK_MISMATCH");
+ const save=async(next:Reconcile)=>{if(!await saveReconcile(db,lease,j,saved.raw,next,now))throw Error("LIVE_READBACK_CONFLICT");return next};
+ if(form.get("result")!=="OK")return save(wait(r,now,safeCode(form.get("errorCode"))));
+ let xml:ArrayBuffer,identity:ReturnType<typeof validateOfficeArchiveXml>,proof:Reconcile;
+ try{
+  const t=await readTask(bucket,j),scope=await taxAndDate(db,t),file=form.get("xml");
+  if(!(file instanceof File)||file.size>OFFICE_ARCHIVE_MAX_BYTES)throw Error("LIVE_READBACK_XML_REQUIRED");
+  xml=await file.arrayBuffer();identity=validateOfficeArchiveXml(xml,{source,ettn:j.providerEttn!},scope.taxCode,scope.from,scope.to);
+  compareApprovedOriginal(approvedXml(t),new TextDecoder("utf-8",{fatal:true}).decode(xml),j.kind,{ettn:j.providerEttn!,documentNo:j.documentNo!});
+  const p=readbackProviderState(String(form.get("providerStatus")||""),String(form.get("providerDetailStatus")||""));
+  const xmlSha256=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",xml)),v=>v.toString(16).padStart(2,"0")).join("");
+  if(r.xmlSha256&&r.xmlSha256!==xmlSha256&&r.canonicalIntake)throw Error("LIVE_READBACK_ORIGINAL_CHANGED");
+  let pdfState:Reconcile["pdfState"]=form.get("pdfState")==="MISSING"?"MISSING":"INVALID",pdfSha256:string|undefined;
+  const pdf=form.get("pdf");
+  if(pdf instanceof File&&pdf.size&&pdf.size+file.size<=OFFICE_ARCHIVE_MAX_BYTES){try{const bytes=await pdf.arrayBuffer();verifyIsnetDownloadedFile("pdf",bytes,"application/pdf");pdfSha256=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),v=>v.toString(16).padStart(2,"0")).join("");pdfState="AVAILABLE_UNVERIFIED"}catch{/* not a verified PDF */}}
+  proof={...r,providerStatus:p.status,providerDetailStatus:p.detail,provider1300Reported:p.provider1300Reported,xmlVerified:true,xmlSha256,pdfState,pdfSha256,checkedAt:now,code:undefined};
+ }catch(e){return save({...r,state:"REVIEW_REQUIRED",checkedAt:now,code:safeCode((e as Error).message)})}
+ if(!proof.provider1300Reported)return save(wait(proof,now,"LIVE_GIB_STATUS_PENDING"));
+ // First immutable, verified XML readback can enter the existing canonical intake.
+ // Do not attach a PDF solely because its magic bytes match. QR and canonical
+ // Drive original verification remain explicitly separate gates.
+ const claiming={...proof,state:"INTAKING" as const,nextAt:now+READ_CLAIM_MS};
+ await save(claiming);
+ const claimed=await reconcileByAttempt(db,lease.tenant,r.attemptId);
+ if(!claimed||claimed.j.reconcile?.state!=="INTAKING")throw Error("LIVE_READBACK_CONFLICT");
+ let final:Reconcile;
+ try{await intake({entry:{source,ettn:j.providerEttn!},identity,xml,pdf:null});final={...claiming,state:"COMPLETE",canonicalIntake:true,checkedAt:Date.now(),code:"LIVE_PDF_QR_DRIVE_PENDING"}}
+ catch(e){final={...claiming,state:"REVIEW_REQUIRED",checkedAt:Date.now(),code:safeCode((e as Error).message)}}
+ if(!await saveReconcile(db,lease,j,claimed.raw,final,Date.now()))throw Error("LIVE_INTAKE_RESULT_UNCERTAIN");
+ return final;
 }
