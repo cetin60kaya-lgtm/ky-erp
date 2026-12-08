@@ -57,3 +57,12 @@
 .ik-monthly-pro .ik-pro-content .btn:disabled{cursor:not-allowed;opacity:.55}
 @container ik-workspace (max-width:1100px){.ik-monthly-pro .ik-pro-period-panel{flex-wrap:wrap;justify-content:flex-start}}
 @media(max-width:680px){.ik-monthly-pro .ik-pro-command{padding:10px 12px}.ik-monthly-pro .ik-pro-navigation{width:100%}.ik-monthly-pro .ik-pro-navigation .ik-section-picker{width:100%}.ik-monthly-pro :is(.ik-pro-home-link,.ik-pro-refresh){min-height:44px}.ik-monthly-pro .ik-pro-period-panel{width:100%;flex-wrap:wrap;justify-content:flex-start}.ik-monthly-pro .ik-workspace-launcher button{min-height:82px;padding:10px}}
+
+/* R09: scoped final workspace polish; SGK roster tones are unchanged. */
+.ik-monthly-pro .ik-filter-reset{white-space:nowrap;color:#315b82}
+.ik-monthly-pro .ik-essential-filters{align-items:end;gap:8px;flex-wrap:wrap}
+.ik-monthly-pro .ik-pro-content .tw{scrollbar-width:thin}
+.ik-monthly-pro .ik-pro-content .tw :is(th,td){vertical-align:middle}
+.ik-monthly-pro .ik-pro-content .row-actions{display:flex;flex-wrap:wrap;gap:5px}
+.ik-monthly-pro .ik-pro-content :is(input,select,textarea):focus-visible{outline:2px solid #316a9b;outline-offset:1px}
+@media(max-width:680px){.ik-monthly-pro .ik-essential-filters>div{min-width:0;flex:1 1 140px}.ik-monthly-pro .ik-search-filter{flex-basis:100%!important}.ik-monthly-pro .ik-filter-reset{min-height:44px}}

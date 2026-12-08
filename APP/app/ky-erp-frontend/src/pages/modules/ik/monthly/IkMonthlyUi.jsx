@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useId, useRef } from "react";
 import { createPortal } from "react-dom";
 
 export const IkOperationContext = React.createContext(false);
@@ -51,7 +51,10 @@ export function ModalFooter({ actions, onClose }) {
 }
 
 export function Field({ label, children, wide = false, half = false }) {
-  return <div className={wide ? "wide" : half ? "half" : ""}><label>{label}</label>{children}</div>;
+  const fieldId = useId();
+  const direct = React.isValidElement(children) && ["input","select","textarea"].includes(children.type);
+  const id = direct ? (children.props.id || fieldId) : undefined;
+  return <div className={wide ? "wide" : half ? "half" : ""}><label htmlFor={id}>{label}</label>{direct ? React.cloneElement(children,{id}) : children}</div>;
 }
 
 export function LogTable({ title, rows, onEdit }) {

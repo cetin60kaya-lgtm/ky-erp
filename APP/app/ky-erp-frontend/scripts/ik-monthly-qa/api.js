@@ -1,5 +1,5 @@
 // Synthetic data, never reads or writes production. Only the local fixture imports this.
-export const qa={uploads:0,downloads:0,folderChecks:0,documents:[],unexpected:[],cardWrites:0,movementWrites:0,movementDeletes:0,movements:[],locked:false,paid:false,version:0,logs:[],movementUpdates:0,prints:[],excels:[]};
+export const qa={uploads:0,downloads:0,folderChecks:0,documents:[],unexpected:[],cardWrites:0,movementWrites:0,movementDeletes:0,movements:[],locked:false,paid:false,version:0,logs:[],movementUpdates:0,prints:[],excels:[],plans:[],leaveWrites:0,leaveCancels:0,leavePreviews:0,previewConflict:false,closeChecks:0,storageState:"FOLDER_VERIFIED"};
 const person={id:"qa-employee",code:"HKN-01",fullName:"QA TEST PERSONEL",department:"QA",title:"Sentetik",status:"AKTIF",activePassive:"AKTIF",startDate:"2020-01-01",hireDate:"2020-01-01",birthDate:"1985-01-01",salary:45500,extraPaymentAmount:2600,roadAllowance:1680,bankAmount:28075,cashAmount:21705,paymentType:"Banka + Elden",bankPaymentType:"Banka + Elden",sgkStatus:"VAR",sgkFollow:true,payrollIncluded:true,annualLeaveEntitlement:20,version:"2026-11-01T00:00:00Z"};
 const company=p=>p?.mainCompanyId||"qa-tenant";
 export async function getIkAdvancedMonth(p){return {mainCompanyId:company(p),year:p.year,month:p.month,employees:[{...person}],rawEmployees:[{...person}],masterEmployees:[{...person}],adjustments:qa.movements.map(row=>({...row})),leaves:[],documents:[...qa.documents],rawDocuments:[...qa.documents],contracts:[],payroll:[],sgkRows:[],checks:[],close:{isLocked:qa.locked},fileHubPersonnelStorage:{state:"CONFIGURED_UNVERIFIED",providerVerified:false}}}
@@ -7,24 +7,24 @@ export async function getIkAdvancedPayroll(p){return {mainCompanyId:company(p),y
 export async function getIkAdvancedPeriodState(p){return {mainCompanyId:company(p),year:p.year,month:p.month,prepared:true,isLocked:qa.locked}}
 export async function getIkAdvancedSyncState(p){return {mainCompanyId:company(p),version:"qa-"+qa.uploads+"-"+qa.version}}
 export async function getIkAdvancedAuditLogs(){return qa.logs.map(row=>({...row}))}
-export async function getIkAdvancedLeaveCenter(){return {policy:{countedWeekdays:[1,2,3,4,5,6],excludeOfficialHolidays:true,maxConcurrentDepartment:1},plans:[],conflicts:[],employees:[{employeeId:person.id,id:person.id,birthDate:person.birthDate,annualRight:20,usedDays:0,balance:20}],cashRequests:[]}}
-export async function verifyIkAdvancedDocumentStorage(){qa.folderChecks++;return {state:"FOLDER_VERIFIED",providerVerified:true,writeVerified:false}}
+export async function getIkAdvancedLeaveCenter(){return {policy:{countedWeekdays:[1,2,3,4,5,6],excludeOfficialHolidays:true,maxConcurrentDepartment:1},plans:qa.plans.map(row=>({...row})),conflicts:[],employees:[{employeeId:person.id,id:person.id,birthDate:person.birthDate,annualRight:20,usedDays:0,balance:20}],cashRequests:[]}}
+export async function verifyIkAdvancedDocumentStorage(){qa.folderChecks++;return {state:qa.storageState,providerVerified:qa.storageState==="FOLDER_VERIFIED",writeVerified:false}}
 export async function uploadIkAdvancedDocument(file,p){qa.uploads++;const doc={id:"qa-document-"+qa.uploads,employeeId:p.employeeId,fileName:file.name,documentType:p.documentType,date:"2026-11-15",status:"KAYITLI",storageType:"FILE_HUB_PRIVATE",note:p.note};qa.documents.push(doc);return doc}
 export async function downloadIkAdvancedDocument(){qa.downloads++;return true}
-export async function previewIkAdvancedLeave(){return {countedDays:1,hasCriticalConflict:false,conflicts:[],dayDetails:[]}}
+export async function previewIkAdvancedLeave(p){qa.leavePreviews++;if(p.mainCompanyId!=="qa-tenant"||p.employeeId!==person.id)throw Error("Wrong leave scope");return {countedDays:1,calendarDays:1,balanceAfter:19,annualCoveredDays:1,annualExcessDays:0,hasCriticalConflict:qa.previewConflict,conflicts:[],dayDetails:[]}}
 export async function adminMaintainIkAdvancedPerson(){qa.unexpected.push("adminMaintainIkAdvancedPerson");throw Error("Unexpected synthetic write: adminMaintainIkAdvancedPerson")}
 export async function deleteIkAdvancedFinanceMovement(p){
  if(qa.locked||p.mainCompanyId!=="qa-tenant"||!qa.movements.some(row=>row.id===p.id))throw Error("Unexpected movement delete");
  qa.movementDeletes++;qa.version++;qa.movements=qa.movements.filter(row=>row.id!==p.id);return {deleted:true};
 }
 export async function prepareIkAdvancedPeriod(){qa.unexpected.push("prepareIkAdvancedPeriod");throw Error("Unexpected synthetic write: prepareIkAdvancedPeriod")}
-export async function runIkAdvancedCloseCheck(){qa.unexpected.push("runIkAdvancedCloseCheck");throw Error("Unexpected synthetic write: runIkAdvancedCloseCheck")}
+export async function runIkAdvancedCloseCheck(p){if(p.mainCompanyId!=="qa-tenant"||p.year!==2026||p.month!==11||p.lock&&p.unlock)throw Error("Wrong close scope");qa.closeChecks++;if(p.lock)qa.locked=true;if(p.unlock)qa.locked=false;qa.version++;return {year:p.year,month:p.month,isLocked:qa.locked,checks:[{title:"QA kontrol",ok:true}]}}
 export async function saveIkAdvancedException(){qa.unexpected.push("saveIkAdvancedException");throw Error("Unexpected synthetic write: saveIkAdvancedException")}
-export async function saveIkAdvancedLeave(){qa.unexpected.push("saveIkAdvancedLeave");throw Error("Unexpected synthetic write: saveIkAdvancedLeave")}
+export async function saveIkAdvancedLeave(p){if(qa.locked||qa.previewConflict||p.mainCompanyId!=="qa-tenant"||p.employeeId!==person.id||p.startDate!=="2026-11-17"||p.returnDate!=="2026-11-18")throw Error("Invalid synthetic leave write");qa.leaveWrites++;qa.version++;const plan={...p,id:"qa-plan-"+qa.leaveWrites,fullName:person.fullName,department:person.department,endDate:p.startDate,countedDays:1};qa.plans.push(plan);return {planId:plan.id,status:plan.status}}
 export async function saveIkAdvancedLeavePolicy(){qa.unexpected.push("saveIkAdvancedLeavePolicy");throw Error("Unexpected synthetic write: saveIkAdvancedLeavePolicy")}
 export async function saveIkAdvancedLeaveProfile(){qa.unexpected.push("saveIkAdvancedLeaveProfile");throw Error("Unexpected synthetic write: saveIkAdvancedLeaveProfile")}
 export async function saveIkAdvancedLeaveCashRequest(){qa.unexpected.push("saveIkAdvancedLeaveCashRequest");throw Error("Unexpected synthetic write: saveIkAdvancedLeaveCashRequest")}
-export async function cancelIkAdvancedLeave(){qa.unexpected.push("cancelIkAdvancedLeave");throw Error("Unexpected synthetic write: cancelIkAdvancedLeave")}
+export async function cancelIkAdvancedLeave(p){const plan=qa.plans.find(x=>x.id===p.id);if(qa.locked||!plan||p.mainCompanyId!=="qa-tenant"||!p.reason)throw Error("Invalid synthetic leave cancel");plan.status="CANCELLED";qa.leaveCancels++;qa.version++;return {id:p.id,cancelled:true}}
 export async function saveIkAdvancedFinanceMovement(p){
  if(qa.locked||p.mainCompanyId!=="qa-tenant"||p.employeeId!==person.id||p.adjustmentType!=="Avans"||Number(p.amount)!==125)throw Error("Unexpected finance write");
  if(qa.movements.some(row=>row.clientMutationId===p.clientMutationId))throw Error("Duplicate fixture write");

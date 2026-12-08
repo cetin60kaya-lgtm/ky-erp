@@ -59,9 +59,9 @@ export default function IkMonthlyProShell({
             <label>Yıl<select disabled={navigationDisabled} value={year} onChange={(event) => onPeriodChange(Number(event.target.value), month)}>{Array.from({length:Math.max(2028,new Date().getFullYear()+2,year)-2019},(_,i)=>2020+i).map((item) => <option key={item}>{item}</option>)}</select></label>
             <label>Ay<select disabled={navigationDisabled} value={month} onChange={(event) => onPeriodChange(year, Number(event.target.value))}>{months.map((item, index) => <option key={item} value={index + 1}>{item}</option>)}</select></label>
           </div>
-          <div className="ik-pro-status-row">
+          <div className="ik-pro-status-row" role="status">
             <span className={`ik-pro-pill ${isLocked ? "danger" : "neutral"}`}>{isLocked ? <LockKeyhole size={14} aria-hidden="true"/> : <Calendar size={14} aria-hidden="true"/>}{!scopeReady ? "Doğrulanıyor" : isLocked ? "Dönem Kapalı" : "Dönem Açık"}</span>
-            <span className={`ik-pro-pill ${balanced ? "success" : "warning"}`}><ShieldCheck size={14} aria-hidden="true"/>{!payrollVerified ? "Bordro doğrulanmadı" : balanced ? "Ödeme Dengeli" : "Ödeme Kontrolü"}</span>
+            <span className={`ik-pro-pill ${payrollVerified && balanced ? "success" : "warning"}`}><ShieldCheck size={14} aria-hidden="true"/>{!payrollVerified ? "Bordro doğrulanmadı" : balanced ? "Ödeme Dengeli" : "Ödeme Kontrolü"}</span>
           </div>
           <button type="button" className="ik-pro-refresh" disabled={navigationDisabled || refreshing} onClick={onRefresh}><RefreshCw size={16} aria-hidden="true"/>{refreshing ? "Yükleniyor" : "Yenile"}</button>
         </div>
@@ -84,7 +84,7 @@ export default function IkMonthlyProShell({
         </div>
         <div className="ik-pro-flow" aria-label="Ay sonu ilerleme">
           {stages.map((stage, index) => (
-            <div key={stage.label} className={`ik-pro-step ${stage.done ? "done" : stage.active ? "active" : ""}`}>
+            <div key={stage.label} aria-current={stage.active ? "step" : undefined} className={`ik-pro-step ${stage.done ? "done" : stage.active ? "active" : ""}`}>
               <span>{stage.done ? "✓" : index + 1}</span>
               <b>{stage.label}</b>
             </div>
