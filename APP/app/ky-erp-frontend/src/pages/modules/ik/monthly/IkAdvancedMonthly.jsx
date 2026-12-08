@@ -1222,6 +1222,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
   };
 
   const openFinance = (type, row = null) => {
+    if (data.close?.isLocked) return setNotice("Dönem kapalı. Mali hareket eklenemez veya düzenlenemez.");
     const normalized = normalizeFinanceType(type || row?.adjustmentType) || "Mesai";
     const employee = row?.employeeId ? employees.find((item) => item.id === row.employeeId) : selected;
     if (normalized !== "Toplu avans" && !employee) return setNotice("Personel secilmeden kayit yapilamaz.");
@@ -1916,6 +1917,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
   };
 
   const saveFinance = async () => {
+    if (data.close?.isLocked) return setNotice("Dönem kapalı. Mali hareket kaydedilemez.");
     let draft = { ...modalDraft };
     if (draft.adjustmentType === "Mesai") {
       const multiplier = normalizeOvertimeMultiplier(draft.overtimeMultiplier);
@@ -1974,6 +1976,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
   };
 
   const deleteFinance = async (row) => {
+    if (data.close?.isLocked) return setNotice("Dönem kapalı. Mali hareket silinemez.");
     if (!row?.id) return;
     if (row.payrollEffect && !window.confirm("Bu kayit bordroya yansimis. Silerseniz bordro yeniden hesaplanmalidir. Devam edilsin mi?")) return;
     if (!window.confirm("Bu islem kaydi silinecek. Emin misiniz?")) return;
@@ -2959,6 +2962,9 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
         sgkCount={scopeReady ? employees.filter(isSgk).length : 0}
         payrollCount={scopeReady ? payrollRows.length : 0}
         companyName={activeMainCompany?.name || activeMainCompany?.title || "KY ERP"}
+        navigationDisabled={operationBusy}
+        refreshing={readBusy}
+        onRefresh={() => load({ force: true })}
       >
         {notice && <div className="note">{notice}<button className="btn" onClick={() => setNotice("")}>Kapat</button></div>}
         {!scopeReady && <div className="ik-load-state card" role={loadError ? "alert" : "status"}><strong>{loadError ? "Firma verisi yüklenemedi" : "Personel ana kayıtları yükleniyor"}</strong><p>{loadError || "Dönem ve bordro hesapları ayrı doğrulanır. Yanlış firma verisi gösterilmez."}</p><button className="btn" disabled={readBusy} onClick={() => load({ force: true })}>Yeniden Dene</button></div>}
@@ -3024,10 +3030,10 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
     return <div className="sum"><div className="t">{label}</div><div className="v" style={tone ? { color: `var(--${tone})` } : undefined}>{value}</div>{small && <small>{small}</small>}</div>;
   }
 
-  function renderOzet() { return <IkMonthlyOverviewView {...{ EmptyRow, LogTable, MONTHS, balanced, busy, editFromLog, go, load, logs, money, month, openFinance, payrollReady, payrollRows, periodCheckFailed, periodLoading, periodPrepared, preparePeriod, setModal, setSelectedId, sgkLabel, smartIssues, summary, summaryBox, withPerson, year }} />; }
+  function renderOzet() { return <IkMonthlyOverviewView {...{ EmptyRow, LogTable, MONTHS, balanced, busy, isLocked: Boolean(data.close?.isLocked), editFromLog, go, load, logs, money, month, openFinance, payrollReady, payrollRows, periodCheckFailed, periodLoading, periodPrepared, preparePeriod, setModal, setSelectedId, sgkLabel, smartIssues, summary, summaryBox, withPerson, year }} />; }
   function renderPersonel() { return <IkMonthlyPersonnelView {...{ EmployeePaymentExplanation, EmptyRow, LogTable, MONTHS, busy, data, docsFor, editFromLog, employeeExitDate, employeeHireDate, employeeLeave, employmentPeriodLabel, employmentPeriodTone, filteredMasterEmployees, filters, financeKey, go, leaveCenter, leavePlanStatusLabel, masterEmployees, money, month, num, openDocument, openLeave, openLeaveProof, openNewPerson, openPayroll, openPerson, paymentLabel, payrollCompensation, payrollReady, payrollRows, period, periodMovements, rawMasterEmployees, safeList, scopedLogs, selectedId, setModal, setModalDraft, setSelectedId, sgkDaySourceLabel, sgkLabel, sgkRosterTone, upper, year }} />; }
   function renderUcret() { return <IkMonthlyCompensationView {...{ EmptyRow, data, employees, filteredMasterEmployees, filters, masterEmployees, money, num, openBulkCompensation, openPayPlan, openPerson, paymentLabel, payrollCompensation, rawMasterEmployees, setNotice, sgkLabel, summaryBox }} />; }
-  function renderHareket() { return <IkMonthlyMovementsView {...{ EmptyRow, LogTable, data, deleteFinance, editFromLog, employees, exportRowsToExcelFile, filteredMovements, filters, money, normalizeFinanceType, num, openFinance, overtimeTypeLabel, period, scopedLogs, summary, summaryBox, upper }} />; }
+  function renderHareket() { return <IkMonthlyMovementsView {...{ EmptyRow, LogTable, busy, data, deleteFinance, editFromLog, employees, exportRowsToExcelFile, filteredMovements, filters, money, normalizeFinanceType, num, openFinance, overtimeTypeLabel, period, scopedLogs, summary, summaryBox, upper }} />; }
   function renderIzin() { return <IkMonthlyLeaveView {...{ EmptyRow, LogTable, MONTHS, addDateDays, busy, cancelLeave, durationLabel, editFromLog, editLeavePlan, employeeHireDate, exportRowsToExcelFile, filters, financeKey, istanbulDateKey, leaveCashDraft, leaveCenter, leaveCenterWarning, leaveDeskTab, leaveDetailPlanId, leavePlanStatusLabel, leaveProfileDraft, leaveRoster, leaveSelected, load, masterLeaves, money, num, openLeave, policyDraft, printLeaveForm, quickLeaveDraft, quickLeavePreview, runQuickLeavePreview, safeList, saveLeaveCashRequest, saveLeavePolicy, saveLeaveProfile, saveQuickLeave, scopedLogs, setLeaveCashDraft, setLeaveDeskTab, setLeaveDetailPlanId, setLeaveProfileDraft, setModal, setPolicyDraft, setQuickLeaveDraft, setQuickLeavePreview, setSelectedId, sgkLabel, sgkRosterTone, updateLeaveCashRequestStatus, upper, year }} />; }
   function renderBordro() { return <IkMonthlyPayrollView {...{ EmptyRow, LogTable, MONTHS, balanced, busy, channelConflicts, data, editFromLog, employeeExitDate, employeeHireDate, employmentStateAtPeriod, exportPayroll, filteredPayrollRows, filters, go, load, money, month, num, openBulkPayment, openPayroll, payrollEmploymentFilter, payrollPresentation, payrollReady, payrollRows, period, periodCheckFailed, periodLoading, periodPrepared, preparePeriod, printMonthlyControlReport, printPaymentSlips, printPayrollReport, refreshPayroll, runClose, scopedLogs, selectedPayrollIds, setModal, setModalDraft, setPayrollEmploymentFilter, setSearch, setSelectedId, setSelectedPayrollIds, sgkRosterTone, startMonthlyPayrollSetup, summary, summaryBox, year }} />; }
   function renderEvrak() { return <IkMonthlyDocumentsView {...{ EmptyRow, LogTable, busy, checks, data, docsFor, downloadIkAdvancedDocument, editFromLog, employees, filteredDocuments, filters, go, money, num, openDocument, payrollInput, period, previewPayrollFiles, runClose, safeList, scopedLogs, setModal, setNotice, summaryBox, verifyDocumentStorage, visibleDocumentEmployeeIds }} />; }

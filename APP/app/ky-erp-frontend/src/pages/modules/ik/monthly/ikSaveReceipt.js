@@ -8,6 +8,9 @@ export function requireIkWriteReceipt(response) {
 
 export function normalizeIkWriteError(error) {
   if (error?.code === "IK_WRITE_UNCERTAIN") return error;
+  if (["IK_DOCUMENT_COMMIT_UNCERTAIN", "IK_ARCHIVE_WRITE_UNVERIFIED"].includes(error?.code)) {
+    return Object.assign(new Error(error.message || "Evrak kayıt sonucu doğrulanamadı. Tekrar yüklemeden önce mevcut kaydı kontrol edin."), { code: "IK_WRITE_UNCERTAIN", sourceCode: error.code });
+  }
   if (["NETWORK_ERROR", "REQUEST_TIMEOUT"].includes(error?.code) || Number(error?.status || 0) >= 500) {
     return Object.assign(new Error("Kayıt sonucu doğrulanamadı. Aynı işlemi tekrar göndermeden önce Yenile ile mevcut kaydı kontrol edin."), { code: "IK_WRITE_UNCERTAIN" });
   }

@@ -1,5 +1,5 @@
 /* Presentation only. Period, permissions, data and mutations belong to the canonical controller. */
-export default function IkMonthlyOverviewView({ EmptyRow, LogTable, MONTHS, balanced, busy, editFromLog, go, load, logs, money, month, openFinance, payrollReady, payrollRows, periodCheckFailed, periodLoading, periodPrepared, preparePeriod, setModal, setSelectedId, sgkLabel, smartIssues, summary, summaryBox, withPerson, year }) {
+export default function IkMonthlyOverviewView({ EmptyRow, LogTable, MONTHS, balanced, busy, isLocked, editFromLog, go, load, logs, money, month, openFinance, payrollReady, payrollRows, periodCheckFailed, periodLoading, periodPrepared, preparePeriod, setModal, setSelectedId, sgkLabel, smartIssues, summary, summaryBox, withPerson, year }) {
     const payrollReadyText = periodLoading ? "Yükleniyor" : periodCheckFailed ? "Sunucu doğrulanamadı" : payrollReady ? "Hazır" : periodPrepared ? "Bordro yüklenemedi" : "Hazırlanmadı";
     const payrollValue = (amount) => payrollReady ? money(amount) : periodLoading ? "Yükleniyor" : periodPrepared ? "Doğrulanmadı" : "Hazırlanmadı";
     return (
@@ -46,9 +46,9 @@ export default function IkMonthlyOverviewView({ EmptyRow, LogTable, MONTHS, bala
         <details className="card ik-pro-quick-actions" open>
           <summary><strong>Hızlı Finans İşlemleri</strong><span>PDKS işlemi içermez; yalnız İK finans ve bordro aksiyonları. İzin, rapor ve günlük devam hareketleri PDKS bölümünden yönetilir. · aç / kapat</span></summary>
           <div className="workbar"><div className="group">
-            <button className="btn" onClick={() => openFinance("Mesai")}>Mesai Ekle</button>
-            <button className="btn" onClick={() => openFinance("Avans")}>Avans Ekle</button>
-            <button className="btn" onClick={() => openFinance("Ozel kesinti")}>Kesinti Ekle</button>
+            <button className="btn" disabled={busy || isLocked} onClick={() => openFinance("Mesai")}>Mesai Ekle</button>
+            <button className="btn" disabled={busy || isLocked} onClick={() => openFinance("Avans")}>Avans Ekle</button>
+            <button className="btn" disabled={busy || isLocked} onClick={() => openFinance("Ozel kesinti")}>Kesinti Ekle</button>
             <button className="btn primary" onClick={() => go("bordro")}>Son Bordro Kontrolü</button>
             <button className="btn" disabled={!periodPrepared} onClick={() => setModal("fis")}>Tek Kişi Fişi</button>
           </div></div>
