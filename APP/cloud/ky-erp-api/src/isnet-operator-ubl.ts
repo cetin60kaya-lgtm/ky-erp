@@ -55,7 +55,10 @@ export function buildTestUblFromOperatorDraft(x:Input){
  * Never grants send permission; input must come from server-owned draft/party data. */
 export function buildProdUblFromOperatorDraft(x:Omit<Input,"environment">&{environment:"PROD"}){
  if(x.environment!=="PROD")throw Error("UBL_PROD_ONLY");
- return buildUnsignedOperatorUbl(x);
+ if(x.sourceDespatches?.length)throw Error("UBL_SOURCE_RECONCILIATION_REQUIRED");
+ const result=buildUnsignedOperatorUbl(x);
+ if(/urn:kyerp:qa:never-send|UNSIGNED_TEST_ONLY|NOT FOR SENDING|GONDERILMEYECEK|GÖNDERİLMEYECEK|RESM[IİÎ] BELGE DEĞ[Iİ]LD[Iİ]R/i.test(result.xml))throw Error("UBL_PROD_FIXTURE_NOT_ALLOWED");
+ return result;
 }
 function buildUnsignedOperatorUbl(x:Omit<Input,"environment">&{environment:"TEST"|"PROD"}){
  if(!["INVOICE","DISPATCH"].includes(x.kind))throw Error("UBL_KIND_UNSUPPORTED");
