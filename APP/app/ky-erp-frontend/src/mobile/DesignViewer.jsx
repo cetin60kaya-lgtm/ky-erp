@@ -98,7 +98,7 @@ async function searchPhotoJpeg(file){
 function DesignCatalog({device,tab}){
   const initial=new URLSearchParams(window.location.search);
   const [q,setQ]=useState(()=>initial.get("q")||""),[companyId,setCompanyId]=useState(()=>initial.get("firma")||"");
-  const [sort,setSort]=useState(()=>["recent","name","name_desc","file_old","model_new","model_old"].includes(initial.get("sirala"))?initial.get("sirala"):"recent");
+  const [sort,setSort]=useState(()=>["model_recent","recent","name","name_desc","file_old","model_new","model_old"].includes(initial.get("sirala"))?initial.get("sirala"):"model_recent");
   const [filter,setFilter]=useState(()=>["placement","outgoing"].includes(initial.get("filtre"))?initial.get("filtre"):"");
   const [page,setPage]=useState(0),[data,setData]=useState(null),[companies,setCompanies]=useState([]),[view,setView]=useState("card");
   const [loading,setLoading]=useState(true),[error,setError]=useState(""),[retry,setRetry]=useState(0);
@@ -126,7 +126,7 @@ function DesignCatalog({device,tab}){
   function clearPhoto(){photoRequest.current?.abort();setPhotoTerms([]);setPhotoBusy(false);setPhotoError("");setPage(0);}
   useEffect(()=>{
     const controller=new AbortController();setLoading(true);setError("");
-    const params=new URLSearchParams();if(tab==="models")params.set("view","models");if(q.trim())params.set("q",q.trim());if(companyId)params.set("firma",companyId);if(sort!=="recent")params.set("sirala",sort);if(filter)params.set("filtre",filter);
+    const params=new URLSearchParams();if(tab==="models")params.set("view","models");if(q.trim())params.set("q",q.trim());if(companyId)params.set("firma",companyId);if(sort!=="model_recent")params.set("sirala",sort);if(filter)params.set("filtre",filter);
     window.history.replaceState(window.history.state,"",catalogPath+(params.size?"?"+params.toString():""));
     const timer=setTimeout(async()=>{
       try{
@@ -153,7 +153,7 @@ function DesignCatalog({device,tab}){
     {photoTerms.length>0?<div className="kd-card"><strong>Fotoğrafa benzer adaylar</strong><p className="kd-sub">AI tarafından okunan ortak özelliklere göre sıralanır; kesin eşleşme değildir.</p><button type="button" onClick={clearPhoto}>Fotoğraf aramasını temizle</button></div>:null}
     <div className="kd-section-heading"><h1>Modeller</h1><div className="kd-view-options"><button type="button" aria-pressed={view==="card"} onClick={()=>setView("card")}>Kart</button><button type="button" aria-pressed={view==="list"} onClick={()=>setView("list")}>Liste</button></div></div>
     <label className="kd-search-label">Müşteri firma<select value={companyId} onChange={e=>{setCompanyId(e.target.value);setPage(0);}}><option value="">Tüm firmalar</option>{companyId&&!companies.some(x=>x.id===companyId)?<option value={companyId}>Seçili firma</option>:null}{companies.map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
-    <div className="kd-filter-grid"><label className="kd-search-label">Filtre<select value={filter} onChange={e=>{setFilter(e.target.value);setPage(0);}}><option value="">Tüm modeller</option><option value="placement">Yerleşimi olanlar</option><option value="outgoing">Giden kalıbı olanlar</option></select></label><label className="kd-search-label">Sırala<select value={sort} onChange={e=>{setSort(e.target.value);setPage(0);}}><option value="recent">Son eklenen dosyalar</option><option value="file_old">İlk eklenen dosyalar</option><option value="model_new">Yeni görsel tarihi</option><option value="model_old">Eski görsel tarihi</option><option value="name">Model A–Z</option><option value="name_desc">Model Z–A</option></select></label></div>
+    <div className="kd-filter-grid"><label className="kd-search-label">Filtre<select value={filter} onChange={e=>{setFilter(e.target.value);setPage(0);}}><option value="">Tüm modeller</option><option value="placement">Yerleşimi olanlar</option><option value="outgoing">Giden kalıbı olanlar</option></select></label><label className="kd-search-label">Sırala<select value={sort} onChange={e=>{setSort(e.target.value);setPage(0);}}><option value="model_recent">Son güncellenen modeller</option><option value="recent">Son eklenen dosyalar</option><option value="file_old">İlk eklenen dosyalar</option><option value="model_new">Yeni görsel tarihi</option><option value="model_old">Eski görsel tarihi</option><option value="name">Model A–Z</option><option value="name_desc">Model Z–A</option></select></label></div>
     {loading?<p role="status">Modeller aranıyor…</p>:null}
     {error?<div role="alert" className="kd-notice">{error}<button type="button" onClick={()=>setRetry(x=>x+1)}>Tekrar dene</button></div>:null}
     {!loading&&data?.models.length===0?<p>Aramaya uygun model bulunamadı.</p>:null}

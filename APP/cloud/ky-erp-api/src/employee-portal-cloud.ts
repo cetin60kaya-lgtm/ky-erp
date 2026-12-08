@@ -247,11 +247,14 @@ function registerDesignViewerRoutes(app:any){
       const rows=await c.env.DB.prepare("SELECT m.id,m.model_name,m.model_code,m.customer_name,COALESCE(NULLIF(m.company_id,''),m.customer_id,'') company_id FROM model_records m WHERE "+realModelScopeSql+" ORDER BY m.model_name COLLATE NOCASE,m.id LIMIT 5001").bind(scope.slug).all();
       const models=rows.results||[];return ok(c,{index:models.slice(0,5000).map((r:any)=>({modelId:r.id,modelName:r.model_name,modelCode:r.model_code,companyName:r.customer_name,companyId:r.company_id})),truncated:models.length>5000});
     }
-    const sort=["recent","name","name_desc","model_new","model_old","file_old"].includes(body.sort)?body.sort:"recent";
+    const sort=["model_recent","recent","name","name_desc","model_new","model_old","file_old"].includes(body.sort)?body.sort:"model_recent";
     const filter=body.filter==="placement"?"placement":body.filter==="outgoing"?"outgoing":"";
     // Reuse the existing Desen Workflow AI index only for the exact published image revision.
     // No private metadata, Drive paths or raw AI descriptions leave the server.
-    const base=`WITH published_files AS (
+    const fastPage=scope.sharedCatalog&&!q&&!filter&&(!Array.isArray(body.photoTerms)||!body.photoTerms.length)&&["model_recent","name","name_desc"].includes(sort);
+    const pageOrder=sort==="name"?"m.model_name COLLATE NOCASE,m.id":sort==="name_desc"?"m.model_name COLLATE NOCASE DESC,m.id":"m.updated_at DESC,m.id";
+    const selected=fastPage?"selected_models AS (SELECT m.id,ROW_NUMBER() OVER(ORDER BY "+pageOrder+") page_rank FROM model_records m WHERE "+realModelScopeSql+" AND (?='' OR COALESCE(NULLIF(m.company_id,''),m.customer_id,'')=?) ORDER BY "+pageOrder+" LIMIT ? OFFSET ?), ":"";
+    const base=`WITH ${selected}published_files AS (
       SELECT m.id,m.model_name,m.model_code,m.customer_name,COALESCE(NULLIF(m.company_id,''),m.customer_id,'') company_id,
         MAX(CASE WHEN r.relation_type='MODEL_IMAGE' AND m.image_url='/api/file-hub/files/'||a.id||'/preview' THEN a.id END) image_id,
         MIN(CASE WHEN r.relation_type='MODEL_IMAGE' AND m.image_url='/api/file-hub/files/'||a.id||'/preview' THEN a.first_seen_at END) first_seen_at,
@@ -272,6 +275,7 @@ function registerDesignViewerRoutes(app:any){
       JOIN file_hub_connections sc ON sc.id=l.storage_connection_id AND sc.main_company_slug=l.main_company_slug AND sc.is_active=1 AND sc.provider_type='GOOGLE_DRIVE'
       LEFT JOIN json_store j ON j.scope='DESEN_WORKFLOW_MODEL' AND j.main_company_slug=m.main_company_slug AND j.file_name=m.id
       WHERE m.main_company_slug=? AND m.deleted_at IS NULL
+        ${fastPage?"AND m.id IN (SELECT id FROM selected_models)":""}
         AND UPPER(COALESCE(m.status,'')) NOT IN ('ARCHIVE','ARCHIVED','CANCELLED','IPTAL')
         AND ((r.relation_type='MODEL_IMAGE' AND UPPER(a.extension) IN ('JPG','JPEG','PNG','WEBP') AND ${viewerRealModelSql('a.file_name')} AND (m.image_url='/api/file-hub/files/'||a.id||'/preview' OR ${reviewedArchiveImageSql}))
           OR (r.relation_type='PLACEMENT' AND UPPER(a.extension) IN ('PDF','AI','PSD','PSB','EPS'))
@@ -280,7 +284,7 @@ function registerDesignViewerRoutes(app:any){
         AND NOT EXISTS(SELECT 1 FROM file_hub_relations other WHERE other.main_company_slug=r.main_company_slug AND other.file_asset_id=r.file_asset_id AND other.entity_type='MODEL' AND other.entity_id<>r.entity_id)
         AND ${viewerProofConditionSql(scope.sharedCatalog)}
       GROUP BY m.id
-    ), ${viewerCatalogModelsSql(scope.sharedCatalog)}`;
+    ), ${viewerCatalogModelsSql(scope.sharedCatalog,fastPage)}`;
     const fold=(expr:string)=>"lower(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace("+expr+",'İ','i'),'I','i'),'ı','i'),'Ş','s'),'ş','s'),'Ğ','g'),'ğ','g'),'Ü','u'),'ü','u'),'Ö','o'),'ö','o'),'Ç','c'),'ç','c'))";
     const normalize=(v:string)=>v.toLocaleLowerCase("tr-TR").normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/ı/g,"i");
     const normalized=normalize(q);
@@ -289,9 +293,9 @@ function registerDesignViewerRoutes(app:any){
     const searchable=fold("COALESCE(model_name,'')||' '||COALESCE(model_code,'')||' '||COALESCE(customer_name,'')||' '||COALESCE(analysis_text,'')");
     const where=" WHERE (?='' OR company_id=?)"+terms.map(()=> " AND instr("+searchable+",?)>0").join("")+(filter==="placement"?" AND placement_count>0":filter==="outgoing"?" AND outgoing_count>0":"");
     const score=photoTerms.length?photoTerms.map(()=>"(CASE WHEN instr("+fold("COALESCE(analysis_text,'')")+",?)>0 THEN 1 ELSE 0 END)").join("+"):"0";
-    const order=(photoTerms.length?"photo_score DESC,":"")+({recent:"file_added_order IS NULL,file_added_order DESC,id",file_old:"file_added_order IS NULL,file_added_order ASC,id",name:"model_name COLLATE NOCASE,id",name_desc:"model_name COLLATE NOCASE DESC,id",model_new:"julianday(created_at) IS NULL,julianday(created_at) DESC,id",model_old:"julianday(created_at) IS NULL,julianday(created_at) ASC,id"}[sort]);
+    const order=fastPage?"(SELECT page_rank FROM selected_models WHERE id=ranked.id)":(photoTerms.length?"photo_score DESC,":"")+({model_recent:"model_updated_at DESC,id",recent:"file_added_order IS NULL,file_added_order DESC,id",file_old:"file_added_order IS NULL,file_added_order ASC,id",name:"model_name COLLATE NOCASE,id",name_desc:"model_name COLLATE NOCASE DESC,id",model_new:"julianday(created_at) IS NULL,julianday(created_at) DESC,id",model_old:"julianday(created_at) IS NULL,julianday(created_at) ASC,id"}[sort]);
     try{
-      const result=await c.env.DB.prepare(base+", ranked AS (SELECT *,("+score+") photo_score FROM images"+where+") SELECT id,model_name,model_code,customer_name,company_id,image_id,first_seen_at,created_at,modified_at,file_modified_at,file_added_at,placement_count,outgoing_count FROM ranked"+(photoTerms.length?" WHERE photo_score>0":"")+" ORDER BY "+order+" LIMIT ? OFFSET ?").bind(scope.slug,scope.slug,...photoTerms,companyId,companyId,...terms,size+1,page*size).all();
+      const result=await c.env.DB.prepare(base+", ranked AS (SELECT *,("+score+") photo_score FROM images"+where+") SELECT id,model_name,model_code,customer_name,company_id,image_id,first_seen_at,created_at,modified_at,file_modified_at,file_added_at,placement_count,outgoing_count FROM ranked"+(photoTerms.length?" WHERE photo_score>0":"")+" ORDER BY "+order+" LIMIT ? OFFSET ?").bind(...(fastPage?[scope.slug,companyId,companyId,size+1,page*size]:[]),scope.slug,scope.slug,...photoTerms,companyId,companyId,...terms,size+1,fastPage?0:page*size).all();
       const firms=body.includeCompanies===false?null:scope.sharedCatalog?await c.env.DB.prepare("SELECT COALESCE(NULLIF(m.company_id,''),m.customer_id,'') company_id,MAX(m.customer_name) company_name FROM model_records m WHERE "+realModelScopeSql+" AND COALESCE(NULLIF(m.company_id,''),m.customer_id,'')<>'' GROUP BY company_id ORDER BY company_name COLLATE NOCASE,company_id").bind(scope.slug).all():await c.env.DB.prepare(base+" SELECT company_id,MAX(customer_name) company_name FROM images WHERE company_id<>'' GROUP BY company_id ORDER BY company_name COLLATE NOCASE,company_id").bind(scope.slug,scope.slug).all();
       const rows=result.results||[];
       const thumbs=scope.sharedCatalog?await readSmallImages(c.env.DB,scope.slug,rows.slice(0,size).map((r:any)=>r.image_id)).catch(()=>new Map()):new Map();
