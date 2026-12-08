@@ -28,7 +28,7 @@ test("sunucu makbuzu doğrulanmadan başarı yok, ağ hatası otomatik tekrar ed
  for(const response of [{ok:false},{ok:true},null,{data}]) assert.throws(()=>requireIkWriteReceipt(response),{code:"IK_WRITE_UNCERTAIN"});
  assert.equal(normalizeIkWriteError({code:"REQUEST_TIMEOUT"}).code,"IK_WRITE_UNCERTAIN");
  assert.equal(normalizeIkWriteError({status:503}).code,"IK_WRITE_UNCERTAIN");
- for(const code of ["IK_DOCUMENT_COMMIT_UNCERTAIN","IK_ARCHIVE_WRITE_UNVERIFIED"]){const uncertain=normalizeIkWriteError({status:409,code,message:"Evrak sonucu belirsiz"});assert.equal(uncertain.code,"IK_WRITE_UNCERTAIN");assert.equal(uncertain.sourceCode,code);assert.equal(uncertain.message,"Evrak sonucu belirsiz");}
+ for(const code of ["IK_DOCUMENT_COMMIT_UNCERTAIN","IK_ARCHIVE_WRITE_UNVERIFIED","IK_MUTATION_ALREADY_RECORDED","FINANCE_READBACK_MISSING"]){const uncertain=normalizeIkWriteError({status:409,code,message:"Evrak sonucu belirsiz"});assert.equal(uncertain.code,"IK_WRITE_UNCERTAIN");assert.equal(uncertain.sourceCode,code);assert.equal(uncertain.message,"Evrak sonucu belirsiz");}
  const conflict={status:409,code:"VERSION_CONFLICT"};
  assert.equal(normalizeIkWriteError(conflict),conflict);
 });

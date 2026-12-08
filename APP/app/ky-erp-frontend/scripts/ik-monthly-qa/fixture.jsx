@@ -45,7 +45,7 @@ async function run(){
  localStorage.setItem("kyerp.ik.selected-period.v2.qa-tenant",JSON.stringify({year:2026,month:11}));
  createRoot(document.getElementById("root")).render(<IkAdvancedMonthly activeMainCompany={{slug:"qa-tenant",name:"QA ONLY"}}/>);
  await until(()=>document.querySelector(".ik-pro-identity")&&document.body.innerText.includes("Dönem Açık"),"Controller did not load");
- assert(txt(document.querySelector(".ik-pro-identity")).includes("R07"),"Wrong revision");
+ assert(txt(document.querySelector(".ik-pro-identity")).includes("R08"),"Wrong revision");
  result.sections.push("İK Yönetim Merkezi");
  result.inventory.push({section:"İK Yönetim Merkezi",buttons:[...document.querySelectorAll(".ik-pro-content button")].filter(visible).map(x=>({label:txt(x),enabled:!x.disabled}))});
  await navigate("Personel Kartları");

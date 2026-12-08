@@ -9,5 +9,7 @@ export function readIkContractFile(path, encoding) {
   if (typeof name !== "string" || basename(name) !== "IkAdvancedMonthly.jsx" || typeof content !== "string") return content;
   const viewSource = views.map(view => readFileSync(resolve(dirname(name),"views",view+".jsx"), "utf8")).join("\n");
   if (!content.includes("/* IK_MONTHLY_VIEW_CONTRACT */")) throw new Error("Missing canonical IK view marker");
-  return content.replace("/* IK_MONTHLY_VIEW_CONTRACT */", viewSource);
+  const uiSource = readFileSync(resolve(dirname(name),"IkMonthlyUi.jsx"),"utf8");
+  if (!content.includes("/* IK_MONTHLY_UI_CONTRACT */")) throw new Error("Missing canonical IK UI marker");
+  return content.replace("/* IK_MONTHLY_VIEW_CONTRACT */", viewSource).replace("/* IK_MONTHLY_UI_CONTRACT */", uiSource);
 }
