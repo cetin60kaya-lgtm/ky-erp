@@ -4,7 +4,7 @@
 import { hash } from "bcryptjs";
 import {viewerProofConditionSql,viewerPublicationShaSql,viewerPublicationModifiedSql,viewerCatalogModelsSql,realModelScopeSql,viewerRealModelSql} from "./desen-viewer-catalog-scope.ts";
 import {readSmallImages} from "./desen-small-image-index.ts";
-import { getAuthenticatedUser } from "./auth-cloud";
+import { getAuthenticatedUser,expiredDesenDeviceSession,renewExpiredDesenDeviceSession } from "./auth-cloud";
 import { calculateStatutoryAnnualLeave, calculateAnnualLeaveBalance } from "./ik-relational-cloud";
 import { savePersonnelProductionEntry } from "./production-runtime-v2";
 import { viewerId, viewerOccupations, viewerFileView, viewerContentType, viewerSizeAllowed, reviewedArchiveImageSql } from "./desen-viewer-core.ts";
@@ -216,6 +216,14 @@ async function publishedViewerRows(c:any,scope:any,assetId=""){
   return rows.map((row:any)=>({row,file:viewerFileView(row,scope.model.image_url)})).filter((item:any)=>item.file);
 }
 function registerDesignViewerRoutes(app:any){
+  app.post("/api/employee-portal/design-viewer/resume",async(c:any)=>{
+    const previous=await expiredDesenDeviceSession(c);if(!previous)return err(c,401,"DESEN_LOGIN_REQUIRED","Yeniden giriş yapın.");
+    const p=previous.principal,account=await c.env.DB.prepare("SELECT * FROM ky_employee_portal_accounts WHERE auth_user_id=? AND main_company_slug=? AND is_active=1 AND activated_at IS NOT NULL").bind(p.id,p.main_company_slug).first();
+    if(!account||!isSharedDesenAccount(account))return err(c,403,"PERSONNEL_ACCOUNT_REQUIRED","Hesap kapalı.");
+    const device=await authorizedDevice(c,{user:{id:p.id},account});if(!device)return err(c,403,"PERSONNEL_DEVICE_REQUIRED","Cihaz onayı kaldırılmış veya cihaz doğrulanamadı.");
+    const result=await renewExpiredDesenDeviceSession(c,previous,device.id);if(!result)return err(c,401,"DESEN_LOGIN_REQUIRED","Yeniden giriş yapın.");
+    return ok(c,result);
+  });
   app.post("/api/employee-portal/design-viewer/photo-query",async(c:any)=>{
     const scope=await viewerAccount(c);if(scope.response)return scope.response;
     const body=await bodyOf(c);

@@ -1,5 +1,8 @@
 # KY ERP — PROJE KONTROL MERKEZİ
 
+## 08.12.2026 — KY DESEN ortak D1 küçük görsel indeksi
+Normal ERP DESEN ve telefon aynı mevcut D1 `json_store` indeksinden küçük JPEG/PNG/WebP okur (160 KB üst sınır; firma, kaynak SHA ve sürüm). Model adı önerileri mevcut model_records indeksinden tek hafif okuma ile yazdıkça yerelde filtrelenir. PSD/boy/kalıp teknik kayıtları mobil katalogdan gizlenir, silinmez. Drive orijinali yalnız ayrıntı dosyası açılırken okunur; henüz indekslenmemiş küçük görseller sınırlı mevcut File Hub planlı eşitleme veya ihtiyaçta hazırlanır. Onaylı cihaz geçici bağlantı arızasında yeniden onay ekranına düşmez; süresi dolmuş iptal edilmemiş ortak DESEN oturumu mevcut cihaz imzası ve atomik CAS ile yenilenir. Açık iptal, şifre değişikliği ve firma sınırı korunur. Yeni D1 migration yok. Canlı indeks doluluk ve gerçek telefon/PC kabulü ayrıca gerekli.
+
 ## 08.12.2026 — İK Aylık R08 güvenli kapanış paketi
 
 - R07 (#836) canlı Pages kimliği 3345e583d08965320a7a3981e544f8ad58d2c6ac. R08 (#837): ortak modal/alan/log bileşenleri ayrıldı; ödenmiş/kilitli bordronun alternatif giriş ve hareket işlemleri ön yüzde korunur. Worker dönem ve PAID guardları korunur. Yeni hareket kaydı audit kaynağına gerçek hareket kimliğini yazar; eski tekil kaynağı belirsiz log salt okunur kalır. Banka hazırlığı PAID ve banka tutarı sıfır satırları dışlar, boş seçim tüm personele genişlemez; PDF/Excel/fiş ödeme yapmaz. SGK ön izleme renkleri, ücret hesaplaması ve üretim verisi değişmedi.
