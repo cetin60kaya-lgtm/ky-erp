@@ -13,6 +13,7 @@ import {checkCompanyAiAllowance,recordCompanyAiUsage} from "./company-billing-cl
 import {validateInterpretation} from "./e-belge-ai-intent";
 import {normalizeDraft,type DraftKind} from "./e-belge-draft-core";
 import {sourceBrowseSql,incomingSourceBrowseSql,sourceReservationGuard} from "./e-belge-source-reservation";
+import {prodDraftEditGuard} from "./isnet-prod-send-journal.ts";
 type Env={Bindings:Cloudflare.Env;Variables:{requestId:string}};
 type Row=Record<string,any>;
 const clean=(v:unknown)=>String(v??"").trim();
@@ -330,10 +331,11 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
     if(old.version!==version)return c.json(err("DRAFT_CONFLICT","Taslak değişti. Listeyi yenileyin; eski veri üzerine yazılmadı."),409);
     if(!["SAVE","CHECK","CANCEL"].includes(body.action))return c.json(err("INVALID_ACTION","Kaydet, kontrol et veya iptal seçin."),400);
     if(old.state==="CANCELLED")return c.json(err("DRAFT_CANCELLED","İptal edilmiş taslak değiştirilemez."),409);
+    const sendGuard=prodDraftEditGuard(a.tenant,id);
     if(body.action==="CANCEL"){
       const deleteAccess=await operatorAccess(c,"DELETE",body);
       if(!deleteAccess)return c.json(err("FORBIDDEN","Taslak iptal yetkisi gerekli."),403);
-      const changed=await c.env.DB.prepare("UPDATE accounting_document_drafts SET state='CANCELLED',version=version+1,updated_by=?,updated_at=? WHERE main_company_slug=? AND id=? AND version=? AND state IN ('DRAFT','CHECKED')").bind(a.userId,new Date().toISOString(),a.tenant,id,version).run();
+      const changed=await c.env.DB.prepare("UPDATE accounting_document_drafts SET state='CANCELLED',version=version+1,updated_by=?,updated_at=? WHERE main_company_slug=? AND id=? AND version=? AND state IN ('DRAFT','CHECKED')"+sendGuard.sql).bind(a.userId,new Date().toISOString(),a.tenant,id,version,...sendGuard.args).run();
       if(changed.meta.changes!==1)return c.json(err("DRAFT_CONFLICT","Taslak başka bir oturumda değişti."),409);
       const saved=await read(c,a.tenant,id);
       if(!saved||saved.version!==version+1||saved.state!=="CANCELLED")return c.json(err("DRAFT_CONFLICT","İptal sonucu doğrulanamadı."),409);
@@ -360,7 +362,7 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
     const oldSources=old.payload.lines.filter((l:Row)=>l.sourceLineId);
     if(oldSources.length&&(old.payload.partyId!==data.partyId||!data.lines.some((l:Row)=>l.sourceLineId)||oldSources.some((l:Row)=>!data.lines.some((n:Row)=>n.sourceDocumentId===l.sourceDocumentId&&n.sourceLineId===l.sourceLineId))))return c.json(err("SOURCE_IDENTITY_LOCKED","Kaydedilmiş kaynak kalemleri ve cari değiştirilemez. Gerekirse taslağı iptal edip yeniden oluşturun."),409);
     const guard=data.lines.some((l:Row)=>l.sourceLineId)?sourceReservationGuard(a.tenant,id,data.partyId,payload,old.kind):{sql:"",args:[]};
-    const changed=await c.env.DB.prepare("UPDATE accounting_document_drafts SET payload=?,party_company_id=?,state=?,version=version+1,updated_by=?,updated_at=? WHERE main_company_slug=? AND id=? AND version=?"+guard.sql).bind(payload,data.partyId,state,a.userId,new Date().toISOString(),a.tenant,id,version,...guard.args).run();
+    const changed=await c.env.DB.prepare("UPDATE accounting_document_drafts SET payload=?,party_company_id=?,state=?,version=version+1,updated_by=?,updated_at=? WHERE main_company_slug=? AND id=? AND version=?"+guard.sql+sendGuard.sql).bind(payload,data.partyId,state,a.userId,new Date().toISOString(),a.tenant,id,version,...guard.args,...sendGuard.args).run();
     if(changed.meta.changes!==1)return c.json(err("DRAFT_CONFLICT","Taslak veya kaynak miktarı değişti; üzerine yazılmadı."),409);
     const saved=await read(c,a.tenant,id);
     if(!saved||saved.version!==version+1)return c.json(err("DRAFT_CONFLICT","Kayıt yeniden okunurken sürüm değişti. Listeyi yenileyin."),409);
