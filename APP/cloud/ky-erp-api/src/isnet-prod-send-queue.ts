@@ -132,13 +132,13 @@ export async function acceptLiveReconcileOriginal(db:DB,bucket:Bucket,lease:Offi
   const t=await readTask(bucket,j),scope=await taxAndDate(db,t),file=form.get("xml");
   if(!(file instanceof File)||file.size>OFFICE_ARCHIVE_MAX_BYTES)throw Error("LIVE_READBACK_XML_REQUIRED");
   xml=await file.arrayBuffer();identity=validateOfficeArchiveXml(xml,{source,ettn:j.providerEttn!},scope.taxCode,scope.from,scope.to);
-  compareApprovedOriginal(approvedXml(t),new TextDecoder("utf-8",{fatal:true}).decode(xml),j.kind,{ettn:j.providerEttn!,documentNo:j.documentNo!});
+  compareApprovedOriginal(approvedXml(t),new TextDecoder("utf-8",{fatal:true}).decode(xml),t.kind,{ettn:j.providerEttn!,documentNo:j.documentNo!});
   const p=readbackProviderState(String(form.get("providerStatus")||""),String(form.get("providerDetailStatus")||""));
   const xmlSha256=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",xml)),v=>v.toString(16).padStart(2,"0")).join("");
   if(r.xmlSha256&&r.xmlSha256!==xmlSha256&&r.canonicalIntake)throw Error("LIVE_READBACK_ORIGINAL_CHANGED");
   let pdfState:Reconcile["pdfState"]=form.get("pdfState")==="MISSING"?"MISSING":"INVALID",pdfSha256:string|undefined;
   const pdf=form.get("pdf");
-  if(pdf instanceof File&&pdf.size&&pdf.size+file.size<=OFFICE_ARCHIVE_MAX_BYTES){try{const bytes=await pdf.arrayBuffer();verifyIsnetDownloadedFile("pdf",bytes,"application/pdf");pdfSha256=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),v=>v.toString(16).padStart(2,"0")).join("");pdfState="AVAILABLE_UNVERIFIED";if(form.get("qrPdfSha256")===pdfSha256&&typeof form.get("qrText")==="string"){verifyDecodedOfficialQr(new TextDecoder("utf-8",{fatal:true}).decode(xml),j.kind,String(form.get("qrText")));pdfBytes=bytes;pdfState="VERIFIED"}}catch{/* not a verified PDF */}}
+  if(pdf instanceof File&&pdf.size&&pdf.size+file.size<=OFFICE_ARCHIVE_MAX_BYTES){try{const bytes=await pdf.arrayBuffer();verifyIsnetDownloadedFile("pdf",bytes,"application/pdf");pdfSha256=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),v=>v.toString(16).padStart(2,"0")).join("");pdfState="AVAILABLE_UNVERIFIED";if(form.get("qrPdfSha256")===pdfSha256&&typeof form.get("qrText")==="string"){verifyDecodedOfficialQr(new TextDecoder("utf-8",{fatal:true}).decode(xml),t.kind,String(form.get("qrText")));pdfBytes=bytes;pdfState="VERIFIED"}}catch{/* not a verified PDF */}}
   proof={...r,providerStatus:p.status,providerDetailStatus:p.detail,provider1300Reported:p.provider1300Reported,xmlVerified:true,xmlSha256,pdfState,pdfSha256,qrVerified:pdfState==="VERIFIED",checkedAt:now,code:undefined};
   if(p.reviewRequired)return save({...proof,state:"REVIEW_REQUIRED",code:"LIVE_PROVIDER_STATUS_REVIEW_REQUIRED"});
  }catch(e){return save({...r,state:"REVIEW_REQUIRED",checkedAt:now,code:safeCode((e as Error).message)})}
