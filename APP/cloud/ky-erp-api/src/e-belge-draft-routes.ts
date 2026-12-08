@@ -14,6 +14,7 @@ import {validateInterpretation} from "./e-belge-ai-intent";
 import {normalizeDraft,type DraftKind} from "./e-belge-draft-core";
 import {sourceBrowseSql,incomingSourceBrowseSql,sourceReservationGuard} from "./e-belge-source-reservation";
 import {prodDraftEditGuard} from "./isnet-prod-send-journal.ts";
+import {operatorLivePreparationView,createOperatorLivePreparation,approveOperatorLivePreparation} from "./isnet-prod-operator-preflight.ts";
 type Env={Bindings:Cloudflare.Env;Variables:{requestId:string}};
 type Row=Record<string,any>;
 const clean=(v:unknown)=>String(v??"").trim();
@@ -96,6 +97,30 @@ async function draftAiReview(c:Context<Env>,a:{tenant:string;userId:string},data
  }catch{return {ok:false,code:"AI_CONTROL_UNAVAILABLE",message:"AI kontrolü tamamlanamadı. Otomatik onay verilmedi."}}
 }
 export function registerEBelgeDraftRoutes(app:Hono<Env>){
+  // Production preparation and explicit approval use the same canonical draft,
+  // tenant and accounting permission checks. No client-provided SOAP, XML or proof.
+  const liveError=(e:unknown)=>{const raw=String((e as Error)?.message||"");const code=/^(?:LIVE|UBL|PROFILE|CAPABILITY|APPROVAL|DRAFT)_[A-Z0-9_]{1,75}$/.test(raw)?raw:"LIVE_PREPARATION_REVIEW_REQUIRED";return err(code,"Resmî belge işlemi doğrulanamadı ("+code+"). Gönderim sonucunu kontrol etmeden tekrar göndermeyin.");};
+  const liveBase="/api/e-belge/operator-drafts/:id/official";
+  app.get(liveBase,async c=>{
+    c.header("Cache-Control","private, no-store");const a=await operatorAccess(c,"GET"),id=clean(c.req.param("id"));
+    if(!a||!idOk(id))return c.json(err("FORBIDDEN","Firma/taslak erişimi gerekli."),403);
+    try{const data=await operatorLivePreparationView(c.env.DB,c.env.FILES,a.tenant,id);return c.json({ok:true,data:{mainCompanySlug:a.tenant,...data}})}catch(e){return c.json(liveError(e),409)}
+  });
+  app.post(liveBase+"/prepare",async c=>{
+    const body=await c.req.json<Row>().catch(()=>null);if(!body)return c.json(err("INVALID_BODY","Belge hazırlığı gerekli."),400);
+    const a=await operatorAccess(c,"POST",body),id=clean(c.req.param("id"));if(!a||!idOk(id))return c.json(err("FORBIDDEN","Firma/taslak hazırlama yetkisi gerekli."),403);
+    try{const enabled=await selections(c,a.tenant);if(enabled.selected.ISNET!==true||enabled.enabled.ISNET!==true)return c.json(err("ISNET_ADAPTER_INACTIVE","İşNet bu firma için etkin değil."),409);
+      return c.json({ok:true,data:{mainCompanySlug:a.tenant,...await createOperatorLivePreparation(c.env.DB,c.env.FILES,a.tenant,a.userId,id,body)}},202);
+    }catch(e){return c.json(liveError(e),409)}
+  });
+  app.post(liveBase+"/send",async c=>{
+    const body=await c.req.json<Row>().catch(()=>null);if(!body)return c.json(err("INVALID_BODY","Belgeye özel gönderim onayı gerekli."),400);
+    const a=await operatorAccess(c,"POST",body),id=clean(c.req.param("id"));if(!a||!idOk(id))return c.json(err("FORBIDDEN","Resmî gönderim onay yetkisi gerekli."),403);
+    try{const enabled=await selections(c,a.tenant);if(enabled.selected.ISNET!==true||enabled.enabled.ISNET!==true)return c.json(err("ISNET_ADAPTER_INACTIVE","İşNet bu firma için etkin değil."),409);
+      const data=await approveOperatorLivePreparation(c.env.DB,c.env.FILES,a.tenant,a.userId,id,body);return c.json({ok:true,data:{mainCompanySlug:a.tenant,...data}},202);
+    }catch(e){return c.json(liveError(e),409)}
+  });
+
   app.get("/api/e-belge/operator-policy",async c=>{
     const a=await operatorAccess(c,"GET");if(!a)return c.json(err("FORBIDDEN","Firma erişimi gerekli."),403);
     c.header("Cache-Control","no-store");return c.json({ok:true,data:{mainCompanySlug:a.tenant,...await aiPolicy(c,a.tenant),canManage:canManagePolicy(a.role)}});

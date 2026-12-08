@@ -11,6 +11,7 @@ import {ingestVerifiedOfficeEBelge} from "./e-belge-center-cloud.ts";
 import {getOfficeReadJob,queueOfficeReadJob,officeReadTick,getOfficeAutomation,saveOfficeAutomation,maybeQueueOfficeScheduledRead,OFFICE_AUTOMATION_POLICY} from "./isnet-office-read-jobs.ts";
 import {LIVE_ENDPOINTS,LIVE_NOT_BEFORE,normalizeLiveProbe} from "./isnet-live-contract.ts";
 import {nextLiveOfficeSend,grantQueuedLiveSend,settleQueuedLiveSend,liveSendStatus} from "./isnet-prod-send-queue.ts";
+import {nextOperatorLivePreparation,settleOperatorLivePreparation} from "./isnet-prod-operator-preflight.ts";
 import {requestIsnetDriveScope,verifyIsnetDriveScopeStep,requireIsnetDriveScope,repairIsnetDriveScopeStep,maintainIsnetDriveScope,reconcileIsnetScopeXml,isnetScopeXmlReadSteps,isnetScopeConflictEvidenceSource} from "./file-hub-cloud-oauth.ts";
 import {getScopeIndexConflictDetails,getScopeProofView} from "./isnet-archive-scope.ts";
 import {getScopeXmlRead,queueScopeXmlRead,stepScopeXmlRead} from "./isnet-scope-xml-read.ts";
@@ -22,8 +23,8 @@ type Env={Bindings:Cloudflare.Env & {ISNET_OFFICE_REGISTRY_JSON?:string};Variabl
 export const OFFICE_HEARTBEAT_PATH="/api/isnet/office/heartbeat";
 export function isOfficeHeartbeatRequest(path:string,method:string){return path===OFFICE_HEARTBEAT_PATH&&method==="POST";}
 export const OFFICE_ARCHIVE_PATH="/api/isnet/office/archive-document";
-export const OFFICE_SEND_GRANT_PATH="/api/isnet/office/send-grant",OFFICE_SEND_RECEIPT_PATH="/api/isnet/office/send-receipt";
-export function isOfficeNativeRequest(path:string,method:string){return isOfficeHeartbeatRequest(path,method)||path===OFFICE_ARCHIVE_PATH&&method==="POST"||path===OFFICE_SEND_GRANT_PATH&&method==="POST"||path===OFFICE_SEND_RECEIPT_PATH&&method==="POST"}
+export const OFFICE_SEND_GRANT_PATH="/api/isnet/office/send-grant",OFFICE_SEND_RECEIPT_PATH="/api/isnet/office/send-receipt",OFFICE_PREPARATION_RECEIPT_PATH="/api/isnet/office/preparation-receipt";
+export function isOfficeNativeRequest(path:string,method:string){return isOfficeHeartbeatRequest(path,method)||path===OFFICE_ARCHIVE_PATH&&method==="POST"||path===OFFICE_SEND_GRANT_PATH&&method==="POST"||path===OFFICE_SEND_RECEIPT_PATH&&method==="POST"||path===OFFICE_PREPARATION_RECEIPT_PATH&&method==="POST"}
 const error=(code:string)=>({ok:false,error:{code,message:"İşNet ofis bağlantısı doğrulanamadı."}});
 const scopeLog=(phase:string,requestId:string,code?:string)=>console.info(JSON.stringify({event:"ISNET_SCOPE_HTTP",phase,requestId,...(code?{code}:{})}));
 export function registerIsnetOfficeRoutes(app:Hono<Env>){
@@ -46,17 +47,21 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
    const enabled=await selections(c,d.tenant);
    if(enabled.selected.ISNET!==true||enabled.enabled.ISNET!==true)return c.json(error("ISNET_ADAPTER_INACTIVE"),409);
    // Optional bounded metadata only; old heartbeat agents without body remain compatible.
-   let probe=null,readReport:unknown=null,readProtocol=0,sendProtocol=0;
+   let probe=null,readReport:unknown=null,readProtocol=0,sendProtocol=0,prepareProtocol=0;
    if(c.req.raw.body){
     const reader=c.req.raw.body.getReader();let size=0,raw="";const decoder=new TextDecoder();
     try{while(true){const x=await reader.read();if(x.done)break;size+=x.value.byteLength;if(size>4096){await reader.cancel();return c.json(error("OFFICE_PROBE_TOO_LARGE"),400)}raw+=decoder.decode(x.value,{stream:true})}raw+=decoder.decode()}finally{reader.releaseLock()}
-    if(raw){try{const value=JSON.parse(raw);readReport=value.readReport??null;readProtocol=value.readProtocol===1?1:0;sendProtocol=value.sendProtocol===1?1:0;if(value.liveProbe!=null){probe=normalizeLiveProbe(value.liveProbe,Date.now());if(!probe)return c.json(error("OFFICE_PROBE_INVALID"),400)}}catch{return c.json(error("OFFICE_PROBE_INVALID"),400)}}
+    if(raw){try{const value=JSON.parse(raw);readReport=value.readReport??null;readProtocol=value.readProtocol===1?1:0;sendProtocol=value.sendProtocol===1?1:0;prepareProtocol=value.prepareProtocol===1?1:0;if(value.liveProbe!=null){probe=normalizeLiveProbe(value.liveProbe,Date.now());if(!probe)return c.json(error("OFFICE_PROBE_INVALID"),400)}}catch{return c.json(error("OFFICE_PROBE_INVALID"),400)}}
    }
-   const result=await heartbeatOfficeDevice(c.env.DB,d,Date.now(),probe,readProtocol);
+   const result=await heartbeatOfficeDevice(c.env.DB,d,Date.now(),probe,readProtocol,prepareProtocol);
    // Only a previously authorized, immutable, durable reservation can become a send task.
    // Old agents receive exactly the existing read-only protocol.
    if(result.lease&&sendProtocol===1&&!readReport){
     try{const sendTask=await nextLiveOfficeSend(c.env.DB,c.env.FILES,result.lease);if(sendTask)return c.json({ok:true,data:{...result,sendTask,readTask:null,archiveTask:null,providerAuthorized:true,sendEnabled:true,pollAfterMs:1000}})}catch{/* Failed queue read cannot authorize a send. Existing read service stays available. */}
+   }
+   // Preparation is read-only with respect to the provider; never returns sendEnabled.
+   if(result.lease&&prepareProtocol===1&&!readReport){
+    try{const preparationTask=await nextOperatorLivePreparation(c.env.DB,c.env.FILES,result.lease);if(preparationTask)return c.json({ok:true,data:{...result,preparationTask,readTask:null,archiveTask:null,providerAuthorized:false,sendEnabled:false,pollAfterMs:1000}})}catch{/* Failed preparation leaves the existing read service available. */}
    }
    let readTask=null,archiveTask=null,archiveBusy=false;if(result.lease&&readProtocol===1){try{const a=await officeArchiveTick(c.env.DB,result.lease);archiveTask=a.task;archiveBusy=a.busy;if(!archiveBusy){const direct=await officeIntakeTick(c.env.DB,result.lease);archiveTask=direct.task;archiveBusy=direct.busy;if(!archiveBusy){readTask=await officeReadTick(c.env.DB,result.lease,readReport);if(!readTask){await maybeQueueOfficeDirectIntake(c.env.DB,result.lease);await maybeQueueOfficeAutoArchive(c.env.DB,result.lease,Date.now(),(binding,ready)=>requireIsnetDriveScope(c,d.tenant,binding,ready));const intake=await getOfficeIntakeJob(c.env.DB,d.tenant);if(!["QUEUED","RUNNING"].includes(intake?.state||""))await maybeQueueOfficeScheduledRead(c.env.DB,d.tenant,await getOfficeArchiveJob(c.env.DB,d.tenant),Date.now(),result.lease,true,intake?.autoPaused===true)}}}}catch(e){const code=e instanceof Error?e.message:"";console.info(JSON.stringify({event:"ISNET_OFFICE_TICK",phase:"READ_OR_ARCHIVE_STORAGE_FAILED",code:/^[A-Z_]{3,70}$/.test(code)?code:"OFFICE_STORAGE_UNAVAILABLE"}))}}
    // Only the verified idle leader can advance an existing read-only proof.
@@ -98,6 +103,11 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
   // A previously dispatched claim may settle even when the adapter was paused or
   // the leader lease expired. This route cannot dispatch any document.
   try{const b=await nativeBody(c),status=await settleQueuedLiveSend(c.env.DB,c.env.FILES,d,b.draftId,b.claimId,b.receipt);return c.json({ok:true,data:{status,finalStatusVerified:false}})}catch{return c.json(error("LIVE_SETTLE_REVIEW_REQUIRED"),409)}
+ });
+ app.post(OFFICE_PREPARATION_RECEIPT_PATH,async c=>{
+  c.header("Cache-Control","no-store");
+  let d;try{d=await nativeDevice(c)}catch{return c.json(error("OFFICE_DEVICE_DENIED"),403)}
+  try{const b=await nativeBody(c),enabled=await selections(c,d.tenant);if(enabled.selected.ISNET!==true||enabled.enabled.ISNET!==true)return c.json(error("ISNET_ADAPTER_INACTIVE"),409);const data=await settleOperatorLivePreparation(c.env.DB,c.env.FILES,d,b);return c.json({ok:true,data})}catch{return c.json(error("LIVE_PREP_RECEIPT_REVIEW_REQUIRED"),409)}
  });
  app.get("/api/isnet/office/send-status",async c=>{
   c.header("Cache-Control","no-store");
