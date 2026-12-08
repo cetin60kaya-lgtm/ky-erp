@@ -46,11 +46,15 @@ async function run(){
  localStorage.setItem("kyerp.ik.selected-period.v2.qa-tenant",JSON.stringify({year:2026,month:11}));
  createRoot(document.getElementById("root")).render(<IkAdvancedMonthly activeMainCompany={{slug:"qa-tenant",name:"QA ONLY"}}/>);
  await until(()=>document.querySelector(".ik-pro-identity")&&document.body.innerText.includes("Dönem Açık"),"Controller did not load");
- assert(txt(document.querySelector(".ik-pro-identity")).includes("R10"),"Wrong revision");
+ assert(txt(document.querySelector(".ik-pro-identity")).includes("R11"),"Wrong revision");
  result.sections.push("İK Yönetim Merkezi");
  result.inventory.push({section:"İK Yönetim Merkezi",buttons:[...document.querySelectorAll(".ik-pro-content button")].filter(visible).map(x=>({label:txt(x),enabled:!x.disabled}))});
  await navigate("Personel Kartları");
  await until(()=>document.body.innerText.includes("QA TEST PERSONEL"),"Personnel fixture not rendered");
+ assert(!document.querySelector(".ik-pro-content").innerText.includes("QA PASIF PERSONEL"),"Departed worker shown in active roster");
+ const statusSelect=document.querySelector('select[aria-label="Personel Durumu"]');assert(statusSelect,"Archive selector missing");
+ statusSelect.value="PASSIVE";statusSelect.dispatchEvent(new Event("change",{bubbles:true}));await until(()=>document.querySelector(".ik-pro-content").innerText.includes("QA PASIF PERSONEL"),"Departed archive missing");
+ statusSelect.value="ACTIVE";statusSelect.dispatchEvent(new Event("change",{bubbles:true}));await until(()=>!document.querySelector(".ik-pro-content").innerText.includes("QA PASIF PERSONEL"),"Active roster contains archive");
  const card=await openModal("Kartı Düzenle");
  const tabs=[...card.querySelectorAll('[role="tab"]')];
  const adminExpected=["SUPER_ADMIN","ADMIN","COMPANY_ADMIN"].includes(qaRole);
@@ -79,7 +83,7 @@ async function run(){
  const reopened=await openModal("Kartı Düzenle");
  assert(reopened.querySelector('#ik-card-pay textarea')?.value==="QA KART KALICILIK","Card note not read back");
  await closeModal();result.actions.push("Personel kartı kaydet → yeniden aç → doğrula");
- await navigate("Ücret ve Yan Haklar");await openModal("Toplu Ücret / Yol Düzenle");await closeModal();
+ await navigate("Ücret ve Yan Haklar");assert(!document.querySelector(".ik-pro-content").innerText.includes("QA PASIF PERSONEL"),"Departed worker shown in compensation");const bulk=await openModal("Toplu Ücret / Yol Düzenle");assert(!bulk.textContent.includes("QA PASIF PERSONEL"),"Departed worker in bulk selection");await closeModal();result.actions.push("Aktif kadro ve ücret planı pasif arşivden ayrı");
  await navigate("Mesai ve Mali Hareketler");await openModal("Mesai Ekle");await closeModal();const advance=await openModal("Avans Ekle");changeInput([...advance.querySelectorAll('input[type="number"]')].find(x=>!x.readOnly),125);
  await clickButton("Kaydet",advance);await until(()=>qa.movementWrites===1&&!dialog(),"Finance save not completed");
  await until(()=>document.querySelector(".ik-pro-content")?.innerText.includes("125,00"),"Finance movement not read back");

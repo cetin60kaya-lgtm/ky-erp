@@ -24,7 +24,7 @@ export default function IkMonthlyPersonnelView({ EmployeePaymentExplanation, Emp
 
         <div className="ik-pro-personnel-layout ik-shared-person-workspace">
           <aside className="ik-pro-roster card">
-            <div className="ch"><div><b>İK Ana Personel Kadrosu</b><span>{filteredMasterEmployees.length} / {masterEmployees.length} HKN kayıt · durum {MONTHS[month - 1]} {year} işe giriş/çıkış tarihine göre hesaplanır</span></div></div>
+            <div className="ch"><div><b>İK Personel Kadrosu</b><span>{filteredMasterEmployees.length} / {masterEmployees.length} HKN kayıt · aktif kadro veya pasif arşiv</span></div></div>
             <div className="ik-pro-roster-scroll" aria-label="Tüm personel kayıtları">
               {filteredMasterEmployees.map((employee) => {
                 const leave = employeeLeave(employee);
