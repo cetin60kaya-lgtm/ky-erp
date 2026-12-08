@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {buildTestUblFromOperatorDraft} from "./isnet-operator-ubl.ts";
+import {buildTestUblFromOperatorDraft,buildProdUblFromOperatorDraft} from "./isnet-operator-ubl.ts";
 import {buildTestTagRequest,parseTestTagResponse,queryTestTags} from "./isnet-test-tag-evidence.ts";
 import {requireProviderUnsignedStructure} from "./isnet-soap-provider-numbering.ts";
 const address={street:"TEST Sokak",buildingNumber:"1",district:"Merkez",city:"Istanbul",postalCode:"34000",country:"Türkiye"};
@@ -75,4 +75,15 @@ test("carrier company dispatch preserves exact saved carrier identity, no fabric
  assert.equal(r.sendAllowed,false);
  assert.doesNotThrow(()=>requireProviderUnsignedStructure(new TextEncoder().encode(r.xml),"E_IRSALIYE"));
  assert.throws(()=>buildTestUblFromOperatorDraft({...input,shipment:{...input.shipment,carrier:{name:"OTHER",taxNo:"0000000000"}}}),/UBL_CARRIER_MISMATCH/);
+});
+
+test("PROD builder shares amounts and shipment rules but never releases an unvalidated or fixture document",()=>{
+ const production={...invoice,environment:"PROD" as const,draft:{...invoice.draft,note:"",lines:invoice.draft.lines.map(l=>({...l,description:l.description.replace("TEST ","")}))}};
+ const built=buildProdUblFromOperatorDraft(production);
+ assert.equal(built.total,"1200.00");assert.equal(built.sendAllowed,false);assert.equal(built.requiresExternalValidation,true);
+ assert.throws(()=>buildProdUblFromOperatorDraft({...invoice,environment:"PROD"}),/UBL_PROD_FIXTURE_NOT_ALLOWED/);
+ assert.throws(()=>buildProdUblFromOperatorDraft({...production,sourceDespatches:[{documentNo:"TST2026000000003",issueDate:"2026-11-25"}]}),/UBL_SOURCE_RECONCILIATION_REQUIRED/);
+ assert.throws(()=>buildProdUblFromOperatorDraft({...production,environment:"TEST" as "PROD"}),/UBL_PROD_ONLY/);
+ const sh=buildProdUblFromOperatorDraft({...dispatch,environment:"PROD",draft:{...dispatch.draft,note:""}});
+ assert.match(sh.xml,/ValueAmount currencyID="TRY">50000.00/);assert.equal(sh.sendAllowed,false);
 });
