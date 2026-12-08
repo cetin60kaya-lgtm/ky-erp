@@ -2261,7 +2261,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     const reason = window.prompt(`${plan.fullName} izin kaydi iptal edilecek. Iptal aciklamasi:`, "Plan degisikligi");
     if (reason === null) return;
     if (!beginOperation()) return;
-    try { await cancelIkAdvancedLeave({ mainCompanyId: companyId, id: plan.id, reason }); setNotice("Izin iptal edildi; resmi kayit ve puantaj etkisi geri alindi."); await refreshAfterWrite(); }
+    try { await cancelIkAdvancedLeave({ mainCompanyId: companyId, id: plan.id, reason }); if (await refreshAfterWrite()) setNotice("İzin iptal edildi; resmi kayıt ve puantaj etkisi geri alındı."); }
     catch (error) { handleWriteFailure(error); setNotice(error?.message || "Izin iptal edilemedi."); } finally { finishOperation(); }
   };
 

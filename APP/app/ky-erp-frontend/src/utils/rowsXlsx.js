@@ -1,7 +1,7 @@
 // Native, dependency-free XLSX (OOXML ZIP, stored entries). Numeric values stay numeric;
 // text including account/identity codes and formula-like strings stays literal.
 const enc = new TextEncoder();
-const xml = value => String(value ?? "").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g,"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&apos;"}[c]));
+const xml = value => String(value ?? "").split("").filter(c=>{const n=c.charCodeAt(0);return n>=32||n===9||n===10||n===13;}).join("").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&apos;"}[c]));
 const crcTable = Uint32Array.from({length:256},(_,n)=>{for(let i=0;i<8;i++)n=n&1?0xedb88320^(n>>>1):n>>>1;return n>>>0;});
 function crc32(bytes){let n=0xffffffff;for(const b of bytes)n=crcTable[(n^b)&255]^(n>>>8);return (n^0xffffffff)>>>0;}
 function zipStore(files){
@@ -25,7 +25,7 @@ export function buildRowsXlsx(rows,sheetTitle="İK"){
   const cell=(value,i,r)=>{const ref=colName(i)+r;return typeof value==="number"&&Number.isFinite(value)?'<c r="'+ref+'"><v>'+value+'</v></c>':'<c r="'+ref+'" t="inlineStr"><is><t xml:space="preserve">'+xml(value)+'</t></is></c>';};
   const cells=(values,r)=>'<row r="'+r+'">'+values.map((v,i)=>cell(v,i,r)).join("")+'</row>';
   const ns="http://schemas.openxmlformats.org/spreadsheetml/2006/main";
-  const title=xml(String(sheetTitle).replace(/[\\/?*\[\]:]/g," ").slice(0,31)||"İK");
+  const title=xml(String(sheetTitle).replace(/[\\/?*[\]:]/g," ").slice(0,31)||"İK");
   const rel="http://schemas.openxmlformats.org/package/2006/relationships";
   const od="http://schemas.openxmlformats.org/officeDocument/2006/relationships";
   return zipStore({
