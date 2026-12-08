@@ -52,6 +52,7 @@ import "./ik.monthly.pro.css";
 import "./ik.monthly.shared.css";
 import { readIkPayrollAfterPeriod } from "./ikSaveReceipt.js";
 import { mergeConfirmedMasterCard } from "./ikMasterCard.js";
+import { ikSyncDecision } from "./ikLiveSync.js";
 
 const MONTHS = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"];
 const FINANCE_TYPES = ["Mesai", "Avans", "Toplu avans", "Ozel kesinti", "Icra", "Haciz", "Eksik gün", "Eksik saat"];
@@ -476,9 +477,8 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
   const confirmedCardRef = useRef(null);
   const loadRequestRef = useRef({ key: "", seq: 0, promise: null });
   const currentDataScopeRef = useRef("");
-  const liveVersionRef = useRef("");
+  const liveVersionRef = useRef(null);
   const livePollBusyRef = useRef(false);
-  const lastSuccessfulLoadStartedAtRef = useRef(0);
   const [sgkPreview, setSgkPreview] = useState(null);
   const [sgkUploadFiles, setSgkUploadFiles] = useState([]);
   const [sgkMappingReview, setSgkMappingReview] = useState(null);
@@ -577,7 +577,6 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
 
     if (force && !silent) setLoadError("");
     const requestId = activeRequest.seq + 1;
-    const loadStartedAt = Date.now();
     const task = (async () => {
       if (!silent) { setReadBusy(true); setPeriodLoading(true); setLoadError(""); }
       try {
@@ -693,7 +692,6 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
               : nextEmployees[0]?.id || safeList(result?.masterEmployees)[0]?.id || "";
         });
         setSelectedPayrollIds((old) => old.filter((id) => currentIds.has(id)));
-        lastSuccessfulLoadStartedAtRef.current = loadStartedAt;
         if (!auxiliaryFailed) {
           setRefreshBlocked(false);
           setSaveFeedback((previous) => previous?.phase === "refresh-error" ? { ...previous, phase: "saved" } : previous?.phase === "write-uncertain" ? { ...previous, phase: "checked" } : previous);
@@ -750,25 +748,25 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     const poll = async () => {
       if (cancelled || livePollBusyRef.current) return;
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      const scope = currentDataScopeRef.current;
       livePollBusyRef.current = true;
       try {
         const state = await getIkAdvancedSyncState({ mainCompanyId: companyId }, { forceFresh: true, timeoutMs: 5000 });
+        if (cancelled || currentDataScopeRef.current !== scope) return;
+        if (state?.mainCompanyId && canonicalCompanySlug(state.mainCompanyId) !== canonicalCompanySlug(companyId)) return;
         const version = String(state?.version || "");
-        if (!version) return;
-        if (!liveVersionRef.current) { liveVersionRef.current = version; return; }
-        if (version === liveVersionRef.current) return;
-        const updatedAtMs = Date.parse(String(state?.updatedAt || ""));
-        if (updatedAtMs && lastSuccessfulLoadStartedAtRef.current && updatedAtMs <= lastSuccessfulLoadStartedAtRef.current) {
-          liveVersionRef.current = version;
+        const decision = ikSyncDecision(liveVersionRef.current, companyId, version);
+        if (decision === "ignore") return;
+        if (decision === "baseline") {
+          liveVersionRef.current = { companyId, version };
           return;
         }
         if (cancelled || operationRef.current || busy || modal) return;
         // An open editor owns its draft and scroll position. The explicit save refresh
         // already reconciles its receipt; defer unrelated polling until it closes.
         const refreshed = await load({ force: true, silent: true });
-        if (!cancelled && refreshed) {
-          liveVersionRef.current = version;
-          if (modal) setNotice("Başka oturumda İK verileri güncellendi. Açık formdaki değişiklikler korunuyor; güncel kayıt için pencereyi kapatıp yeniden açın.");
+        if (!cancelled && refreshed && currentDataScopeRef.current === scope) {
+          liveVersionRef.current = { companyId, version };
         }
       } catch {
         // Canlı senkron yardımcı katmandır; geçici bağlantı hatası aylık İK işlemlerini durdurmaz.
@@ -3790,10 +3788,10 @@ function Modal({ title, sub = "", size = "", children, onClose, scrollKey = "", 
   const onDialogKey = (event) => {
     if (event.key === "Escape" && !operationBusy) { event.preventDefault(); onClose?.(); return; }
     if (event.key !== "Tab") return;
-    const nodes = [...(dialogRef.current?.querySelectorAll("button:not([disabled]),input:not([disabled]):not([type=hidden]),select:not([disabled]),textarea:not([disabled]),a[href],[tabindex='0']") || [])].filter(node => node.getClientRects().length && !node.closest("[inert]"));
+    const nodes = [...(dialogRef.current?.querySelectorAll("button:not([disabled]),input:not([disabled]):not([type=hidden]),select:not([disabled]),textarea:not([disabled]),a[href],[tabindex='0']") || [])].filter(node => node.tabIndex >= 0 && !node.matches(":disabled") && node.getClientRects().length && getComputedStyle(node).visibility !== "hidden" && !node.closest("[inert]"));
     if (!nodes.length) { event.preventDefault(); return; }
     if (event.shiftKey && (document.activeElement === nodes[0] || document.activeElement === dialogRef.current)) { event.preventDefault(); nodes.at(-1)?.focus(); }
-    else if (!event.shiftKey && document.activeElement === nodes.at(-1)) { event.preventDefault(); nodes[0]?.focus(); }
+    else if (!event.shiftKey && (document.activeElement === nodes.at(-1) || document.activeElement === dialogRef.current)) { event.preventDefault(); nodes[0]?.focus(); }
   };
   useEffect(() => {
     if (!scrollKey || !bodyRef.current) return;
