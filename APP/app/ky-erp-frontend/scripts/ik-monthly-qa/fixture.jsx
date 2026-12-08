@@ -13,6 +13,12 @@ const txt=element=>element?.textContent?.replace(/\s+/g," ").trim()||"";
 const findButton=(label,root=document)=>[...root.querySelectorAll("button")].find(x=>visible(x)&&txt(x)===label);
 async function clickButton(label,root=document){const button=await until(()=>findButton(label,root),"Missing button: "+label);assert(!button.disabled,"Disabled button: "+label);button.click();await sleep(60);return button}
 const dialog=()=>document.querySelector('[role="dialog"]');
+function changeInput(el,value){
+ assert(el,"Input missing");
+ const proto=el instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;
+ Object.getOwnPropertyDescriptor(proto,"value").set.call(el,String(value));
+ el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}));
+}
 async function openModal(button){
  await clickButton(button);
  const el=await until(dialog,"Modal not opened: "+button);
@@ -53,9 +59,22 @@ async function run(){
  focusable.at(-1).dispatchEvent(new KeyboardEvent("keydown",{key:"Tab",bubbles:true,cancelable:true}));assert(document.activeElement===focusable[0],"Tab escaped dialog");
  result.actions.push("Modal klavye odak döngüsü");
  for(const tab of tabs){tab.click();await sleep(35);assert(tab.getAttribute("aria-selected")==="true","Card tab selection failed");const panel=card.querySelector("#"+tab.getAttribute("aria-controls"));assert(panel&&!panel.hidden,"Card panel not visible");result.actions.push(txt(tab))}
+ await clickButton("Ücret ve Ödeme",card);
+ const note=card.querySelector('#ik-card-pay textarea');changeInput(note,"QA KART KALICILIK");
+ await clickButton("Tüm Değişiklikleri Kaydet",card);
+ await until(()=>qa.cardWrites===1&&!card.querySelector('[aria-busy="true"]')&&findButton("Tüm Değişiklikleri Kaydet",card)&&!findButton("Tüm Değişiklikleri Kaydet",card).disabled,"Person card save not completed");
+ assert(dialog()===card,"Person card save closed the editor");
  await closeModal();
+ const reopened=await openModal("Kartı Düzenle");
+ assert(reopened.querySelector('#ik-card-pay textarea')?.value==="QA KART KALICILIK","Card note not read back");
+ await closeModal();result.actions.push("Personel kartı kaydet → yeniden aç → doğrula");
  await navigate("Ücret ve Yan Haklar");await openModal("Toplu Ücret / Yol Düzenle");await closeModal();
- await navigate("Mesai ve Mali Hareketler");await openModal("Mesai Ekle");await closeModal();await openModal("Avans Ekle");await closeModal();
+ await navigate("Mesai ve Mali Hareketler");await openModal("Mesai Ekle");await closeModal();const advance=await openModal("Avans Ekle");changeInput([...advance.querySelectorAll('input[type="number"]')].find(x=>!x.readOnly),125);
+ await clickButton("Kaydet",advance);await until(()=>qa.movementWrites===1&&!dialog(),"Finance save not completed");
+ await until(()=>document.querySelector(".ik-pro-content")?.innerText.includes("125,00"),"Finance movement not read back");
+ window.confirm=()=>true;const row=[...document.querySelectorAll(".ik-pro-content tr")].find(x=>txt(x).includes("125,00")&&findButton("Sil",x));assert(row,"Saved finance row missing");
+ await clickButton("Sil",row);await until(()=>qa.movementDeletes===1&&qa.movements.length===0,"Finance delete not completed");
+ result.actions.push("Avans kaydet → listeye dön → sil → doğrula");
  await navigate("İzin Yönetimi");await openModal("Gelişmiş İzin Ekranı");await closeModal();
  await navigate("Bordro ve Ödeme Merkezi");
  await until(()=>document.body.innerText.includes("QA TEST PERSONEL"),"Payroll row missing");
@@ -72,7 +91,13 @@ async function run(){
  await until(()=>document.body.innerText.includes("qa-only.txt"),"Saved synthetic document missing after refresh");
  await clickButton("İndir");await until(()=>qa.downloads===1,"Document download not dispatched");
  result.actions.push("Evrak seç → Kaydet → yeniden oku → İndir");
+ qa.locked=true;qa.version++;await clickButton("Yenile",document.querySelector(".ik-pro-command"));
+ await until(()=>document.querySelector(".ik-pro-status-row")?.innerText.includes("Dönem Kapalı"),"Locked period did not refresh");
+ await navigate("Mesai ve Mali Hareketler");
+ for(const label of ["Mesai Ekle","Avans Ekle","Toplu Avans","Kesinti Ekle"])assert(findButton(label)?.disabled,"Locked period action enabled: "+label);
  await navigate("İK Yönetim Merkezi");
+ for(const label of ["Mesai Ekle","Avans Ekle","Kesinti Ekle"])assert(findButton(label)?.disabled,"Locked overview action enabled: "+label);
+ result.actions.push("Kapalı dönem mali hareket düğmeleri");
  assert(qa.unexpected.length===0,"Unexpected writes: "+qa.unexpected.join(","));
  assert(result.errors.length===0,"Browser runtime errors: "+result.errors.join(" | "));
  assert(new Set(result.sections).size===7,"Seven screens not visited");
