@@ -155,6 +155,11 @@ export async function readOfficeArchiveTask(task,fetcher=fetch){
   const root=parseSoapXml(new TextDecoder("utf-8",{fatal:true}).decode(xb)),ubl="urn:oasis:names:specification:ubl:schema:xsd:",type=source.startsWith("DISPATCH")?"DespatchAdvice":"Invoice";
   if(root.local!==type||root.uri!==ubl+type+"-2"||scalar(root,"UUID",ubl+"CommonBasicComponents-2").toLowerCase()!==ettn)fail("DOCUMENT_IDENTITY_INVALID");
   form.set("xml",new Blob([xb],{type:"application/xml"}),"original.xml");
+  if(task.reconcile===true){
+   const status=scalar(n,"Status",M),detail=scalar(n,"DetailStatus",M);
+   if(!/^[A-Za-z0-9_]{1,80}$/.test(status)||!/^[A-Za-z0-9_]{1,80}$/.test(detail))fail("DOCUMENT_STATUS_INVALID");
+   form.set("providerStatus",status);form.set("providerDetailStatus",detail);
+  }
   let pb=null,pdfState="INVALID";const pdfNodes=nodes(n,base+"Pdf",M);
   try{if(pdfNodes.length===0)pdfState="MISSING";else if(pdfNodes.length===1&&!pdfNodes[0].children.length){const raw=pdfNodes[0].text.trim();if(!raw)pdfState="MISSING";else{pb=decodeFile(raw);if(pb&&pb.length+xb.length<=8*1024*1024&&/^%PDF-\d\.\d/.test(pb.subarray(0,8).toString("ascii"))){form.set("pdf",new Blob([pb],{type:"application/pdf"}),"original.pdf");pdfState="AVAILABLE"}}}}catch{/* Invalid is not missing. */}
   form.set("pdfState",pdfState);
