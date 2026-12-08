@@ -34,3 +34,26 @@
 .ik-monthly-pro .ik-private-storage-label{display:block;margin-top:4px;color:var(--muted,#64748b);font-size:11px}
 .modal .ik-private-storage-note{grid-column:1/-1;padding:10px 12px;background:#f3f6fa;border:1px solid #d5e0eb;border-radius:6px;color:#31465e;font-size:13px;line-height:1.45}
 @media(max-width:680px){.ik-monthly-pro .ik-private-storage-panel>button{width:100%;min-height:44px}.ik-monthly-pro .ik-private-storage-panel{align-items:stretch}.modal .ik-private-storage-note{font-size:14px}}
+
+/* R07 — consistent HR command surface, icons and navigation. No SGK roster styles changed. */
+.ik-monthly-pro .ik-pro-command{border-radius:12px;border-top:3px solid #315b82;gap:14px;padding:13px 16px}
+.ik-monthly-pro .ik-pro-identity h1{letter-spacing:-.025em;min-width:0;overflow-wrap:anywhere}
+.ik-monthly-pro .ik-pro-navigation{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px}
+.ik-monthly-pro .ik-pro-navigation .ik-section-picker{margin-top:0}
+.ik-monthly-pro :is(.ik-pro-home-link,.ik-pro-refresh){display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:34px;padding:7px 11px;border:1px solid #c9d5e0;border-radius:7px;background:#fff;color:#315b82;font:inherit;font-size:12px;font-weight:700;cursor:pointer}
+.ik-monthly-pro :is(.ik-pro-home-link,.ik-pro-refresh):hover:not(:disabled){background:#eaf2fb;border-color:#8ca8c2}
+.ik-monthly-pro :is(.ik-pro-home-link,.ik-pro-refresh):disabled,.ik-monthly-pro .ik-pro-nav button:disabled{opacity:.55;cursor:not-allowed}
+.ik-monthly-pro .ik-pro-pill{display:inline-flex;align-items:center;gap:5px}
+.ik-monthly-pro .ik-workspace-launcher button{border-radius:10px;padding:12px;min-height:86px;align-content:center;box-shadow:0 1px 2px #1938530d}
+.ik-monthly-pro .ik-launcher-title{gap:8px;font-weight:750;line-height:1.35;overflow-wrap:anywhere}
+.ik-monthly-pro .ik-launcher-icon{width:36px;height:36px;background:#edf3fa;color:#315b82;border:1px solid #dce7f2;border-radius:9px}
+.ik-monthly-pro .ik-launcher-icon svg{width:19px;height:19px}
+.ik-monthly-pro .ik-launcher-arrow{flex:none;display:inline-flex}
+.ik-monthly-pro .ik-workspace-launcher button small{padding-left:0;color:#53677b;line-height:1.45}
+.ik-monthly-pro .ik-section-options>button[aria-current=page]{font-weight:750;border-left:3px solid #315b82;padding-left:6px}
+.ik-monthly-pro .ik-pro-content :is(.page-head,.workbar){gap:10px;flex-wrap:wrap}
+.ik-monthly-pro .ik-pro-content .card{border-radius:10px}
+.ik-monthly-pro .ik-pro-content .workbar .btn{font-weight:650}
+.ik-monthly-pro .ik-pro-content .btn:disabled{cursor:not-allowed;opacity:.55}
+@container ik-workspace (max-width:1100px){.ik-monthly-pro .ik-pro-period-panel{flex-wrap:wrap;justify-content:flex-start}}
+@media(max-width:680px){.ik-monthly-pro .ik-pro-command{padding:10px 12px}.ik-monthly-pro .ik-pro-navigation{width:100%}.ik-monthly-pro .ik-pro-navigation .ik-section-picker{width:100%}.ik-monthly-pro :is(.ik-pro-home-link,.ik-pro-refresh){min-height:44px}.ik-monthly-pro .ik-pro-period-panel{width:100%;flex-wrap:wrap;justify-content:flex-start}.ik-monthly-pro .ik-workspace-launcher button{min-height:82px;padding:10px}}
