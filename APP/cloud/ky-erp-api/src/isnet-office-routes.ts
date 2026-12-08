@@ -23,7 +23,7 @@ export const OFFICE_HEARTBEAT_PATH="/api/isnet/office/heartbeat";
 export function isOfficeHeartbeatRequest(path:string,method:string){return path===OFFICE_HEARTBEAT_PATH&&method==="POST";}
 export const OFFICE_ARCHIVE_PATH="/api/isnet/office/archive-document";
 export const OFFICE_SEND_GRANT_PATH="/api/isnet/office/send-grant",OFFICE_SEND_RECEIPT_PATH="/api/isnet/office/send-receipt";
-export function isOfficeNativeRequest(path:string,method:string){return isOfficeHeartbeatRequest(path,method)||[OFFICE_ARCHIVE_PATH,OFFICE_SEND_GRANT_PATH,OFFICE_SEND_RECEIPT_PATH].includes(path)&&method==="POST"}
+export function isOfficeNativeRequest(path:string,method:string){return isOfficeHeartbeatRequest(path,method)||path===OFFICE_ARCHIVE_PATH&&method==="POST"||path===OFFICE_SEND_GRANT_PATH&&method==="POST"||path===OFFICE_SEND_RECEIPT_PATH&&method==="POST"}
 const error=(code:string)=>({ok:false,error:{code,message:"İşNet ofis bağlantısı doğrulanamadı."}});
 const scopeLog=(phase:string,requestId:string,code?:string)=>console.info(JSON.stringify({event:"ISNET_SCOPE_HTTP",phase,requestId,...(code?{code}:{})}));
 export function registerIsnetOfficeRoutes(app:Hono<Env>){
