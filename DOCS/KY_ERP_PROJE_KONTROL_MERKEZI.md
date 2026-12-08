@@ -1,5 +1,12 @@
 # KY ERP — PROJE KONTROL MERKEZİ
 
+## 08.12.2026 — İK Aylık R08 güvenli kapanış paketi
+
+- R07 (#836) canlı Pages kimliği 3345e583d08965320a7a3981e544f8ad58d2c6ac. R08 (#837): ortak modal/alan/log bileşenleri ayrıldı; ödenmiş/kilitli bordronun alternatif giriş ve hareket işlemleri ön yüzde korunur. Worker dönem ve PAID guardları korunur. Yeni hareket kaydı audit kaynağına gerçek hareket kimliğini yazar; eski tekil kaynağı belirsiz log salt okunur kalır. Banka hazırlığı PAID ve banka tutarı sıfır satırları dışlar, boş seçim tüm personele genişlemez; PDF/Excel/fiş ödeme yapmaz. SGK ön izleme renkleri, ücret hesaplaması ve üretim verisi değişmedi.
+- İlk R08 CI 48091813289 başarılı: genel frontend/Worker, masaüstü/mobil, sentetik COMPANY_ADMIN ve ACCOUNTANT görünümü, avans kaydet/logdan düzelt/sil, PDF HTML ve Excel veri kontrolü, PAID/kapalı dönem koruması. İç klasördeki tüm İK birim ve sözleşme testleri için mevcut canonical CI'a ayrı adım eklendi. Son commit CI ve gerçek Pages/Worker kimliği PR üzerinden doğrulanır.
+- Açık saha kabulü: gerçek yetkili oturum, fiziksel Drive klasörü/yazma/okuma, gerçek PDF/Excel dosyası ve PDKS/Günlük İK mutabakatı. Bunlar sentetik PASS ile kapatılmaz. Eski squash/ayrışmış dallar kör birleştirilmez; kalan büyük controller/Worker ayrıştırması kapsam dışı kalmış teknik borç olarak izlenir.
+
+
 ## 07.12.2026 — KY DESEN tek model havuzu
 Kullanıcının onayladığı yeni kapsam: ortak DESEN hesabı ve imzalı onaylı cihaz aynı tenant'ın aktif canonical model_records listesini dosya yayını olmasa da görür. Diğer personel rollerinin önceki katalog kapsamı korunur. Ayrı model/DB/Drive kopyası yok. Dosyalar mevcut geçerli açık yayından veya yayın işareti olmayan güvenli canonical kapak/kanıtlı APPROVED revizyon/STD02 bağlantısından dinamik olarak gelir; Google Drive provider kimliği, SHA-256, tekil konum, rol ve canlı kaynak kontrolü korunur. Açık iptal (viewerPublished=0), geçersiz/eski yayın, aday/geçmiş/kaldırılmış revizyon, arşiv incelemesi bekleyen veya çok modele bağlı dosya otomatik açılmaz. Ham PSD değil doğrulanmış PNG. Model varsa dosya yok durumu ayrı gösterilir. Canlı D1'e toplu yayın yazımı yapılmaz. PAWAT ve gerçek telefon kabulü ayrıca doğrulanacak.
 

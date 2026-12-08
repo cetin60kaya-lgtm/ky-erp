@@ -69,7 +69,7 @@ export default function IkMonthlyPayrollView({ EmptyRow, LogTable, MONTHS, balan
                 <details className="payroll-row-actions">
                   <summary>İşlemler</summary>
                   <div className="payroll-row-menu">
-                    <button className="btn primary" disabled={data.close?.isLocked} onClick={()=>openPayroll(row)}>Son Kontrol / Düzenle</button>
+                    <button className="btn primary" disabled={busy || data.close?.isLocked || row.paidLocked} onClick={()=>openPayroll(row)}>Son Kontrol / Düzenle</button>
                     <button className="btn" onClick={()=>{setSelectedId(row.employee.id);setSearch(row.employee.code || row.employee.fullName);go("hareket");}}>Kaynak Hareketleri / Log</button>
                     <button className="btn" onClick={()=>{setModalDraft({employeeId:row.employee.id});setModal("personelMaasAciklama");}}>Personele Göster</button>
                     <button className="btn" onClick={()=>{setSelectedId(row.employee.id);setModal("fis");}}>Fiş</button>

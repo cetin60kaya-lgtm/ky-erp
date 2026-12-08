@@ -22,9 +22,10 @@ test("accountant ZIP and changed XLS headers are previewed before any database w
  assert.match(api,/typeof value === "object" \? JSON\.stringify\(value\)/);
 });
 test("person card and print source show the same monthly wage amounts",()=>{
- assert.match(view,/Aylık Maaş ve Ödeme Detayı/);
- assert.match(view,/payrollRows\.find\(\(row\) => row\.employee\.id === profile\.id\)/);
- assert.match(view,/const slip = payrollPresentation\(actual\)/);
+ assert.match(view,/Personel Maaş Açıklaması/);
+ assert.match(view,/const actual = payrollReady \? payrollRows\.find\(\(row\) => row\.employee\.id === profile\.id\) : null/);
+ assert.match(view,/<EmployeePaymentExplanation row=\{actual\}/);
+ assert.match(view,/function EmployeePaymentExplanation\(\{ row,[\s\S]*?const slip = payrollPresentation\(row\)/);
  assert.match(view,/applyOfficialBankSuggestion/);
  assert.match(view,/data\.sgkImport && employees\.find/);
  assert.match(view,/Resmî Net İstihkak/);

@@ -1006,6 +1006,7 @@ async function saveAdvancedFinance(c: Context<AppEnv>) {
   const status = text(body.status) || "APPROVED";
   const multiplier = overtimeMultiplierValue(body.overtimeMultiplier);
   const statements: D1PreparedStatement[] = [];
+  const movementIds: string[] = [];
   const clientMutationId = text(body.clientMutationId);
   if (clientMutationId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(clientMutationId)) return error(c,400,"IK_MUTATION_ID_INVALID","Geçersiz işlem kimliği.");
   const auditId = clientMutationId ? await financeMutationAuditId(companyId,clientMutationId) : crypto.randomUUID();
@@ -1029,8 +1030,10 @@ async function saveAdvancedFinance(c: Context<AppEnv>) {
             : `Eksik saat: ${number(absence?.hours)}/10 · Kesinti böleni: ${number(absence?.deductionDivisor)} · Maaş kesintisi: ${number(absence?.salaryCut).toFixed(2)} · Yol kesintisi: ${number(absence?.roadCut).toFixed(2)}`,
           text(body.note || body.reason)].filter(Boolean).join(" · ")
         : (text(body.note || body.reason) || null);
+    const movementId = crypto.randomUUID();
+    movementIds.push(movementId);
     statements.push(c.env.DB.prepare("INSERT INTO hr_monthly_adjustments_v2 (id,employee_id,date,adjustment_type,hour_or_day,amount,payment_method,payroll_effect,note,status,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
-      .bind(crypto.randomUUID(), employeeId, date, adjustmentType, storedHourOrDay, rowAmount, isOvertime ? "Bordro" : paymentMethod, isOvertime || isAbsence ? "Bordroya yansir" : payrollEffect, rowNote, status, nowIso()));
+      .bind(movementId, employeeId, date, adjustmentType, storedHourOrDay, rowAmount, isOvertime ? "Bordro" : paymentMethod, isOvertime || isAbsence ? "Bordroya yansir" : payrollEffect, rowNote, status, nowIso()));
   }
   const savedCount = statements.length;
   statements.push(ikAuditStatement(c, {
@@ -1041,7 +1044,7 @@ async function saveAdvancedFinance(c: Context<AppEnv>) {
     entityType: "HAREKET",
     action: "FINANCE_CREATE",
     summary: `${adjustmentType} kaydı eklendi.`,
-    details: { employeeIds, adjustmentType, date, hourOrDay, amount, paymentMethod, payrollEffect },
+    details: { employeeIds, adjustmentType, date, hourOrDay, amount, paymentMethod, payrollEffect, movementIds },
   }));
   statements.unshift(financePeriodGuard(c.env.DB,companyId,date,employeeIds));
   try { await c.env.DB.batch(statements); }

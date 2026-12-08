@@ -53,6 +53,8 @@ import "./ik.monthly.shared.css";
 import { readIkPayrollAfterPeriod } from "./ikSaveReceipt.js";
 import { mergeConfirmedMasterCard } from "./ikMasterCard.js";
 import { ikSyncDecision } from "./ikLiveSync.js";
+import { IkOperationContext, Modal, ModalFooter, Field, LogTable, EmptyRow } from "./IkMonthlyUi.jsx";
+import { frozenEmployee, financeAuditSource, selectMonthlyOutputRows } from "./ikMonthlySafety.js";
 
 const MONTHS = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"];
 const FINANCE_TYPES = ["Mesai", "Avans", "Toplu avans", "Ozel kesinti", "Icra", "Haciz", "Eksik gün", "Eksik saat"];
@@ -1276,6 +1278,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       },
       movementEditor: {
         id: "",
+        clientMutationId: crypto.randomUUID(),
         adjustmentType: "Mesai",
         date: dateKey(year, month, 1),
         hourOrDay: "",
@@ -1314,6 +1317,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
   const openPayPlan = (employee, controlMode = "ENTRY_EDIT", payrollRow = null) => {
     if (!employee) return setNotice("Personel seçilmeden kontrol ekranı açılamaz.");
     if (data.close?.isLocked) return setNotice(`${MONTHS[month - 1]} ${year} ayı kilitli. Düzenlemek için önce Kilidi Aç.`);
+    if (controlMode !== "ENTRY" && frozenEmployee(payrollRows, employee.id)) return setNotice("Ödenmiş veya kilitli bordro düzenlenemez.");
     setSelectedId(employee.id);
     setModalDraft(prePayrollDraft(employee, controlMode, payrollRow));
     setNotice("");
@@ -1326,6 +1330,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
     const employee = employees.find((item) => item.id === employeeId) || masterEmployees.find((item) => item.id === employeeId);
     if (!employee) return;
     const controlMode = modalDraft.controlMode || "ENTRY_EDIT";
+    if (controlMode !== "ENTRY" && (data.close?.isLocked || frozenEmployee(payrollRows, employeeId))) return setNotice("Ödenmiş veya kilitli bordro düzenlenemez.");
     const payrollRow = controlMode === "ENTRY" ? null : payrollRows.find((item) => item.employee.id === employee.id);
     setSelectedId(employee.id);
     setModalDraft(prePayrollDraft(employee, controlMode, payrollRow));
@@ -1341,6 +1346,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       formMessage: "",
       movementEditor: {
         id: row?.id || "",
+        clientMutationId: crypto.randomUUID(),
         adjustmentType: normalized,
         date: row?.date || row?.adjustmentDate || dateKey(year, month, 1),
         hourOrDay: row?.hourOrDay || row?.quantity || "",
@@ -1354,6 +1360,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
   };
 
   const savePrePayrollMovement = async () => {
+    if (data.close?.isLocked || frozenEmployee(payrollRows, modalDraft.id)) return setNotice("Ödenmiş veya kilitli bordro hareketi değiştirilemez.");
     const editor = { ...(modalDraft.movementEditor || {}) };
     if (!modalDraft.id) return setModalDraft((old) => ({ ...old, formMessage: "Personel seçilmeden hareket kaydedilemez." }));
     if (!editor.date || !String(editor.date).startsWith(period)) return setModalDraft((old) => ({ ...old, formMessage: `Hareket tarihi ${MONTHS[month - 1]} ${year} içinde olmalıdır.` }));
@@ -1369,6 +1376,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
       const payload = {
         mainCompanyId: companyId,
         id: editor.id || undefined,
+        clientMutationId: editor.clientMutationId,
         employeeId: modalDraft.id,
         adjustmentType: editor.adjustmentType,
         date: editor.date,
@@ -1387,6 +1395,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
         formMessage: `${editor.adjustmentType} kaydı kaynağına işlendi ✓`,
         movementEditor: {
           id: "",
+          clientMutationId: crypto.randomUUID(),
           adjustmentType: editor.adjustmentType,
           date: editor.date,
           hourOrDay: "",
@@ -1407,6 +1416,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
   };
 
   const deletePrePayrollMovement = async (row) => {
+    if (data.close?.isLocked || frozenEmployee(payrollRows, modalDraft.id)) return setNotice("Ödenmiş veya kilitli bordro hareketi değiştirilemez.");
     if (!row?.id || busy) return;
     if (!window.confirm(`${row.type || "Hareket"} kaydı silinsin mi? Bordro yeniden hesaplandığında bu kaynak artık kullanılmayacak.`)) return;
     if (!beginOperation()) return;
@@ -1428,6 +1438,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
   };
 
   const saveFinalPayrollControl = async (updatePersonnelCard = false, continueSetup = false) => {
+    if (data.close?.isLocked || frozenEmployee(payrollRows, modalDraft.id)) return setNotice("Ödenmiş veya kilitli bordro düzenlenemez.");
     const editor = { ...(modalDraft.finalEditor || {}) };
     if (!modalDraft.id) return setModalDraft((old) => ({ ...old, formMessage: "Personel seçilmeden son kontrol kaydedilemez." }));
     const desired = {
@@ -1682,11 +1693,8 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
   };
 
   const runBulkPayment = async () => {
-    const groupRows = modalDraft.group === "SELECTED"
-      ? payrollRows.filter((row) => selectedPayrollIds.includes(row.employee.id))
-      : modalDraft.group === "BANK" ? payrollRows.filter((row) => row.bank > 0)
-        : modalDraft.group === "CASH" ? payrollRows.filter((row) => row.cash > 0) : payrollRows;
-    if (!groupRows.length) return setNotice("Seçilen grupta ödeme satırı yok.");
+    const groupRows = selectMonthlyOutputRows(payrollRows, modalDraft.group, selectedPayrollIds, modalDraft.action);
+    if (!groupRows.length) return setNotice("Seçilen grupta uygun ödeme satırı yok. Banka hazırlığında ödenmiş satırlar dışarıda bırakılır.");
     if (!(await validatePayrollOutput(groupRows))) return;
     if (modalDraft.action === "BANK_LIST") {
       exportRowsToExcelFile(`ik-banka-odeme-${period}.xlsx`, groupRows.map((row) => ({ personel: row.employee.fullName, tcKimlikNo: row.employee.identityNo || "", donem: period, resmiBordroNeti: num(row.employee.sgkNet), bankaOdemesi: row.bank, aciklama: modalDraft.note || `${MONTHS[month - 1]} ${year} ucret odemesi` })));
@@ -1700,26 +1708,20 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
   };
 
   const editFromLog = (log) => {
-    if (log.forceDetail) { setModalDraft(log); setModal("logDetay"); return; }
-    const text = financeKey(log.text || `${log.actionType || ""} ${log.sourceScreen || ""} ${log.reason || ""}`);
-    const employee = masterEmployees.find((item) => item.id === log.employeeId) || selected;
-    if (employee?.id) setSelectedId(employee.id);
-    if (text.includes("TOPLU") && text.includes("AVANS")) return openFinance("Toplu avans");
-    if (text.includes("AVANS")) return openFinance("Avans");
-    if (text.includes("HACIZ") || text.includes("HACİZ")) return openFinance("Haciz");
-    if (text.includes("ICRA") || text.includes("İCRA")) return openFinance("Icra");
-    if ((text.includes("EKSIK") || text.includes("EKSİK")) && (text.includes("GUN") || text.includes("GÜN"))) return openFinance("Eksik gün");
-    if ((text.includes("EKSIK") || text.includes("EKSİK")) && text.includes("SAAT")) return openFinance("Eksik saat");
-    if (text.includes("DEVAMSIZ") || text.includes("GELMEDI") || text.includes("GELMEDİ")) return openFinance("Eksik gün");
-    if (text.includes("KESINT")) return openFinance("Ozel kesinti");
-    if (financeKey(text).includes("MESAI")) return openFinance("Mesai");
-    if (text.includes("BORDRO") || text.includes("ODEME")) return openPayroll();
-    if (text.includes("YILLIK") || text.includes("IZIN") || text.includes("RAPOR") || text.includes("GUNLUK")) {
-      return setNotice("Yıllık izin ve resmi izin sicili İK bölümünden yönetilir. Giriş/çıkış, vardiya ve kart hareketleri PDKS bölümündedir.");
+    if (!log || log.forceDetail) { setModalDraft(log || {}); setModal("logDetay"); return; }
+    // Never guess a correction target from a text label or the currently selected employee.
+    const samePeriod = String(log.period || "") === period;
+    const source = samePeriod ? financeAuditSource(log, movements) : null;
+    if (source) return openFinance(source.type || source.adjustmentType, source);
+    const employee = log.employeeId ? masterEmployees.find(item => item.id === log.employeeId) : null;
+    const entityType = financeKey(log.entityType || "");
+    if (samePeriod && employee && entityType === "BORDRO") {
+      const row = payrollRows.find(item => item.employee.id === employee.id);
+      if (row) return openPayroll(row);
     }
-    if (DOCUMENT_LOG_WORDS.some((word) => text.includes(word))) return openDocument(employee);
     setModalDraft({ ...log, forceDetail: true });
-    return setModal("logDetay");
+    setModal("logDetay");
+    setNotice("Geçmiş kaydın tekil düzenleme kaynağı doğrulanamadı. İlgili personel veya hareket listesinden doğru kaydı seçin.");
   };
 
   const savePerson = async () => {
@@ -1904,6 +1906,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
   const validateFinance = (draft = modalDraft) => {
     if (draft.adjustmentType !== "Toplu avans" && !draft.employeeId) return "Personel secilmeden kayit yapilamaz.";
     if (draft.adjustmentType === "Toplu avans" && !safeList(draft.employeeIds).length) return "En az 1 personel secilmelidir.";
+    if ((draft.adjustmentType === "Toplu avans" ? safeList(draft.employeeIds) : [draft.employeeId]).some(id => frozenEmployee(payrollRows, id))) return "Ödenmiş veya kilitli personel bordrosuna hareket eklenemez.";
     if (!draft.date) return "Tarih secilmeden kayit yapilamaz.";
     if (!String(draft.date).startsWith(period)) return "Hareket tarihi seçili ay içinde olmalıdır. Önce ilgili ayı açın.";
     if (draft.adjustmentType === "Mesai" && num(draft.hourOrDay) <= 0) return "Mesai saati 0 dan buyuk olmalidir.";
@@ -1978,6 +1981,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
   const deleteFinance = async (row) => {
     if (data.close?.isLocked) return setNotice("Dönem kapalı. Mali hareket silinemez.");
     if (!row?.id) return;
+    if (frozenEmployee(payrollRows, row.employeeId)) return setNotice("Ödenmiş veya kilitli bordro hareketi silinemez.");
     if (row.payrollEffect && !window.confirm("Bu kayit bordroya yansimis. Silerseniz bordro yeniden hesaplanmalidir. Devam edilsin mi?")) return;
     if (!window.confirm("Bu islem kaydi silinecek. Emin misiniz?")) return;
     if (!beginOperation()) return;
@@ -2437,7 +2441,7 @@ export default function IkAdvancedMonthly({ mode = "ozet", activeMainCompany, op
   };
 
   const validatePayrollOutput = async (rows) => {
-    if (operationRef.current || refreshBlocked || readBusy) { setNotice("Güncel bordro doğrulanmadan çıktı alınamaz."); return false; }
+    if (operationRef.current || refreshBlocked || readBusy || !scopeReady || !payrollReady) { setNotice("Güncel bordro doğrulanmadan çıktı alınamaz."); return false; }
     const targetRows = safeList(rows);
     if (!targetRows.length) { setNotice("Bordro çıktısı için personel bulunamadı."); return false; }
     if (!periodPrepared) { setNotice("Önce seçili bordro dönemini hazırlayın."); return false; }
@@ -3032,7 +3036,7 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
 
   function renderOzet() { return <IkMonthlyOverviewView {...{ EmptyRow, LogTable, MONTHS, balanced, busy, isLocked: Boolean(data.close?.isLocked), editFromLog, go, load, logs, money, month, openFinance, payrollReady, payrollRows, periodCheckFailed, periodLoading, periodPrepared, preparePeriod, setModal, setSelectedId, sgkLabel, smartIssues, summary, summaryBox, withPerson, year }} />; }
   function renderPersonel() { return <IkMonthlyPersonnelView {...{ EmployeePaymentExplanation, EmptyRow, LogTable, MONTHS, busy, data, docsFor, editFromLog, employeeExitDate, employeeHireDate, employeeLeave, employmentPeriodLabel, employmentPeriodTone, filteredMasterEmployees, filters, financeKey, go, leaveCenter, leavePlanStatusLabel, masterEmployees, money, month, num, openDocument, openLeave, openLeaveProof, openNewPerson, openPayroll, openPerson, paymentLabel, payrollCompensation, payrollReady, payrollRows, period, periodMovements, rawMasterEmployees, safeList, scopedLogs, selectedId, setModal, setModalDraft, setSelectedId, sgkDaySourceLabel, sgkLabel, sgkRosterTone, upper, year }} />; }
-  function renderUcret() { return <IkMonthlyCompensationView {...{ EmptyRow, data, employees, filteredMasterEmployees, filters, masterEmployees, money, num, openBulkCompensation, openPayPlan, openPerson, paymentLabel, payrollCompensation, rawMasterEmployees, setNotice, sgkLabel, summaryBox }} />; }
+  function renderUcret() { return <IkMonthlyCompensationView {...{ EmptyRow, busy, payrollRows, frozenEmployee, data, employees, filteredMasterEmployees, filters, masterEmployees, money, num, openBulkCompensation, openPayPlan, openPerson, paymentLabel, payrollCompensation, rawMasterEmployees, setNotice, sgkLabel, summaryBox }} />; }
   function renderHareket() { return <IkMonthlyMovementsView {...{ EmptyRow, LogTable, busy, data, deleteFinance, editFromLog, employees, exportRowsToExcelFile, filteredMovements, filters, money, normalizeFinanceType, num, openFinance, overtimeTypeLabel, period, scopedLogs, summary, summaryBox, upper }} />; }
   function renderIzin() { return <IkMonthlyLeaveView {...{ EmptyRow, LogTable, MONTHS, addDateDays, busy, cancelLeave, durationLabel, editFromLog, editLeavePlan, employeeHireDate, exportRowsToExcelFile, filters, financeKey, istanbulDateKey, leaveCashDraft, leaveCenter, leaveCenterWarning, leaveDeskTab, leaveDetailPlanId, leavePlanStatusLabel, leaveProfileDraft, leaveRoster, leaveSelected, load, masterLeaves, money, num, openLeave, policyDraft, printLeaveForm, quickLeaveDraft, quickLeavePreview, runQuickLeavePreview, safeList, saveLeaveCashRequest, saveLeavePolicy, saveLeaveProfile, saveQuickLeave, scopedLogs, setLeaveCashDraft, setLeaveDeskTab, setLeaveDetailPlanId, setLeaveProfileDraft, setModal, setPolicyDraft, setQuickLeaveDraft, setQuickLeavePreview, setSelectedId, sgkLabel, sgkRosterTone, updateLeaveCashRequestStatus, upper, year }} />; }
   function renderBordro() { return <IkMonthlyPayrollView {...{ EmptyRow, LogTable, MONTHS, balanced, busy, channelConflicts, data, editFromLog, employeeExitDate, employeeHireDate, employmentStateAtPeriod, exportPayroll, filteredPayrollRows, filters, go, load, money, month, num, openBulkPayment, openPayroll, payrollEmploymentFilter, payrollPresentation, payrollReady, payrollRows, period, periodCheckFailed, periodLoading, periodPrepared, preparePeriod, printMonthlyControlReport, printPaymentSlips, printPayrollReport, refreshPayroll, runClose, scopedLogs, selectedPayrollIds, setModal, setModalDraft, setPayrollEmploymentFilter, setSearch, setSelectedId, setSelectedPayrollIds, sgkRosterTone, startMonthlyPayrollSetup, summary, summaryBox, year }} />; }
@@ -3110,8 +3114,9 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
 
     if (modal === "ucret") {
       const finalMode = modalDraft.controlMode === "FINAL";
-      const editableMode = modalDraft.controlMode !== "ENTRY";
-      const periodPeople = employees.length ? employees : masterEmployees;
+      const editableMode = modalDraft.controlMode !== "ENTRY" && !data.close?.isLocked && !frozenEmployee(payrollRows, modalDraft.id);
+      const candidates = employees.length ? employees : masterEmployees;
+      const periodPeople = editableMode ? candidates.filter(item => !frozenEmployee(payrollRows, item.id)) : candidates;
       const currentIndex = periodPeople.findIndex((item) => item.id === modalDraft.id);
       const previousPerson = currentIndex > 0 ? periodPeople[currentIndex - 1] : null;
       const nextPerson = currentIndex >= 0 && currentIndex < periodPeople.length - 1 ? periodPeople[currentIndex + 1] : null;
@@ -3621,14 +3626,14 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
     }
 
     if (modal === "topluOdeme") {
-      const previewRows = modalDraft.group === "SELECTED" && selectedPayrollIds.length ? payrollRows.filter((row)=>selectedPayrollIds.includes(row.employee.id)) : modalDraft.group === "BANK" ? payrollRows.filter((row)=>row.bank>0) : modalDraft.group === "CASH" ? payrollRows.filter((row)=>row.cash>0) : payrollRows;
+      const previewRows = selectMonthlyOutputRows(payrollRows, modalDraft.group, selectedPayrollIds, modalDraft.action);
       return <Modal title="Banka / Toplu Çıktı Merkezi" sub="Banka Exceli ve bordro raporu yalnız çıktı üretir; ay kilidi ayrı yönetilir." size="medium" onClose={() => setModal(null)}>
-        <div className="drawer-grid"><div className="form"><Field label="Odeme tarihi" half><input type="date" value={modalDraft.paymentDate||""} onChange={(event)=>setModalDraft((old)=>({...old,paymentDate:event.target.value}))} /></Field><Field label="Personel grubu" half><select value={modalDraft.group||"BANK"} onChange={(event)=>setModalDraft((old)=>({...old,group:event.target.value}))}><option value="BANK">Banka odemesi olanlar</option><option value="CASH">Elden odemesi olanlar</option><option value="SELECTED">Tabloda secili personel</option><option value="ALL">Tum personel</option></select></Field><Field label="Yapilacak islem" wide><select value={modalDraft.action||"BANK_LIST"} onChange={(event)=>setModalDraft((old)=>({...old,action:event.target.value}))}><option value="BANK_LIST">Banka ödeme Exceli hazırla</option><option value="REPORT">PDF / imza raporu hazırla</option></select></Field><Field label="Aciklama / banka referansi" wide><textarea value={modalDraft.note||""} onChange={(event)=>setModalDraft((old)=>({...old,note:event.target.value}))} placeholder="Odeme aciklamasi, banka referansi veya kontrol notu" /></Field><div className="wide warnline warn">Banka Exceli yalnız hazırlık listesidir ve bordroyu tamamlamaz. Resmi bordro/PDF/fiş çıktısı alındığında seçili personel ödeme tamamlandı kabul edilir ve snapshot kilitlenir.</div></div><div><div className="import-summary payment-summary"><div><span>Personel</span><b>{previewRows.length}</b></div><div><span>Banka</span><b>{money(previewRows.reduce((sum,row)=>sum+row.bank,0))}</b></div><div><span>Elden</span><b>{money(previewRows.reduce((sum,row)=>sum+row.cash,0))}</b></div><div><span>Net</span><b>{money(previewRows.reduce((sum,row)=>sum+row.net,0))}</b></div></div><div className="tw payment-preview"><table><thead><tr><th>Personel</th><th>Banka</th><th>Elden</th><th>Net</th><th>Durum</th></tr></thead><tbody>{previewRows.map((row)=><tr key={row.employee.id}><td>{row.employee.fullName}</td><td className="money">{money(row.bank)}</td><td className="money">{money(row.cash)}</td><td className="money">{money(row.net)}</td><td><span className={`badge ${row.diff===0&&payrollPresentation(row).reconciled?"green":"red"}`}>{row.diff===0&&payrollPresentation(row).reconciled?"Hazir":"Hesap farkı"}</span></td></tr>)}</tbody></table></div></div></div>
-        <ModalFooter onClose={() => setModal(null)} actions={<button className="btn primary" disabled={busy} onClick={runBulkPayment}>{modalDraft.action==="BANK_LIST"?"Excel Hazırla":"Tamamla ve Raporu Aç"}</button>} />
+        <div className="drawer-grid"><div className="form"><Field label="Odeme tarihi" half><input type="date" value={modalDraft.paymentDate||""} onChange={(event)=>setModalDraft((old)=>({...old,paymentDate:event.target.value}))} /></Field><Field label="Personel grubu" half><select value={modalDraft.group||"BANK"} onChange={(event)=>setModalDraft((old)=>({...old,group:event.target.value}))}><option value="BANK">Banka odemesi olanlar</option><option value="CASH">Elden odemesi olanlar</option><option value="SELECTED">Tabloda secili personel</option><option value="ALL">Tum personel</option></select></Field><Field label="Yapilacak islem" wide><select value={modalDraft.action||"BANK_LIST"} onChange={(event)=>setModalDraft((old)=>({...old,action:event.target.value}))}><option value="BANK_LIST">Banka ödeme Exceli hazırla</option><option value="REPORT">PDF / imza raporu hazırla</option></select></Field><Field label="Aciklama / banka referansi" wide><textarea value={modalDraft.note||""} onChange={(event)=>setModalDraft((old)=>({...old,note:event.target.value}))} placeholder="Odeme aciklamasi, banka referansi veya kontrol notu" /></Field><div className="wide warnline warn">Banka Exceli yalnız ödenmemiş banka satırları için hazırlık listesidir. PDF, fiş ve raporlar ödeme yapmaz, PAID durumunu veya ay kilidini değiştirmez.</div></div><div><div className="import-summary payment-summary"><div><span>Personel</span><b>{previewRows.length}</b></div><div><span>Banka</span><b>{money(previewRows.reduce((sum,row)=>sum+row.bank,0))}</b></div><div><span>Elden</span><b>{money(previewRows.reduce((sum,row)=>sum+row.cash,0))}</b></div><div><span>Net</span><b>{money(previewRows.reduce((sum,row)=>sum+row.net,0))}</b></div></div><div className="tw payment-preview"><table><thead><tr><th>Personel</th><th>Banka</th><th>Elden</th><th>Net</th><th>Durum</th></tr></thead><tbody>{previewRows.map((row)=><tr key={row.employee.id}><td>{row.employee.fullName}</td><td className="money">{money(row.bank)}</td><td className="money">{money(row.cash)}</td><td className="money">{money(row.net)}</td><td><span className={`badge ${row.diff===0&&payrollPresentation(row).reconciled?"green":"red"}`}>{row.diff===0&&payrollPresentation(row).reconciled?"Hazir":"Hesap farkı"}</span></td></tr>)}</tbody></table></div></div></div>
+        <ModalFooter onClose={() => setModal(null)} actions={<button className="btn primary" disabled={busy || !previewRows.length} onClick={runBulkPayment}>{modalDraft.action==="BANK_LIST"?"Excel Hazırla":"Raporu Aç"}</button>} />
       </Modal>;
     }
 
-    return <Modal title="Denetim Kaydi Detayi" sub="Degistirilemez islem gecmisi ve onceki/yeni degerler" size="medium" onClose={() => setModal(null)}><div className="audit-detail"><div className="import-summary"><div><span>Tarih</span><b>{modalDraft.createdAt||modalDraft.date||"-"}</b></div><div><span>Personel</span><b>{modalDraft.personName||"-"}</b></div><div><span>Islem</span><b>{modalDraft.actionType||"-"}</b></div><div><span>Kullanici</span><b>{modalDraft.userName||"Sistem"}</b></div><div><span>Ekran</span><b>{modalDraft.sourceScreen||"-"}</b></div></div><div className="audit-reason"><b>Aciklama</b><p>{modalDraft.reason||"Aciklama girilmemis."}</p></div><div className="audit-json-grid"><div><b>Onceki Deger</b><pre>{JSON.stringify(modalDraft.oldValue||{},null,2)}</pre></div><div><b>Yeni Deger</b><pre>{JSON.stringify(modalDraft.newValue||{},null,2)}</pre></div></div></div><ModalFooter onClose={() => setModal(null)} actions={<button className="btn primary" onClick={() => { setModal(null); editFromLog({...modalDraft,forceDetail:false}); }}>Ilgili Kaydi Duzenle</button>} /></Modal>;
+    return <Modal title="Denetim Kaydi Detayi" sub="Degistirilemez islem gecmisi ve onceki/yeni degerler" size="medium" onClose={() => setModal(null)}><div className="audit-detail"><div className="import-summary"><div><span>Tarih</span><b>{modalDraft.createdAt||modalDraft.date||"-"}</b></div><div><span>Personel</span><b>{modalDraft.personName||"-"}</b></div><div><span>Islem</span><b>{modalDraft.actionType||modalDraft.action||"-"}</b></div><div><span>Kullanici</span><b>{modalDraft.userName||"Sistem"}</b></div><div><span>Ekran</span><b>{modalDraft.sourceScreen||"-"}</b></div></div><div className="audit-reason"><b>Aciklama</b><p>{modalDraft.reason||modalDraft.summary||"Açıklama girilmemiş."}</p></div><div className="audit-json-grid"><div><b>Onceki Deger</b><pre>{JSON.stringify(modalDraft.oldValue||modalDraft.details?.before||{},null,2)}</pre></div><div><b>Yeni Deger</b><pre>{JSON.stringify(modalDraft.newValue||modalDraft.details?.after||modalDraft.details||{},null,2)}</pre></div></div></div><ModalFooter onClose={() => setModal(null)} actions={<button className="btn primary" disabled={busy} onClick={() => editFromLog({...modalDraft,forceDetail:false})}>İlgili Kaydı Düzenle</button>} /></Modal>;
   }
 
   function financeForm(type, bulk = false) {
@@ -3757,8 +3762,6 @@ const buildLeaveFormDraft = useCallback((employee, selectedPlan = {}) => {
   }
 }
 
-const IkOperationContext = React.createContext(false);
-
 function EmployeePaymentExplanation({ row, periodName, movements = [], onExplain, onReview }) {
   if (!row) return <div className="ik-employee-explanation" role="status"><strong>Aylık maaş açıklaması</strong><p>Seçilen ayın doğrulanmış bordro hesabı henüz hazır değil. Kalıcı ücret planı, gerçekleşen aylık ödeme yerine gösterilmez.</p></div>;
   const slip = payrollPresentation(row);
@@ -3788,67 +3791,4 @@ function EmployeePaymentExplanation({ row, periodName, movements = [], onExplain
   </section>;
 }
 
-function Modal({ title, sub = "", size = "", children, onClose, scrollKey = "", footer = null, toolbar = null, resetKey = "" }) {
-  const operationBusy = React.useContext(IkOperationContext);
-  const bodyRef = useRef(null);
-  const dialogRef = useRef(null);
-  useEffect(() => {
-    const previous = document.activeElement;
-    dialogRef.current?.focus();
-    return () => { if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
-  }, []);
-  const onDialogKey = (event) => {
-    if (event.key === "Escape" && !operationBusy) { event.preventDefault(); onClose?.(); return; }
-    if (event.key !== "Tab") return;
-    const nodes = [...(dialogRef.current?.querySelectorAll("button:not([disabled]),input:not([disabled]):not([type=hidden]),select:not([disabled]),textarea:not([disabled]),a[href],[tabindex='0']") || [])].filter(node => node.tabIndex >= 0 && !node.matches(":disabled") && node.getClientRects().length && getComputedStyle(node).visibility !== "hidden" && !node.closest("[inert]"));
-    if (!nodes.length) { event.preventDefault(); return; }
-    if (event.shiftKey && (document.activeElement === nodes[0] || document.activeElement === dialogRef.current)) { event.preventDefault(); nodes.at(-1)?.focus(); }
-    else if (!event.shiftKey && (document.activeElement === nodes.at(-1) || document.activeElement === dialogRef.current)) { event.preventDefault(); nodes[0]?.focus(); }
-  };
-  useEffect(() => {
-    if (!scrollKey || !bodyRef.current) return;
-    try { bodyRef.current.scrollTop = Math.max(0, Number(window.sessionStorage.getItem(scrollKey)) || 0); }
-    catch { bodyRef.current.scrollTop = 0; }
-  }, [scrollKey]);
-  useEffect(() => {
-    if (resetKey && bodyRef.current) bodyRef.current.scrollTop = 0;
-  }, [resetKey]);
-  return createPortal(
-    <div className="modal-bg show" onMouseDown={(event) => { if (!operationBusy && event.target === event.currentTarget) onClose?.(); }}>
-      <div ref={dialogRef} tabIndex={-1} onKeyDown={onDialogKey} className={`modal ${size}`} role="dialog" aria-modal="true" aria-label={title} aria-busy={operationBusy}>
-        <div className="mh"><div><b>{title}</b>{sub ? <small>{sub}</small> : null}</div><button className="btn" disabled={operationBusy} onClick={onClose}>Kapat</button></div>
-        {toolbar && <div className="ik-dialog-toolbar" inert={operationBusy}>{toolbar}</div>}
-        <div className="mb" inert={operationBusy} ref={bodyRef} onScroll={(event) => {
-          if (!scrollKey) return;
-          try { window.sessionStorage.setItem(scrollKey, String(event.currentTarget.scrollTop)); }
-          catch { /* Ignore storage-restricted browsers. */ }
-        }}>{children}</div>
-        {footer && <div className="ik-dialog-fixed-footer" inert={operationBusy}>{footer}</div>}
-      </div>
-    </div>,
-    document.body,
-  );
-}
-
-function ModalFooter({ actions, onClose }) {
-  const operationBusy = React.useContext(IkOperationContext);
-  return <div className="mf"><button className="btn" disabled={operationBusy} onClick={onClose}>Vazgec</button><div className="group">{actions}</div></div>;
-}
-
-function Field({ label, children, wide = false, half = false }) {
-  return <div className={wide ? "wide" : half ? "half" : ""}><label>{label}</label>{children}</div>;
-}
-
-function LogTable({ title, rows, onEdit }) {
-  return (
-    <details className="card ik-pro-log-panel">
-      <summary className="ch"><div><b>{title} · {rows.length}</b><span>İşlem geçmişi ve kaynak kayıt kontrolü</span></div><span aria-hidden="true">⌄</span></summary>
-      <div className="tw"><table><thead><tr><th>Tarih</th><th>Personel</th><th>Islem</th><th>Aciklama</th><th>Kullanici</th><th>Islem</th></tr></thead><tbody>{rows.map((log, index) => <tr key={log.id || index}><td>{log.createdAt || log.date || "-"}</td><td>{log.personName || "-"}</td><td>{log.actionType || log.sourceScreen || "-"}</td><td>{log.reason || log.description || "-"}</td><td>{log.createdBy || log.userName || "Sistem"}</td><td><button className="btn" onClick={() => onEdit({ ...log, forceDetail: true })}>Detay</button> <button className="btn" onClick={() => onEdit(log)}>Kaydi Duzelt</button></td></tr>)}<EmptyRow show={!rows.length} colSpan={6} text="Log kaydi yok." /></tbody></table></div>
-    </details>
-  );
-}
-
-function EmptyRow({ show, colSpan, text }) {
-  if (!show) return null;
-  return <tr><td colSpan={colSpan} style={{ textAlign: "center", color: "var(--muted)" }}>{text}</td></tr>;
-}
+/* IK_MONTHLY_UI_CONTRACT */
