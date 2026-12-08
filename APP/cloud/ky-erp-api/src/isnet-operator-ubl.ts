@@ -1,5 +1,5 @@
 // Build unsigned UBL-TR from the canonical KYERP draft, not from a QA XML fixture.
-// Deliberately limited to TEST e-Fatura (TRY, TEMEL/TICARI, SATIS) and TEMELIRSALIYE.
+// Shared unsigned preparation for TEST/PROD e-Fatura (TRY, TEMEL/TICARI, SATIS) and TEMELIRSALIYE.
 // No external I/O, numbering, signing, legal tax inference or provider authorization here.
 import {normalizeDraft,type DraftKind} from "./e-belge-draft-core.ts";
 const U="urn:oasis:names:specification:ubl:schema:xsd:";
@@ -48,7 +48,17 @@ function tax(rows:TaxRow[]){
  return a("TaxTotal",money("TaxAmount",fmt(sum))+rows.map(r=>a("TaxSubtotal",money("TaxableAmount",fmt(r.net))+money("TaxAmount",fmt(r.vat))+c("Percent",r.rate)+a("TaxCategory",(r.code?c("TaxExemptionReasonCode",r.code)+c("TaxExemptionReason",r.reason!):"")+a("TaxScheme",c("Name","KDV")+c("TaxTypeCode","0015"))))).join(""));
 }
 export function buildTestUblFromOperatorDraft(x:Input){
- if(x.environment!=="TEST"||!["INVOICE","DISPATCH"].includes(x.kind))throw Error("UBL_TEST_ONLY");
+ if(x.environment!=="TEST")throw Error("UBL_TEST_ONLY");
+ return buildUnsignedOperatorUbl(x);
+}
+/** Canonical PROD preparation only, with the exact same totals and field rules.
+ * Never grants send permission; input must come from server-owned draft/party data. */
+export function buildProdUblFromOperatorDraft(x:Omit<Input,"environment">&{environment:"PROD"}){
+ if(x.environment!=="PROD")throw Error("UBL_PROD_ONLY");
+ return buildUnsignedOperatorUbl(x);
+}
+function buildUnsignedOperatorUbl(x:Omit<Input,"environment">&{environment:"TEST"|"PROD"}){
+ if(!["INVOICE","DISPATCH"].includes(x.kind))throw Error("UBL_KIND_UNSUPPORTED");
  if(!uuid.test(x.localEttn)||!number.test(x.localDocumentNo)||!time(x.issueTime))throw Error("UBL_LOCAL_IDENTITY");
  const d=normalizeDraft(x.draft,x.kind),inv=x.kind==="INVOICE";
  // No source-linked document may silently lose provenance in a TEST XML.
