@@ -43,11 +43,17 @@ export function compareApprovedOriginal(approved:string,original:string,kind:Kin
  for(const k of Object.keys(qa))if(!["ettn","no"].includes(k)&&qa[k]!==qb[k])throw Error("LIVE_READBACK_QR_FIELDS_CHANGED");
  return {date:qa.tarih!,senderTax:qa.vkntckn!,receiverTax:qa.avkntckn!};
 }
+// Verified on DESEN against the pinned PROD InvoiceService singleWsdl,
+// 08.12.2026. Status and DetailStatus are different enum types, not numbers.
+const statuses=new Set(["Onay_Bekliyor","Onaylandi","Reddedildi","Onay_Akisinda","Iade_Edildi","Gonderildi","Ziplendi","Gibe_Iletildi","Imza_Bekliyor","Gib_Tarafinda_Hata_Olustu","Sistem_Hatasi","Alici_Kabul_Etti","Alici_Reddetti","Alici_Iade_Etti","Otomatik_Onaylandi","Otomatik_Alici_Kabul_Etti","Uygulama_Yaniti_Yollaniyor","Uygulama_Yaniti_Hata_Aldi","Irsaliye_Yaniti_Yollaniyor","Irsaliye_Yaniti_Hata_Aldi"]);
+const finalCompatible=new Set(["Gonderildi","Gibe_Iletildi","Alici_Kabul_Etti","Alici_Reddetti","Alici_Iade_Etti","Otomatik_Alici_Kabul_Etti","Uygulama_Yaniti_Yollaniyor","Uygulama_Yaniti_Hata_Aldi","Irsaliye_Yaniti_Yollaniyor","Irsaliye_Yaniti_Hata_Aldi"]);
+const pending=new Set(["Zarflanmadi","Zarf_Kuyruga_Eklendi","Zarf_Isleniyor","Zarf_Basariyla_Islendi","Hedeften_Sistem_Yaniti_Gelmedi"]);
 export function readbackProviderState(status:string,detail:string){
- const safe=(v:string)=>typeof v==="string"&&/^[A-Za-z0-9_]{1,80}$/.test(v);
- if(!safe(status)||!safe(detail))throw Error("LIVE_READBACK_STATUS_INVALID");
- // Exact enumerated status observed in the İşNet TEST contract. Do not treat
- // HTTP success, provider acknowledgement or an intermediate envelope as 1300.
- const completed=(s:string)=>s==="1300"||s==="Basariyla_Tamamlandi";
- return {status,detail,provider1300Reported:completed(status)||completed(detail)};
+ if(!statuses.has(status)||typeof detail!=="string"||!/^[A-Za-z0-9_]{1,80}$/.test(detail))throw Error("LIVE_READBACK_STATUS_INVALID");
+ const provider1300Reported=detail==="Basariyla_Tamamlandi"&&finalCompatible.has(status);
+ // An envelope may be final at GIB even if the buyer rejects it; keep the
+ // independent commercial Status visible. Unknown or contradictory enums
+ // are reviewed, never translated into acceptance or retried as a send.
+ const reviewRequired=(!provider1300Reported&&!pending.has(detail))||["Gib_Tarafinda_Hata_Olustu","Sistem_Hatasi","Reddedildi"].includes(status);
+ return {status,detail,provider1300Reported,reviewRequired};
 }
