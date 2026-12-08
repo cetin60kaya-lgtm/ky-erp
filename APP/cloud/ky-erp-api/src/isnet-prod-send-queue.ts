@@ -156,3 +156,10 @@ export async function acceptLiveReconcileOriginal(db:DB,bucket:Bucket,lease:Offi
  if(!await saveReconcile(db,lease,j,claimed.raw,final,Date.now()))throw Error("LIVE_INTAKE_RESULT_UNCERTAIN");
  return final;
 }
+
+/** Internal read-only proof target; never comes from an operator body. */
+export async function liveArchiveProofTarget(db:DB,tenant:string,draftId:string){
+ const j=await readRow(db,tenant,draftId),r=j?.reconcile;
+ if(j?.status!=="PROVIDER_ACCEPTED"||!r||!r.provider1300Reported||!r.xmlVerified||!r.qrVerified||!r.canonicalPdf||!uuid.test(r.documentId||"")||!uuid.test(j.providerEttn||"")||!j.documentNo||!hex.test(r.xmlSha256||"")||!hex.test(r.pdfSha256||""))return null;
+ return {documentId:r.documentId!,ettn:j.providerEttn!,documentNo:j.documentNo,xmlSha256:r.xmlSha256!,pdfSha256:r.pdfSha256!};
+}
