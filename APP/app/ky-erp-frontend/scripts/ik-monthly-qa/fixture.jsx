@@ -19,6 +19,7 @@ async function openModal(button){
  const bounds=el.getBoundingClientRect();
  assert(bounds.width>0&&bounds.height>0,"Empty modal: "+button);
  assert(bounds.left>=-3&&bounds.right<=window.innerWidth+3,"Modal outside viewport: "+button+" "+bounds.width);
+ assert(bounds.top>=-3&&bounds.bottom<=window.innerHeight+3,"Modal vertical overflow: "+button+" "+bounds.height);
  result.modals.push(button);
  return el;
 }
@@ -38,13 +39,19 @@ async function run(){
  localStorage.setItem("kyerp.ik.selected-period.v2.qa-tenant",JSON.stringify({year:2026,month:11}));
  createRoot(document.getElementById("root")).render(<IkAdvancedMonthly activeMainCompany={{slug:"qa-tenant",name:"QA ONLY"}}/>);
  await until(()=>document.querySelector(".ik-pro-identity")&&document.body.innerText.includes("Dönem Açık"),"Controller did not load");
- assert(txt(document.querySelector(".ik-pro-identity")).includes("R05"),"Wrong revision");
+ assert(txt(document.querySelector(".ik-pro-identity")).includes("R06"),"Wrong revision");
  result.sections.push("İK Yönetim Merkezi");
  result.inventory.push({section:"İK Yönetim Merkezi",buttons:[...document.querySelectorAll(".ik-pro-content button")].filter(visible).map(x=>({label:txt(x),enabled:!x.disabled}))});
  await navigate("Personel Kartları");
  await until(()=>document.body.innerText.includes("QA TEST PERSONEL"),"Personnel fixture not rendered");
  const card=await openModal("Kartı Düzenle");
  const tabs=[...card.querySelectorAll('[role="tab"]')];assert(tabs.length===4,"Four person tabs expected");
+ const focusable=[...card.querySelectorAll("button:not([disabled]),input:not([disabled]):not([type=hidden]),select:not([disabled]),textarea:not([disabled]),a[href],[tabindex='0']")].filter(x=>x.tabIndex>=0&&!x.matches(":disabled")&&visible(x)&&!x.closest("[inert]"));
+ assert(focusable.length>1,"Person card focus targets missing");
+ card.focus();card.dispatchEvent(new KeyboardEvent("keydown",{key:"Tab",bubbles:true,cancelable:true}));assert(document.activeElement===focusable[0],"Initial Tab did not focus first control");
+ focusable[0].dispatchEvent(new KeyboardEvent("keydown",{key:"Tab",shiftKey:true,bubbles:true,cancelable:true}));assert(document.activeElement===focusable.at(-1),"Shift+Tab escaped dialog");
+ focusable.at(-1).dispatchEvent(new KeyboardEvent("keydown",{key:"Tab",bubbles:true,cancelable:true}));assert(document.activeElement===focusable[0],"Tab escaped dialog");
+ result.actions.push("Modal klavye odak döngüsü");
  for(const tab of tabs){tab.click();await sleep(35);assert(tab.getAttribute("aria-selected")==="true","Card tab selection failed");const panel=card.querySelector("#"+tab.getAttribute("aria-controls"));assert(panel&&!panel.hidden,"Card panel not visible");result.actions.push(txt(tab))}
  await closeModal();
  await navigate("Ücret ve Yan Haklar");await openModal("Toplu Ücret / Yol Düzenle");await closeModal();

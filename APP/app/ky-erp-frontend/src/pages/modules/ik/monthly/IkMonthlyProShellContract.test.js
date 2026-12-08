@@ -207,7 +207,9 @@ test("monthly mutation buttons are guarded against duplicate submit while busy",
 
 test("live sync is quiet, slower and does not show loading loops for background refresh", () => {
   assert.match(monthly, /const IK_LIVE_SYNC_INTERVAL_MS = 15000/);
-  assert.match(monthly, /lastSuccessfulLoadStartedAtRef/);
+  assert.match(monthly, /ikSyncDecision\(liveVersionRef.current, companyId, version\)/);
+  assert.doesNotMatch(monthly, /updatedAtMs|lastSuccessfulLoadStartedAtRef/);
+  assert.match(monthly, /cancelled \|\| currentDataScopeRef.current !== scope/);
   assert.match(monthly, /silent = false/);
   assert.match(monthly, /load\(\{ force: true, silent: true \}\)/);
   assert.doesNotMatch(monthly, /readPreparedPeriods|ikPreparedStorageKey/);
