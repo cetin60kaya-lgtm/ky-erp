@@ -24,7 +24,7 @@ export async function reserveLiveOfficeSend(db:DB,args:{prepared:Prepare;fence:O
  const {prepared:p,fence:f,storedPayload}=args,d=p.draft,now=Date.now();
  if(!uuid.test(d.id)||!/^\d{1,15}$/.test(d.version)||!Number.isSafeInteger(Number(d.version))||Number(d.version)<1||typeof storedPayload!=="string"||!storedPayload.length)throw Error("LIVE_DRAFT_SNAPSHOT_REQUIRED");
  const kind=d.kind==="E_FATURA"?"INVOICE":"DISPATCH";
- const linked=Boolean(JSON.parse(storedPayload).lines?.some((l:any)=>l.sourceDocumentId||l.sourceLineId));
+ let linked:boolean;try{const v=JSON.parse(storedPayload);linked=Boolean(v.lines?.some((l:any)=>l.sourceDocumentId||l.sourceLineId));}catch{return null;}
  if(linked!==Boolean(args.sourceProof?.length))throw Error("LIVE_SOURCE_PROOF_REQUIRED");
  const sourceGate=linked?officialSourceAtomicGuard(d.tenant,d.id,kind,storedPayload,args.sourceProof!):{sql:"",args:[]};
  const req=await prepareLiveProviderNumberedRequest({...p,now});
