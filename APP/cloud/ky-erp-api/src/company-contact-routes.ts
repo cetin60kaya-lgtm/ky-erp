@@ -19,7 +19,7 @@ async function authorize(c:Context<Env>){
   if(!await c.env.DB.prepare("SELECT slug FROM main_companies WHERE slug=?").bind(tenant).first())return {failure:c.json(error("DIRECTORY_TENANT_NOT_FOUND","Ana firma bulunamadı."),404)} as const;
   return {tenant} as const;
 }
-async function directory(c:Context<Env>,tenant:string){
+export async function directory(c:Context<Env>,tenant:string){
   const [companies,aliases,records]=await c.env.DB.batch<Row>([
     c.env.DB.prepare("SELECT id,main_company_slug,name,is_active,deleted_at FROM companies WHERE main_company_slug=? AND deleted_at IS NULL LIMIT 5001").bind(tenant),
     c.env.DB.prepare("SELECT company_id,main_company_slug,raw_name,is_active,deleted_at FROM company_aliases WHERE main_company_slug=? AND deleted_at IS NULL AND is_active=1 LIMIT 5001").bind(tenant),

@@ -71,6 +71,8 @@ function PricingTenantWorkspace({tenant}){
   const [tab,setTab]=useState("jobs"),[query,setQuery]=useState(""),[rows,setRows]=useState([]),[truncated,setTruncated]=useState(false),[job,setJob]=useState(null),[history,setHistory]=useState([]),[busy,setBusy]=useState(false),[saving,setSaving]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
   const [newOpen,setNewOpen]=useState(false),[modelSearch,setModelSearch]=useState(""),[models,setModels]=useState([]),[model,setModel]=useState(null),[variant,setVariant]=useState(""),[work,setWork]=useState(""),[operation,setOperation]=useState(""),[repeat,setRepeat]=useState("");
   const [draftOpen,setDraftOpen]=useState(false),[draft,setDraft]=useState(emptyDraft),[requestId,setRequestId]=useState("");
+  const [verbalMode,setVerbalMode]=useState(false),[parties,setParties]=useState(null),[verbal,setVerbal]=useState({channel:"PHONE",outcome:"PRICE_APPROVED",occurredAt:"",ourPersonId:"",customerPersonId:"",giverSide:"NONE",giverPersonId:"",deciderPersonId:"",sourceNote:""});
+
   const generation=useRef(0),historyGeneration=useRef(0),saveGuard=useRef(false);
   const refresh=useCallback(async(q="")=>{
     const seq=++generation.current;setBusy(true);setError("");
@@ -106,11 +108,32 @@ function PricingTenantWorkspace({tenant}){
       setNewOpen(false);setNotice("Fiyat işi kaydedildi; ticari kapsam ve fiyat henüz onaylanmadı.");await refresh(query);await openHistory({...r,model_name:model.model_name,company_name:model.company_name});
     }catch(e){setError(err(e));}finally{saveGuard.current=false;setSaving(false);}
   }
-  function startDraft(){setDraft(emptyDraft());setRequestId(crypto.randomUUID());setError("");setDraftOpen(true);}
+  function startDraft(){setVerbalMode(false);setDraft(emptyDraft());setRequestId(crypto.randomUUID());setError("");setDraftOpen(true);}
+  async function startVerbal(){
+    if(!job||busy)return;
+    setError("");setBusy(true);setParties(null);setVerbalMode(true);setDraft(emptyDraft());setRequestId(crypto.randomUUID());setVerbal({channel:"PHONE",outcome:"PRICE_APPROVED",occurredAt:"",ourPersonId:"",customerPersonId:"",giverSide:"NONE",giverPersonId:"",deciderPersonId:"",sourceNote:""});
+    try{
+      const d=unwrap(await apiGet(base+"/cases/"+encodeURIComponent(job.id)+"/verbal-parties",{mainCompanySlug:tenant},{forceFresh:true}));
+      if(d?.customerId!==job.customer_id||!Array.isArray(d.internal)||!Array.isArray(d.external))throw Error("Görüşme rehberi doğrulanamadı.");
+      setParties(d);setDraftOpen(true);
+    }catch(e){setError(err(e));}finally{setBusy(false);}
+  }
+  const changeVerbal=(key,value)=>setVerbal(v=>({...v,[key]:value,...(key==="giverSide"?{giverPersonId:""}:{})}));
+
   async function saveDraft(){
     if(saveGuard.current||!job)return;
     saveGuard.current=true;setSaving(true);setError("");
-    try{const payload=draftPayload(tenant,job,draft,requestId);const r=unwrap(await apiPost(base+"/cases/"+encodeURIComponent(job.id)+"/drafts?mainCompanySlug="+encodeURIComponent(tenant),payload));if(!r?.id)throw Error("Taslak kaydı doğrulanamadı.");setDraftOpen(false);setNotice("Taslak kaydedildi. Mail gönderilmedi; kesin fiyat veya atama değildir.");await refresh(query);await openHistory(job);}
+    try{
+      let payload=draftPayload(tenant,job,draft,requestId),suffix="/drafts";
+      if(verbalMode){
+        const time=new Date(verbal.occurredAt);
+        if(!parties||!verbal.ourPersonId||!verbal.customerPersonId||!Number.isFinite(time.getTime())||time.getTime()>Date.now()||!verbal.sourceNote.trim()||(["PRICE_APPROVED","PRICE_REJECTED","ASSIGNED"].includes(verbal.outcome)&&!verbal.deciderPersonId)||(verbal.giverSide!=="NONE"&&!verbal.giverPersonId)||(verbal.outcome==="PRICE_GIVEN"&&verbal.giverSide==="NONE"))throw Error("Görüşme tarihi, taraflar, karar veren ve notu kontrol edin.");
+        payload={...payload,...verbal,occurredAt:time.toISOString(),giverPersonId:verbal.giverPersonId||null,deciderPersonId:verbal.deciderPersonId||null};suffix="/verbal-declarations";
+      }
+      const r=unwrap(await apiPost(base+"/cases/"+encodeURIComponent(job.id)+suffix+"?mainCompanySlug="+encodeURIComponent(tenant),payload));
+      if(!r?.id||verbalMode&&r.authority_status!=="UNCONFIRMED")throw Error("Kayıt kimliği doğrulanamadı.");
+      setDraftOpen(false);setNotice(verbalMode?"Görüşme beyanı kaydedildi; müşteri yetkisi inceleme bekliyor.":"Taslak kaydedildi. Mail gönderilmedi; kesin fiyat veya atama değildir.");await refresh(query);await openHistory(job);
+    }
     catch(e){setError(err(e));}finally{saveGuard.current=false;setSaving(false);}
   }
   const change=(key,value)=>setDraft(v=>({...v,[key]:value}));
@@ -122,7 +145,7 @@ function PricingTenantWorkspace({tenant}){
     <div className="prw-actions"><input aria-label="Model, firma veya sipariş ara" value={query} onChange={e=>setQuery(e.target.value)} placeholder="Model / firma / sipariş"/><button type="button" disabled={busy||!tenant} onClick={()=>void refresh(query)}>Ara / Yenile</button><button type="button" disabled={busy||!tenant} onClick={openNew}>+ Fiyat işi</button></div>
     {truncated?<p role="status">İlk 200 kayıt; aramayı daraltın.</p>:null}{busy?<p role="status">Yükleniyor…</p>:null}
     <div className="prw-scroll"><table><thead><tr><th>Firma</th><th>Model</th><th>Varyant</th><th>İş / sipariş</th><th>Teknik</th><th>Taslak</th><th>İşlem</th></tr></thead><tbody>{rows.map(row=><tr key={row.id}><td>{row.company_name||row.customer_id}</td><td>{row.model_name||row.model_id}</td><td>{row.variant_key}</td><td>{row.work_key}</td><td>{row.operation_key}</td><td>{row.draft_count}</td><td><button type="button" disabled={busy} onClick={()=>void openHistory(row)}>Geçmiş</button></td></tr>)}</tbody></table>{!rows.length&&!busy&&!error?<p>Henüz fiyat işi yok.</p>:null}</div>
-    {job?<section className="prw-panel"><header className="prw-actions"><strong>{job.model_name||job.model_id} · {job.work_key}</strong><button type="button" disabled={busy} onClick={startDraft}>+ Fiyat taslağı</button><button type="button" disabled={busy} onClick={()=>{historyGeneration.current+=1;setJob(null);setHistory([]);}}>Kapat</button></header><div className="prw-scroll"><table><thead><tr><th>Tur</th><th>Adet</th><th>Birim</th><th>Fiyat</th><th>KDV</th><th>Tarih</th></tr></thead><tbody>{history.map(h=><tr key={h.id}><td>{h.round_number}</td><td>{h.min_qty===h.max_qty?h.min_qty:h.min_qty+"–"+h.max_qty}</td><td>{h.unit}</td><td>{displayPrice(h.amount_scaled)} {h.currency}</td><td>{h.tax==="INCLUDED"?"Dahil":"Hariç"}</td><td>{h.occurred_at}</td></tr>)}</tbody></table>{!history.length&&!busy?<p>Taslak fiyat yok.</p>:null}</div></section>:null}
+    {job?<section className="prw-panel"><header className="prw-actions"><strong>{job.model_name||job.model_id} · {job.work_key}</strong><button type="button" disabled={busy} onClick={startDraft}>+ Fiyat taslağı</button><button type="button" disabled={busy} onClick={()=>void startVerbal()}>+ Telefon / yüz yüze</button><button type="button" disabled={busy} onClick={()=>{historyGeneration.current+=1;setJob(null);setHistory([]);}}>Kapat</button></header><div className="prw-scroll"><table><thead><tr><th>Tur / tür</th><th>Adet</th><th>Birim</th><th>Fiyat</th><th>KDV</th><th>Tarih</th><th>Görüşme kanıtı</th></tr></thead><tbody>{history.map(h=><tr key={h.id}><td>{h.round_number} · {h.kind==="PHONE_DECLARATION"?"Görüşme beyanı":"Taslak"}</td><td>{h.min_qty===h.max_qty?h.min_qty:h.min_qty+"–"+h.max_qty}</td><td>{h.unit}</td><td>{displayPrice(h.amount_scaled)} {h.currency}</td><td>{h.tax==="INCLUDED"?"Dahil":"Hariç"}</td><td>{h.occurred_at}</td><td>{h.kind==="PHONE_DECLARATION"?<><div>{h.channel==="PHONE"?"Telefon":"Yüz yüze"} · {h.outcome} · Yetki incelemesi</div><small>Görüşen: {h.our_person_name||h.our_person_id} / {h.customer_person_name||h.customer_person_id} ({h.customer_department_id||"—"}). Güncel rehber isimleri.</small><div><small>Fiyat veren ID: {h.giver_person_id||"—"} · Karar veren ID: {h.decider_person_id||"—"} · Kayıt yapan ID: {h.recorded_by}</small></div><div>{h.source_note}</div></>:null}</td></tr>)}</tbody></table>{!history.length&&!busy?<p>Fiyat geçmişi yok.</p>:null}</div></section>:null}
     </section>}
     {newOpen?<KyRecordDialog title="Yeni fiyat işi" subtitle="Mevcut model kartını kullanır; yeni model veya QR oluşturmaz." busy={saving||busy} onClose={()=>setNewOpen(false)} dirty={Boolean(model||variant||work)} footer={<button type="button" disabled={saving||busy||!model||!variant.trim()||!work.trim()||!operation} onClick={()=>void createCase()}>Fiyat İşini Kaydet</button>}>
       {error?<p role="alert">{error}</p>:null}
@@ -133,13 +156,25 @@ function PricingTenantWorkspace({tenant}){
       <label>Repeat önceki fiyat işi<select value={repeat} disabled={saving||!model} onChange={e=>setRepeat(e.target.value)}><option value="">Yeni / bağlantısız talep</option>{rows.filter(x=>x.model_id===model?.model_id&&x.customer_id===model?.customer_id&&x.variant_key===variant.trim()&&x.work_key!==work.trim()).map(x=><option key={x.id} value={x.id}>{x.work_key} · {x.operation_key}</option>)}</select></label></div>
       <p>Varyant ve iş referansı kullanıcı beyanıdır; üretim siparişi doğrulaması veya fiyat onayı değildir.</p>
     </KyRecordDialog>:null}
-    {draftOpen&&job?<KyRecordDialog title="Fiyat taslağı" subtitle={(job.model_name||job.model_id)+" · "+job.work_key} busy={saving} dirty={true} onClose={()=>setDraftOpen(false)} footer={<button type="button" disabled={saving} onClick={()=>void saveDraft()}>{saving?"Kaydediliyor…":"Taslağı Kaydet"}</button>}>
+    {draftOpen&&job?<KyRecordDialog title={verbalMode?"Telefon / yüz yüze fiyat görüşmesi":"Fiyat taslağı"} subtitle={(job.model_name||job.model_id)+" · "+job.work_key} busy={saving} dirty={true} onClose={()=>setDraftOpen(false)} footer={<button type="button" disabled={saving} onClick={()=>void saveDraft()}>{saving?"Kaydediliyor…":verbalMode?"Görüşmeyi Kaydet":"Taslağı Kaydet"}</button>}>
       {error?<p role="alert">{error}</p>:null}<div className="prw-form">
         {[["round","Tur","number"],["quantity","Adet","number"],["productionYear","Üretim yılı","number"],["season","Sezon","text"],["specification","Teknik kapsam / baskı yeri","text"],["price","Birim fiyat","text"]].map(([k,label,type])=><label key={k}>{label}<input type={type} disabled={saving} value={draft[k]} onChange={e=>change(k,e.target.value)}/></label>)}
         <label>Birim<select value={draft.unit} disabled={saving} onChange={e=>change("unit",e.target.value)}><option value="">Seçin</option><option value="PIECE">Adet</option><option value="SET">Takım</option><option value="POSITION">Pozisyon</option></select></label>
         <label>Para birimi<select value={draft.currency} disabled={saving} onChange={e=>change("currency",e.target.value)}><option>TRY</option><option>USD</option><option>EUR</option></select></label>
         <label>KDV<select value={draft.tax} disabled={saving} onChange={e=>change("tax",e.target.value)}><option value="">Seçin</option><option value="EXCLUDED">Hariç</option><option value="INCLUDED">Dahil</option></select></label>
-      </div><p>Örnek fiyat: 8,50. Takım fiyatı bölünmez; eksik adet kaydedilmez. Gönderim yok.</p>
+      </div>
+      {verbalMode&&parties?<><p>Görüşmenin gerçek taraflarını seçin. Yetki onayı ayrı incelemedir; bu kayıt iş atamaz veya mail göndermez.</p><div className="prw-form">
+        <label>Görüşme şekli<select value={verbal.channel} disabled={saving} onChange={e=>changeVerbal("channel",e.target.value)}><option value="PHONE">Telefon</option><option value="FACE_TO_FACE">Yüz yüze</option></select></label>
+        <label>Görüşme tarihi / saat<input type="datetime-local" value={verbal.occurredAt} disabled={saving} onChange={e=>changeVerbal("occurredAt",e.target.value)}/></label>
+        <label>Sonuç<select value={verbal.outcome} disabled={saving} onChange={e=>changeVerbal("outcome",e.target.value)}><option value="PRICE_GIVEN">Fiyat verildi / alındı</option><option value="PRICE_APPROVED">Fiyat onayı beyanı</option><option value="PRICE_REJECTED">Fiyat reddi beyanı</option><option value="ASSIGNED">Sözlü atama beyanı</option><option value="DISCUSSION">Görüşme</option></select></label>
+        <label>Bizden görüşen<select value={verbal.ourPersonId} disabled={saving} onChange={e=>changeVerbal("ourPersonId",e.target.value)}><option value="">Seçin</option>{parties.internal.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+        <label>Müşteri muhatabı<select value={verbal.customerPersonId} disabled={saving} onChange={e=>changeVerbal("customerPersonId",e.target.value)}><option value="">Seçin</option>{parties.external.map(p=><option key={p.id} value={p.id}>{p.firstName} {p.lastName} · {p.departmentCode}</option>)}</select></label>
+        <label>Fiyat veren taraf<select value={verbal.giverSide} disabled={saving} onChange={e=>changeVerbal("giverSide",e.target.value)}><option value="NONE">Belirtilmedi</option><option value="OUR">Bizim firma</option><option value="CUSTOMER">Müşteri</option></select></label>
+        {verbal.giverSide!=="NONE"?<label>Fiyatı veren kişi<select value={verbal.giverPersonId} disabled={saving} onChange={e=>changeVerbal("giverPersonId",e.target.value)}><option value="">Seçin</option>{(verbal.giverSide==="OUR"?parties.internal:parties.external).map(p=><option key={p.id} value={p.id}>{p.name||p.firstName+" "+p.lastName}</option>)}</select></label>:null}
+        <label>Müşteri karar veren / atayan<select value={verbal.deciderPersonId} disabled={saving} onChange={e=>changeVerbal("deciderPersonId",e.target.value)}><option value="">Seçin</option>{parties.external.map(p=><option key={p.id} value={p.id}>{p.firstName} {p.lastName} · {p.departmentCode}</option>)}</select></label>
+        <label>Görüşme notu<textarea rows={3} maxLength={4000} value={verbal.sourceNote} disabled={saving} onChange={e=>changeVerbal("sourceNote",e.target.value)}/></label>
+      </div>{!parties.internal.length||!parties.external.length?<p role="alert">Doğrulanmış rehber kaydı eksik; kişi uydurulmaz.</p>:null}</>:null}
+      <p>Örnek fiyat: 8,50. Takım fiyatı bölünmez; eksik adet kaydedilmez. Gönderim yok.</p>
     </KyRecordDialog>:null}
   </section>;
 }

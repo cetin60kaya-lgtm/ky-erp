@@ -1,10 +1,14 @@
-// R02: draft-only API. Registered behind the existing accounting tenant guard.
+// Draft and unconfirmed verbal declaration API. Existing accounting tenant guard.
 // Schema must be deployed separately; do not auto-create tables from a request.
 import type {Context,Hono} from "hono";
 import {getAuthenticatedUser} from "./auth-cloud";
 import {accountingAccess,accountingTenantReadAllowed} from "./accounting-access-policy";
 import {pricingStore,PricingStoreError} from "./pricing-store.ts";
 import type {PriceScope} from "./pricing-domain.ts";
+import {appendVerbalDecision,type VerbalInput} from "./pricing-verbal-store.ts";
+import {resolveVerbalParties,type PartySelection} from "./pricing-verbal-parties.ts";
+import {directory} from "./company-contact-routes";
+import {projectCompanyContacts} from "./company-contact-directory.ts";
 type Env={Bindings:Cloudflare.Env;Variables:{requestId:string}};
 type Ctx=Context<Env>;
 const base="/api/muhasebe/pricing";
@@ -23,7 +27,7 @@ async function access(c:Ctx){
   c.header("Cache-Control","private, no-store");
   const schema=await c.env.DB.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE type='table' AND name IN ('pricing_cases','pricing_events','pricing_decision_evidence')").first<{n:number}>();
   if(schema?.n!==3)return {response:c.json(error("PRICING_SCHEMA_NOT_READY"),503)} as const;
-  return {tenant,store:pricingStore(c.env.DB,tenant,text(actor.id))} as const;
+  return {tenant,actorId:text(actor.id),store:pricingStore(c.env.DB,tenant,text(actor.id))} as const;
 }
 async function input(c:Ctx,tenant:string){
   if(!text(c.req.header("Content-Type")).toLowerCase().includes("application/json"))throw new PricingStoreError("PRICING_JSON_REQUIRED");
@@ -47,7 +51,41 @@ function handled(c:Ctx,e:unknown){
   if(e.code.endsWith("_CONFLICT"))return c.json(error(e.code),409);
   return c.json(error(e.code),400);
 }
+async function verbalDirectory(c:Ctx,tenant:string,caseId:string){
+  const job=await c.env.DB.prepare("SELECT customer_id FROM pricing_cases WHERE main_company_slug=? AND id=?").bind(tenant,caseId).first<{customer_id:string}>();
+  if(!job)throw new PricingStoreError("PRICING_CASE_NOT_FOUND");
+  const data=await directory(c,tenant);
+  if(!data)throw new PricingStoreError("PRICING_DIRECTORY_LIMIT");
+  const external=projectCompanyContacts(tenant,data.companies,data.aliases,data.records).contacts.filter(p=>p.companyId===job.customer_id);
+  const internal=await c.env.DB.prepare("SELECT u.id,u.full_name name FROM auth_users u JOIN auth_user_security s ON s.user_id=u.id WHERE s.main_company_slug=? AND u.is_active=1 AND TRIM(COALESCE(u.full_name,''))<>'' ORDER BY u.full_name,u.id LIMIT 1001").bind(tenant).all<{id:string;name:string}>();
+  if(internal.results.length>1000)throw new PricingStoreError("PRICING_DIRECTORY_LIMIT");
+  return {customerId:job.customer_id,internal:internal.results,external:external.map(p=>({id:p.id,companyId:p.companyId,departmentCode:p.departmentCode,firstName:p.firstName,lastName:p.lastName}))};
+}
 export function registerPricingRoutes(app:Hono<Env>){
+  app.get(base+"/cases/:id/verbal-parties",async c=>{
+    const a=await access(c);if(a.response)return a.response;
+    try{return c.json({ok:true,data:await verbalDirectory(c,a.tenant,c.req.param("id")??"")});}catch(e){return handled(c,e);}
+  });
+  app.post(base+"/cases/:id/verbal-declarations",async c=>{
+    const a=await access(c);if(a.response)return a.response;
+    try{
+      const b=await input(c,a.tenant);
+      exactKeys(b,["requestId","scope","round","amount","occurredAt","channel","outcome","ourPersonId","customerPersonId","giverSide","giverPersonId","deciderPersonId","sourceNote"]);
+      if(!object(b.scope)||typeof b.round!=="number"||typeof b.amount!=="string"||!/^[1-9]\d{0,23}$/.test(b.amount)||!["PHONE","FACE_TO_FACE"].includes(text(b.channel))||!["PRICE_GIVEN","PRICE_APPROVED","PRICE_REJECTED","ASSIGNED","DISCUSSION"].includes(text(b.outcome)))throw new PricingStoreError("PRICING_VERBAL_INVALID");
+      exactKeys(b.scope,["tenant","customer","model","variant","technique","specification","season","productionYear","unit","currency","tax","minQty","maxQty"]);
+      if(!["tenant","customer","model","variant","technique","specification","season","unit","currency","tax"].every(k=>typeof (b.scope as Record<string,unknown>)[k]==="string")||!["productionYear","minQty","maxQty"].every(k=>typeof (b.scope as Record<string,unknown>)[k]==="number")||b.scope.tenant!==a.tenant)throw new PricingStoreError("PRICING_SCOPE_INVALID");
+      const occurredAt=text(b.occurredAt),timestamp=Date.parse(occurredAt);
+      if(!Number.isFinite(timestamp)||new Date(timestamp).toISOString()!==occurredAt||timestamp>Date.now())throw new PricingStoreError("PRICING_VERBAL_DATE_INVALID");
+      const caseId=c.req.param("id")??"",d=await verbalDirectory(c,a.tenant,caseId);
+      let parties;
+      try{parties=resolveVerbalParties(a.tenant,d.customerId,{ourPersonId:text(b.ourPersonId),customerPersonId:text(b.customerPersonId),giverSide:text(b.giverSide) as PartySelection["giverSide"],giverPersonId:text(b.giverPersonId)||null,deciderPersonId:text(b.deciderPersonId)||null,outcome:text(b.outcome)},d.internal,d.external);}catch{throw new PricingStoreError("PRICING_PARTY_UNCONFIRMED");}
+      try{
+        const data=await appendVerbalDecision(c.env.DB,a.tenant,a.actorId,caseId,{...parties,requestId:text(b.requestId),scope:b.scope as unknown as PriceScope,round:b.round,amount:b.amount,occurredAt,channel:text(b.channel) as VerbalInput["channel"],outcome:text(b.outcome) as VerbalInput["outcome"],sourceNote:text(b.sourceNote)});
+        return c.json({ok:true,data});
+      }catch(e){if(e instanceof Error&&/^(?:PRICE_EVIDENCE_INCOMPLETE|PRICE_AMOUNT_INVALID|PRICE_DECISION_EVIDENCE_INCOMPLETE|PRICE_DECIDER_MISSING|PRICE_GIVER_MISSING|PRICE_GIVER_SCOPE_MISMATCH|PRICE_DECIDER_SCOPE_MISMATCH|VERBAL_EVIDENCE_KIND_MISMATCH)$/.test(e.message))throw new PricingStoreError(e.message);throw e;}
+    }catch(e){return handled(c,e);}
+  });
+
   // Real canonical model identities only. No automatic new model or order creation.
   app.get(base+"/models",async c=>{
     const a=await access(c);if(a.response)return a.response;
@@ -99,7 +137,7 @@ export function registerPricingRoutes(app:Hono<Env>){
       if(take<1||take>200)throw new PricingStoreError("PRICING_HISTORY_QUERY_INVALID");
       const id=c.req.param("id")??"";
       if(!await c.env.DB.prepare("SELECT id FROM pricing_cases WHERE main_company_slug=? AND id=?").bind(a.tenant,id).first())throw new PricingStoreError("PRICING_CASE_NOT_FOUND");
-      const data=await c.env.DB.prepare("SELECT id,round_number,amount_scaled,currency,unit,tax,min_qty,max_qty,scope_key,occurred_at FROM pricing_events WHERE main_company_slug=? AND case_id=? AND source_kind='USER' AND kind='DRAFT' ORDER BY occurred_at DESC,id DESC LIMIT ?").bind(a.tenant,id,take).all();
+      const data=await c.env.DB.prepare("SELECT e.id,e.kind,e.round_number,e.amount_scaled,e.currency,e.unit,e.tax,e.min_qty,e.max_qty,e.scope_key,e.occurred_at,d.channel,d.outcome,d.our_person_id,d.customer_person_id,d.customer_department_id,d.giver_side,d.giver_person_id,d.decider_person_id,d.decider_department_id,d.authority_status,d.recorded_by,d.source_note, (SELECT u.full_name FROM auth_users u JOIN auth_user_security s ON s.user_id=u.id WHERE s.main_company_slug=e.main_company_slug AND u.id=d.our_person_id LIMIT 1) our_person_name, (SELECT json_extract(CASE WHEN json_valid(j.data) THEN j.data ELSE '{}' END,'$.firstName') || ' ' || json_extract(CASE WHEN json_valid(j.data) THEN j.data ELSE '{}' END,'$.lastName') FROM json_store j WHERE j.main_company_slug=e.main_company_slug AND j.scope='MUHASEBE_INVOICE_MAIL_CONTACT' AND j.file_name=d.customer_person_id LIMIT 1) customer_person_name FROM pricing_events e LEFT JOIN pricing_decision_evidence d ON d.main_company_slug=e.main_company_slug AND d.event_id=e.id WHERE e.main_company_slug=? AND e.case_id=? AND e.source_kind='USER' AND (e.kind='DRAFT' OR (e.kind='PHONE_DECLARATION' AND d.event_id IS NOT NULL)) ORDER BY e.occurred_at DESC,e.id DESC LIMIT ?").bind(a.tenant,id,take).all();
       return c.json({ok:true,data:data.results});
     }catch(e){return handled(c,e);}
   });
