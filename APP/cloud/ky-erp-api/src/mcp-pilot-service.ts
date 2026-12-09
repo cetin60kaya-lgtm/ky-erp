@@ -3,6 +3,7 @@
  * permissions, and call existing domain APIs. No client-supplied tenant or URL.
  */
 import { authorizePilotTool, visiblePilotTools, projectSystemHealth, projectFileHubHealth, type VerifiedPrincipal } from './mcp-pilot-read-contract.ts';
+import { projectUnifiedPlatformHealth } from './platform-mcp-projection.ts';
 
 const BRANCH = 'codex/model-uretim-kontrol-merkezi-final';
 const releaseWorkflows = new Map([
@@ -23,6 +24,8 @@ export interface PilotDependencies {
   currentPrincipal(grant: VerifiedGrant, signal: AbortSignal): Promise<CurrentPrincipal | null>;
   allowRequest(grant: VerifiedGrant, signal: AbortSignal): Promise<boolean>;
   readSystem(grant: VerifiedGrant, signal: AbortSignal): Promise<unknown>;
+  // Optional same-platform server reader, never enabled without explicit scope and owner role.
+  readPlatformHealth?(grant: VerifiedGrant, signal: AbortSignal): Promise<unknown>;
   readFileHub(grant: VerifiedGrant, signal: AbortSignal): Promise<unknown>;
   readReleaseRuns?(grant: VerifiedGrant, signal: AbortSignal): Promise<unknown>;
   audit(event: PilotAudit): void;
@@ -81,7 +84,13 @@ export function createPilotService(deps: PilotDependencies, config: { issuer: st
       if (!object(args) || Object.keys(args).length !== 0) deny('INVALID_TOOL_INPUT');
       if (tool !== 'release_history') authorizePilotTool(scoped, tool, args);
       let data: unknown;
-      if (tool === 'erp_system_status') data = projectSystemHealth(await deps.readSystem(grant, abort.signal));
+      if (tool === 'erp_system_status') {
+        const base = projectSystemHealth(await deps.readSystem(grant, abort.signal));
+        checkTime(grant);
+        data = deps.readPlatformHealth && owners.has(scoped.role) && scoped.scopes.includes('erp:platform:read')
+          ? {...base,platformHealth:projectUnifiedPlatformHealth(await deps.readPlatformHealth(grant,abort.signal))}
+          : base;
+      }
       else if (tool === 'filehub_health') data = projectFileHubHealth(await deps.readFileHub(grant, abort.signal));
       else data = projectReleaseHistory(await deps.readReleaseRuns!(grant, abort.signal));
       checkTime(grant);

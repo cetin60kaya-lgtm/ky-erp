@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { HEALTH_CHECKS } from './platform-health-control.ts';
+import { SCHEMA_REQUIREMENTS } from './platform-health-readiness.ts';
 import { createPilotService, projectReleaseHistory, type PilotDependencies, type VerifiedGrant, type CurrentPrincipal, type PilotAudit } from './mcp-pilot-service.ts';
 const config = {issuer:'https://issuer.invalid', audience:'https://erp.invalid/mcp'};
 const scopes=['erp:system:read','erp:filehub:read','erp:release:read'];
@@ -44,3 +46,8 @@ test('S27 logs and error redact synthetic private data',async()=>{const {service
 test('S28 release history denied to company admin direct call',async()=>assert.equal(code(await setup({currentPrincipal:async()=>({...principal(),role:'COMPANY_ADMIN'})}).service.call(request(),'release_history',{})),'TOOL_NOT_ALLOWED'));
 test('S29 repeated request rechecks verifier',async()=>{let count=0;const {service}=setup({verifyOAuth:async()=>++count===1?grant():null});assert.equal(code(await service.list(request())),'OK');assert.equal(code(await service.list(request())),'UNAUTHORIZED');assert.equal(count,2)});
 test('S30 unknown tool name is never written to audit',async()=>{const {service,events}=setup();await service.call(request(),'raw-sensitive-mail',{});assert.equal(events[0].tool,'UNKNOWN');assert.doesNotMatch(JSON.stringify(events),/raw-sensitive-mail/)});
+
+const extendedHealth=()=>({ok:true,data:{scope:'PLATFORM_READ_ONLY',observedAt:Date.now(),checks:HEALTH_CHECKS.map(([id,,kind])=>({id,kind,status:'NOT_RUN',observedAt:null})),readiness:Object.keys(SCHEMA_REQUIREMENTS).map(id=>({id,basis:'D1_SCHEMA_ONLY',state:'READY'}))}});
+test('S31 owner with both platform scopes receives projected unified overview',async()=>{const {service}=setup({verifyOAuth:async()=>({...grant(),scopes:[...scopes,'erp:platform:read']}),currentPrincipal:async()=>({...principal(),scopes:[...scopes,'erp:platform:read']}),readPlatformHealth:async()=>extendedHealth()});const result=await service.call(request(),'erp_system_status',{});assert.equal(code(result),'OK');assert.equal((data(result) as any).platformHealth.checks.length,20);});
+test('S32 company admin never invokes platform overview even with forged scopes',async()=>{let calls=0;const {service}=setup({verifyOAuth:async()=>({...grant(),scopes:[...scopes,'erp:platform:read']}),currentPrincipal:async()=>({...principal(),role:'COMPANY_ADMIN',scopes:[...scopes,'erp:platform:read']}),readPlatformHealth:async()=>{calls++;return extendedHealth();}});const result=await service.call(request(),'erp_system_status',{});assert.equal(code(result),'OK');assert.equal(calls,0);assert.equal((data(result) as any).platformHealth,undefined);});
+test('S33 owner without grant platform scope never invokes overview',async()=>{let calls=0;const {service}=setup({currentPrincipal:async()=>({...principal(),scopes:[...scopes,'erp:platform:read']}),readPlatformHealth:async()=>{calls++;return extendedHealth();}});assert.equal(code(await service.call(request(),'erp_system_status',{})),'OK');assert.equal(calls,0);});

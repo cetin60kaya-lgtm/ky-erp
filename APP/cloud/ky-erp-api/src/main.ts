@@ -522,7 +522,7 @@ shell.get("/api/platform-health/overview", async (c) => {
   const user = await getAuthenticatedUser(c);
   if (!user) return c.json({ok:false,error:{code:"UNAUTHORIZED"}},401);
   if (!isPlatformHealthOwner(user.role)) return c.json({ok:false,error:{code:"FORBIDDEN"}},403);
-  const tenant = String(user.mainCompanySlug || user.main_company_slug || user.security?.main_company_slug || "").trim();
+  const tenant = String(user.security?.main_company_slug || "").trim(); // signed stored company only; never fallback to a client/default company
   const data = await collectUnifiedHealth({
     d1: async () => (await c.env.DB.prepare("SELECT 1 AS ready").first<{ready:number}>())?.ready === 1,
     r2: async () => Array.isArray((await c.env.FILES.list({limit:1})).objects),
