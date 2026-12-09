@@ -267,7 +267,7 @@ test("Security PWA opens approvals first and foregrounds only newly arriving req
 test("phone approval polling never clears a partially typed KY Security code",()=>{
   assert.match(login,/function applyResponse\(response, options = \{\}\)/);
   assert.match(login,/if \(!options\.preserveCode\) setCode\(""\)/);
-  assert.match(login,/if \(nextStage === "PHONE_APPROVAL_PENDING"\) return;/);
+  assert.match(login,/if \(nextStage === "PHONE_APPROVAL_PENDING"\) \{[\s\S]*?return;/);
   assert.match(login,/aria-label="KY Güvenlik 6 haneli giriş kodu"/);
 });
 
@@ -308,4 +308,20 @@ test("phone polling and code verification share a single status request", () => 
   assert.match(login, /await refreshPhoneApproval\(\);/);
   assert.match(login, /if \(!isCurrent\(\) \|\| !response\) return;/);
   assert.match(policy, /approval\.status === "APPROVED" && !approval\.consumedAt/);
+});
+
+test("late push delivery cannot restore an old device or overwrite a rotated endpoint", () => {
+  const outcome = securityCore.slice(securityCore.indexOf("async function recordSecurityPushOutcome"), securityCore.indexOf("export async function sendSecurityWake(c"));
+  assert.match(outcome, /trustedDeviceIsRetired\(current\) \|\| current\.isActive === false/);
+  assert.match(outcome, /text\(current\.deviceTokenHash\) !== text\(sentDevice\.deviceTokenHash\)/);
+  assert.match(outcome, /pushEndpointOf\(current\) !== pushEndpointOf\(sentDevice\)/);
+  assert.match(outcome, /WHERE id=\? AND scope=\? AND data=\?/);
+  assert.doesNotMatch(outcome, /saveSecurityDevice\(/);
+});
+test("phone push delivery changes advisory fields only, not the decision or factor expiry", () => {
+  const outcome = push.slice(push.indexOf("async function recordPhonePushDelivery"), push.indexOf("export async function startPhoneApprovalChallenge"));
+  assert.match(outcome, /json_set\(data,'\$\.pushDeliveryState',\?,'\$\.pushDeliveryUpdatedAt',\?\)/);
+  assert.match(outcome, /json_extract\(data,'\$\.status'\)='PENDING'/);
+  assert.match(policy, /const pushDeliveryPending = delivery === "PENDING"/);
+  assert.match(policy, /if \(!\(await cancelPhoneApproval\(c, approval\.id\)\)\)/);
 });
