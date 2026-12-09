@@ -45,6 +45,16 @@ export function parseLiveReceiverEvidence(xml,expectedTax,kind,preferredTag){
  if(typeof receiverTag!=="string"||!tags.includes(receiverTag))throw Error("LIVE_EVIDENCE_TAG_SELECTION");
  return {receiverHash:sha(expectedTax),receiverTag,tagResponseSha256:sha(xml)};
 }
+// Empty successful list is observable evidence, not confirmed non-membership.
+export function parseArchiveRecipientLookup(xml,expectedTax){
+ if(!/^\d{10}$/.test(expectedTax))throw Error("LIVE_EVIDENCE_INPUT");
+ const n=result(xml,"GetTaxPayer"),list=one(n,M,"TaxPayers");
+ if(list.text.trim()||Object.keys(list.attrs).some(k=>k.endsWith(":nil")||k==="nil"))throw Error("LIVE_ARCHIVE_RECIPIENT_RESPONSE");
+ const rows=list.children;
+ if(rows.length===0)return {receiverHash:sha(expectedTax),recipientResponseSha256:sha(xml),recipientState:"NO_ENTRY_UNCONFIRMED"};
+ if(rows.some(p=>p.uri!==M||p.local!=="TaxPayer"||scalar(p,M,"TaxPayerTaxCode")!==expectedTax))throw Error("LIVE_EVIDENCE_RECEIVER");
+ return {receiverHash:sha(expectedTax),recipientResponseSha256:sha(xml),recipientState:"EINVOICE_REGISTERED"};
+}
 async function bounded(r){if(r.status!==200||!r.body)throw Error("LIVE_EVIDENCE_HTTP");const rd=r.body.getReader(),chunks=[];let n=0;try{for(;;){const x=await rd.read();if(x.done)break;n+=x.value.byteLength;if(n>4000000){await rd.cancel();throw Error("LIVE_EVIDENCE_LIMIT")}chunks.push(Buffer.from(x.value))}}finally{rd.releaseLock()}return new TextDecoder("utf-8",{fatal:true}).decode(Buffer.concat(chunks))}
 async function read(fetcher,service,op,field,value){
  const body='<s:Envelope xmlns:s="'+S+'" xmlns:m="'+M+'"><s:Body><'+op+' xmlns="'+T+'"><request><m:'+field+'>'+value+'</m:'+field+'></request></'+op+'></s:Body></s:Envelope>';
@@ -52,11 +62,18 @@ async function read(fetcher,service,op,field,value){
 }
 export async function queryLiveSendEvidence(input,{fetcher=fetch,probe=probeLiveWsdl,clock=Date.now}={}){
  const {senderTax,receiverTax,kind,preferredTag}=input||{};
- if(!tax(senderTax)||!tax(receiverTax)||senderTax===receiverTax||!["E_FATURA","E_IRSALIYE"].includes(kind))throw Error("LIVE_EVIDENCE_INPUT");
+ if(!tax(senderTax)||!tax(receiverTax)||senderTax===receiverTax||!["E_FATURA","E_IRSALIYE","E_ARSIV"].includes(kind))throw Error("LIVE_EVIDENCE_INPUT");
+ if(kind==="E_ARSIV"&&(!/^\d{10}$/.test(senderTax)||!/^\d{10}$/.test(receiverTax)||preferredTag))throw Error("LIVE_ARCHIVE_SCOPE");
  const p=await probe(fetcher,clock),now=clock();
  if(!p||!Number.isSafeInteger(p.checkedAt)||p.checkedAt>now||now-p.checkedAt>60000)throw Error("LIVE_EVIDENCE_WSDL");
  for(const [service,hash] of [["InvoiceService",LIVE_SEND_HASH],["AddressBookService",ADDRESS_WSDL_HASH]])if(!p.services?.some(x=>x.service===service&&x.status==="WSDL_DISCOVERED"&&x.httpStatus===200&&x.sha256===hash))throw Error("LIVE_EVIDENCE_WSDL");
- const company=parseLiveCompanyEvidence(await read(fetcher,"InvoiceService","GetCompany","CompanyTaxCode",senderTax),senderTax,kind);
+ const companyXml=await read(fetcher,"InvoiceService","GetCompany","CompanyTaxCode",senderTax);
+ if(kind==="E_ARSIV"){
+  const company=parseLiveArchiveCompanyEvidence(companyXml,senderTax),companyVerifiedAt=new Date(clock()).toISOString();
+  const recipient=parseArchiveRecipientLookup(await read(fetcher,"AddressBookService","GetTaxPayer","TaxPayerTaxCode",receiverTax),receiverTax);
+  return {environment:"PROD",kind,contractHash:LIVE_SEND_HASH,addressContractHash:ADDRESS_WSDL_HASH,wsdlVerifiedAt:new Date(p.checkedAt).toISOString(),...company,...recipient,companyVerifiedAt,recipientVerifiedAt:new Date(clock()).toISOString(),recipientNonMemberVerified:false,deliveryContractVerified:false};
+ }
+ const company=parseLiveCompanyEvidence(companyXml,senderTax,kind);
  const receiver=parseLiveReceiverEvidence(await read(fetcher,"AddressBookService",kind==="E_FATURA"?"GetTaxPayer":"GetDespatchTaxPayer","TaxPayerTaxCode",receiverTax),receiverTax,kind,preferredTag);
  return {environment:"PROD",kind,contractHash:LIVE_SEND_HASH,addressContractHash:ADDRESS_WSDL_HASH,wsdlVerifiedAt:new Date(p.checkedAt).toISOString(),...company,...receiver,providerTagVerified:true,providerNumberingVerified:true,providerNumberingVerifiedAt:new Date(clock()).toISOString(),tagVerifiedAt:new Date(clock()).toISOString()};
 }
