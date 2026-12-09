@@ -3,6 +3,7 @@ import {apiGet,apiPost} from "../../../utils/api";
 import KyRecordDialog from "../../../components/shared/KyRecordDialog";
 import {draftPayload,displayPrice,sourceFolderAllowed} from "./pricingWorkspaceCore.js";
 import "./pricingWorkspace.css";
+import PricingMailWorklist from "./PricingMailWorklist.jsx";
 const base="/muhasebe/pricing";
 const unwrap=r=>r?.data?.data??r?.data??r;
 const arr=r=>Array.isArray(r)?r:[];
@@ -54,6 +55,7 @@ function MailSources({tenant}){
       <button type="button" disabled={busy||!folder} onClick={()=>void load("messages",folder)}>Yenile</button>
     </div>
     {error?<p role="alert">{error}</p>:null}{busy?<p role="status">Okunuyor…</p>:null}
+    {account?<PricingMailWorklist key={account} tenant={tenant} account={account} onInspect={m=>{setPreview(null);setPreviewError("");setDetail(m);}}/>:null}
     <div className="prw-scroll"><table><thead><tr><th>Tarih</th><th>Yön</th><th>Konu</th><th>Gönderen</th><th>Ek</th><th>İşlem</th></tr></thead><tbody>{messages.map(m=><tr key={m.id}><td>{m.received_at||m.sent_at||"—"}</td><td>{m.direction}</td><td>{m.subject||"(Konusuz)"}</td><td>{m.sender_email||"—"}</td><td>{Number(m.has_attachments)?"Var":"—"}</td><td><button type="button" onClick={()=>{setPreview(null);setPreviewError("");setDetail(m);}}>İncele</button></td></tr>)}</tbody></table></div>
     {detail?<KyRecordDialog title="Mail kaynak önizlemesi" subtitle={detail.subject||"(Konusuz)"} busy={previewBusy} onClose={()=>{setPreview(null);setPreviewError("");setDetail(null);}}><p>{detail.sender_email||"—"}</p><p>Kaynak ID: {detail.id}</p><button type="button" disabled={previewBusy} onClick={()=>void loadPreview()}>{previewBusy?"Tablo okunuyor…":"Fiyat tablosu adaylarını incele"}</button>
       {previewError?<p role="alert">{previewError}</p>:null}
