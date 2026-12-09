@@ -5,7 +5,7 @@ import { getAuthenticatedUser } from "./auth-cloud";
 import { canManageOwnCompanyStorage, canReadOwnCompanyStorage } from "./file-hub-company-owner-access";
 import { verifyFileHubAgentCredential } from "./file-hub-agent-auth";
 import { buildFileHubSmartDiagnostics } from "./file-hub-smart-diagnostics";
-import { inspectSelectedGoogleBindingFolder, verifySelectedGoogleBindingFolder } from "./file-hub-cloud-oauth";
+import { inspectSelectedGoogleBindingFolder, inspectSelectedMicrosoftBindingFolder, verifySelectedGoogleBindingFolder } from "./file-hub-cloud-oauth";
 
 type Bindings = Cloudflare.Env & { FILE_HUB_AGENT_KEY?: string };
 type Variables = { requestId: string };
@@ -123,11 +123,11 @@ export function registerFileHubRoutes(app: Hono<AppEnv>) {
         return c.json(err("BINDING_VERSION_CHANGED","Atama başka bir işlemde değişti. Yenileyip mevcut kaydı yeniden seçin."),409);
       const targetChanged=!old||old.storage_connection_id!==connectionId||old.root_path!==rootPath;
       let verifiedFolderId="";
-      if(upper(conn.provider_type)==="GOOGLE_DRIVE"&&upper(conn.sync_mode)==="CLOUD_API"){
+      if(["GOOGLE_DRIVE","ONEDRIVE","SHAREPOINT"].includes(upper(conn.provider_type))&&upper(conn.sync_mode)==="CLOUD_API"){
         const folderId=text(b.selectedFolderId)||(!targetChanged&&old?await currentBindingFolderProof(c,slug,old):"");
-        if(!folderId&&targetChanged)return c.json(err("FOLDER_SELECTION_REQUIRED","Yeni Drive hedefi için gerçek klasörü yeniden seçin."),422);
+        if(!folderId&&targetChanged)return c.json(err("FOLDER_SELECTION_REQUIRED","Yeni bulut hedefi için gerçek klasörü yeniden seçin."),422);
         if(folderId){
-          try{verifiedFolderId=await verifySelectedGoogleBindingFolder(c,slug,connectionId,folderId,rootPath)}catch{return c.json(err("FOLDER_SELECTION_CHANGED","Seçilen Drive klasörü artık aynı konumda veya tekil değil. Klasör Seç ile yeniden doğrulayın."),409)}
+          try{if(upper(conn.provider_type)==="GOOGLE_DRIVE")verifiedFolderId=await verifySelectedGoogleBindingFolder(c,slug,connectionId,folderId,rootPath);else verifiedFolderId=(await inspectSelectedMicrosoftBindingFolder(c,slug,connectionId,folderId,rootPath)).folderId}catch{return c.json(err("FOLDER_SELECTION_CHANGED","Seçilen bulut klasörü artık aynı konumda veya tekil değil. Klasör Seç ile yeniden doğrulayın."),409)}
         }
       }
       const id=text(old?.id)||crypto.randomUUID();
@@ -157,11 +157,11 @@ export function registerFileHubRoutes(app: Hono<AppEnv>) {
     if(!row)return c.json(err("NOT_FOUND","Klasör ataması bulunamadı."),404);
     const base={bindingId:id,rootPath:row.root_path,updatedAt:row.updated_at};
     if(Number(row.is_active)!==1)return c.json({ok:true,data:{...base,state:"SERVICE_INACTIVE"}});
-    if(upper(row.provider_type)!=="GOOGLE_DRIVE"||upper(row.sync_mode)!=="CLOUD_API")return c.json({ok:true,data:{...base,state:"PROVIDER_CHECK_UNSUPPORTED"}});
+    if(!["GOOGLE_DRIVE","ONEDRIVE","SHAREPOINT"].includes(upper(row.provider_type))||upper(row.sync_mode)!=="CLOUD_API")return c.json({ok:true,data:{...base,state:"PROVIDER_CHECK_UNSUPPORTED"}});
     const folderId=await currentBindingFolderProof(c,slug,row);
     if(!folderId)return c.json({ok:true,data:{...base,state:"FOLDER_IDENTITY_NOT_VERIFIED"}});
     try{
-      const inspected=await inspectSelectedGoogleBindingFolder(c,slug,row.storage_connection_id,folderId);
+      const inspected=upper(row.provider_type)==="GOOGLE_DRIVE"?await inspectSelectedGoogleBindingFolder(c,slug,row.storage_connection_id,folderId):await inspectSelectedMicrosoftBindingFolder(c,slug,row.storage_connection_id,folderId);
       const current=await c.env.DB.prepare("SELECT updated_at FROM file_hub_bindings WHERE id=? AND main_company_slug=?").bind(id,slug).first<Row>();
       if(current?.updated_at!==row.updated_at)return c.json(err("BINDING_VERSION_CHANGED","Atama değişti, yeniden doğrulayın."),409);
       return c.json({ok:true,data:{...base,state:inspected.path===row.root_path?"VERIFIED":"MOVED_OR_RENAMED",currentPath:inspected.path}});

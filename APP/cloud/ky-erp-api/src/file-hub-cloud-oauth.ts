@@ -20,6 +20,7 @@ import {stepScopeProof,requireScopeProof,type ScopeSource,SCOPE_PROOF,loadScopeR
 import {repairScopeIndexStep,type RepairSource,type ScopeRepairRequest} from "./isnet-scope-index-repair.ts";
 import type {OfficeFence} from "./isnet-office-coordinator.ts";
 
+import {createMicrosoftFolder,inspectMicrosoftFolder} from "./file-hub-microsoft-folders";
 type Bindings = Cloudflare.Env & {
   GOOGLE_DRIVE_CLIENT_ID?: string;
   GOOGLE_DRIVE_CLIENT_SECRET?: string;
@@ -1172,6 +1173,12 @@ async function googleRelativeFolderPath(
 // A newly selected folder is checked against the server-owned connection root.
 // Path-based legacy bindings remain readable; a new selection cannot silently
 // target a renamed folder or a duplicate sibling path.
+export async function inspectSelectedMicrosoftBindingFolder(c:Context<AppEnv>,slug:string,connectionId:string,folderId:string,expectedPath?:string){
+ const {link,accessToken}=await connectionAccount(c,slug,connectionId);
+ const provider=upper(link.provider_type);
+ if(!["ONEDRIVE","SHAREPOINT"].includes(provider)||Number(link.is_active)!==1||upper(link.sync_mode)!=="CLOUD_API"||provider==="SHAREPOINT"&&!text(link.provider_drive_id))throw Error("FOLDER_CONNECTION_INVALID");
+ return inspectMicrosoftFolder((url,init)=>providerJson(url,accessToken,init),text(link.provider_drive_id),text(link.remote_root_id)||"root",folderId,expectedPath);
+}
 export async function verifySelectedGoogleBindingFolder(c:Context<AppEnv>,slug:string,connectionId:string,folderId:string,expectedPath:string){
   const result=await inspectSelectedGoogleBindingFolder(c,slug,connectionId,folderId,expectedPath);
   return result.folderId;
@@ -1900,8 +1907,14 @@ export function registerFileHubCloudOauthRoutes(app: Hono<AppEnv>) {
       return c.json(err("FOLDER_NAME_INVALID","Tek bir geçerli alt klasör adı girin."),422);
     try {
       const {link,accessToken}=await connectionAccount(c,slug,connectionId);
-      if(upper(link.provider_type)!=="GOOGLE_DRIVE"||Number(link.is_active)!==1||upper(link.sync_mode)!=="CLOUD_API")
-        return c.json(err("FOLDER_CREATE_UNSUPPORTED","Yalnız aktif Google Drive servisi için klasör oluşturulabilir."),409);
+      const provider=upper(link.provider_type);
+      if(!["GOOGLE_DRIVE","ONEDRIVE","SHAREPOINT"].includes(provider)||Number(link.is_active)!==1||upper(link.sync_mode)!=="CLOUD_API")
+        return c.json(err("FOLDER_CREATE_UNSUPPORTED","Aktif Google Drive, OneDrive veya SharePoint servisi gerekli."),409);
+      if(provider!=="GOOGLE_DRIVE"){
+        if(provider==="SHAREPOINT"&&!text(link.provider_drive_id))return c.json(err("FOLDER_DRIVE_UNVERIFIED","SharePoint belge kitaplığı doğrulanmadı."),409);
+        const made=await createMicrosoftFolder((url,init)=>providerJson(url,accessToken,init),text(link.provider_drive_id),text(link.remote_root_id)||"root",parentId,name);
+        return c.json({ok:true,data:made},made.reused?200:201);
+      }
       const configuredRoot=text(link.remote_root_id)||"root";
       const rootId=configuredRoot==="root"?text((await providerJson("https://www.googleapis.com/drive/v3/files/root?fields=id",accessToken)).id):configuredRoot;
       const actualParent=parentId==="root"?rootId:parentId;

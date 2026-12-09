@@ -7,7 +7,7 @@ const hub=read("./file-hub.ts");
 const route=cloud.slice(cloud.indexOf('app.post("/api/file-hub/cloud/connections/:id/folders"'),cloud.indexOf('app.get("/api/file-hub/cloud/sharepoint/sites"'));
 const verification=cloud.slice(cloud.indexOf("export async function verifySelectedGoogleBindingFolder("),cloud.indexOf("async function runGoogleDeltaBatch("));
 const preview=cloud.slice(cloud.indexOf("export async function ensureCloudModelImagePreview("),cloud.indexOf("/** Stream an authorized PSD"));
-test("folder create is tenant-owner scoped and limited to an active Google connection",()=>{
+test("folder create is tenant-owner scoped with Google and Microsoft guards",()=>{
  assert.ok(route.includes("assertCompanyOwner(c,b)"));
  assert.ok(route.includes("connectionAccount(c,slug,connectionId)"));
  assert.ok(route.includes("googleRelativeFolderPath(accessToken,actualParent,rootId"));
@@ -56,3 +56,5 @@ test("folder identity status is on demand and never silently changes an assignme
  assert.ok(status.includes("FOLDER_IDENTITY_NOT_VERIFIED"));
  assert.ok(!status.includes("UPDATE file_hub_bindings"));
 });
+
+test("Microsoft folder creation and verification share the tenant connection",()=>{assert.ok(route.includes("createMicrosoftFolder"));assert.ok(route.includes("SHAREPOINT"));assert.ok(hub.includes("inspectSelectedMicrosoftBindingFolder"));assert.ok(route.includes("connectionAccount(c,slug,connectionId)"))});

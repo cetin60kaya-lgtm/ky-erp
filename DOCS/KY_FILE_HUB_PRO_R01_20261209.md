@@ -29,3 +29,7 @@ Frontend lint + test + build, Worker typecheck + test + dry-run. Yeni sözleşme
 
 ## R01 üçüncü kaynak paketi — kodsuz günlük çalışma
 Dosya Merkezi hızlı işlemler, Klasör Planı gerçek bağlı bulut servisi tarayıcısı (atama yapmadan), Google Drive alt klasör oluşturma, geçerli klasörde arama/yenileme, bölüm/atama durumu/arama filtreleri, kayıtlı atama araması ve sunucu taraflı servis/ERP ilişki indeks filtreleri eklendi. Eski rota kimlikleri korunur; menü geçişleri canonical navigateTab kullanır. Klasör planı önerisi ile gerçek sağlayıcı klasörü ayrı gösterilir. Servis filtresi kanonik indeksin tercih edilen konumuna uygulanır; tüm alternatif kopyaların envanteri değildir. OneDrive/SharePoint/Dropbox klasör oluşturma ve otomatik identity-first yönlendirme ayrı kabul kapsamıdır. Canlı fiziksel klasör veya atama bu kod değişikliğiyle değiştirilmedi.
+
+
+## R01 dördüncü kaynak paketi — Microsoft klasör adaptörü
+Önceki 48242707795 CI iki işte PASS. OneDrive/SharePoint için mevcut Graph adaptörüne, drive ID ve kök ancestor doğrulaması, tekil isim ön/son kontrolü, conflictBehavior=fail, remoteItem reddi, eksik liste/çapraz drive reddi, aynı klasörün yeniden kullanımı eklendi. Aynı sağlayıcılarda yeni atama ve kayıtlı klasör doğrulaması gerçek ID ile yapılır. Testler sentetik Graph yanıtlarıdır, canlı hesap izni/üretim kabulü değildir. Dropbox oluşturma ve kalıcı kullanıcı tanımlı şablonlar hâlâ açık; bu paket şema değiştirmez.
