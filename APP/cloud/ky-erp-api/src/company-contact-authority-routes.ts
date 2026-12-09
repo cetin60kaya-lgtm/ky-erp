@@ -38,6 +38,26 @@ async function roleRows(c:Ctx,tenant:string,companyId:string,personId:string){
  return r.results.length>500?null:r.results;
 }
 export function registerCompanyContactAuthorityRoutes(app:Hono<Env>){
+ app.get("/api/muhasebe/pricing/cases/:caseId/verbal-reviews",async c=>{
+  const a=await access(c);if(a.failure)return a.failure;
+  const caseId=c.req.param("caseId")??"",now=new Date().toISOString();
+  if(!await c.env.DB.prepare("SELECT id FROM pricing_cases WHERE main_company_slug=? AND id=?").bind(a.tenant,caseId).first())return c.json(err("PRICING_CASE_NOT_FOUND","Fiyat işi bulunamadı."),404);
+  const r=await c.env.DB.prepare("SELECT e.id,e.main_company_slug,e.kind,e.source_kind,e.amount_scaled,e.occurred_at,p.customer_id,d.outcome,d.authority_status,d.decider_person_id,d.decider_department_id,v.id review_id,v.authority_event_id,v.reviewer_id,v.reviewed_at FROM pricing_events e JOIN pricing_cases p ON p.main_company_slug=e.main_company_slug AND p.id=e.case_id JOIN pricing_decision_evidence d ON d.main_company_slug=e.main_company_slug AND d.event_id=e.id LEFT JOIN pricing_verbal_reviews v ON v.main_company_slug=e.main_company_slug AND v.event_id=e.id WHERE e.main_company_slug=? AND e.case_id=? AND e.kind='PHONE_DECLARATION' ORDER BY e.occurred_at DESC,e.id DESC LIMIT 201").bind(a.tenant,caseId).all<Row>();
+  if(r.results.length>200)return c.json(err("PRICING_REVIEW_LIMIT","Görüşme sayısı sınırı aşıldı; eksik teyit gösterilmez."),409);
+  const cache=new Map<string,Row[]|null>(),items=[];
+  for(const event of r.results){
+    let status="UNREVIEWED";
+    if(event.review_id){
+      const key=text(event.decider_person_id);
+      if(!cache.has(key))cache.set(key,await roleRows(c,a.tenant,text(event.customer_id),key));
+      const roles=cache.get(key);
+      try{const d=roles?reviewVerbalAuthority(event,roles,now):null;status=d?.status==="CONFIRMED"&&d.evidenceId===event.authority_event_id?"ROLE_REVIEW_CONFIRMED":"ROLE_REVIEW_REQUIRED";}catch{status="ROLE_REVIEW_REQUIRED";}
+    }
+    items.push({eventId:event.id,reviewId:event.review_id||null,reviewedAt:event.reviewed_at||null,reviewerId:event.reviewer_id||null,status});
+  }
+  return c.json({ok:true,data:{items,source:"VERBAL_REVIEW_HISTORY"}});
+ });
+
  const route="/api/muhasebe/company-contacts/:companyId/:contactId/authority";
  app.get(route,async c=>{
   const a=await access(c);if(a.failure)return a.failure;
