@@ -72,24 +72,25 @@ const PDKS_MODULE = {
 const DEPOLAMA_MODULE = {
   key: "depolama",
   permissionKey: "STORAGE_ADMIN",
-  label: "Bağlantılar",
+  label: "Dosya ve Bağlantılar",
   icon: "depolama",
   groups: [
     {
-      label: "Bağlantılar",
+      label: "Servis ve Yetki",
       tabs: [
-        ["depolama-genel", "Genel Bakış", "dashboard"],
-        ["depolama-kaynaklar", "Dosya Servisleri", "dosya"],
+        ["depolama-genel", "Dosya Merkezi", "dashboard"],
+        ["depolama-kaynaklar", "Servisler ve Hesaplar", "dosya"],
         ["depolama-mail", "E-posta Hesapları", "eposta"],
-        ["depolama-atamalar", "Bölüm / Dosya Atamaları", "file-check"],
+        ["depolama-atamalar", "Bölüm Atamaları", "file-check"],
       ],
     },
     {
       label: "Dosya Sistemi",
       tabs: [
+        ["depolama-klasor-duzeni", "Klasör Planı", "folder"],
         ["depolama-dosyalar", "Dosya İndeksi", "dosya"],
-        ["depolama-senkronizasyon", "Senkronizasyon & Agent", "ayarlar"],
-        ["depolama-yedekleme", "Yedekleme & Loglar", "raporlar"],
+        ["depolama-senkronizasyon", "Senkronizasyon", "ayarlar"],
+        ["depolama-yedekleme", "Yedek ve Geçmiş", "raporlar"],
       ],
     },
   ],
