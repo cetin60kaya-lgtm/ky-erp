@@ -593,6 +593,17 @@ async function approvalObserverDevices(c: any, user: AnyRow, companySlug: string
   return devices;
 }
 
+// Delivery state is advisory and must never change the challenge's factor, decision or lifetime.
+async function recordPhonePushDelivery(c: any, id: string, delivered: boolean, initialOnly: boolean) {
+  await c.env.DB.prepare(
+    `UPDATE json_store
+        SET data=json_set(data,'$.pushDeliveryState',?,'$.pushDeliveryUpdatedAt',?),updated_at=?
+      WHERE scope=? AND file_name=? AND json_extract(data,'$.status')='PENDING'
+        AND COALESCE(json_extract(data,'$.consumedAt'),'')=''
+        AND (?=0 OR json_extract(data,'$.pushDeliveryState')='PENDING')`,
+  ).bind(delivered ? "DELIVERED" : "DEFERRED", nowIso(), nowIso(), PHONE_SCOPE, id, initialOnly ? 1 : 0).run();
+}
+
 export async function startPhoneApprovalChallenge(c: any, user: AnyRow, source: AnyRow = {}) {
   const selfDevices = await activeDevicesForUser(c, text(user.id), "SELF");
   if (!selfDevices.length) return null;
@@ -622,6 +633,7 @@ export async function startPhoneApprovalChallenge(c: any, user: AnyRow, source: 
     mainCompanySlug: companySlug,
     challengeTokenHash: await sha256(token),
     status: "PENDING",
+    pushDeliveryState: "PENDING",
     selfOnly,
     matchNumber,
     deviceLabel: text(source.deviceLabel || source.device_label),
@@ -641,6 +653,7 @@ export async function startPhoneApprovalChallenge(c: any, user: AnyRow, source: 
     const selfSent = await sendWakeMany(c, selfDevices);
     const observerSent = await sendWakeMany(c, observerDevices);
     const sent = selfSent + observerSent;
+    await recordPhonePushDelivery(c, id, sent > 0, true).catch(() => {});
     await audit(
       c,
       sent ? "PHONE_LOGIN_APPROVAL_REQUESTED" : "PHONE_LOGIN_APPROVAL_PUSH_DEFERRED",
@@ -670,8 +683,9 @@ export async function startPhoneApprovalChallenge(c: any, user: AnyRow, source: 
   let executionCtx;
   try { executionCtx = c.executionCtx; } catch { /* non-Worker test runtime */ }
   if (typeof executionCtx?.waitUntil === "function") {
-    executionCtx.waitUntil(dispatch().catch(() => {
+    executionCtx.waitUntil(dispatch().catch(async () => {
       // Do not log endpoints, secrets, user identifiers or raw provider errors.
+      await recordPhonePushDelivery(c, id, false, true).catch(() => {});
       console.warn(JSON.stringify({ event: "auth_phone_push_dispatch_failed" }));
     }));
     return {
@@ -724,6 +738,7 @@ export async function resendPhoneApprovalChallenge(c: any, idValue: unknown, tok
   const selfSent = await sendWakeMany(c, selfDevices);
   const observerSent = await sendWakeMany(c, observerDevices);
   const sent = selfSent + observerSent;
+  await recordPhonePushDelivery(c, approval.id, sent > 0, false).catch(() => {});
   await audit(c, "PHONE_LOGIN_APPROVAL_RESENT", approval.userId, approval.userId, text(approval.mainCompanySlug), {
     challengeId: approval.id,
     notifiedDevices: sent,
