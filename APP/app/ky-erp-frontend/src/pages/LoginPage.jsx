@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import InlineSecurityApproval from "../pro/InlineSecurityApproval";
 import { useAuth } from "../context/AuthContext";
 import "./LoginPage.css";
+import { approvalFailureKind, approvalRetryDelay } from "../lib/authApprovalReliability.js";
 import "./LoginPageV2.css";
 import "../styles/ky-pro-access.css";
 
@@ -273,6 +274,8 @@ export default function LoginPage({ onClose }) {
   }
 
   function resetToCredentials(message = "") {
+    phoneApprovalCheckRef.current.settled = true;
+    setPhoneStatusMessage("");
     setFlow({ stage: "CREDENTIALS" });
     setPassword("");
     setCode("");
@@ -447,13 +450,19 @@ export default function LoginPage({ onClose }) {
   async function refreshPhoneApproval() {
     if (!flow.phoneApprovalId || !flow.phoneApprovalToken) return;
     const state = phoneApprovalCheckRef.current;
-    if (state.busy || state.settled) return;
+    if (state.busy || state.settled || state.codeBusy || state.id !== String(flow.phoneApprovalId) || Date.now() < (state.nextAt || 0)) return;
+    const isCurrent = () => phoneApprovalCheckRef.current === state && !state.settled;
     state.busy = true;
     try {
       const response = await checkPhoneApproval({
         phoneApprovalId: flow.phoneApprovalId,
         phoneApprovalToken: flow.phoneApprovalToken,
+        isCurrent,
       });
+      if (!isCurrent() || !response) return;
+      if (state.failures) setPhoneStatusMessage("");
+      state.failures = 0;
+      state.nextAt = 0;
       const nextStage = String(response?.stage || "").toUpperCase();
       if (["PHONE_APPROVAL_DENIED", "PHONE_APPROVAL_EXPIRED", "PHONE_APPROVAL_SUPERSEDED"].includes(nextStage)) {
         state.settled = true;
@@ -463,10 +472,23 @@ export default function LoginPage({ onClose }) {
       if (nextStage !== "PHONE_APPROVAL_PENDING") state.settled = true;
       applyResponse(response, { preserveCode: nextStage === "PHONE_APPROVAL_PENDING" });
     } catch (requestError) {
-      if (String(requestError?.code || "") === "PHONE_APPROVAL_CONSUMED") {
-        setError("Telefon onayı işlendi. Aynı onaya tekrar basmayın; oturum sonucu tamamlanıyor.");
+      if (!isCurrent()) return;
+      const kind = approvalFailureKind(requestError);
+      if (kind === "CONSUMED") {
+        state.settled = true;
+        setPhoneStatusMessage("");
+        setError("Bu onay kullanılmış ancak oturum yanıtı alınamadı. Güvenlik için giriş ekranına dönüp yeniden doğrulayın.");
         return;
       }
+      if (kind === "TEMPORARY") {
+        state.failures = (state.failures || 0) + 1;
+        state.nextAt = Date.now() + approvalRetryDelay(state.failures);
+        setError("");
+        setPhoneStatusMessage("Bağlantı gecikti. Aynı telefon isteği korunuyor, otomatik kontrol devam ediyor.");
+        return;
+      }
+      state.settled = true;
+      setPhoneStatusMessage("");
       setError(requestError?.message || "Telefon onayı durumu kontrol edilemedi.");
     } finally {
       state.busy = false;
@@ -499,6 +521,9 @@ export default function LoginPage({ onClose }) {
       setError("6 haneli KY Güvenlik giriş kodunu girin.");
       return;
     }
+    const state = phoneApprovalCheckRef.current;
+    if (state.settled || state.codeBusy || state.id !== String(flow.phoneApprovalId)) return;
+    state.codeBusy = true;
     try {
       setLoading(true);
       setError("");
@@ -507,17 +532,26 @@ export default function LoginPage({ onClose }) {
         phoneApprovalToken: flow.phoneApprovalToken,
         code: cleanCode,
       });
-      const completed = await checkPhoneApproval({
-        phoneApprovalId: flow.phoneApprovalId,
-        phoneApprovalToken: flow.phoneApprovalToken,
-      });
+      if (phoneApprovalCheckRef.current !== state || state.settled) return;
       setCode("");
-      applyResponse(completed);
+      state.nextAt = 0;
+      setPhoneStatusMessage("Kod doğrulandı. Oturum sonucu kontrol ediliyor.");
     } catch (requestError) {
-      setError(requestError?.message || "KY Güvenlik giriş kodu doğrulanamadı.");
+      if (phoneApprovalCheckRef.current !== state || state.settled) return;
+      if (approvalFailureKind(requestError) === "TEMPORARY" || requestError?.code === "PHONE_APPROVAL_NOT_PENDING") {
+        // A lost code response may already have approved the challenge. Do not
+        // submit the one-time code again automatically; query the same challenge.
+        setPhoneStatusMessage("Kod işleminin sonucu kontrol ediliyor. Tekrar kod göndermeden bekleyin.");
+        state.nextAt = 0;
+      } else {
+        setError(requestError?.message || "KY Güvenlik giriş kodu doğrulanamadı.");
+        return;
+      }
     } finally {
+      state.codeBusy = false;
       setLoading(false);
     }
+    await refreshPhoneApproval();
   }
 
   async function switchToAuthenticator(method = "AUTHENTICATOR") {
@@ -560,13 +594,14 @@ export default function LoginPage({ onClose }) {
 
   useEffect(() => {
     if (flow.stage !== "PHONE_APPROVAL_PENDING") return undefined;
-    phoneApprovalCheckRef.current = { busy: false, settled: false, id: String(flow.phoneApprovalId || "") };
+    const state = { busy: false, settled: false, codeBusy: false, failures: 0, nextAt: 0, id: String(flow.phoneApprovalId || "") };
+    phoneApprovalCheckRef.current = state;
     const kickoff = window.setTimeout(refreshPhoneApproval, 700);
     const timer = window.setInterval(refreshPhoneApproval, 2200);
     return () => {
       window.clearTimeout(kickoff);
       window.clearInterval(timer);
-      phoneApprovalCheckRef.current.settled = true;
+      state.settled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [flow.stage, flow.phoneApprovalId, flow.phoneApprovalToken]);
