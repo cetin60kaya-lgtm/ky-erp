@@ -6,7 +6,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {pricingStore,type PricingDb} from "./pricing-store.ts";
 import type {PriceScope} from "./pricing-domain.ts";
-const schema=readFileSync(new URL("../schema-candidates/pricing-schema-candidate.sql",import.meta.url),"utf8");
+const schema=readFileSync(new URL("../migrations/0065_pricing_core.sql",import.meta.url),"utf8");
 function adapter(db:DatabaseSync):PricingDb{
  return {prepare(sql){const stmt=db.prepare(sql);let args:(string|number|null)[]=[];const wrapper={bind(...v:(string|number|null)[]){args=v;return wrapper;},async first<T>(){return (stmt.get(...args)??null) as T|null;},async all<T>(){return {results:stmt.all(...args) as T[]};},async run(){return stmt.run(...args);}};return wrapper;}};
 }

@@ -1,4 +1,4 @@
--- Additive schema candidate, NOT registered as a production D1 migration.
+-- 0065: additive pricing core. Production apply requires explicit migration readiness and backup.
 -- Canonical customer/model/order identities must be validated by the API.
 PRAGMA foreign_keys=ON;
 CREATE TABLE pricing_cases (
