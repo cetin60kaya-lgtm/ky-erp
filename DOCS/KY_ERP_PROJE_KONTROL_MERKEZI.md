@@ -1,5 +1,11 @@
 # KY ERP — PROJE KONTROL MERKEZİ
 
+## 09.12.2026 — Resmî kaynak XML ve kalem tahsis ön kontrolü
+
+- #850 müşteri takip ekranı Worker yayını doğrulandı; Pages commit kaydı var, ayrı canlı kabul açık. #851 kaynak ön kontrolü: mevcut File Hub özgün UBL, iki taraf VKN/TCKN, ETTN/numara/tarih, XML satır ID, canonical satır sırası, açıklama/birim/miktar ve #849 rezervasyonu doğrulanır. Tek kaynak irsaliye, kısmi çıkış; kendi çıkışının faturasında bütün kaynak kalemleri ve miktarları tam olmalıdır. Çok kaynak ve karışık tahsis inceleme gerektirir.
+- Salt okunur yetkili ön kontrol API ve mevcut resmî belge modalında kaynak kanıtı gösterimi; henüz göndermeyi açmaz. Kaynaklı UBL referanslarının GİB doğrulaması, gönderim anı atomik rezervasyon kontrolü ve canonical ilişki yazımı açık. Gerçek belge gönderilmedi.
+
+
 ## 09.12.2026 — Müşteri İrsaliye ve Faturalandırma Takibi
 
 - Yalnız müşteriden gelen iş irsaliyeleri: Açık İşler (Aktif), Faturalandırılacak (doğrulanmış sevk miktarının fatura bekleyen kısmı), Faturalandırılmış (Pasif). Açık İşler fatura bekleyenleri ve mutabakat gerekenleri de kapsar. Tedarikçi alış irsaliyeleri mevcut ayrı süreçte kalır. Firma adına göre hard-code yok; müşteri cari sınıflandırması esas. Cari kartı belirsizse otomatik kapanış yok.
