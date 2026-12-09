@@ -36,6 +36,8 @@ export function replacePartyDefault(raw:unknown,partyId:string,version:string,in
  const patch:Row={};
  for(const [key,max] of Object.entries(fields)){const source=key==="carrierName"?"carrier":key;const value=d[source];if(typeof value!=="string"||value.trim().length>max)throw Error("DEFAULTS_INVALID");patch[key]=value.trim();}
  if(patch.carrierTaxNo&&!/^\d{10}$/.test(String(patch.carrierTaxNo)))throw Error("DEFAULTS_INVALID");
- const old=matches[0],profile={...old,...patch,id:str(old?.id)||newId,name:str(old?.name)||"Cari belge varsayılanı",companyId:partyId,isDefault:true,vat,scenario:d.scenario==="TEMELFATURA"?"TEMEL":"TICARI",currency:d.currency,transportMode:d.transportMode};
+ const old=matches[0];if(!old&&all.length>=50)throw Error("DEFAULTS_INVALID");
+ const deliveryMethod=["ELDEN_TESLIM","NAKLIYE","KARGO"].includes(str(old?.deliveryMethod))?str(old?.deliveryMethod):d.transportMode==="CARRIER"?"NAKLIYE":"ELDEN_TESLIM";
+ const profile={...old,...patch,deliveryMethod,id:str(old?.id)||newId,name:str(old?.name)||"Cari belge varsayılanı",companyId:partyId,isDefault:true,vat,scenario:d.scenario==="TEMELFATURA"?"TEMEL":"TICARI",currency:d.currency,transportMode:d.transportMode};
  return {...root,version:newVersion,profiles:old?all.map(p=>p===old?profile:p):[...all,profile]};
 }
