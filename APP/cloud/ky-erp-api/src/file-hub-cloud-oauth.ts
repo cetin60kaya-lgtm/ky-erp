@@ -1852,7 +1852,7 @@ export function registerFileHubCloudOauthRoutes(app: Hono<AppEnv>) {
   app.post("/api/file-hub/cloud/connections/:id/folders", async (c) => {
     const b=await bodyOf(c),gate=await assertCompanyOwner(c,b); if(gate.error)return gate.error;
     const slug=gate.slug!,connectionId=c.req.param("id"),parentId=text(b.parentId),name=text(b.name);
-    if(!parentId||!name||name.length>120||name==="."||name===".."||/[\\/\\\\\x00-\x1f\x7f]/.test(name))
+    if(!parentId||!name||name.length>120||name==="."||name===".."||name.includes("/")||name.includes("\\")||/[\x00-\x1f\x7f]/.test(name))
       return c.json(err("FOLDER_NAME_INVALID","Tek bir geçerli alt klasör adı girin."),422);
     try {
       const {link,accessToken}=await connectionAccount(c,slug,connectionId);
