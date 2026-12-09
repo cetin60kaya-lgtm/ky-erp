@@ -1,5 +1,12 @@
 # KY ERP — PROJE KONTROL MERKEZİ
 
+## 09.12.2026 — Müşteri İrsaliye ve Faturalandırma Takibi
+
+- Yalnız müşteriden gelen iş irsaliyeleri: Açık İşler (Aktif), Faturalandırılacak (doğrulanmış sevk miktarının fatura bekleyen kısmı), Faturalandırılmış (Pasif). Açık İşler fatura bekleyenleri ve mutabakat gerekenleri de kapsar. Tedarikçi alış irsaliyeleri mevcut ayrı süreçte kalır. Firma adına göre hard-code yok; müşteri cari sınıflandırması esas. Cari kartı belirsizse otomatik kapanış yok.
+- Gelen, sevk, faturalanan, kalan ve fatura bekleyen miktarlar birim bazında gösterilir. Tam sevk tek başına pasifleştirmez; ancak tüm kaynak kalemleri doğrulanmış aynı cari resmî çıkış ve faturalarla tam miktar karşılandığında pasif olur. Birden çok kaynak/tek fatura tahsisi belirsizse, eksik XML, çelişki, iade/iptal veya miktar uyumsuzluğu varsa aktif inceleme; yalnız bağlantı varlığından kapanış yok.
+- Mevcut API üzerinde türetilen salt okunur iş durumu; D1 belge/cari aktiflik alanına yazmaz. #849 tek giden irsaliye/tek fatura rezervasyonu korunur. Kaynaklı PROD UBL, kesin tahsis kaydı ve gerçek saha kabulü ayrıca açık. CI/yayın PR üzerinden kanıtlanır.
+
+
 ## 09.12.2026 — Gelen irsaliye kısmi sevk / giden irsaliye tek fatura kuralı
 
 - Kullanıcı kararı: müşteriden gelen kaynak irsaliye miktar bazında takip edilir. Örnek 5.000 adet → 4.000 çıkış irsaliyesi → o çıkışa tek fatura → gelen kaynakta 1.000 bakiye → ikinci çıkış ve ayrı tek fatura. Gelen kaynak, ilk sevk veya ilk faturada bütünüyle kapatılmaz. Adet elle düzenlenebilir; iç rezervasyon toplamı kaynak adedini aşamaz. Kaynak ve kalem kimlikleri korunur.
