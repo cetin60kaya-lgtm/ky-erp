@@ -5,6 +5,8 @@ import { getAuthenticatedUser } from "./auth-cloud";
 import { canManageOwnCompanyStorage, canReadOwnCompanyStorage } from "./file-hub-company-owner-access";
 import { verifyFileHubAgentCredential } from "./file-hub-agent-auth";
 import { buildFileHubSmartDiagnostics } from "./file-hub-smart-diagnostics";
+import {storeSnapshot,storeGuard,storeAbsentGuard,storeUpdate,storeInsert,stableStoreId,commitStoreBatch} from "./atomic-json-store";
+import {TEMPLATE_SCOPE,normalizeFolderTemplate,renderFolderTemplate} from "./file-hub-folder-templates";
 import { inspectSelectedGoogleBindingFolder, inspectSelectedMicrosoftBindingFolder, verifySelectedGoogleBindingFolder } from "./file-hub-cloud-oauth";
 
 type Bindings = Cloudflare.Env & { FILE_HUB_AGENT_KEY?: string };
@@ -55,6 +57,44 @@ async function currentBindingFolderProof(c:Context<AppEnv>,slug:string,row:Row){
     ?text(proof.verifiedFolderId):"";
 }
 export function registerFileHubRoutes(app: Hono<AppEnv>) {
+  // Reuse the existing transactional, tenant-scoped configuration store. No migration.
+  const templateKey=(slug:string)=>stableStoreId("fh_tpl_",[TEMPLATE_SCOPE,slug]);
+  const templateView=(snapshot:any)=>({version:text(snapshot?.value?.version),templates:Array.isArray(snapshot?.value?.templates)?snapshot.value.templates:[]});
+  app.get("/api/file-hub/cloud/folder-templates",async c=>{
+    if(!await requireCompanyOwner(c))return c.json(err("COMPANY_OWNER_ONLY","Klasör şablonları firma sahibine açıktır."),403);
+    const slug=slugOf(c);
+    try{return c.json({ok:true,data:templateView(await storeSnapshot(c.env.DB,TEMPLATE_SCOPE,slug,await templateKey(slug)))})}
+    catch{return c.json(err("TEMPLATE_STORE_UNVERIFIED","Şablon kayıtları doğrulanamadı."),503)}
+  });
+  app.put("/api/file-hub/cloud/folder-templates",async c=>{
+    const b=await bodyOf(c),owner=await requireCompanyOwner(c,b);
+    if(!owner)return c.json(err("COMPANY_OWNER_ONLY","Klasör şablonunu yalnız firma sahibi yönetebilir."),403);
+    const slug=slugOf(c,b),db=c.env.DB;
+    if(typeof b.expectedVersion!=="string"||!["SAVE","ARCHIVE","RESTORE"].includes(b.action))return c.json(err("TEMPLATE_INVALID","Geçerli işlem ve kayıt sürümü gerekli."),422);
+    let normalized;
+    if(b.action==="SAVE"){try{normalized=normalizeFolderTemplate(b)}catch{return c.json(err("TEMPLATE_INVALID","Şablon adı, yolu veya değişkenleri geçersiz."),422)}}
+    try{
+      const key=await templateKey(slug),snapshot=await storeSnapshot(db,TEMPLATE_SCOPE,slug,key),current=templateView(snapshot);
+      if(b.expectedVersion!==current.version)return c.json(err("TEMPLATE_VERSION_CHANGED","Şablon listesi değişti. Yenileyin."),409);
+      const supplied=text(b.id),existing=current.templates.find(row=>row.id===supplied);
+      if(supplied&&!existing||b.action!=="SAVE"&&!existing)return c.json(err("TEMPLATE_NOT_FOUND","Şablon bulunamadı."),404);
+      if(!existing&&current.templates.length>=50)return c.json(err("TEMPLATE_LIMIT","Firma başına 50 şablon sınırı."),422);
+      const id=existing?.id||crypto.randomUUID(),at=now();
+      const entry=b.action==="SAVE"?{id,...normalized,active:existing?.active!==false,updatedAt:at}: {...existing,active:b.action==="RESTORE",updatedAt:at};
+      const templates=existing?current.templates.map(row=>row.id===id?entry:row):[...current.templates,entry];
+      const version=crypto.randomUUID(),value={version,templates};
+      const audit=db.prepare(`INSERT INTO file_hub_events(id,main_company_slug,event_type,actor_type,actor_id,details,created_at) VALUES(?,?,?,?,?,?,?)`).bind(crypto.randomUUID(),slug,"FOLDER_TEMPLATE_"+b.action,"USER",text(owner.id)||null,JSON.stringify({templateId:id,action:b.action,version}),at);
+      await commitStoreBatch(db,[snapshot?storeGuard(db,snapshot):storeAbsentGuard(db,TEMPLATE_SCOPE,slug,key)],[snapshot?storeUpdate(db,snapshot,value,at):storeInsert(db,TEMPLATE_SCOPE,slug,key,value,at),audit]);
+      const verified=templateView(await storeSnapshot(db,TEMPLATE_SCOPE,slug,key));
+      if(verified.version!==version)return c.json(err("TEMPLATE_SAVE_UNVERIFIED","Son sürüm değişti; listeyi yenileyin."),409);
+      return c.json({ok:true,data:verified});
+    }catch{return c.json(err("TEMPLATE_SAVE_UNVERIFIED","Şablon yazımı doğrulanamadı. Tekrar kaydetmeden yenileyin."),409)}
+  });
+  app.post("/api/file-hub/cloud/folder-templates/preview",async c=>{
+    const b=await bodyOf(c);if(!await requireCompanyOwner(c,b))return c.json(err("COMPANY_OWNER_ONLY","Şablon önizleme firma sahibine açıktır."),403);
+    try{return c.json({ok:true,data:{path:renderFolderTemplate(b.pattern,b.values||{})}})}
+    catch{return c.json(err("TEMPLATE_PREVIEW_INVALID","Değişkenleri doldurun; yıl dört, ay 01–12 olmalı. Tek klasör adına yol ayırıcı girmeyin."),422)}
+  });
   app.get("/api/file-hub/diagnostics", async c => {
     if (!await requireUser(c)) return c.json(err("UNAUTHORIZED","Oturum gerekli."),401);
     const slug=slugOf(c);

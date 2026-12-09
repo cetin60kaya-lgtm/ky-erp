@@ -33,3 +33,6 @@ Dosya Merkezi hızlı işlemler, Klasör Planı gerçek bağlı bulut servisi ta
 
 ## R01 dördüncü kaynak paketi — Microsoft klasör adaptörü
 Önceki 48242707795 CI iki işte PASS. OneDrive/SharePoint için mevcut Graph adaptörüne, drive ID ve kök ancestor doğrulaması, tekil isim ön/son kontrolü, conflictBehavior=fail, remoteItem reddi, eksik liste/çapraz drive reddi, aynı klasörün yeniden kullanımı eklendi. Aynı sağlayıcılarda yeni atama ve kayıtlı klasör doğrulaması gerçek ID ile yapılır. Testler sentetik Graph yanıtlarıdır, canlı hesap izni/üretim kabulü değildir. Dropbox oluşturma ve kalıcı kullanıcı tanımlı şablonlar hâlâ açık; bu paket şema değiştirmez.
+
+## R01 beşinci paket — kullanıcı şablonları
+Önceki 48243367477 CI frontend ve Worker PASS. Firma sahibi Klasör Planı içinde 50 adede kadar şablon kaydeder, düzenler, arşivler ve geri alır. MUSTERI/MODEL/YIL/AY/RENK/BELGE_TURU değişkenleriyle sunucu önizlemesi; girilen örnek değerler saklanmaz. Mevcut tenant kapsamlı json_store + atomic-json-store CAS ve File Hub olay kaydı kullanılır, migration yok. Gerçek klasör tarayıcısına önerilen yol aktarılır; her klasörün açılması/oluşturulması ayrı kullanıcı eylemidir, otomatik toplu oluşturma/atama/üretim yönlendirmesi yok. Canlı firma kabulü ve Dropbox adaptörü açık.
