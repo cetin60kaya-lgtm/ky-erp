@@ -12,7 +12,7 @@ import {parseDirectCommand,resolveDirectFields,storedWorkflowFields} from "./e-b
 import {checkCompanyAiAllowance,recordCompanyAiUsage} from "./company-billing-cloud";
 import {validateInterpretation} from "./e-belge-ai-intent";
 import {normalizeDraft,type DraftKind} from "./e-belge-draft-core";
-import {sourceBrowseSql,incomingSourceBrowseSql,sourceReservationGuard} from "./e-belge-source-reservation";
+import {sourceBrowseSql,incomingSourceBrowseSql,sourceReservationGuard,billedOutgoingSourceSql} from "./e-belge-source-reservation";
 import {prodDraftEditGuard} from "./isnet-prod-send-journal.ts";
 import {operatorLivePreparationView,createOperatorLivePreparation,approveOperatorLivePreparation} from "./isnet-prod-operator-preflight.ts";
 import {liveArchiveProofTarget} from "./isnet-prod-send-queue.ts";
@@ -309,9 +309,14 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
     if(!customer||documentNo.length>100||documentId.length>100)return c.json(err("INVALID_SOURCE","Aktif cari ve geçerli kaynak gerekli."),400);
     const exact=Boolean(documentNo||documentId),page=exact?1:Math.min(10000,Math.max(1,Math.trunc(Number(c.req.query("page"))||1))),limit=exact?200:100;
     const rows=(await c.env.DB.prepare(targetKind==="DISPATCH"?incomingSourceBrowseSql:sourceBrowseSql).bind(a.tenant,partyId,documentNo,documentNo,documentId,documentId,limit+1,(page-1)*limit).all<Row>()).results||[];
+    if(exact&&targetKind==="INVOICE"){
+      const billed=(await c.env.DB.prepare(billedOutgoingSourceSql).bind(a.tenant,partyId,documentNo,documentNo,documentId,documentId).all<Row>()).results||[];
+      if(billed.length)return c.json(err("SOURCE_ALREADY_INVOICED","Bu irsaliyeye fatura kesilmiştir. Fatura: "+billed[0].invoiceNo+". İkinci fatura oluşturulamaz."),409);
+      if(rows.length&&rows.every(r=>Number(r.invoiceDraftReserved)===1))return c.json(err("SOURCE_INVOICE_RESERVED","Bu irsaliye için aktif fatura taslağı mevcut. Mevcut taslağı açın."),409);
+    }
     if(exact&&(rows.length>200||new Set(rows.map(r=>r.documentId)).size>1))return c.json(err("SOURCE_REVIEW_REQUIRED","Kaynak belge tekil değil veya kalem sınırı aşıldı."),409);
     c.header("Cache-Control","no-store");
-    return c.json({ok:true,data:{mainCompanySlug:a.tenant,partyId,documentNo,documentId,targetKind,party:{id:customer.id,name:customer.name,taxNo:customer.tax_no||""},page,hasMore:rows.length>limit,items:rows.slice(0,limit).map(r=>({documentId:r.documentId,documentNo:r.documentNo,issueDate:r.issueDate,lineId:r.lineId,description:r.description,unit:r.unit,quantity:r.quantity,internalRemaining:Math.max(0,Math.round(Number(r.quantity)*1000)-Number(r.reservedMilli))/1000})),officialRemainingVerified:false}});
+    return c.json({ok:true,data:{mainCompanySlug:a.tenant,partyId,documentNo,documentId,targetKind,party:{id:customer.id,name:customer.name,taxNo:customer.tax_no||""},page,hasMore:rows.length>limit,items:rows.slice(0,limit).map(r=>({documentId:r.documentId,documentNo:r.documentNo,issueDate:r.issueDate,lineId:r.lineId,description:r.description,unit:r.unit,quantity:r.quantity,reservedQuantity:Number(r.reservedMilli)/1000,sourceState:targetKind==="INVOICE"&&Number(r.invoiceDraftReserved)===1?"INVOICE_DRAFT_RESERVED":Number(r.reservedMilli)>=Math.round(Number(r.quantity)*1000)?"FULLY_ALLOCATED":Number(r.reservedMilli)>0?"PARTIAL":"OPEN",internalRemaining:targetKind==="INVOICE"&&Number(r.invoiceDraftReserved)===1?0:Math.max(0,Math.round(Number(r.quantity)*1000)-Number(r.reservedMilli))/1000})),officialRemainingVerified:false}});
   });
   const base="/api/e-belge/operator-drafts";
   app.get(base,async c=>{
