@@ -149,7 +149,7 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
     const body=await c.req.json<Row>().catch(()=>null);if(!body)return c.json(err("INVALID_BODY","Belgeye özel gönderim onayı gerekli."),400);
     const a=await operatorAccess(c,"POST",body),id=clean(c.req.param("id"));if(!a||!idOk(id))return c.json(err("FORBIDDEN","Resmî gönderim onay yetkisi gerekli."),403);
     try{const enabled=await selections(c,a.tenant);if(enabled.selected.ISNET!==true||enabled.enabled.ISNET!==true)return c.json(err("ISNET_ADAPTER_INACTIVE","İşNet bu firma için etkin değil."),409);
-      const data=await approveOperatorLivePreparation(c.env.DB,c.env.FILES,a.tenant,a.userId,id,body);return c.json({ok:true,data:{mainCompanySlug:a.tenant,...data}},202);
+      const data=await approveOperatorLivePreparation(c.env.DB,c.env.FILES,a.tenant,a.userId,id,body,async asset=>(await readFileHubAssetForMail(c,a.tenant,asset,8*1024*1024)).bytes);return c.json({ok:true,data:{mainCompanySlug:a.tenant,...data}},202);
     }catch(e){return c.json(liveError(e),409)}
   });
 
