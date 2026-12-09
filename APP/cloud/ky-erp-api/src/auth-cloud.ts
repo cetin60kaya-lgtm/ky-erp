@@ -269,6 +269,29 @@ async function authenticateUserOnce(c: any, explicitToken?: string) {
   return { ...responseUser, security, session };
 }
 
+/** Dedicated issuer grant has already been verified by the resource server.
+ * Re-check the live canonical ERP session without minting/forwarding an ERP token,
+ * calling securityFor's write fallback, or updating last_seen.
+ */
+export async function readMcpBoundUser(env:Cloudflare.Env,userId:string,sessionId:string,tenant:string) {
+  const c={env};
+  const row=await env.DB.prepare(
+    "SELECT u.id,u.role,u.is_active,u.must_change_password,s.role_override,s.main_company_slug,s.email_verified,a.role_at_login,a.main_company_slug session_company,a.approved_at,a.expires_at FROM auth_sessions a JOIN auth_users u ON u.id=a.user_id JOIN auth_user_security s ON s.user_id=u.id WHERE a.id=? AND a.user_id=? AND a.revoked_at IS NULL AND a.expires_at>? LIMIT 1"
+  ).bind(sessionId,userId,nowIso()).first<AnyRow>();
+  if(!row||Number(row.is_active)!==1||Number(row.must_change_password)!==0||Number(row.email_verified)!==1||
+     text(row.main_company_slug)!==tenant||text(row.session_company)!==tenant||
+     !Number.isFinite(Date.parse(text(row.approved_at)))||Date.parse(text(row.approved_at))>Date.now()||
+     !Number.isFinite(Date.parse(text(row.expires_at)))||Date.parse(text(row.expires_at))<=Date.now())return null;
+  const role=effectiveRole(row,row);
+  const loginRole=upper(row.role_at_login)==="ADMIN"?"SUPER_ADMIN":upper(row.role_at_login);
+  if(!["SUPER_ADMIN","ADMIN","COMPANY_ADMIN"].includes(role)||loginRole!==(role==="ADMIN"?"SUPER_ADMIN":role))return null;
+  // Portal-linked identities never gain the platform pilot through an elevated role.
+  if(await tableExists(c,"ky_employee_portal_accounts")){
+    if(await env.DB.prepare("SELECT id FROM ky_employee_portal_accounts WHERE auth_user_id=? LIMIT 1").bind(userId).first())return null;
+  }
+  return {id:text(row.id),role,permissions:await permissionRows(c,userId,role)};
+}
+
 async function invalidateRecoveryCodes(c: any, userId: string) {
   await c.env.DB.prepare("UPDATE auth_recovery_codes SET used_at=? WHERE user_id=? AND used_at IS NULL").bind(nowIso(), userId).run();
 }

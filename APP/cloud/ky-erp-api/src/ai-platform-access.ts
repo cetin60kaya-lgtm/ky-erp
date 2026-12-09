@@ -85,6 +85,17 @@ async function audit(c: Context<AppEnv>, actor: Row, action: string, detail: Row
       .bind(crypto.randomUUID(), AUDIT_SCOPE, text(actor.mainCompanySlug || actor?.security?.main_company_slug), `${text(actor.id)}-${Date.now()}`, JSON.stringify({ actorUserId:text(actor.id), actorEmail:text(actor.email), action, ...detail }), ts, ts).run();
   } catch {}
 }
+/** External MCP pilot requires an explicit saved GPT read grant; no owner defaults,
+ * catch-and-allow fallback, or cross-company lookup. Existing UI manages the policy.
+ */
+export async function readExplicitMcpPlatformAccess(env:Cloudflare.Env,userId:string,tenant:string){
+  const rows=await env.DB.prepare("SELECT data FROM json_store WHERE scope=? AND file_name=? AND main_company_slug=? LIMIT 2").bind(SCOPE,userId,tenant).all<Row>();
+  if(!rows.success||rows.results?.length!==1)return false;
+  try{
+    const stored=JSON.parse(text(rows.results[0].data));
+    return stored?.userId===userId&&stored?.mainCompanySlug===tenant&&stored?.platforms?.GPT?.enabled===true&&stored?.platforms?.GPT?.readEnabled===true;
+  }catch{return false;}
+}
 export async function getAiPlatformPolicy(c: Context<AppEnv>, user: Row) { return readPolicy(c, user); }
 export async function canUseAiPlatform(c: Context<AppEnv>, user: Row, platform: unknown, capability: "read"|"write"|"approve" = "read") {
   const key = upper(platform);

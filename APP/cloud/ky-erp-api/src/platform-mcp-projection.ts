@@ -1,4 +1,5 @@
 import { HEALTH_CHECKS } from './platform-health-control.ts';
+import {readMcpJson} from './mcp-bounded-json.ts';
 import { SCHEMA_REQUIREMENTS } from './platform-health-readiness.ts';
 
 type Row = Record<string, unknown>;
@@ -30,7 +31,7 @@ export const CANONICAL_RELEASE_RUNS_URL='https://api.github.com/repos/cetin60kay
 export async function readCanonicalReleaseRuns(signal:AbortSignal, fetcher:typeof fetch=fetch):Promise<unknown[]> {
   const response=await fetcher(CANONICAL_RELEASE_RUNS_URL,{method:'GET',headers:{Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','User-Agent':'KYERP-Release-Evidence'},redirect:'error',signal});
   if(!response.ok)throw Error('RELEASE_SOURCE_UNAVAILABLE');
-  const data:unknown=await response.json();
+  const data=await readMcpJson(response,524288);
   if(!object(data)||!Array.isArray(data.workflow_runs)||data.workflow_runs.length>30)throw Error('INVALID_RELEASE_SOURCE');
   return data.workflow_runs;
 }
