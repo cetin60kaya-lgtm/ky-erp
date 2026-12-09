@@ -1,0 +1,12 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {projectCompanyContacts} from "./company-contact-directory.ts";
+const company={id:"c1",name:"Örnek Tekstil",main_company_slug:"t1",deleted_at:null,is_active:1};
+const alias={company_id:"c1",raw_name:"Örnek",main_company_slug:"t1",deleted_at:null,is_active:1};
+function row(id="p1",data:Record<string,unknown>={}){return {file_name:id,main_company_slug:"t1",scope:"MUHASEBE_INVOICE_MAIL_CONTACT",data:JSON.stringify({customerName:"örnek",groupCode:"150-2",firstName:"Test",lastName:"Kişi",email:"TEST@example.invalid",recipientKind:"TO",active:true,phone:"private",...data})};}
+test("exact alias resolves existing contact ID to canonical company, only allowlisted fields",()=>{const r=projectCompanyContacts("t1",[company],[alias],[row()]);assert.deepEqual(r.contacts,[{id:"p1",companyId:"c1",companyName:"Örnek Tekstil",departmentCode:"150-2",firstName:"Test",lastName:"Kişi",email:"test@example.invalid",recipientKind:"TO"}]);});
+test("no fuzzy or cross tenant matching",()=>{const r=projectCompanyContacts("t1",[company,{...company,id:"c2",main_company_slug:"t2",name:"Other"}],[{...alias,main_company_slug:"t2"}],[row(),row("p2",{customerName:"Örnek Tekst"}),{...row("p3",{customerName:company.name}),main_company_slug:"t2"}]);assert.equal(r.contacts.length,0);assert.equal(r.review.unresolved,2);});
+test("same alias claimed by two companies is not selectable",()=>{const r=projectCompanyContacts("t1",[company,{...company,id:"c2",name:"Örnek"}],[alias],[row()]);assert.equal(r.contacts.length,0);assert.equal(r.review.unresolved,1);});
+test("same canonical company and email under aliases blocked, including inactive duplicate",()=>{const r=projectCompanyContacts("t1",[company],[alias],[row(),row("p2",{customerName:company.name,active:false})]);assert.equal(r.contacts.length,0);assert.equal(r.review.conflicts,2);});
+test("inactive contact or company excluded",()=>{assert.equal(projectCompanyContacts("t1",[company],[alias],[row("p1",{active:false})]).review.inactive,1);assert.equal(projectCompanyContacts("t1",[{...company,is_active:0}],[alias],[row()]).contacts.length,0);});
+test("invalid and corrupt source excluded",()=>{const r=projectCompanyContacts("t1",[company],[alias],[row("p1",{email:"not-mail"}),{...row("p2"),data:"broken"},row("p3",{groupCode:"bad"})]);assert.equal(r.contacts.length,0);assert.equal(r.review.invalid,3);});
