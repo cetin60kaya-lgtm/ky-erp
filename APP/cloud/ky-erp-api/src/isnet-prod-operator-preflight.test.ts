@@ -106,9 +106,9 @@ test("exact PDF digest and QR evidence are needed before attaching PDF",async()=
  assert.equal(result.state,"COMPLETE");assert.equal(calls,1);assert.equal((await liveSendStatus(f.db,f.tenant,f.id))?.readback?.qrVerified,true);
 });
 
-test("source-linked invoice reaches the existing GIB preparation queue, not the send queue",async()=>{
+test("source-linked invoice: exact XML approval, one-shot grant and final canonical relation",async()=>{
  const f=await fixture(),{local,db,bucket,tenant,id}=f;
- local.sql.exec("CREATE TABLE accounting_documents(id TEXT,main_company_slug TEXT,party_company_id TEXT,document_no TEXT,direction TEXT,document_type TEXT,deleted_at TEXT,record_scope TEXT,xml_file_asset_id TEXT,raw_metadata TEXT,status TEXT,uuid TEXT,issue_date TEXT); CREATE TABLE accounting_document_lines(id TEXT,main_company_slug TEXT,document_id TEXT,line_no INTEGER,description TEXT,unit_code TEXT,quantity REAL); CREATE TABLE accounting_document_relations(main_company_slug TEXT,document_id TEXT,related_document_id TEXT,relation_type TEXT);");
+ local.sql.exec("CREATE TABLE accounting_documents(id TEXT,main_company_slug TEXT,party_company_id TEXT,document_no TEXT,direction TEXT,document_type TEXT,deleted_at TEXT,record_scope TEXT,xml_file_asset_id TEXT,raw_metadata TEXT,status TEXT,uuid TEXT,issue_date TEXT); CREATE TABLE accounting_document_lines(id TEXT,main_company_slug TEXT,document_id TEXT,line_no INTEGER,description TEXT,unit_code TEXT,quantity REAL); CREATE TABLE accounting_document_relations(id TEXT PRIMARY KEY,main_company_slug TEXT,document_id TEXT,related_document_id TEXT,relation_type TEXT,created_at TEXT);");
  const sourceEttn="cccccccc-bbbb-cccc-dddd-eeeeeeeeeeee",no="SRC2026000000001",U="urn:oasis:names:specification:ubl:schema:xsd:";
  local.sql.prepare("INSERT INTO accounting_documents VALUES('source',?,'receiver',?,'OUTGOING','GIDEN_IRSALIYE',NULL,'OFFICIAL','asset','{\"ublVerified\":true}','POSTED',?,'2026-12-07')").run(tenant,no,sourceEttn);
  local.sql.prepare("INSERT INTO accounting_document_lines VALUES('line',?,'source',1,'Service','C62',2)").run(tenant);
@@ -124,7 +124,28 @@ test("source-linked invoice reaches the existing GIB preparation queue, not the 
  assert.match(t.xml,/<cac:DespatchLineReference><cbc:LineID>7/);assert.equal("sourceProof" in t,false);
  assert.equal(await nextLiveOfficeSend(db,bucket,f.f),null);
  await settleOperatorLivePreparation(db,bucket,f.d,await report(f,t));
- const view=await operatorLivePreparationView(db,bucket,tenant,id);assert.equal(view.status,"SOURCE_VALIDATED_REVIEW_REQUIRED");assert.equal(view.canApprove,false);
- await assert.rejects(()=>approveOperatorLivePreparation(db,bucket,tenant,"actor",id,{version:1,preparationId:t.preparationId,contentSha256:t.contentSha256,explicit:true,confirmLegalSend:true}),/LIVE_SOURCE_SEND_REVIEW_REQUIRED/);
+ const view=await operatorLivePreparationView(db,bucket,tenant,id);assert.equal(view.status,"READY_FOR_APPROVAL");assert.equal(view.canApprove,true);
+ const approve={version:1,preparationId:t.preparationId,contentSha256:t.contentSha256,explicit:true,confirmLegalSend:true};
+ await assert.rejects(()=>approveOperatorLivePreparation(db,bucket,tenant,"actor",id,approve),/LIVE_SOURCE_ORIGINAL_REQUIRED/);
+ await assert.rejects(()=>approveOperatorLivePreparation(db,bucket,tenant,"actor",id,approve,async()=>xml+" "),/LIVE_SOURCE_PROOF_CHANGED/);
  assert.equal(await nextLiveOfficeSend(db,bucket,f.f),null);
+ const read=async()=>xml;
+ await approveOperatorLivePreparation(db,bucket,tenant,"actor",id,approve,read);
+ const task=await nextLiveOfficeSend(db,bucket,f.f);assert.ok(task);assert.equal("source" in task,false);
+ const binding={claimId:task.claimId,tenant:task.tenant,deviceId:task.deviceId,instanceId:task.instanceId,fence:task.fence,localEttn:task.ettn,contentSha256:task.contentSha256,contractHash:task.contractHash,requestSha256:task.requestSha256};
+ assert.equal((await grantQueuedLiveSend(db,bucket,f.d,f.f,id,binding)).granted,false);
+ assert.equal((await grantQueuedLiveSend(db,bucket,f.d,f.f,id,binding,async()=>xml+" ")).granted,false);
+ assert.equal((await grantQueuedLiveSend(db,bucket,f.d,f.f,id,binding,read)).granted,true);
+ assert.equal((await grantQueuedLiveSend(db,bucket,f.d,f.f,id,binding,read)).granted,false);
+ await settleQueuedLiveSend(db,bucket,f.d,id,task.claimId,{status:"PROVIDER_ACCEPTED",providerEttn:assignedEttn,documentNo:assignedNo,responseEvidenceSha256:"b".repeat(64)});
+ const original=t.xml.replace(/<cbc:ID>LOC[0-9]{13}<\/cbc:ID>/,"<cbc:ID>"+assignedNo+"</cbc:ID>").replace(/<cbc:UUID>[^<]+<\/cbc:UUID>/,"<cbc:UUID>"+assignedEttn+"</cbc:UUID>");
+ const rt=await nextLiveReconcileTask(db,bucket,f.f);assert.ok(rt);
+ const child=crypto.randomUUID();
+ const result=await acceptLiveReconcileOriginal(db,bucket,f.f,readbackForm(rt,original),async()=>{
+  local.sql.prepare("INSERT INTO accounting_documents VALUES(?,?,'receiver',?,'OUTGOING','GIDEN_FATURA',NULL,'OFFICIAL','child-xml','{\"ublVerified\":true}','REVIEW_REQUIRED',?,'2026-12-08')").run(child,tenant,assignedNo,assignedEttn);
+  local.sql.prepare("INSERT INTO accounting_document_lines VALUES('child-line',?,?,1,'Service','C62',2)").run(tenant,child);
+  return {existing:false,pdf:false,documentId:child};
+ });
+ assert.equal(result.state,"WAITING");assert.equal(result.sourceRelationVerified,true);assert.equal(result.canonicalIntake,true);
+ const rel=local.sql.prepare("SELECT document_id,related_document_id,relation_type FROM accounting_document_relations").all();assert.equal(rel.length,1);assert.equal(rel[0]?.document_id,child);assert.equal(rel[0]?.related_document_id,"source");assert.equal(rel[0]?.relation_type,"INVOICE_OF");
 });
