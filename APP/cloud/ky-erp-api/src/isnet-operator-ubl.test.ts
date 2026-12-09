@@ -112,3 +112,12 @@ test("source-linked dispatch keeps 4000 quantity and original 5000 source identi
  assert.throws(()=>buildSourceLinkedProdUbl({...input,draft:{...input.draft,lines:[{...input.draft.lines[0],quantity:"4001"}]}},proof),/PROOF_CHANGED/);
  assert.throws(()=>buildProdUblFromOperatorDraft(input),/SOURCE_RECONCILIATION_REQUIRED/);
 });
+
+
+test("unverified special tax review never silently becomes standard sales UBL",()=>{
+ for(const special of [{withholdingTenths:7},{taxReviewCode:"601"},{taxReviewNote:"Review only"}]){
+  const draft={...invoice.draft,note:"",lines:[{...line("Baskı","100","10","20"),...special}]};
+  assert.throws(()=>buildProdUblFromOperatorDraft({...invoice,environment:"PROD",exemptions:[],draft}),/UBL_SPECIAL_TAX_REVIEW_REQUIRED/);
+  assert.throws(()=>buildTestUblFromOperatorDraft({...invoice,exemptions:[],draft}),/UBL_SPECIAL_TAX_REVIEW_REQUIRED/);
+ }
+});
