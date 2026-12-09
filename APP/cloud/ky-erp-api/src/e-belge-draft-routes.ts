@@ -121,7 +121,7 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
       if(!/^\d{10,11}$/.test(senderTax)||!/^\d{10,11}$/.test(receiverTax)||senderTax===receiverTax)throw Error("LIVE_SOURCE_PARTY");
       const proof=await resolveOfficialSourceAllocations(c.env.DB,a.tenant,id,kind,d.payload,senderTax,receiverTax,async asset=>{
         const original=await readFileHubAssetForMail(c,a.tenant,asset,8*1024*1024);
-        return new TextDecoder("utf-8",{fatal:true}).decode(original.bytes);
+        return original.bytes;
       });
       return c.json({ok:true,data:{mainCompanySlug:a.tenant,draftId:id,version:d.version,status:proof.length?"SOURCE_PROOF_READY":"NO_SOURCE_REQUIRED",sources:proof,sendAllowed:false}});
     }catch(e){return c.json(liveError(e),409)}
