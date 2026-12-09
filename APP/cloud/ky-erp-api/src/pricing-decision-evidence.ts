@@ -8,6 +8,7 @@ export type PriceDecision = {
   // These are distinct: person negotiating for us, customer contact, actual decision maker.
   ourContact:Party;
   customerContact:Party;
+  priceGivenBy:Party|null;
   decidedBy:Party|null;
   // Recorder is the authenticated internal user; not automatically the negotiator.
   recordedBy:string;
@@ -23,11 +24,13 @@ function validParty(p:Party,tenant:string){return p.tenant===tenant&&nonempty(p.
 export function validatePriceDecision(d:PriceDecision):void{
   validateEvent(d.event);
   const s=d.event.scope;
-  if(!validParty(d.ourContact,s.tenant)||!validParty(d.customerContact,s.tenant)||d.customerContact.company!==s.customer
+  if(!validParty(d.ourContact,s.tenant)||!validParty(d.customerContact,s.tenant)||d.customerContact.company!==s.customer||d.ourContact.company===s.customer
     ||!nonempty(d.recordedBy)||!validDate(d.recordedAt)||Date.parse(d.recordedAt)<Date.parse(d.event.occurredAt)
     ||!nonempty(d.sourceNote)||!nonempty(d.evidenceId)||!["MAIL","PHONE","FACE_TO_FACE"].includes(d.channel)
     ||!["PRICE_GIVEN","PRICE_APPROVED","PRICE_REJECTED","ASSIGNED","DISCUSSION"].includes(d.outcome)
     ||!["CONFIRMED","UNCONFIRMED"].includes(d.customerAuthority))throw new Error("PRICE_DECISION_EVIDENCE_INCOMPLETE");
+  if(d.priceGivenBy&&(!validParty(d.priceGivenBy,s.tenant)||![d.ourContact.company,s.customer].includes(d.priceGivenBy.company)))throw new Error("PRICE_GIVER_SCOPE_MISMATCH");
+  if(d.outcome==="PRICE_GIVEN"&&!d.priceGivenBy)throw new Error("PRICE_GIVER_MISSING");
   if(d.decidedBy&&(!validParty(d.decidedBy,s.tenant)||d.decidedBy.company!==s.customer))throw new Error("PRICE_DECIDER_SCOPE_MISMATCH");
   if(["PRICE_APPROVED","ASSIGNED","PRICE_REJECTED"].includes(d.outcome)&&!d.decidedBy)throw new Error("PRICE_DECIDER_MISSING");
   if(d.channel!=="MAIL"&&d.event.kind!=="PHONE_DECLARATION")throw new Error("VERBAL_EVIDENCE_KIND_MISMATCH");
@@ -49,7 +52,7 @@ export function priceDecisionStatus(d:PriceDecision){
     verbalAssignmentReported:d.outcome==="ASSIGNED"&&verbal,
     authorityReview:!confirmed&&["PRICE_APPROVED","ASSIGNED","PRICE_REJECTED"].includes(d.outcome),
     approvalSource:approved?(verbal?"VERBAL":"WRITTEN"):null,
-    priceGivenBy:d.ourContact.person,
+    priceGivenBy:d.priceGivenBy?.person??null,
     customerContact:d.customerContact.person,
     priceApprovedBy:approved?d.decidedBy?.person??null:null,
     assignedBy:d.outcome==="ASSIGNED"?d.decidedBy?.person??null:null,
