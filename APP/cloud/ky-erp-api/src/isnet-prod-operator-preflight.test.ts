@@ -7,6 +7,7 @@ import {queuePreparedArchiveSend,nextLiveOfficeSend,grantQueuedLiveSend,settleQu
 import {LIVE_ENDPOINTS} from "./isnet-live-contract.ts";
 import {LIVE_SEND_CONTRACT_SHA256} from "./isnet-live-send-contract.ts";
 import {expectedOfficialQr} from "./isnet-official-qr.ts";
+import {resolveOfficialSourceAllocations} from "./isnet-official-source-proof.ts";
 const sha=async(v:string)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(v))),x=>x.toString(16).padStart(2,"0")).join("");
 class DB{
  sql=new DatabaseSync(":memory:");
@@ -198,4 +199,47 @@ test("archive internal queue stays isolated from production handoff; distinct re
  const later=readNow+62000,lease=(await heartbeatOfficeDevice(db,f.d,later,null,1,1)).lease!,next=await nextLiveReconcileTask(db,bucket,lease,later);assert.ok(next);
  const final=await acceptLiveReconcileOriginal(db,bucket,lease,form(next,"Gib_Raporu_Kabul_Etti"),intake,later);assert.equal(final.state,"WAITING");assert.equal(calls,1);
  const view=await liveSendStatus(db,tenant,id);assert.equal(view?.finalStatusVerified,true);assert.equal(view?.readback?.archiveFinalReported,true);assert.equal(view?.readback?.provider1300Reported,false);assert.equal(view?.readback?.archiveSendingStatus,"Musteriye_Gonderilmedi");assert.equal(view?.readback?.driveArchiveVerified,false);
+});
+
+test("source-linked archive: report acceptance, exact source hash and one canonical relation; live grant remains closed",async()=>{
+ for(const mode of ["MATCH","WRONG_CHILD_TYPE","CHANGED_SOURCE"]){
+ const f=await fixture(),{local,db,bucket,tenant,id}=f;
+ local.sql.exec("CREATE TABLE accounting_documents(id TEXT,main_company_slug TEXT,party_company_id TEXT,document_no TEXT,direction TEXT,document_type TEXT,deleted_at TEXT,record_scope TEXT,xml_file_asset_id TEXT,raw_metadata TEXT,status TEXT,uuid TEXT,issue_date TEXT); CREATE TABLE accounting_document_lines(id TEXT,main_company_slug TEXT,document_id TEXT,line_no INTEGER,description TEXT,unit_code TEXT,quantity REAL); CREATE TABLE accounting_document_relations(id TEXT PRIMARY KEY,main_company_slug TEXT,document_id TEXT,related_document_id TEXT,relation_type TEXT,created_at TEXT);");
+ const sourceEttn="cccccccc-bbbb-cccc-dddd-eeeeeeeeeeee",no="SRC2026000000001",U="urn:oasis:names:specification:ubl:schema:xsd:";
+ local.sql.prepare("INSERT INTO accounting_documents VALUES('source',?,'receiver',?,'OUTGOING','GIDEN_IRSALIYE',NULL,'OFFICIAL','asset','{\"ublVerified\":true}','POSTED',?,'2026-12-07')").run(tenant,no,sourceEttn);
+ local.sql.prepare("INSERT INTO accounting_document_lines VALUES('line',?,'source',1,'Service','C62',2)").run(tenant);
+ const raw=JSON.parse(String(local.sql.prepare("SELECT payload FROM accounting_document_drafts WHERE id=?").get(id)?.payload));
+ raw.lines[0].sourceDocumentId="source";raw.lines[0].sourceLineId="line";
+ local.sql.prepare("UPDATE accounting_document_drafts SET payload=? WHERE id=?").run(JSON.stringify(raw),id);
+ const party=(n:string,tax:string)=>'<a:'+n+'><a:Party><a:PartyIdentification><b:ID schemeID="VKN">'+tax+'</b:ID></a:PartyIdentification></a:Party></a:'+n+'>';
+ const xml='<DespatchAdvice xmlns="'+U+'DespatchAdvice-2" xmlns:b="'+U+'CommonBasicComponents-2" xmlns:a="'+U+'CommonAggregateComponents-2"><b:ID>'+no+'</b:ID><b:UUID>'+sourceEttn+'</b:UUID><b:IssueDate>2026-12-07</b:IssueDate>'+party("DespatchSupplierParty",f.sender)+party("DeliveryCustomerParty",f.receiver)+'<a:DespatchLine><b:ID>7</b:ID><b:DeliveredQuantity unitCode="C62">2.000</b:DeliveredQuantity><a:Item><b:Name>Service</b:Name></a:Item></a:DespatchLine></DespatchAdvice>';
+ local.sql.prepare("UPDATE accounting_document_drafts SET payload=json_set(payload,'$.scenario','EARSIVFATURA') WHERE id=?").run(id);
+ await createOperatorLivePreparation(db,bucket,tenant,"actor",id,{...input,confirmArchivePaperDelivery:true,internetSale:false},async()=>xml);
+ const t=await nextOperatorLivePreparation(db,bucket,f.f);assert.ok(t);assert.match(t.xml,/<cac:DespatchDocumentReference><cbc:ID>SRC2026000000001/);
+ const at=new Date().toISOString(),now=Date.now(),localEttn=/<cbc:UUID>([^<]+)<\/cbc:UUID>/.exec(t.xml)![1]!,contentSha256=t.contentSha256;
+ const draft={tenant,environment:"PROD" as const,kind:"E_ARSIV" as const,direction:"OUTGOING" as const,id,version:"1",ettn:localEttn,contentSha256,status:"APPROVED" as const};
+ const approval={tenant,environment:"PROD" as const,draftId:id,version:"1",ettn:localEttn,contentSha256,userId:"synthetic-only",approvedAt:at,explicit:true as const};
+ const profile={tenant,environment:"PROD" as const,contractRevision:LIVE_SEND_CONTRACT_SHA256,endpoint:LIVE_ENDPOINTS.InvoiceService,reviewedEndpoints:[LIVE_ENDPOINTS.InvoiceService],credentialRef:"fixture",companyVerified:true,enabled:true,evidence:[{tenant,environment:"PROD" as const,contractRevision:LIVE_SEND_CONTRACT_SHA256,companyVerified:true,providerVerified:true,evidenceId:"fixture",operation:"document.submit" as const,kind:"E_ARSIV" as const,direction:"OUTGOING" as const}]};
+ const evidence={tenant,environment:"PROD" as const,kind:"E_ARSIV" as const,contractHash:LIVE_SEND_CONTRACT_SHA256,wsdlVerifiedAt:at,senderHash:await sha(f.sender),receiverHash:await sha(f.receiver),companyPermissionVerified:true as const,companyResponseSha256:"b".repeat(64),companyVerifiedAt:at,series:"ABC",recipientNonMemberVerified:true as const,recipientResponseSha256:"c".repeat(64),recipientVerifiedAt:at,deliveryContractVerified:true as const,delivery:"KAGIT" as const,internetSale:false as const,validation:{mode:"earchive" as const,contentSha256,providerUnsignedInputVerified:true as const,validationCopySchemaVerified:true as const,validationCopySchematronVerified:true as const,verifiedAt:at}};
+ const storedPayload=String(local.sql.prepare("SELECT payload FROM accounting_document_drafts WHERE id=?").get(id)?.payload);
+ const sourceProof=await resolveOfficialSourceAllocations(db,tenant,id,"INVOICE",storedPayload,f.sender,f.receiver,async()=>xml);
+ await assert.rejects(()=>queuePreparedArchiveSend(db,bucket,{prepared:{profile,draft,approval,evidence,base64:Buffer.from(t.xml).toString("base64"),now},fence:f.f,storedPayload}),/LIVE_SOURCE_PROOF_REQUIRED/);
+ const queued=await queuePreparedArchiveSend(db,bucket,{prepared:{profile,draft,approval,evidence,base64:Buffer.from(t.xml).toString("base64"),now},fence:f.f,storedPayload,sourceProof});assert.ok(queued);
+ assert.equal(await nextLiveOfficeSend(db,bucket,f.f),null);
+ const task=JSON.parse(await (await bucket.get("isnet-private-send/"+tenant+"/"+queued.claimId+".json"))!.text());
+ const binding={claimId:task.claimId,tenant:task.tenant,deviceId:task.deviceId,instanceId:task.instanceId,fence:task.fence,localEttn:task.ettn,contentSha256:task.contentSha256,contractHash:task.contractHash,requestSha256:task.requestSha256};
+ assert.equal((await grantQueuedLiveSend(db,bucket,f.d,f.f,id,binding)).granted,false);
+ // Synthetic SQLite fixture only: inject an already accepted provider outcome
+ // to exercise the readback independently of the intentionally disabled grant.
+ local.sql.prepare("UPDATE json_store SET data=json_set(data,'$.status','PROVIDER_ACCEPTED','$.providerEttn',?,'$.documentNo',?) WHERE scope='ISNET_PROD_SEND_CLAIM_V1'").run(assignedEttn,assignedNo);
+ const original=t.xml.replace(/<cbc:ID>LOC[0-9]{13}<\/cbc:ID>/,"<cbc:ID>"+assignedNo+"</cbc:ID>").replace(/<cbc:UUID>[^<]+<\/cbc:UUID>/,"<cbc:UUID>"+assignedEttn+"</cbc:UUID>");
+ const first=await nextLiveReconcileTask(db,bucket,f.f);assert.ok(first);assert.equal(first.source,"ARCHIVE_OUT");
+ const form=(task:typeof first,reportStatus:string)=>{const v=readbackForm(task,original,"Fatura_Olusturuldu","");for(const [k,val] of Object.entries({archiveApprovalStatus:"Onaylandi",archiveReportStatus:reportStatus,archiveSendingStatus:"Musteriye_Gonderilmedi",archiveCanceled:"false",archiveContested:"false"}))v.set(k,val);return v;};
+ const child=crypto.randomUUID();let calls=0;const intake=async(input:any)=>{calls++;assert.equal(input.entry.source,"ARCHIVE_OUT");assert.equal(input.pdf,null);local.sql.prepare("INSERT INTO accounting_documents VALUES(?,?,'receiver',?,'OUTGOING',?,NULL,'OFFICIAL','child-xml','{\"ublVerified\":true}','REVIEW_REQUIRED',?,'2026-12-08')").run(child,tenant,assignedNo,mode==="WRONG_CHILD_TYPE"?"GIDEN_FATURA":"GIDEN_E_ARSIV",assignedEttn);local.sql.prepare("INSERT INTO accounting_document_lines VALUES('child-line',?,?,1,'Service','C62',2)").run(tenant,child);return {existing:false,pdf:false,documentId:child}};
+ const readNow=Date.now();const pending=await acceptLiveReconcileOriginal(db,bucket,f.f,form(first,"Gibe_Gonderildi"),intake,readNow);assert.equal(pending.state,"WAITING");assert.equal(calls,0);
+ const later=readNow+62000,lease=(await heartbeatOfficeDevice(db,f.d,later,null,1,1)).lease!,next=await nextLiveReconcileTask(db,bucket,lease,later);assert.ok(next);
+ const final=await acceptLiveReconcileOriginal(db,bucket,lease,form(next,"Gib_Raporu_Kabul_Etti"),intake,later,async()=>mode==="CHANGED_SOURCE"?xml+" ":xml);assert.equal(final.state,mode==="MATCH"?"WAITING":"REVIEW_REQUIRED");assert.equal(calls,1);
+ const relations=local.sql.prepare("SELECT document_id,related_document_id,relation_type FROM accounting_document_relations").all();assert.equal(relations.length,mode==="MATCH"?1:0);if(mode==="MATCH"){assert.equal(relations[0]?.document_id,child);assert.equal(relations[0]?.related_document_id,"source");assert.equal(relations[0]?.relation_type,"INVOICE_OF");assert.equal(final.sourceRelationVerified,true);}else assert.notEqual(final.sourceRelationVerified,true);
+ const view=await liveSendStatus(db,tenant,id);assert.equal(view?.finalStatusVerified,true);assert.equal(view?.readback?.archiveFinalReported,true);assert.equal(view?.readback?.provider1300Reported,false);assert.equal(view?.readback?.archiveSendingStatus,"Musteriye_Gonderilmedi");assert.equal(view?.readback?.driveArchiveVerified,false);assert.equal(view?.readback?.sourceRelationVerified,mode==="MATCH");
+ }
 });

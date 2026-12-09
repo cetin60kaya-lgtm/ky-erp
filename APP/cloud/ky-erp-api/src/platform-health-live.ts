@@ -1,12 +1,13 @@
 import {collectUnifiedHealth,SCHEMA_TABLES} from './platform-health-readiness.ts';
 import {isPlatformHealthOwner} from './platform-health-control.ts';
 import {readPlatformSentinelHeartbeatForOwner} from './system-sentinel-cloud.ts';
+import {inspectMcpRuntime,type McpRuntimeEnv} from './mcp-runtime-readiness.ts';
 
 /** Website and MCP use the same readers. Tenant and role come from a server-verified principal. */
-export async function readCanonicalPlatformHealth(env:Cloudflare.Env,principal:{role:string;tenant:string}){
+export async function readCanonicalPlatformHealth(env:Cloudflare.Env&McpRuntimeEnv,principal:{role:string;tenant:string}){
   if(!isPlatformHealthOwner(principal.role))throw Error('OWNER_ONLY');
   const tenant=principal.tenant;
-  return collectUnifiedHealth({
+  const report=await collectUnifiedHealth({
     d1:async()=> (await env.DB.prepare('SELECT 1 AS ready').first<{ready:number}>())?.ready===1,
     r2:async()=>Array.isArray((await env.FILES.list({limit:1})).objects),
     schema:async()=>{
@@ -22,4 +23,5 @@ export async function readCanonicalPlatformHealth(env:Cloudflare.Env,principal:{
     },
     sentinel:()=>readPlatformSentinelHeartbeatForOwner(env,principal.role),
   });
+  return {...report,mcp:inspectMcpRuntime(env)};
 }

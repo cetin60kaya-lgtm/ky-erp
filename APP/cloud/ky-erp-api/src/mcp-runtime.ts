@@ -1,4 +1,5 @@
-import {readMcpOAuthConfig,introspectMcpRequest,MCP_RESOURCE,MCP_SCOPES,type McpOAuthEnv} from './mcp-external-oauth.ts';
+import {introspectMcpRequest,MCP_RESOURCE,MCP_SCOPES} from './mcp-external-oauth.ts';
+import {resolveMcpRuntime,type McpRuntimeEnv} from './mcp-runtime-readiness.ts';
 import {handleMcpHttp} from './mcp-http-pilot.ts';
 import {createPilotService,type CurrentPrincipal,type VerifiedGrant} from './mcp-pilot-service.ts';
 import {readMcpBoundUser} from './auth-cloud.ts';
@@ -8,15 +9,14 @@ import {readCanonicalPlatformHealth} from './platform-health-live.ts';
 import {readCanonicalReleaseRuns} from './platform-mcp-projection.ts';
 import {readMcpJson} from './mcp-bounded-json.ts';
 
-type LimitBinding={limit(input:{key:string}):Promise<{success:boolean}>};
-type Env=Cloudflare.Env&McpOAuthEnv&{KYERP_MCP_RATE_LIMITER?:LimitBinding};
+type Env=Cloudflare.Env&McpRuntimeEnv;
 type BaseRead=(request:Request)=>Promise<Response>;
 export const isMcpPath=(path:string)=>path==='/mcp'||path==='/.well-known/oauth-protected-resource/mcp';
 
 export async function handleCanonicalMcp(request:Request,env:Env,readBase:BaseRead){
-  const config=readMcpOAuthConfig(env),limiter=env.KYERP_MCP_RATE_LIMITER;
+  const {config,limiter}=resolveMcpRuntime(env);
   // No new AS or secrets are silently created. Missing any trusted config = disabled.
-  if(!config||!limiter||typeof limiter.limit!=='function')return Response.json({error:'MCP_DISABLED_OR_NOT_CONFIGURED'},{status:503,headers:{'Cache-Control':'no-store'}});
+  if(!config||!limiter)return Response.json({error:'MCP_DISABLED_OR_NOT_CONFIGURED'},{status:503,headers:{'Cache-Control':'no-store'}});
   let current:CurrentPrincipal|null=null;
   const gate=async(key:string)=>{
     const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(key));

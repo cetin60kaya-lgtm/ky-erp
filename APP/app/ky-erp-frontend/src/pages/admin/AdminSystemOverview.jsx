@@ -9,6 +9,7 @@ import {
 } from "../../services/adminApi";
 import AdminLoginApprovals from "./AdminLoginApprovals";
 import AdminMailApprovals from "./AdminMailApprovals";
+import PlatformMcpReleasePanel from "./PlatformMcpReleasePanel";
 import "./AdminManagement.css";
 
 function rowsOf(value) {
@@ -65,7 +66,7 @@ export default function AdminSystemOverview({ activeMainCompany }) {
       approvals: jobs[3].status === "fulfilled" ? rowsOf(jobs[3].value) : current.approvals,
       audit: jobs[4].status === "fulfilled" ? rowsOf(jobs[4].value) : current.audit,
       recovery: jobs[5].status === "fulfilled" ? jobs[5].value : current.recovery,
-      storage: jobs[6].status === "fulfilled" ? jobs[6].value : current.storage,
+      storage: jobs[6].status === "fulfilled" ? jobs[6].value : null,
       delivery: jobs[7].status === "fulfilled" ? jobs[7].value : current.delivery,
     }));
     setSourceReady({ system: jobs[0].status === "fulfilled", users: jobs[1].status === "fulfilled", sessions: jobs[2].status === "fulfilled", approvals: jobs[3].status === "fulfilled", recovery: jobs[5].status === "fulfilled", storage: jobs[6].status === "fulfilled", delivery: jobs[7].status === "fulfilled" });
@@ -97,7 +98,7 @@ export default function AdminSystemOverview({ activeMainCompany }) {
     if (metrics.unverified) result.push({ severity: "warn", title: "Doğrulanmamış kullanıcı e-postaları", detail: `${metrics.unverified} kullanıcıda e-posta var ancak doğrulama tamamlanmamış.`, action: "Kullanıcıları Aç", href: "/admin/kullanicilar" });
     if (delivery.email === false) result.push({ severity: "warn", title: "E-posta gönderim servisi bağlı değil", detail: "Kayıtlı e-posta tek başına doğrulanmış sayılmaz. Gönderim servisi Worker secret olarak bağlanmalı.", action: "Entegrasyonları Aç", href: "/admin/ana-firma-ayarlar" });
     if (state.recovery && recovery.recoveryEnabled !== true) result.push({ severity: "warn", title: "Süper Yönetici kurtarma güvenliği eksik", detail: "Doğrulanmış iletişim kanalı ve 3 güvenlik sorusu tamamlanmalı.", action: "Kurtarma Ayarlarını Aç", href: "/admin/uygulama-sahibi" });
-    if (state.storage && storage.accessible === false) result.push({ severity: "warn", title: "Dosya depolama kontrol istiyor", detail: "File Hub indeks sorgusu erişilebilir görünmüyor.", action: "Depolamayı Aç", href: "/admin/dosya-klasor-yonetimi" });
+    if (sourceReady.storage && state.storage && storage.accessible === false) result.push({ severity: "warn", title: "Dosya depolama kontrol istiyor", detail: "File Hub indeks sorgusu erişilebilir görünmüyor.", action: "Depolamayı Aç", href: "/admin/dosya-klasor-yonetimi" });
     if (!result.length && (!sourceReady.users || !sourceReady.sessions || !sourceReady.approvals || !sourceReady.recovery || !sourceReady.storage || !sourceReady.delivery)) result.push({ severity: "warn", title: "Yönetim kontrolü tamamlanamadı", detail: "Bazı kaynaklar doğrulanamadı. Eksik yanıtlar sıfır kayıt veya sağlıklı servis olarak yorumlanmaz.", action: "Yeniden kontrol et" });
     if (!result.length) result.push({ severity: "ok", title: "Kritik yönetim uyarısı yok", detail: "Kullanıcı, oturum, kurtarma ve depolama kontrollerinde acil aksiyon görünmüyor.", action: "İzlemeye devam" });
     return result;
@@ -112,13 +113,13 @@ export default function AdminSystemOverview({ activeMainCompany }) {
         <div className="admpro-card admpro-smart"><div className="admpro-card-head"><div><div className="admpro-smart-title"><b>KY</b><h3>Kurallı Yönetim Kontrolü</h3></div><p>Kurallı sağlık analizi; kritik işlemleri otomatik uygulamaz, güvenli aksiyon önerir.</p></div></div><div className="admpro-health-list">{recommendations.map((item,index)=><div key={`${item.title}-${index}`} className={`admpro-health-item ${item.severity}`}><span className="dot"/><div><strong>{item.title}</strong><small>{item.detail}</small></div>{item.href?<button type="button" className={`admpro-badge ${item.severity==="ok"?"ok":item.severity==="critical"?"bad":"warn"}`} style={{border:0,cursor:"pointer"}} onClick={()=>window.location.assign(item.href)}>{item.action}</button>:<span className={`admpro-badge ${item.severity==="ok"?"ok":item.severity==="critical"?"bad":"warn"}`}>{item.action}</span>}</div>)}</div></div>
         <div className="admpro-card"><div className="admpro-card-head"><div><h3>Sistem Sağlığı</h3><p>D1, File Hub indeksi, e-posta ve kurtarma hazır olma durumu.</p></div></div><div className="admpro-health-list">
           <div className={`admpro-health-item ${sourceReady.system&&system.tables?"ok":"warn"}`}><span className="dot"/><div><strong>Cloud D1</strong><small>{sourceReady.system&&system.tables?`${system.tables} tablo · ${system.documents??"—"} belge · ${system.personnel??"—"} personel`:"Sistem durum verisi alınamadı"}</small></div><span className={`admpro-badge ${sourceReady.system&&system.tables?"ok":"warn"}`}>{sourceReady.system&&system.tables?"Hazır":"Doğrulanmadı"}</span></div>
-          <div className={`admpro-health-item ${sourceReady.storage&&storage.accessible?"ok":"warn"}`}><span className="dot"/><div><strong>File Hub indeks erişimi</strong><small>{storage.storageRoot||"Depolama kökü raporlanmadı"}</small></div><span className={`admpro-badge ${sourceReady.storage&&storage.accessible?"ok":"warn"}`}>{!sourceReady.storage?"Doğrulanmadı":storage.accessible?"Erişilebilir":"Kontrol"}</span></div>
+          <div className={`admpro-health-item ${sourceReady.storage&&storage.accessible?"ok":"warn"}`}><span className="dot"/><div><strong>File Hub indeks erişimi</strong><small>{sourceReady.storage?storage.storageRoot||"Depolama kökü raporlanmadı":"Depolama kaynağı doğrulanmadı"}</small></div><span className={`admpro-badge ${sourceReady.storage&&storage.accessible?"ok":"warn"}`}>{!sourceReady.storage?"Doğrulanmadı":storage.accessible?"Erişilebilir":"Kontrol"}</span></div>
           <div className={`admpro-health-item ${sourceReady.delivery&&delivery.email?"ok":"warn"}`}><span className="dot"/><div><strong>E-posta Doğrulama</strong><small>{delivery.email?`${delivery.emailProvider||"Gönderim servisi"} bağlı`:"Gönderim servisi bağlı değil"}</small></div><span className={`admpro-badge ${sourceReady.delivery&&delivery.email?"ok":"warn"}`}>{!sourceReady.delivery?"Doğrulanmadı":delivery.email?"Hazır":"Eksik"}</span></div>
           <div className={`admpro-health-item ${sourceReady.recovery&&recovery.recoveryEnabled?"ok":"warn"}`}><span className="dot"/><div><strong>Süper Yönetici Kurtarma</strong><small>{recovery.recoveryEnabled?"Kurtarma kanalları aktif":"Kurtarma kurulumu tamamlanmamış"}</small></div><span className={`admpro-badge ${sourceReady.recovery&&recovery.recoveryEnabled?"ok":"warn"}`}>{!sourceReady.recovery?"Doğrulanmadı":recovery.recoveryEnabled?"Hazır":"Kurulum"}</span></div>
         </div></div>
       </section>
       <section className="admpro-card" aria-label="Bölüm ve yayın sağlık kontrolleri">
-        <div className="admpro-card-head"><div><h3>Bölüm ve Yayın Sağlığı · R004</h3><p>Kanıtı olmayan kontrol başarılı sayılmaz. D1 şeması, iş akışı, saha ve gerçek yayın ayrıdır. File Hub yalnız oturum firmasının kayıtlarını kontrol eder.</p></div></div>
+        <div className="admpro-card-head"><div><h3>Bölüm ve Yayın Sağlığı · R007</h3><p>Kanıtı olmayan kontrol başarılı sayılmaz. D1 şeması, iş akışı, saha ve gerçek yayın ayrıdır. File Hub yalnız oturum firmasının kayıtlarını kontrol eder.</p></div></div>
         {!health ? <p>{busy ? "Sağlık kontrolü sürüyor." : "Sağlık kanıtı alınamadı."}</p> : <>
           <p>{health.overall === "HEALTHY" ? "Doğrulanmış" : health.overall === "DEGRADED" ? "Sorun tespit edildi" : "Kabul eksik"} · {health.counts?.PASS ?? 0} doğrulandı · {health.counts?.FAIL ?? 0} hata · {health.counts?.BLOCKED ?? 0} engelli · {health.counts?.NOT_RUN ?? 0} bekliyor</p>
           <div className="admpro-table"><table><thead><tr><th>Kontrol</th><th>Tür</th><th>Durum</th><th>Şema</th><th>Kanıt zamanı</th></tr></thead><tbody>
@@ -129,6 +130,7 @@ export default function AdminSystemOverview({ activeMainCompany }) {
           </div>}
         </>}
       </section>
+      <PlatformMcpReleasePanel mcp={health?.mcp} />
       <section className="admpro-card admpro-decision-center">
         <div className="admpro-card-head"><div><h3>Karar Merkezi</h3><p>Giriş ve mail hesabı talepleri aynı karar merkezinde görünür; İlgili işlemdeki mevcut yetki ve firma onayı kuralları geçerlidir.</p></div></div>
         <AdminLoginApprovals compact />
