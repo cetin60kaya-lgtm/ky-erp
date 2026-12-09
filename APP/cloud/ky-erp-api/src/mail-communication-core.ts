@@ -7,6 +7,7 @@ import {selectPricingMailCell,matchPricingMailCases,pricingMailCandidateDigest} 
 import {directory} from "./company-contact-routes";
 import {projectCompanyContacts} from "./company-contact-directory.ts";
 import {pricingMailWindow,pricingMailFolderAllowed,pricingMailCursor,pricingMailReviewKind} from "./pricing-mail-worklist.ts";
+import {PRICING_CACHE_SCOPE,PRICING_CACHE_CURSOR} from "./pricing-mail-cache-review.ts";
 import { mailProviderRegistry, normalizeMailProvider } from "./mail-connection-broker.ts";
 import { gmailOAuthClientReadiness } from "./mail-google-client-boundary.ts";
 import { readFileHubAssetForMail } from "./file-hub-cloud-oauth.ts";
@@ -544,6 +545,41 @@ export function registerMailCommunicationRoutes(app:any){
     args.push(take);
     const r=await c.env.DB.prepare("SELECT m.*,COALESCE(us.is_pinned,0) is_pinned,us.pinned_at FROM mail_messages m LEFT JOIN mail_message_user_state us ON us.main_company_slug=m.main_company_slug AND us.message_id=m.id AND us.user_id=? WHERE "+where.join(" AND ")+" ORDER BY COALESCE(us.is_pinned,0) DESC,COALESCE(us.pinned_at,'') DESC,COALESCE(m.received_at,m.sent_at,m.created_at) DESC LIMIT ?").bind(...args).all<AnyRow>();
     return c.json({ok:true,data:r.results||[]});
+  });
+
+  async function pricingCacheAccess(c:any,write:boolean){
+    const b=write?await bodyOf(c):{},a=await currentAndTenant(c,b);if(a.error)return {failure:a.error};
+    const {current,tenant}=a,accountId=text(c.req.param("accountId"));
+    const candidates=[text(c.req.query("mainCompanySlug")),text(c.req.header("X-KYERP-Tenant-Slug")),text(b.mainCompanySlug)].filter(Boolean);
+    c.header("Cache-Control","private, no-store");
+    if(!candidates.length||candidates.some(x=>x!==tenant)||["DENETIM","PERSONNEL"].includes(upper(current.role))||!hasMailPermission(current)||!accountingAccess(current,c.req.method,c.req.path)||!accountingTenantReadAllowed(current,tenant)||!await canAccessAccount(c,current,tenant,accountId,"can_view"))return {failure:c.json(jsonError("PRICING_CACHE_FORBIDDEN","Mail ve muhasebe yetkisi gerekli."),403)};
+    const owner=(ownerRole(current.role)||companyAdminRole(current.role))&&ownTenant(current)===tenant;
+    if(write&&!owner)return {failure:c.json(jsonError("PRICING_CACHE_OWNER_REQUIRED","Firma sahibi onayı gerekli."),403)};
+    const account=await c.env.DB.prepare("SELECT id FROM mail_accounts WHERE main_company_slug=? AND id=? AND provider_type='MICROSOFT_365' AND account_type='PERSONAL' AND status='ACTIVE' AND approval_status='APPROVED' AND provider_connected=1").bind(tenant,accountId).first();
+    if(!account)return {failure:c.json(jsonError("PRICING_CACHE_ACCOUNT_INVALID","Onaylı kişisel Outlook hesabı gerekli."),409)};
+    if(!await tableExists(c,"pricing_mail_cache_reviews"))return {failure:c.json(jsonError("PRICING_CACHE_SCHEMA_NOT_READY","Fiyat inceleme şeması hazır değil."),503)};
+    return {b,current,tenant,accountId,owner};
+  }
+  app.get("/api/mail/accounts/:accountId/pricing-cache-review",async(c:any)=>{
+    const a=await pricingCacheAccess(c,false);if(a.failure)return a.failure;
+    const enabled=Boolean(await c.env.DB.prepare("SELECT id FROM mail_account_scopes WHERE main_company_slug=? AND account_id=? AND scope_code=?").bind(a.tenant,a.accountId,PRICING_CACHE_SCOPE).first());
+    const folders=await c.env.DB.prepare("SELECT f.id,f.name,f.folder_type,f.sync_enabled,s.last_sync_at,s.last_error FROM mail_folders f LEFT JOIN mail_sync_cursors s ON s.main_company_slug=f.main_company_slug AND s.account_id=f.account_id AND s.folder_id=f.id AND s.cursor_type=? WHERE f.main_company_slug=? AND f.account_id=? LIMIT 1001").bind(PRICING_CACHE_CURSOR,a.tenant,a.accountId).all();
+    if(folders.results.length>1000)return c.json(jsonError("PRICING_CACHE_SCOPE_REVIEW","Klasör kapsamı sınırı aşıldı."),409);
+    const allowed=folders.results.filter(f=>pricingMailFolderAllowed(f.folder_type,f.name));
+    const ids=allowed.map(f=>f.id);
+    const rows=enabled&&ids.length?await c.env.DB.prepare("SELECT q.message_id id,q.review_kind,q.row_count,q.reviewed_at,m.subject,m.direction,m.sender_email,m.has_attachments FROM pricing_mail_cache_reviews q JOIN mail_messages m ON m.main_company_slug=q.main_company_slug AND m.account_id=q.account_id AND m.id=q.message_id AND m.folder_id=q.folder_id AND m.updated_at=q.source_updated_at WHERE q.main_company_slug=? AND q.account_id=? AND q.folder_id IN ("+ids.map(()=>"?").join(",")+") AND q.review_kind<>'NO_SIGNAL_REVIEW' ORDER BY q.reviewed_at DESC,q.message_id DESC LIMIT 101").bind(a.tenant,a.accountId,...ids).all():{results:[]};
+    return c.json({ok:true,data:{accountId:a.accountId,enabled,canManage:a.owner,source:"LOCAL_CACHE",complete:false,folders:allowed.map(f=>({id:f.id,name:f.name,enabled:Number(f.sync_enabled)===1,lastScanAt:f.last_sync_at||null,error:f.last_error||null})),rows:rows.results.slice(0,100),truncated:rows.results.length>100}});
+  });
+  app.post("/api/mail/accounts/:accountId/pricing-cache-review/approve",async(c:any)=>{
+    const a=await pricingCacheAccess(c,true);if(a.failure)return a.failure;
+    if(Object.keys(a.b).some(k=>!["mainCompanySlug","enabled"].includes(k))||typeof a.b.enabled!=="boolean")return c.json(jsonError("PRICING_CACHE_INPUT_INVALID","Etkinlik durumu gerekli."),422);
+    const ts=nowIso();
+    if(a.b.enabled)await c.env.DB.prepare("INSERT INTO mail_account_scopes(id,main_company_slug,account_id,scope_code,created_at) VALUES(?,?,?,?,?) ON CONFLICT(main_company_slug,account_id,scope_code) DO NOTHING").bind(crypto.randomUUID(),a.tenant,a.accountId,PRICING_CACHE_SCOPE,ts).run();
+    else await c.env.DB.prepare("DELETE FROM mail_account_scopes WHERE main_company_slug=? AND account_id=? AND scope_code=?").bind(a.tenant,a.accountId,PRICING_CACHE_SCOPE).run();
+    await audit(c,a.tenant,a.current,"PRICING_CACHE_REVIEW_SCOPE",{enabled:a.b.enabled},a.accountId);
+    const enabled=Boolean(await c.env.DB.prepare("SELECT id FROM mail_account_scopes WHERE main_company_slug=? AND account_id=? AND scope_code=?").bind(a.tenant,a.accountId,PRICING_CACHE_SCOPE).first());
+    if(enabled!==a.b.enabled)return c.json(jsonError("PRICING_CACHE_SCOPE_CONFLICT","Ayar değişmiş; yenileyin."),409);
+    return c.json({ok:true,data:{accountId:a.accountId,enabled}});
   });
 
   // Bounded multi-folder worklist; cached source only, not evidence of complete provider sync.

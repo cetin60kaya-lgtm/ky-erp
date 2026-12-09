@@ -1,5 +1,6 @@
 import {useEffect,useRef,useState} from "react";
 import {apiGet} from "../../../utils/api";
+import PricingAutoCacheReview from "./PricingAutoCacheReview.jsx";
 const unwrap=r=>r?.data?.data??r?.data??r;
 const kinds={TABLE_CANDIDATE:"Tablo adayı",ATTACHMENT_REVIEW:"Ek incelemesi",TEXT_REVIEW:"Metin incelemesi",NO_SIGNAL_REVIEW:"Belirsiz kaynak"};
 export default function PricingMailWorklist({tenant,account,onInspect}){
@@ -20,6 +21,7 @@ export default function PricingMailWorklist({tenant,account,onInspect}){
     finally{if(token===seq.current)setBusy(false);}
   }
   return <section className="prw-panel">
+    <PricingAutoCacheReview key={account} tenant={tenant} account={account} onInspect={onInspect}/>
     <h3>Toplu fiyat kaynak incelemesi</h3><p>Gelen, gönderilen ve özel fiyat klasörlerinin mevcut ERP arşivini birlikte tarar. Boş tarih: son üç iş günü (hafta içi). Gönderim, okundu değişikliği ve kesin fiyat kaydı yok.</p>
     <div className="prw-actions"><label>Başlangıç<input type="date" value={from} disabled={busy} onChange={e=>setFrom(e.target.value)}/></label><label>Bitiş<input type="date" value={to} disabled={busy} onChange={e=>setTo(e.target.value)}/></label><button type="button" disabled={busy} onClick={()=>void scan()}>Toplu tara</button></div>
     {error?<p role="alert">{error}</p>:null}{busy?<p role="status">Kaynaklar taranıyor…</p>:null}
