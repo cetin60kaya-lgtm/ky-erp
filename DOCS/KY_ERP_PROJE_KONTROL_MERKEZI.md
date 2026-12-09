@@ -1,5 +1,11 @@
 # KY ERP — PROJE KONTROL MERKEZİ
 
+## 09.12.2026 — e-Arşiv ortak operatör hazırlığı ve gönderim altyapısı
+
+- #855 yayımlanan kaynak ac9ab9f5, Worker ca9d731f-8c4e-464b-8257-f83d9e4a4ea5; health true. Yeni paket mevcut e-Arşiv taslak menüsü, CHECKED/ISNET taslağından aynı özel D1/R2 hazırlık kuyruğu, DESEN earchive XSD/SCH mode, firma yetkisi/seri ve kesin VKN sorgusu. Boş başarılı liste `NO_ENTRY_UNCONFIRMED`, kayıtlı alıcı `EINVOICE_REGISTERED`; hata veya nil liste nonmember sayılmaz. Kağıt teslim kullanıcı teyidi ve internet satışı yok şartı. `ARCHIVE_VALIDATED_REVIEW_REQUIRED` durumunda dahi gönderim yok.
+- Ortak tekil send journal ve R2 iç e-Arşiv adaptörü, native SOAP request parity, ayrı `ArchiveInvoice` Status/ApprovalStatus/ReportSendingStatus/SendingStatus/IsCanceled/IsContested (DESEN canlı WSDL SHA pin eşleşti) ve GİB karekod kılavuzu 2.2 alanlarıyla XML/PDF/QR/Drive readback kodu. Canlı e-Arşiv handoff ve grant üç seviyede kapalı; sıradaki normal belgeler engellenmez. Sentetik testte yalnız yerel SQLite ve mock SOAP. Gerçek e-Arşiv alıcısının kayıtsızlığını ve kağıt teslim İşNet uygulamasını bağımsız doğrulamadan gönderim açılmaz; kaynaklı e-Arşiv ilişki kapanışı ayrıca açık. Bedelsiz/özel KDV ve gerçek saha kabulü ayrı işler. Yeni sistem, gerçek gönderim, manuel üretim verisi değişikliği yok. CI ve yayın kanıtı PR'da izlenir.
+
+
 ## 09.12.2026 — e-Arşiv ayrı hazırlık sözleşmesi
 
 - #854 Worker yayın kanıtı: merge dc17c2a90f898ed141ff7550cb1dc75244b5ec70, version 21abacba-74bd-47bf-a77b-79de8c1f78e3, health true; kaynaklı gerçek gönderim saha kabulü ve Pages aktif sürüm kontrolü açık.
