@@ -469,8 +469,11 @@ export default function LoginPage({ onClose }) {
         resetToCredentials(response?.message || "Telefon giriş onayı tamamlanmadı. Yeniden giriş yapın.");
         return;
       }
-      if (nextStage !== "PHONE_APPROVAL_PENDING") state.settled = true;
-      applyResponse(response, { preserveCode: nextStage === "PHONE_APPROVAL_PENDING" });
+      // Pending is not a new flow. Preserve delivery metadata, user input and
+      // explicit code errors instead of clearing them on every poll.
+      if (nextStage === "PHONE_APPROVAL_PENDING") return;
+      state.settled = true;
+      applyResponse(response);
     } catch (requestError) {
       if (!isCurrent()) return;
       const kind = approvalFailureKind(requestError);
@@ -505,6 +508,7 @@ export default function LoginPage({ onClose }) {
         phoneApprovalId: flow.phoneApprovalId,
         phoneApprovalToken: flow.phoneApprovalToken,
       });
+      setFlow(previous => previous.phoneApprovalId === flow.phoneApprovalId ? { ...previous, pushDeliveryPending: false, pushDelivered: response?.pushDelivered } : previous);
       setPhoneStatusMessage(response?.message || "Giriş bildirimi KY ERP Güvenlik uygulamasına yeniden gönderildi.");
     } catch (requestError) {
       setError(requestError?.message || "Telefon bildirimi yeniden gönderilemedi. KY ERP Güvenlik uygulamasında Bağlantıyı Yenile işlemini kullanın.");
@@ -821,8 +825,8 @@ export default function LoginPage({ onClose }) {
                   <div className="auth-phone-approval-icon" aria-hidden="true">✓</div>
                   <div>
                     <span className="auth-section-label">KY ERP TELEFON ONAYI</span>
-                    <h3>{flow.pushDelivered === false ? "KY Güvenlik uygulamasını açın" : "Telefonunuza bildirim gönderildi"}</h3>
-                    <p>Telefonda aşağıdaki eşleştirme numarasını seçin, ardından <strong>Onayla</strong> deyin. Cihaz güvenliği açıksa parmak izi / PIN doğrulaması istenir.</p>
+                    <h3>{flow.pushDeliveryPending ? "Telefon onayı hazır" : flow.pushDelivered === false ? "KY Güvenlik uygulamasını açın" : "Telefonunuza bildirim gönderildi"}</h3>
+                    <p>{flow.pushDeliveryPending ? "Bildirim gönderiliyor. KY Güvenlik uygulamasındaki Onaylar bölümünü de açabilirsiniz. " : ""}Telefonda aşağıdaki eşleştirme numarasını seçin, ardından <strong>Onayla</strong> deyin. Cihaz güvenliği açıksa parmak izi / PIN doğrulaması istenir.</p>
                   </div>
                 </div>
                 {flow.matchNumber ? <div className="auth-match-number auth-match-number-compact"><span>EŞLEŞTİRME NUMARASI</span><strong>{flow.matchNumber}</strong></div> : null}
