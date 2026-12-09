@@ -87,3 +87,31 @@ test("Compact item section keeps add action in the right toolbar and prominent e
 test("Dispatch conversion browses by party and opens a verified direct source",()=>{const d=read("./EBelgeDraftWorkspace.jsx"),v=read("./EBelgeCenterPage.jsx");assert.match(d,/partyId,documentNo,page/);assert.match(d,/documentId:s.documentId/);assert.match(d,/r.items.some\(x=>x.documentId!==s.documentId\)/);assert.match(d,/lines:usable\.map\(sourceLine\)/);assert.match(d,/const usable=r\.items\.filter\(sourceUsable\);if\(!usable\.length\)throw Error/);assert.match(d,/r\.targetKind!==kind/);assert.match(v,/Faturaya Çevir/);assert.match(v,/dispatchSource:\{partyId:doc.party_company_id,documentId:doc.id\}/);});
 
 test("TAHA is first only among server-returned authorized quick parties",()=>{const d=read("./EBelgeDraftWorkspace.jsx");const code=d.split("\n").find(l=>l.startsWith("const quickPriority="));assert.ok(code);const priority=Function(code+"return quickPriority")();const items=[{id:"a",name:"MUST GİYİM"},{id:"b",name:"TAHA GİYİM SANAYİ VE TİCARET A.Ş."},{id:"c",name:"REN FASHION"}];assert.deepEqual(items.slice().sort((a,b)=>priority(a)-priority(b)).map(x=>x.id),["b","a","c"]);assert.equal(priority({name:"TAHAK GİYİM"}),1);assert.equal(priority({name:"Taha Giyim"}),0);assert.match(d,/r\.items\.slice\(0,3\)\.sort\(\(a,b\)=>quickPriority\(a\)-quickPriority\(b\)\)/);});
+
+
+test("New invoice and dispatch do not depend on an old draft list response",()=>{
+ const d=read("./EBelgeDraftWorkspace.jsx");
+ assert.match(d,/disabled=\{busy\|\|!slug\} onClick=\{\(\)=>start\(\)\}/);
+ assert.doesNotMatch(d,/disabled=\{busy\|\|rows===null\}/);
+ const action=d.split("\n").find(l=>l.includes("const nonce=actionContext?.nonce"));
+ assert.ok(action);assert.doesNotMatch(action,/rows===null/);
+ assert.match(d,/if\(!slug\|\|form\)return;setRows\(null\);setTotal\(null\);setListError\(""\);apiGet\(base/);
+ assert.match(d,/forceFresh:true,timeoutMs:4000/);
+ assert.match(d,/Yeni belgeyi beklemeden açabilirsiniz/);
+ assert.match(d,/listError&&<p role="alert"/);
+});
+test("Late sole verified adapter fills unsaved draft without overwriting explicit choice or saved identity",()=>{
+ const d=read("./EBelgeDraftWorkspace.jsx");
+ const resolve=Function("saved","providerChoice","adapters",d.split("\n").find(l=>l.trim().startsWith("const provider=saved?"))+"return provider");
+ assert.equal(resolve(null,null,[]),"");
+ assert.equal(resolve(null,null,[{key:"ISNET"}]),"ISNET");
+ assert.equal(resolve(null,"",[{key:"ISNET"}]),"");
+ assert.equal(resolve(null,"OTHER",[{key:"ISNET"}]),"OTHER");
+ assert.equal(resolve({provider_key:""},null,[{key:"ISNET"}]),"");
+ assert.equal(resolve(null,null,[{key:"ISNET"},{key:"OTHER"}]),"");
+ assert.match(d,/const currentAdapterResult=adapterResult\?\.slug===slug\?adapterResult:null/);
+ assert.match(d,/const providerReady=Boolean\(saved\)\|\|\(!adapterLoading&&!adapterError\)/);
+ assert.match(d,/if\(action==="SAVE"&&!providerReady\)/);
+ assert.match(d,/disabled=\{busy\|\|!dirty\|\|!providerReady\}/);
+ assert.match(d,/setProvider\(null\);setPartyQuery\(null\)/);
+});
