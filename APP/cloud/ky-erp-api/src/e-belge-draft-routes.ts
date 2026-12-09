@@ -7,6 +7,7 @@ import {resolveRegisteredItemIds} from "./isnet-registered-items";
 import {createEBelgeCatalogProduct} from "./e-belge-product-store";
 import {readSettings} from "./isnet-business-settings-cloud";
 import {dispatchDefaultsFromRecords} from "./e-belge-dispatch-defaults";
+import {partyDefaultsView,replacePartyDefault} from "./e-belge-party-defaults";
 import {searchOperatorItems,getCommercialHistory,recentPartySql} from "./e-belge-commercial-history";
 import {parseDirectCommand,resolveDirectFields,storedWorkflowFields} from "./e-belge-command-core";
 import {checkCompanyAiAllowance,recordCompanyAiUsage} from "./company-billing-cloud";
@@ -265,6 +266,35 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
     if(partyId&&!company)return c.json(err("PARTY_NOT_FOUND","Seçili cari doğrulanamadı."),404);
     const settings=await readSettings(c,a.tenant);
     c.header("Cache-Control","private, no-store");return c.json({ok:true,data:{mainCompanySlug:a.tenant,partyId,defaults:dispatchDefaultsFromRecords(settings.carrier,company?.address,Boolean(partyId))}});
+  });
+  // Existing workflow-defaults JSON row is the sole profile store for the common editor.
+  const workflowRow=(c:Context<Env>,tenant:string)=>{const key="workflow-defaults:"+tenant;return c.env.DB.prepare("SELECT data FROM json_store WHERE id=? AND scope='ISNET_BUSINESS_SETTINGS' AND main_company_slug=? AND file_name=?").bind(key,tenant,key).first<Row>();};
+  const profileCompany=(c:Context<Env>,tenant:string,partyId:string)=>c.env.DB.prepare("SELECT address FROM companies WHERE main_company_slug=? AND id=? AND deleted_at IS NULL AND is_active=1 LIMIT 1").bind(tenant,partyId).first<Row>();
+  app.get("/api/e-belge/operator-party-defaults",async c=>{
+    const a=await operatorAccess(c,"GET");if(!a)return c.json(err("FORBIDDEN","Firma erişimi gerekli."),403);
+    const partyId=clean(c.req.query("partyId"));const company=partyId?await profileCompany(c,a.tenant,partyId):null;
+    if(!company)return c.json(err("PARTY_NOT_FOUND","Seçili cari doğrulanamadı."),404);
+    try{
+      const [row,settings]=await Promise.all([workflowRow(c,a.tenant),readSettings(c,a.tenant)]);
+      const view=partyDefaultsView(row?JSON.parse(row.data):{},partyId,dispatchDefaultsFromRecords(settings.carrier,company.address,true));
+      c.header("Cache-Control","private, no-store");return c.json({ok:true,data:{mainCompanySlug:a.tenant,partyId,...view,canManage:canManagePolicy(a.role)}});
+    }catch{return c.json(err("DEFAULTS_REVIEW_REQUIRED","Cari varsayılanı okunamadı veya çakışıyor."),409)}
+  });
+  app.put("/api/e-belge/operator-party-defaults",async c=>{
+    const body=await c.req.json<Row>().catch(()=>null);if(!body)return c.json(err("INVALID_BODY","Varsayılan ayarlar gerekli."),400);
+    const a=await operatorAccess(c,"PUT",body);if(!a||!canManagePolicy(a.role))return c.json(err("FORBIDDEN","Firma yönetimi yetkisi gerekli."),403);
+    const partyId=clean(body.partyId),company=partyId?await profileCompany(c,a.tenant,partyId):null;
+    if(!company)return c.json(err("PARTY_NOT_FOUND","Seçili cari doğrulanamadı."),404);
+    if(typeof body.version!=="string")return c.json(err("DEFAULTS_INVALID","Profil sürümü gerekli."),400);
+    try{
+      const row=await workflowRow(c,a.tenant),key="workflow-defaults:"+a.tenant,version=crypto.randomUUID(),now=new Date().toISOString();
+      const next=replacePartyDefault(row?JSON.parse(row.data):{},partyId,body.version,body.defaults,version,crypto.randomUUID()),data=JSON.stringify(next);
+      const result=row?await c.env.DB.prepare("UPDATE json_store SET data=?,updated_at=? WHERE id=? AND scope='ISNET_BUSINESS_SETTINGS' AND main_company_slug=? AND file_name=? AND data=?").bind(data,now,key,a.tenant,key,row.data).run():await c.env.DB.prepare("INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) VALUES(?,'ISNET_BUSINESS_SETTINGS',?,?,?,?,?) ON CONFLICT(id) DO NOTHING").bind(key,a.tenant,key,data,now,now).run();
+      if(!result.meta.changes)return c.json(err("DEFAULTS_CONFLICT","Profil değişti. Yeniden okuyup düzenleyin."),409);
+      const saved=await workflowRow(c,a.tenant);if(saved?.data!==data)return c.json(err("DEFAULTS_CONFLICT","Kayıt yeniden doğrulanamadı. Yeniden okuyun."),409);
+      const settings=await readSettings(c,a.tenant);
+      c.header("Cache-Control","private, no-store");return c.json({ok:true,data:{mainCompanySlug:a.tenant,partyId,...partyDefaultsView(JSON.parse(saved.data),partyId,dispatchDefaultsFromRecords(settings.carrier,company.address,true)),canManage:true}});
+    }catch(e){const conflict=(e as Error).message==="DEFAULTS_CONFLICT";return c.json(err(conflict?"DEFAULTS_CONFLICT":"DEFAULTS_INVALID",conflict?"Profil değişti veya çakışıyor. Yeniden okuyun.":"Varsayılan ayarlar doğrulanamadı."),conflict?409:400)}
   });
   app.get("/api/e-belge/operator-companies",async c=>{
     const a=await operatorAccess(c,"GET");if(!a)return c.json(err("FORBIDDEN","Firma yetkisi doğrulanamadı."),403);
