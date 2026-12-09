@@ -11,7 +11,7 @@ test("original source XML binds real UBL line ID, identity, parties and exact ca
  for(const bad of [xml().replace("5000.000","4000"),xml().replace("Model A","Model B"),xml().replace('unitCode="C62"','unitCode="KGM"'),xml(true),xml().replace(id,"bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee")])assert.throws(()=>verifySourceOriginal(row,bad,lines,"INCOMING",sender,receiver));
  assert.throws(()=>verifySourceOriginal(row,xml(),[{...lines[0],line_no:2}],"INCOMING",sender,receiver));
 });
-const payload=(q:string,kind="INVOICE")=>JSON.stringify({partyId:"p",issueDate:"2026-12-09",scenario:kind==="DISPATCH"?"TEMELIRSALIYE":"TEMELFATURA",currency:"TRY",lines:[{sourceDocumentId:"source",sourceLineId:"source-line",description:"Model A",quantity:q,unit:"C62",price:"1",vatRate:"20"}]});
+const payload=(q:string,kind="INVOICE")=>JSON.stringify({partyId:"p",issueDate:"2026-12-09",scenario:kind==="DISPATCH"?"TEMELIRSALIYE":"TEMELFATURA",currency:"TRY",dispatchDate:"2026-12-09",dispatchTime:"12:00",deliveryAddress:"Sentetik adres",driver:"Test Driver",plate:"TEST",lines:[{sourceDocumentId:"source",sourceLineId:"source-line",description:"Model A",quantity:q,unit:"C62",price:"1",vatRate:"20"}]});
 function mock(out:boolean,eligible=true){
  const db={prepare:(sql:string)=>({bind:(...args:any[])=>({first:async()=>sql.startsWith("SELECT 1")?(eligible?{ok:1}:null):{...row,direction:out?"OUTGOING":"INCOMING",document_type:out?"GIDEN_IRSALIYE":"GELEN_IRSALIYE"},all:async()=>({results:lines})})})} as unknown as Cloudflare.Env["DB"];
  return db;
