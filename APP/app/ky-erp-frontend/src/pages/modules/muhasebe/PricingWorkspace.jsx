@@ -7,6 +7,7 @@ import PricingMailWorklist from "./PricingMailWorklist.jsx";
 import PricingVerbalReview from "./PricingVerbalReview.jsx";
 import PricingMailCandidateLink from "./PricingMailCandidateLink.jsx";
 import PricingCaseSources from "./PricingCaseSources.jsx";
+import PricingXlsxAttachments from "./PricingXlsxAttachments.jsx";
 const base="/muhasebe/pricing";
 const unwrap=r=>r?.data?.data??r?.data??r;
 const arr=r=>Array.isArray(r)?r:[];
@@ -65,6 +66,7 @@ function MailSources({tenant}){
       {preview?<section className="prw-panel"><strong>İnceleme adayları — kesin fiyat/onay değil</strong><p>Mailin yeni metni ile geçmiş alıntıları ayrıştırılarak doğrulanmadı. Hiçbir fiyat kaydı oluşturulmadı.</p><p>{arr(preview.issues).join(" · ")}</p>{preview.hasAttachments?<p>Ekler mevcut; bu işlem ekleri açmadı.</p>:null}
         {preview.tables.map(t=><section key={t.index}><h3>Tablo {t.index}</h3><p>{arr(t.issues).join(" · ")}</p><div className="prw-scroll"><table><thead><tr><th>Model / PLM</th><th>Varyant</th><th>Adet</th><th>Teknik</th><th>Tur / fiyat adayları</th><th>Kontrol</th><th>Kaynak bağlantısı</th></tr></thead><tbody>{arr(t.rows).map(r=><tr key={r.sourceRow}><td>{r.model} · {r.plm||"—"}</td><td>{r.variant||"—"}</td><td>{r.quantity??"Belirsiz"}</td><td>{r.technique||r.detail||"—"}</td><td>{arr(r.cells).map(c=><div key={c.column}>Tur {c.round??"?"} · {c.operation} · {c.raw||"Boş"}{c.amount!==null?" ("+displayPrice(c.amount)+")":""}</div>)}</td><td>{arr(r.issues).join(" · ")}</td><td><PricingMailCandidateLink key={detail.id+":"+t.index+":"+r.sourceRow} tenant={tenant} account={account} message={detail.id} table={t.index} row={r}/></td></tr>)}</tbody></table></div></section>)}
         {!preview.tables.length?<p>Yapısal olarak okunabilen tablo bulunamadı.</p>:null}</section>:null}
+      <PricingXlsxAttachments key={account+":"+detail.id} tenant={tenant} account={account} message={detail.id}/>
       <pre className="prw-mail-text">{detail.body_text||"Düz metin mevcut değil. Ekler bu önizlemede ayrıştırılmadı."}</pre></KyRecordDialog>:null}
   </section>;
 }

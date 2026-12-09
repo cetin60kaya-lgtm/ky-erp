@@ -7,6 +7,8 @@ import {microsoftDeltaPageState,microsoftDeltaSafeUrl,microsoftDeltaComplete} fr
 import {invoiceMailDocumentFromFile,invoiceMailDispatchKey,invoiceMailLegacyKeyPrefix} from "./invoice-mail-model-evidence.ts";
 import {ingestIncomingMailDispatch} from "./e-belge-center-cloud";
 import {accountingAccess,accountingTenantReadAllowed} from "./accounting-access-policy";
+import {previewPricingXlsx,PRICING_XLSX_LIMIT} from "./pricing-xlsx-preview.ts";
+import {pricingMailFolderAllowed} from "./pricing-mail-worklist.ts";
 
 type AnyRow = Record<string, any>;
 
@@ -588,6 +590,31 @@ export function registerMicrosoftMailRoutes(app:any){
     const headers=new Headers({"Content-Type":text(row.mime_type)||"application/octet-stream","Cache-Control":"private, no-store"});
     headers.set("Content-Disposition",`attachment; filename*=UTF-8''${encodeURIComponent(text(row.file_name)||"ek")}`);
     return new Response(bytes,{status:200,headers});
+  });
+
+  // Explicit user inspection of a bounded XLSX attachment. Only Graph GET; no mark-read or file write.
+  app.get("/api/mail/messages/:messageId/attachments/:attachmentId/pricing-preview/microsoft",async(c:any)=>{
+    const a:any=await currentAccess(c);if(a.error)return a.error;const{current,tenant}=a;
+    c.header("Cache-Control","private, no-store");
+    const requested=[text(c.req.query("mainCompanySlug")),text(c.req.header("X-KYERP-Tenant-Slug"))].filter(Boolean);
+    if(!requested.length||requested.some(x=>x!==tenant)||["DENETIM","PERSONNEL"].includes(upper(current.role))||!perm(current)||!accountingAccess(current,"GET",c.req.path)||!accountingTenantReadAllowed(current,tenant))return c.json(err("PRICING_MAIL_FORBIDDEN","Mail ve muhasebe görüntüleme yetkisi gerekli."),403);
+    const messageId=text(c.req.param("messageId")),attachmentId=text(c.req.param("attachmentId")),accountId=text(c.req.query("accountId"));
+    const row=await c.env.DB.prepare("SELECT ma.*,m.provider_message_id,m.account_id,f.folder_type,f.name folder_name FROM mail_attachments ma JOIN mail_messages m ON m.main_company_slug=ma.main_company_slug AND m.id=ma.message_id JOIN mail_folders f ON f.main_company_slug=m.main_company_slug AND f.account_id=m.account_id AND f.id=m.folder_id WHERE ma.main_company_slug=? AND ma.message_id=? AND ma.id=? AND m.account_id=? AND COALESCE(ma.is_inline,0)=0").bind(tenant,messageId,attachmentId,accountId).first();
+    const account=await accountForUser(c,current,tenant,accountId);
+    if(!account||account.provider_type!=="MICROSOFT_365"||account.account_type!=="PERSONAL"||account.status!=="ACTIVE"||account.approval_status!=="APPROVED"||Number(account.provider_connected)!==1)return c.json(err("PRICING_MAIL_FORBIDDEN","Onaylı kişisel Outlook hesabı gerekli."),403);
+    const size=Number(row?.size_bytes);
+    if(!row||!pricingMailFolderAllowed(row.folder_type,row.folder_name)||!text(row.provider_message_id)||!text(row.provider_attachment_id)||!Number.isSafeInteger(size)||size<=0||size>PRICING_XLSX_LIMIT||!/\.xlsx$/i.test(text(row.file_name)))return c.json(err("PRICING_XLSX_REVIEW","Yalnız izinli klasördeki 2 MB'a kadar XLSX eki incelenir."),422);
+    try{
+      const meta=JSON.parse(text(row.provider_metadata)||"{}");if(meta.removed)throw Error();
+      const token=(await usableToken(c,tenant,account)).text;
+      const payload=(await graphJson(mailboxBase(account)+"/messages/"+encodeURIComponent(text(row.provider_message_id))+"/attachments/"+encodeURIComponent(text(row.provider_attachment_id)),token)).payload;
+      const encoded=text(payload.contentBytes).replace(/\s+/g,"");
+      if(text(payload.id)!==text(row.provider_attachment_id)||text(payload.name)!==text(row.file_name)||Number(payload.size)!==size||!encoded||encoded.length>Math.ceil(PRICING_XLSX_LIMIT/3)*4)throw Error();
+      const bytes=Uint8Array.from(atob(encoded),ch=>ch.charCodeAt(0));if(bytes.length!==size)throw Error();
+      const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");
+      const preview=await previewPricingXlsx(bytes);
+      return c.json({ok:true,data:{messageId,accountId,attachmentId,sourceDigest:digest,...preview}});
+    }catch{return c.json(err("PRICING_XLSX_REVIEW","Ek kaynağı veya çalışma kitabı doğrulanamadı; elle inceleme gerekli."),422);}
   });
 
   // On-demand, hash-based verification of historical Outlook SENT PDF attachments.
