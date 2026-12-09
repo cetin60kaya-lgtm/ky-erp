@@ -179,7 +179,12 @@ export function registerFileHubRoutes(app: Hono<AppEnv>) {
 
   app.get("/api/file-hub/files", async c => {
     if(!await requireUser(c)) return c.json(err("UNAUTHORIZED","Oturum gerekli."),401); const slug=slugOf(c),q=text(c.req.query("q")),status=upper(c.req.query("status")),take=Math.min(500,Math.max(1,Number(c.req.query("take")||100))),offset=Math.min(1000000,Math.max(0,Math.floor(Number(c.req.query("offset")||0)||0)));
-    const where=["a.main_company_slug=?",currentIndexAssetPredicate],args:any[]=[slug]; if(q){where.push("(a.file_name LIKE ? OR a.logical_key LIKE ? OR l.relative_path LIKE ?)"); const like=`%${q}%`; args.push(like,like,like);} if(status){where.push("a.status=?");args.push(status);}
+    const connectionId=text(c.req.query("connectionId")),relation=upper(c.req.query("relation"));
+    if(relation&&!["LINKED","UNLINKED"].includes(relation))return c.json(err("INVALID_RELATION_FILTER","Geçersiz ilişki filtresi."),422);
+    const where=["a.main_company_slug=?",currentIndexAssetPredicate],args:any[]=[slug];
+    if(connectionId){where.push("l.storage_connection_id=?");args.push(connectionId);}
+    if(relation)where.push((relation==="UNLINKED"?"NOT ":"")+"EXISTS(SELECT 1 FROM file_hub_relations rf WHERE rf.main_company_slug=a.main_company_slug AND rf.file_asset_id=a.id)");
+    if(q){where.push("(a.file_name LIKE ? OR a.logical_key LIKE ? OR l.relative_path LIKE ?)"); const like=`%${q}%`; args.push(like,like,like);} if(status){where.push("a.status=?");args.push(status);}
     const whereSql=where.join(" AND ");
     const totalRow=await c.env.DB.prepare(`SELECT COUNT(DISTINCT a.id) total FROM file_hub_assets a ${preferredIndexLocationJoin} WHERE ${whereSql}`).bind(...args).first<Row>();
     const total=Number(totalRow?.total||0);
