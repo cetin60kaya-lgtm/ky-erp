@@ -156,9 +156,15 @@ export async function readOfficeArchiveTask(task,fetcher=fetch){
   if(root.local!==type||root.uri!==ubl+type+"-2"||scalar(root,"UUID",ubl+"CommonBasicComponents-2").toLowerCase()!==ettn)fail("DOCUMENT_IDENTITY_INVALID");
   form.set("xml",new Blob([xb],{type:"application/xml"}),"original.xml");
   if(task.reconcile===true){
+   if(source==="ARCHIVE_OUT"){
+    const status=scalar(n,"Status",M);if(!/^[A-Za-z0-9_]{1,80}$/.test(status))fail("DOCUMENT_STATUS_INVALID");form.set("providerStatus",status);
+    for(const [field,name] of [["ApprovalStatus","archiveApprovalStatus"],["ReportSendingStatus","archiveReportStatus"],["SendingStatus","archiveSendingStatus"]]){const v=scalar(n,field,M);if(!/^[A-Za-z0-9_]{1,80}$/.test(v))fail("DOCUMENT_STATUS_INVALID");form.set(name,v)}
+    for(const [field,name] of [["IsCanceled","archiveCanceled"],["IsContested","archiveContested"]]){const v=scalar(n,field,M);if(!["true","false","1","0"].includes(v))fail("DOCUMENT_STATUS_INVALID");form.set(name,v==="true"||v==="1"?"true":"false")}
+   }else{
    const status=scalar(n,"Status",M),detail=scalar(n,"DetailStatus",M);
    if(!/^[A-Za-z0-9_]{1,80}$/.test(status)||!/^[A-Za-z0-9_]{1,80}$/.test(detail))fail("DOCUMENT_STATUS_INVALID");
    form.set("providerStatus",status);form.set("providerDetailStatus",detail);
+   }
   }
   let pb=null,pdfState="INVALID";const pdfNodes=nodes(n,base+"Pdf",M);
   try{if(pdfNodes.length===0)pdfState="MISSING";else if(pdfNodes.length===1&&!pdfNodes[0].children.length){const raw=pdfNodes[0].text.trim();if(!raw)pdfState="MISSING";else{pb=decodeFile(raw);if(pb&&pb.length+xb.length<=8*1024*1024&&/^%PDF-\d\.\d/.test(pb.subarray(0,8).toString("ascii"))){form.set("pdf",new Blob([pb],{type:"application/pdf"}),"original.pdf");pdfState="AVAILABLE"}}}}catch{/* Invalid is not missing. */}
