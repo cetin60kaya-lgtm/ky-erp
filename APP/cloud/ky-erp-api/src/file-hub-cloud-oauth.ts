@@ -1847,6 +1847,45 @@ export function registerFileHubCloudOauthRoutes(app: Hono<AppEnv>) {
     } catch (error: any) { return c.json(err(text(error?.code) || "FOLDER_LIST_FAILED", text(error?.message) || "Klasörler alınamadı."), Number(error?.status) || 502); }
   });
 
+  // Explicit owner action within the existing approved Google Drive connection.
+  // This creates only a folder; it never changes a binding, index, file or permission.
+  app.post("/api/file-hub/cloud/connections/:id/folders", async (c) => {
+    const b=await bodyOf(c),gate=await assertCompanyOwner(c,b); if(gate.error)return gate.error;
+    const slug=gate.slug!,connectionId=c.req.param("id"),parentId=text(b.parentId),name=text(b.name);
+    if(!parentId||!name||name.length>120||name==="."||name===".."||/[\\/\\\\\x00-\x1f\x7f]/.test(name))
+      return c.json(err("FOLDER_NAME_INVALID","Tek bir geçerli alt klasör adı girin."),422);
+    try {
+      const {link,accessToken}=await connectionAccount(c,slug,connectionId);
+      if(upper(link.provider_type)!=="GOOGLE_DRIVE"||Number(link.is_active)!==1||upper(link.sync_mode)!=="CLOUD_API")
+        return c.json(err("FOLDER_CREATE_UNSUPPORTED","Yalnız aktif Google Drive servisi için klasör oluşturulabilir."),409);
+      const configuredRoot=text(link.remote_root_id)||"root";
+      const rootId=configuredRoot==="root"?text((await providerJson("https://www.googleapis.com/drive/v3/files/root?fields=id",accessToken)).id):configuredRoot;
+      const actualParent=parentId==="root"?rootId:parentId;
+      if(parentId==="root"&&configuredRoot!=="root")return c.json(err("FOLDER_OUTSIDE_ROOT","Servis dışı klasör."),403);
+      const parentPath=await googleRelativeFolderPath(accessToken,actualParent,rootId,new Map());
+      if(parentPath===null)return c.json(err("FOLDER_OUTSIDE_ROOT","Servis dışı klasör."),403);
+      const parent=await providerJson("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(actualParent)+"?fields=id,mimeType,trashed,capabilities(canAddChildren)&supportsAllDrives=true",accessToken);
+      if(text(parent.id)!==actualParent||parent.trashed||parent.mimeType!=="application/vnd.google-apps.folder"||parent.capabilities?.canAddChildren!==true)
+        return c.json(err("FOLDER_WRITE_FORBIDDEN","Sağlayıcı klasör oluşturma iznini doğrulamadı."),403);
+      const lookup=async()=>{
+        const q="'"+googleQueryValue(actualParent)+"' in parents and name='"+googleQueryValue(name)+"' and trashed=false";
+        const params=new URLSearchParams({q,fields:"nextPageToken,incompleteSearch,files(id,name,mimeType,parents,trashed)",pageSize:"100",spaces:"drive",supportsAllDrives:"true",includeItemsFromAllDrives:"true"});
+        const data=await providerJson("https://www.googleapis.com/drive/v3/files?"+params,accessToken);
+        if(data.nextPageToken||data.incompleteSearch||!Array.isArray(data.files))throw Error("FOLDER_LOOKUP_UNVERIFIED");
+        return data.files;
+      };
+      const before=await lookup();
+      const valid=(rows)=>rows.length===1&&rows[0].mimeType==="application/vnd.google-apps.folder"&&Array.isArray(rows[0].parents)&&rows[0].parents.length===1&&rows[0].parents[0]===actualParent&&rows[0].name===name&&!rows[0].trashed;
+      if(before.length&&!valid(before))return c.json(err("FOLDER_NAME_CONFLICT","Aynı isimde dosya veya birden fazla klasör var; otomatik işlem yapılmadı."),409);
+      if(valid(before))return c.json({ok:true,data:{id:before[0].id,name,path:parentPath?parentPath+"/"+name:name,reused:true}});
+      // No automatic retry of a potentially committed provider write.
+      const made=await providerJson("https://www.googleapis.com/drive/v3/files?fields=id,name&supportsAllDrives=true",accessToken,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name,mimeType:"application/vnd.google-apps.folder",parents:[actualParent]})});
+      const after=await lookup();
+      if(!valid(after)||text(after[0].id)!==text(made.id))return c.json(err("FOLDER_CREATE_UNVERIFIED","Klasör oluşturma sonucu kesinleşmedi. Listeyi yenileyin; tekrar oluşturmayın."),409);
+      return c.json({ok:true,data:{id:made.id,name,path:parentPath?parentPath+"/"+name:name,reused:false}},201);
+    }catch{return c.json(err("FOLDER_CREATE_UNVERIFIED","Klasör işlemi doğrulanamadı. Klasör listesini yenileyin; körlemesine tekrar oluşturmayın."),502)}
+  });
+
   app.get("/api/file-hub/cloud/sharepoint/sites", async (c) => {
     const user = await currentUser(c); if (!user) return c.json(err("UNAUTHORIZED", "Oturum gerekli."), 401);
     const slug = companySlug(c), accountId = text(c.req.query("accountId")), q = text(c.req.query("q"));
