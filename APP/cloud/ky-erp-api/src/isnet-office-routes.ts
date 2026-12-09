@@ -277,7 +277,7 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
    const form=await new Response(bytes,{headers:{"Content-Type":ct}}).formData();
    for(const k of ["jobId","source","ettn","fence","result","xml","pdf","pdfState","errorCode","providerStatus","providerDetailStatus","qrText","qrPdfSha256"])if(form.getAll(k).length>1)return c.json(error("ARCHIVE_FORM_INVALID"),400);
    if(await isLiveReconcileTask(c.env.DB,d.tenant,form.get("jobId"))){
-    const result=await acceptLiveReconcileOriginal(c.env.DB,c.env.FILES,lease,form,input=>ingestVerifiedOfficeEBelge(c,d.tenant,input));
+    const result=await acceptLiveReconcileOriginal(c.env.DB,c.env.FILES,lease,form,input=>ingestVerifiedOfficeEBelge(c,d.tenant,input),Date.now(),async asset=>(await readFileHubAssetForMail(c,d.tenant,asset,8*1024*1024)).bytes);
     if(result.state==="COMPLETE"&&result.canonicalPdf&&result.documentId)c.executionCtx.waitUntil(processLiveDocumentArchive(c,d.tenant,result.documentId).catch(()=>{}));
     return c.json({ok:true,data:{job:{state:result.state}}});
    }
