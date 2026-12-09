@@ -32,5 +32,15 @@ Repeat: yeni ticari iş kimliği + önceki iş bağlantısı; eski atama referan
 9. Fatura eki eksik, yanlış tedarikçiye ait irsaliye, iptal talebi, mükerrer gönderim; gerçek belge ve durum doğrulaması zorunlu.
 10. Aynı model birden çok fatura, kalan adet, varyant ve tekrar iş; tek model kimliği altında ayrı ticari iş/sipariş ve kalemler.
 
+## Fiyatı veren, onaylayan, atayan ve görüşme kaydı — kullanıcı kararı
+
+- Son teklif, son müşteri onayı ve son atama fiyatı üç ayrı gösterimdir. Fiyatı veren (HKN veya müşteri), bizim görüşen kişi, müşteri muhatabı, karar veren yetkili, atayan kişi ve ERP kaydını yapan oturum kullanıcısı ayrı roller; bilinmeyen kişiyi tahmin etme. Firma/departman ilişkisi işlem tarihindeki kanıta dayanır.
+- Mailde açık fiyat onayı ile fiyat içeren atama ayrı kanıt türüdür. Yetkili tarafından açık atama fiyatı iletilirse bu fiyat atama kaynaklı kabul olarak gösterilir; bağımsız bir önceki fiyat onayı uydurulmaz. Fiyatsız atama varsa atama bilgisi korunur, son fiyat ayrıca doğrulanır.
+- Telefon veya yüz yüze görüşme için tek hızlı orta modal: model/sipariş seçili gelir; fiyat, bizim görüşen, karşı taraf (firma/departman/kişi), fiyatı veren, onaylayan (farklıysa seç), tarih/saat, kısa not ve sonuç. Oturum kullanıcısı ve kayıt zamanı otomatik. Aynı muhatap/veren/onaylayan ise tek seçim tekrar kullanılır. Sonuçlar: fiyat verildi/alındı, görüşülüyor, fiyat onaylandı, reddedildi, sözlü atama bildirildi.
+- Yetkisi teyit edilmiş müşteri muhatabından alınan telefon fiyat onayı atama gelmeden de geçerli sözlü fiyat onayı olarak takip edilebilir. Sözlü onay yazılı atama/otomatik fatura değildir. Telefonla atama bildirimi ayrı görünür; yazılı atama kanıtı varsa ilişkilendirilir. Onay belirsizse inceleme; görüşme kaydı gerçek görüşme yapıldığını iddia eden kullanıcı beyanıdır, otomatik ses kaydı yoktur.
+- Fiyat miktarı, birim, para birimi, KDV, teknik kapsam, sipariş ve varsa geçerlilik koşullarıyla bağlanır. Sonradan değişiklik yeni olaydır; eski onay veya konuşma silinmez. Çelişkili son onay/atama incelemeye düşer. Teklif/onay/atama birbirini sessizce geçersiz kılmaz.
+- Kişi ve yetki, tenant kapsamı ve kanıt doğrulaması eventual API tarafından yapılır; istemciden CONFIRMED veya recordedBy güvenilmez. İç görüşme notu müşteriye gönderilmez. Müşteri teklif tasarımı halen açık.
+- İzole karar çekirdeği ve altı sentetik test eklendi; 26 fiyatlandırma birim testi geçti. Gerçek müşteri rehberi bağlantısı, D1/API, hızlı modal ve uçtan uca kabul henüz yok.
+
 ## Açık kapılar
 Mail örneklem araştırması yapıldı; tüm arşiv taraması ve on modelin gerçek fatura XML/PDF satırlarıyla uçtan uca mutabakatı henüz tamamlanmadı. Repeat/fiyat farkı için belirli gerçek zincir doğrulanmadı. Bu dosya önerilen ürün sözleşmesidir, canlı özellik veya kabul kanıtı değildir.
