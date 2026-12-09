@@ -2,7 +2,7 @@
   "name": "KY ERP PRO · Güvenlik ve Yönetim",
   "short_name": "KY ERP PRO",
   "id": "/guvenlik/",
-  "description": "Tek mobil uygulama: güvenli telefon onayları, yetkili ERP modülleri ve sistem sahibi yönetimi",
+  "description": "PC, tablet ve telefon: güvenli cihaz onayları, yetkili ERP modülleri ve sistem sahibi yönetimi",
   "lang": "tr",
   "dir": "ltr",
   "start_url": "/guvenlik/",
@@ -12,7 +12,7 @@
     "standalone",
     "minimal-ui"
   ],
-  "orientation": "portrait-primary",
+  "orientation": "any",
   "background_color": "#eef4fb",
   "theme_color": "#10284d",
   "categories": [
