@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { apiGet, apiPatch } from "../../../utils/api";
+import { apiGet, apiPatch, apiPost } from "../../../utils/api";
 import KyRecordDialog from "../../../components/shared/KyRecordDialog";
 
 export default function CompanyContactsDialog({tenant,company,onClose}){
@@ -21,12 +21,14 @@ export default function CompanyContactsDialog({tenant,company,onClose}){
   },[path,tenant,company.id]);
   useEffect(()=>{void refresh();return ()=>{generation.current+=1;};},[refresh]);
   function choose(p){setNotice("");setError("");setEdit({id:p.id,updatedAt:p.updatedAt,email:p.email,departmentCode:p.departmentCode,patch:{firstName:p.firstName,lastName:p.lastName,phone:p.phone,recipientKind:p.recipientKind,active:p.active}});}
+  function create(){setNotice("");setError("");setEdit({id:"",patch:{firstName:"",lastName:"",phone:"",recipientKind:"TO",active:true,email:"",departmentCode:department}});}
   function change(key,value){setEdit(v=>({...v,patch:{...v.patch,[key]:value}}));}
   async function save(){
     if(!edit||saving||!data?.companyActive)return;
     setSaving(true);setError("");setNotice("");
     try{
-      await apiPatch(path+"/"+encodeURIComponent(edit.id),{mainCompanySlug:tenant,expectedUpdatedAt:edit.updatedAt,patch:edit.patch});
+      if(edit.id)await apiPatch(path+"/"+encodeURIComponent(edit.id),{mainCompanySlug:tenant,expectedUpdatedAt:edit.updatedAt,patch:edit.patch});
+      else await apiPost(path,{mainCompanySlug:tenant,contact:edit.patch});
       setEdit(null);setNotice("Kişi kaydedildi.");await refresh();
     }catch(e){setError(e?.message||"Kişi kaydedilemedi.");}
     finally{setSaving(false);}
@@ -38,10 +40,11 @@ export default function CompanyContactsDialog({tenant,company,onClose}){
       <p>Mevcut fatura maili kişi kayıtları kullanılır. Yalnız kesin eşleşen kişiler gösterilir; bu işlem mail göndermez.</p>
       {notice?<p role="status" className="ccw-notice">{notice}</p>:null}
       {error?<p role="alert" className="ccw-error">{error}</p>:null}
-      <div className="ccw-actions"><label>Departman<select value={department} disabled={loading||saving||Boolean(edit)} onChange={e=>setDepartment(e.target.value)}><option value="">Tüm departmanlar</option>{departments.map(d=><option key={d}>{d}</option>)}</select></label><button type="button" disabled={loading||saving||Boolean(edit)} onClick={()=>void refresh()}>Yenile</button></div>
+      <div className="ccw-actions"><label>Departman<select value={department} disabled={loading||saving||Boolean(edit)} onChange={e=>setDepartment(e.target.value)}><option value="">Tüm departmanlar</option>{departments.map(d=><option key={d}>{d}</option>)}</select></label><button type="button" disabled={loading||saving||Boolean(edit)} onClick={()=>void refresh()}>Yenile</button><button type="button" className="primary" disabled={loading||saving||Boolean(edit)||!data?.companyActive} onClick={create}>+ Yeni Kişi</button></div>
       {data&&!data.companyActive?<p>Firma pasif; kayıtlar salt okunur.</p>:null}
       {loading?<p role="status">Kişiler yükleniyor…</p>:data?<div className="ccw-table-wrap"><table><thead><tr><th>Departman</th><th>Kişi</th><th>E-posta</th><th>Telefon</th><th>Alıcı</th><th>Durum</th><th>İşlem</th></tr></thead><tbody>{contacts.filter(p=>!department||p.departmentCode===department).map(p=><tr key={p.id}><td>{p.departmentCode}</td><td>{p.firstName} {p.lastName}</td><td>{p.email}</td><td>{p.phone||"—"}</td><td>{p.recipientKind}</td><td>{p.active?"Aktif":"Pasif"}</td><td><button type="button" disabled={saving||Boolean(edit)||!data.companyActive} onClick={()=>choose(p)}>Düzenle</button></td></tr>)}</tbody></table>{!contacts.length?<p>Kesin eşleşmiş kişi bulunamadı.</p>:null}</div>:null}
-      {edit?<section className="ccw-section"><header><h3>Kişi düzenle</h3><button type="button" disabled={saving} onClick={()=>setEdit(null)}>Vazgeç</button></header><p>{edit.departmentCode} · {edit.email}</p><div className="ccw-form-grid">
+      {edit?<section className="ccw-section"><header><h3>{edit.id?"Kişi düzenle":"Yeni kişi ve departman"}</h3><button type="button" disabled={saving} onClick={()=>setEdit(null)}>Vazgeç</button></header>{edit.id?<p>{edit.departmentCode} · {edit.email}</p>:null}<div className="ccw-form-grid">
+        {!edit.id?<><label>Departman kodu<input disabled={saving} maxLength={40} value={edit.patch.departmentCode} onChange={e=>change("departmentCode",e.target.value)} placeholder="150-2 veya PLANLAMA"/></label><label>E-posta<input type="email" disabled={saving} value={edit.patch.email} onChange={e=>change("email",e.target.value)}/></label></>:null}
         <label>Ad<input disabled={saving} value={edit.patch.firstName} onChange={e=>change("firstName",e.target.value)}/></label>
         <label>Soyad<input disabled={saving} value={edit.patch.lastName} onChange={e=>change("lastName",e.target.value)}/></label>
         <label>Telefon<input disabled={saving} value={edit.patch.phone} onChange={e=>change("phone",e.target.value)}/></label>

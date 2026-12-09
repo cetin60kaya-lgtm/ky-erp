@@ -19,10 +19,12 @@ export function projectCompanyContacts(tenant:string,companies:readonly Row[],al
     let d:Row;try{const value=JSON.parse(text(row.data));if(!value||typeof value!=="object"||Array.isArray(value))throw Error();d=value;}catch{invalid++;continue;}
     const ids=names.get(nameKey(d.customerName));if(!ids||ids.size!==1){unresolved++;continue;}
     const companyId=[...ids][0],company=byId.get(companyId)!;
+    // Explicitly linked rows must never follow a reassigned company name/alias.
+    const linked=text(d.companyId);if(Object.prototype.hasOwnProperty.call(d,"companyId")&&(!linked||linked!==companyId)){unresolved++;continue;}
     const email=emailKey(d.email),departmentCode=text(d.groupCode).replace(/\s+/g,"");
     const firstName=text(d.firstName),lastName=text(d.lastName),id=text(row.file_name),kind=text(d.recipientKind).toUpperCase();
     if(!id||!emailValid(email)){invalid++;continue;}
-    const valid=Boolean(firstName&&lastName&&/^\d{2,4}(?:-\d{1,3})?$/.test(departmentCode)&&["TO","CC"].includes(kind));
+    const valid=Boolean(firstName&&lastName&&(linked?/^[A-Z0-9][A-Z0-9_-]{0,39}$/.test(departmentCode):/^\d{2,4}(?:-\d{1,3})?$/.test(departmentCode))&&["TO","CC"].includes(kind));
     const active=Number(company.is_active)===1&&d.active===true;
     staged.push({contact:{id,companyId,companyName:text(company.name),departmentCode,firstName,lastName,email,recipientKind:kind==="CC"?"CC":"TO"},active,valid});
   }

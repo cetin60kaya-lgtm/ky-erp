@@ -3,7 +3,7 @@ import type {Hono,Context} from "hono";
 import {getAuthenticatedUser} from "./auth-cloud";
 import {accountingAccess,accountingTenantReadAllowed} from "./accounting-access-policy";
 import {projectCompanyContacts} from "./company-contact-directory.ts";
-import {managedCompanyContacts,contactPresentationEdit} from "./company-contact-management.ts";
+import {managedCompanyContacts,contactPresentationEdit,prepareCompanyContact} from "./company-contact-management.ts";
 type Env={Bindings:Cloudflare.Env;Variables:{requestId:string}};
 type Row=Record<string,unknown>;
 const text=(v:unknown)=>typeof v==="string"?v.trim():"";
@@ -42,6 +42,23 @@ export function registerCompanyContactDirectoryRoutes(app:Hono<Env>){
     const data=managedCompanyContacts(a.tenant,c.req.param("companyId")??"",d.companies,d.aliases,d.records);
     if(!data)return c.json(error("DIRECTORY_COMPANY_NOT_FOUND","Firma bulunamadı."),404);
     return c.json({ok:true,data});
+  });
+  app.post("/api/muhasebe/company-contacts/:companyId",async c=>{
+    const a=await authorize(c);if(a.failure)return a.failure;
+    const companyId=c.req.param("companyId")??"";
+    let b:Row;
+    try{const v=await c.req.json();if(!v||typeof v!=="object"||Array.isArray(v))throw Error();b=v;}catch{return c.json(error("DIRECTORY_CREATE_INVALID","Geçersiz kişi kaydı."),400);}
+    if(Object.keys(b).some(k=>!["mainCompanySlug","contact"].includes(k))||(b.mainCompanySlug!==undefined&&text(b.mainCompanySlug).toLowerCase()!==a.tenant))return c.json(error("DIRECTORY_CREATE_INVALID","Firma bağlamı geçersiz."),400);
+    const d=await directory(c,a.tenant);if(!d)return c.json(error("DIRECTORY_REVIEW_REQUIRED","Rehber sınırı aşıldı."),409);
+    let data:ReturnType<typeof prepareCompanyContact>;
+    try{data=prepareCompanyContact(a.tenant,companyId,b.contact,d.companies,d.aliases,d.records);}catch(e){
+      const code=e instanceof Error&&/^DIRECTORY_[A-Z_]+$/.test(e.message)?e.message:"DIRECTORY_CREATE_INVALID";
+      return c.json(error(code,"Kişi veya firma eşleşmesini kontrol edin; mevcut e-posta yeniden kaydedilmez."),422);
+    }
+    const id=crypto.randomUUID(),ts=new Date().toISOString();
+    const r=await c.env.DB.prepare("INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) SELECT ?,'MUHASEBE_INVOICE_MAIL_CONTACT',?,?,?,?,? WHERE EXISTS(SELECT 1 FROM companies WHERE id=? AND main_company_slug=? AND name=? AND is_active=1 AND deleted_at IS NULL) AND NOT EXISTS(SELECT 1 FROM json_store WHERE scope='MUHASEBE_INVOICE_MAIL_CONTACT' AND main_company_slug=? AND (NOT json_valid(data) OR LOWER(TRIM(json_extract(CASE WHEN json_valid(data) THEN data ELSE '{}' END,'$.email')))=?))").bind(crypto.randomUUID(),a.tenant,id,JSON.stringify(data),ts,ts,companyId,a.tenant,data.customerName,a.tenant,data.email).run();
+    if(Number(r.meta.changes)!==1)return c.json(error("DIRECTORY_CREATE_CONFLICT","Firma veya rehber değişmiş; listeyi yenileyin."),409);
+    return c.json({ok:true,data:{id,companyId}},201);
   });
   app.patch("/api/muhasebe/company-contacts/:companyId/:contactId",async c=>{
     const a=await authorize(c);if(a.failure)return a.failure;
