@@ -78,7 +78,7 @@ export function buildArchiveProdUbl(x:Omit<Input,"environment"|"sourceDespatches
  if(x.environment!=="PROD"||x.kind!=="INVOICE"||x.delivery!=="KAGIT"||x.internetSale!==false||x.sender.taxNo.length!==10||x.receiver.taxNo.length!==10)throw Error("UBL_ARCHIVE_SCOPE_REQUIRED");
  if(normalizeDraft(x.draft,x.kind).scenario!=="EARSIVFATURA")throw Error("UBL_ARCHIVE_PROFILE_REQUIRED");
  if(proof?.length)officialSourceAtomicGuard("PREPARATION","PREPARATION",x.kind,JSON.stringify(x.draft),proof);
- const result=buildUnsignedOperatorUbl(x,proof,true);
+ const result=buildUnsignedOperatorUbl({...x,exemptions:[],sourceDespatches:[]},proof,true);
  if(/urn:kyerp:qa:never-send|UNSIGNED_TEST_ONLY|NOT FOR SENDING|GONDERILMEYECEK|GÖNDERİLMEYECEK|RESM[IİÎ] BELGE DEĞ[Iİ]LD[Iİ]R/i.test(result.xml))throw Error("UBL_PROD_FIXTURE_NOT_ALLOWED");
  return {...result,kind:"E_ARSIV" as const,delivery:"KAGIT" as const,validationMode:"earchive" as const};
 }
