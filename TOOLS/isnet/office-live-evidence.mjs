@@ -22,6 +22,18 @@ export function parseLiveCompanyEvidence(xml,expectedTax,kind){
  if(!/^[A-Z0-9]{3}$/.test(series))throw Error("LIVE_EVIDENCE_SERIES");
  return {senderHash:sha(expectedTax),series,companyResponseSha256:sha(xml)};
 }
+// Separate archive capability; use the live GetCompany field names, never
+// fall back to the ordinary invoice or web-sales series.
+export function parseLiveArchiveCompanyEvidence(xml,expectedTax){
+ if(typeof expectedTax!=="string"||!/^\d{10}$/.test(expectedTax))throw Error("LIVE_EVIDENCE_INPUT");
+ const n=result(xml,"GetCompany");
+ if(scalar(n,M,"VknTckn")!==expectedTax)throw Error("LIVE_EVIDENCE_COMPANY");
+ if(flag(n,"BayiMi"))throw Error("LIVE_EVIDENCE_DEALER_REVIEW");
+ if(!flag(n,"EArsivEkleyebilir"))throw Error("LIVE_EVIDENCE_ARCHIVE_PERMISSION");
+ const series=scalar(n,M,"EArsivSeri");
+ if(!/^[A-Z0-9]{3}$/.test(series))throw Error("LIVE_EVIDENCE_ARCHIVE_SERIES");
+ return {senderHash:sha(expectedTax),series,companyResponseSha256:sha(xml),companyPermissionVerified:true};
+}
 export function parseLiveReceiverEvidence(xml,expectedTax,kind,preferredTag){
  if(!tax(expectedTax)||!["E_FATURA","E_IRSALIYE"].includes(kind))throw Error("LIVE_EVIDENCE_INPUT");
  const op=kind==="E_FATURA"?"GetTaxPayer":"GetDespatchTaxPayer",n=result(xml,op),list=one(n,M,"TaxPayers");
