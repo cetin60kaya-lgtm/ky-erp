@@ -1173,6 +1173,10 @@ async function googleRelativeFolderPath(
 // Path-based legacy bindings remain readable; a new selection cannot silently
 // target a renamed folder or a duplicate sibling path.
 export async function verifySelectedGoogleBindingFolder(c:Context<AppEnv>,slug:string,connectionId:string,folderId:string,expectedPath:string){
+  const result=await inspectSelectedGoogleBindingFolder(c,slug,connectionId,folderId,expectedPath);
+  return result.folderId;
+}
+export async function inspectSelectedGoogleBindingFolder(c:Context<AppEnv>,slug:string,connectionId:string,folderId:string,expectedPath?:string){
   const {link,accessToken}=await connectionAccount(c,slug,connectionId);
   if(upper(link.provider_type)!=="GOOGLE_DRIVE"||Number(link.is_active)!==1||upper(link.sync_mode)!=="CLOUD_API")throw Error("FOLDER_CONNECTION_INVALID");
   const configured=text(link.remote_root_id)||"root";
@@ -1180,7 +1184,8 @@ export async function verifySelectedGoogleBindingFolder(c:Context<AppEnv>,slug:s
   if(!rootId||(folderId==="root"&&configured!=="root"))throw Error("FOLDER_OUTSIDE_ROOT");
   const actualId=folderId==="root"?rootId:folderId;
   const path=await googleRelativeFolderPath(accessToken,actualId,rootId,new Map());
-  if(path===null||path!==expectedPath)throw Error("FOLDER_PATH_CHANGED");
+  if(path===null)throw Error("FOLDER_OUTSIDE_ROOT");
+  if(expectedPath!==undefined&&path!==expectedPath)throw Error("FOLDER_PATH_CHANGED");
   const target=await providerJson("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(actualId)+"?fields=id,mimeType,trashed&supportsAllDrives=true",accessToken);
   if(target.id!==actualId||target.trashed||target.mimeType!=="application/vnd.google-apps.folder")throw Error("FOLDER_NOT_AVAILABLE");
   let parent=rootId;
@@ -1193,7 +1198,7 @@ export async function verifySelectedGoogleBindingFolder(c:Context<AppEnv>,slug:s
     parent=text(result.files[0].id);
   }
   if(parent!==actualId)throw Error("FOLDER_IDENTITY_CHANGED");
-  return actualId;
+  return {folderId:actualId,path};
 }
 async function runGoogleDeltaBatch(
   c: Context<AppEnv>, slug: string, connectionId: string, link: Row, accessToken: string,

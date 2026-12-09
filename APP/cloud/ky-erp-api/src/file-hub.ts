@@ -5,7 +5,7 @@ import { getAuthenticatedUser } from "./auth-cloud";
 import { canManageOwnCompanyStorage, canReadOwnCompanyStorage } from "./file-hub-company-owner-access";
 import { verifyFileHubAgentCredential } from "./file-hub-agent-auth";
 import { buildFileHubSmartDiagnostics } from "./file-hub-smart-diagnostics";
-import { verifySelectedGoogleBindingFolder } from "./file-hub-cloud-oauth";
+import { inspectSelectedGoogleBindingFolder, verifySelectedGoogleBindingFolder } from "./file-hub-cloud-oauth";
 
 type Bindings = Cloudflare.Env & { FILE_HUB_AGENT_KEY?: string };
 type Variables = { requestId: string };
@@ -41,6 +41,19 @@ const restrictedPurposes = new Set([
   "SYSTEM_LOG","BACKUP_MANIFEST","SYSTEM_REPORT","PERIODIC_MAINTENANCE",
 ]);
 
+// A binding proof is tied to the exact tenant, binding id, connection, path
+// and saved version. Older path-only bindings are never guessed from names.
+// The existing append-only audit table avoids a live schema migration.
+async function currentBindingFolderProof(c:Context<AppEnv>,slug:string,row:Row){
+  const rows=await c.env.DB.prepare(`SELECT details FROM file_hub_events
+    WHERE main_company_slug=? AND storage_connection_id=? AND event_type='BINDING_SAVED'
+      AND created_at=? AND json_extract(CASE WHEN json_valid(details) THEN details ELSE '{}' END,'$.bindingId')=?
+    LIMIT 2`).bind(slug,row.storage_connection_id,row.updated_at,row.id).all<Row>();
+  if(rows.results?.length!==1)return "";
+  const proof=json(rows.results[0].details);
+  return proof.moduleCode===row.module_code&&proof.purposeCode===row.purpose_code&&proof.rootPath===row.root_path
+    ?text(proof.verifiedFolderId):"";
+}
 export function registerFileHubRoutes(app: Hono<AppEnv>) {
   app.get("/api/file-hub/diagnostics", async c => {
     if (!await requireUser(c)) return c.json(err("UNAUTHORIZED","Oturum gerekli."),401);
@@ -100,22 +113,59 @@ export function registerFileHubRoutes(app: Hono<AppEnv>) {
 
   app.put("/api/file-hub/bindings", async c => {
     const b=await bodyOf(c),owner=await requireCompanyOwner(c,b); if(!owner) return c.json(err("COMPANY_OWNER_ONLY","Bölüm / dosya depolama yönlendirmesini yalnız firma sahibi veya kendi firmasında uygulama sahibi değiştirebilir."),403);
-    const slug=slugOf(c,b),moduleCode=upper(b.moduleCode),purposeCode=upper(b.purposeCode),connectionId=text(b.storageConnectionId),ts=now();
+    const slug=slugOf(c,b),moduleCode=upper(b.moduleCode),purposeCode=upper(b.purposeCode),connectionId=text(b.storageConnectionId),rootPath=text(b.rootPath);
     if(!moduleCode||!purposeCode||!connectionId) return c.json(err("REQUIRED","Modül, amaç ve depolama bağlantısı zorunludur."),422);
-    const conn=await c.env.DB.prepare(`SELECT id,provider_type,sync_mode FROM file_hub_connections WHERE id=? AND main_company_slug=? AND is_active=1`).bind(connectionId,slug).first<Row>(); if(!conn) return c.json(err("INVALID_CONNECTION","Aktif depolama bağlantısı bulunamadı."),422);
-    let verifiedFolderId="";
-    if(text(b.selectedFolderId)&&upper(conn.provider_type)==="GOOGLE_DRIVE"&&upper(conn.sync_mode)==="CLOUD_API"){
-      try{verifiedFolderId=await verifySelectedGoogleBindingFolder(c,slug,connectionId,text(b.selectedFolderId),text(b.rootPath))}catch{return c.json(err("FOLDER_SELECTION_CHANGED","Seçilen Drive klasörü artık aynı konumda veya tekil değil. Klasör Seç ile yeniden doğrulayın."),409)}
-    }
     try{
-      const old=await c.env.DB.prepare(`SELECT id,is_default FROM file_hub_bindings WHERE main_company_slug=? AND module_code=? AND purpose_code=?`).bind(slug,moduleCode,purposeCode).first<Row>(); const id=text(old?.id)||crypto.randomUUID();
+      const conn=await c.env.DB.prepare(`SELECT id,provider_type,sync_mode,remote_root_id FROM file_hub_connections WHERE id=? AND main_company_slug=? AND is_active=1`).bind(connectionId,slug).first<Row>();
+      if(!conn)return c.json(err("INVALID_CONNECTION","Aktif depolama bağlantısı bulunamadı."),422);
+      const old=await c.env.DB.prepare(`SELECT * FROM file_hub_bindings WHERE main_company_slug=? AND module_code=? AND purpose_code=?`).bind(slug,moduleCode,purposeCode).first<Row>();
+      if(b.expectedUpdatedAt!==undefined&&text(b.expectedUpdatedAt)!==text(old?.updated_at))
+        return c.json(err("BINDING_VERSION_CHANGED","Atama başka bir işlemde değişti. Yenileyip mevcut kaydı yeniden seçin."),409);
+      const targetChanged=!old||old.storage_connection_id!==connectionId||old.root_path!==rootPath;
+      let verifiedFolderId="";
+      if(upper(conn.provider_type)==="GOOGLE_DRIVE"&&upper(conn.sync_mode)==="CLOUD_API"){
+        const folderId=text(b.selectedFolderId)||(!targetChanged&&old?await currentBindingFolderProof(c,slug,old):"");
+        if(!folderId&&targetChanged)return c.json(err("FOLDER_SELECTION_REQUIRED","Yeni Drive hedefi için gerçek klasörü yeniden seçin."),422);
+        if(folderId){
+          try{verifiedFolderId=await verifySelectedGoogleBindingFolder(c,slug,connectionId,folderId,rootPath)}catch{return c.json(err("FOLDER_SELECTION_CHANGED","Seçilen Drive klasörü artık aynı konumda veya tekil değil. Klasör Seç ile yeniden doğrulayın."),409)}
+        }
+      }
+      const id=text(old?.id)||crypto.randomUUID();
+      // Strictly advance the saved version even for two edits within one millisecond.
+      const ts=new Date(Math.max(Date.now(),(Date.parse(text(old?.updated_at))||0)+1)).toISOString();
       const isDefault=b.isDefault==null?Number(old?.is_default||0):bool(b.isDefault,false)?1:0;
-      const change=old?c.env.DB.prepare(`UPDATE file_hub_bindings SET storage_connection_id=?,root_path=?,read_enabled=?,write_enabled=?,sync_enabled=?,is_default=?,updated_at=? WHERE id=? AND main_company_slug=?`).bind(connectionId,text(b.rootPath),bool(b.readEnabled,true)?1:0,bool(b.writeEnabled,true)?1:0,bool(b.syncEnabled,true)?1:0,isDefault,ts,id,slug)
-        :c.env.DB.prepare(`INSERT INTO file_hub_bindings(id,main_company_slug,module_code,purpose_code,storage_connection_id,root_path,read_enabled,write_enabled,sync_enabled,is_default,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).bind(id,slug,moduleCode,purposeCode,connectionId,text(b.rootPath),bool(b.readEnabled,true)?1:0,bool(b.writeEnabled,true)?1:0,bool(b.syncEnabled,true)?1:0,isDefault,ts,ts);
-      const audit=c.env.DB.prepare(`INSERT INTO file_hub_events(id,main_company_slug,storage_connection_id,file_asset_id,event_type,actor_type,actor_id,device_name,details,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)`).bind(crypto.randomUUID(),slug,connectionId,null,"BINDING_SAVED","USER",text(owner.id)||null,null,JSON.stringify({moduleCode,purposeCode,rootPath:text(b.rootPath),...(verifiedFolderId?{verifiedFolderId}:{})}),ts);
-      await c.env.DB.batch([change,audit]);
-      return c.json({ok:true,data:{id}});
+      const flags=[bool(b.readEnabled,true)?1:0,bool(b.writeEnabled,true)?1:0,bool(b.syncEnabled,true)?1:0,isDefault];
+      const currentConnection="EXISTS(SELECT 1 FROM file_hub_connections WHERE id=? AND main_company_slug=? AND is_active=1 AND provider_type=? AND sync_mode=? AND COALESCE(remote_root_id,'')=?)";
+      const guard=[connectionId,slug,conn.provider_type,conn.sync_mode,text(conn.remote_root_id)];
+      const change=old?c.env.DB.prepare(`UPDATE file_hub_bindings SET storage_connection_id=?,root_path=?,read_enabled=?,write_enabled=?,sync_enabled=?,is_default=?,updated_at=? WHERE id=? AND main_company_slug=? AND updated_at=? AND ${currentConnection}`).bind(connectionId,rootPath,...flags,ts,id,slug,old.updated_at,...guard)
+        :c.env.DB.prepare(`INSERT INTO file_hub_bindings(id,main_company_slug,module_code,purpose_code,storage_connection_id,root_path,read_enabled,write_enabled,sync_enabled,is_default,created_at,updated_at) SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE ${currentConnection} ON CONFLICT(main_company_slug,module_code,purpose_code) DO NOTHING`).bind(id,slug,moduleCode,purposeCode,connectionId,rootPath,...flags,ts,ts,...guard);
+      // The audit row is inserted only when the preceding write affected one
+      // row, within the same atomic D1 batch. A stale writer leaves no proof.
+      const audit=c.env.DB.prepare(`INSERT INTO file_hub_events(id,main_company_slug,storage_connection_id,file_asset_id,event_type,actor_type,actor_id,device_name,details,created_at) SELECT ?,?,?,?,?,?,?,?,?,? WHERE changes()=1`).bind(crypto.randomUUID(),slug,connectionId,null,"BINDING_SAVED","USER",text(owner.id)||null,null,JSON.stringify({bindingId:id,moduleCode,purposeCode,rootPath,previous:old?{storageConnectionId:old.storage_connection_id,rootPath:old.root_path,updatedAt:old.updated_at}:null,...(verifiedFolderId?{verifiedFolderId}:{})}),ts);
+      const result=await c.env.DB.batch([change,audit]);
+      if(Number(result[0]?.meta?.changes||0)!==1)return c.json(err("BINDING_VERSION_CHANGED","Atama veya servis değişti. Yenileyip mevcut kaydı yeniden seçin."),409);
+      if(Number(result[1]?.meta?.changes||0)!==1)return c.json(err("BINDING_SAVE_UNVERIFIED","Atama geçmişi doğrulanamadı. Tekrar yazmadan mevcut kaydı kontrol edin."),503);
+      return c.json({ok:true,data:{id,updatedAt:ts}});
     }catch{return c.json(err("BINDING_SAVE_UNVERIFIED","Atama kaydı sunucuda doğrulanamadı. Yenile ile mevcut kaydı kontrol edin; tekrar kaydetmeden önce sonucu doğrulayın."),503)}
+  });
+
+  // On-demand, read-only provider check. Never rewrites a binding or moves files.
+  app.get("/api/file-hub/cloud/bindings/:id/folder-status",async c=>{
+    if(!await requireCompanyOwner(c))return c.json(err("COMPANY_OWNER_ONLY","Klasör doğrulaması firma sahibine açıktır."),403);
+    const slug=slugOf(c),id=c.req.param("id");
+    const row=await c.env.DB.prepare(`SELECT b.*,s.provider_type,s.sync_mode,s.is_active FROM file_hub_bindings b JOIN file_hub_connections s ON s.id=b.storage_connection_id AND s.main_company_slug=b.main_company_slug WHERE b.id=? AND b.main_company_slug=?`).bind(id,slug).first<Row>();
+    if(!row)return c.json(err("NOT_FOUND","Klasör ataması bulunamadı."),404);
+    const base={bindingId:id,rootPath:row.root_path,updatedAt:row.updated_at};
+    if(Number(row.is_active)!==1)return c.json({ok:true,data:{...base,state:"SERVICE_INACTIVE"}});
+    if(upper(row.provider_type)!=="GOOGLE_DRIVE"||upper(row.sync_mode)!=="CLOUD_API")return c.json({ok:true,data:{...base,state:"PROVIDER_CHECK_UNSUPPORTED"}});
+    const folderId=await currentBindingFolderProof(c,slug,row);
+    if(!folderId)return c.json({ok:true,data:{...base,state:"FOLDER_IDENTITY_NOT_VERIFIED"}});
+    try{
+      const inspected=await inspectSelectedGoogleBindingFolder(c,slug,row.storage_connection_id,folderId);
+      const current=await c.env.DB.prepare("SELECT updated_at FROM file_hub_bindings WHERE id=? AND main_company_slug=?").bind(id,slug).first<Row>();
+      if(current?.updated_at!==row.updated_at)return c.json(err("BINDING_VERSION_CHANGED","Atama değişti, yeniden doğrulayın."),409);
+      return c.json({ok:true,data:{...base,state:inspected.path===row.root_path?"VERIFIED":"MOVED_OR_RENAMED",currentPath:inspected.path}});
+    }catch{return c.json({ok:true,data:{...base,state:"PROVIDER_UNVERIFIED"}})}
   });
 
   app.get("/api/file-hub/resolve-storage", async c => {

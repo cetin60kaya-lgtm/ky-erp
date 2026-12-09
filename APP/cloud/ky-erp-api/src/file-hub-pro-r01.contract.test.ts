@@ -38,3 +38,21 @@ test("thumbnail publication is revision-scoped and cannot overwrite full canvas"
  assert.ok(preview.includes("l.provider_modified_at=?"));
  assert.ok(preview.includes("return Number(written.meta?.changes||0)===1"));
 });
+
+ test("binding updates reject stale versions and record proof only for a committed write",()=>{
+ assert.ok(hub.includes("text(b.expectedUpdatedAt)!==text(old?.updated_at)"));
+ assert.ok(hub.includes("AND updated_at=? AND"));
+ assert.ok(hub.includes("ON CONFLICT(main_company_slug,module_code,purpose_code) DO NOTHING"));
+ assert.ok(hub.includes("WHERE changes()=1"));
+ assert.ok(hub.includes("created_at=? AND json_extract"));
+ assert.ok(hub.includes("proof.rootPath===row.root_path"));
+ assert.ok(hub.includes("FOLDER_SELECTION_REQUIRED"));
+});
+test("folder identity status is on demand and never silently changes an assignment",()=>{
+ const status=hub.slice(hub.indexOf('app.get("/api/file-hub/cloud/bindings/:id/folder-status"'),hub.indexOf('app.get("/api/file-hub/resolve-storage"'));
+ assert.ok(status.includes("requireCompanyOwner(c)"));
+ assert.ok(status.includes("currentBindingFolderProof(c,slug,row)"));
+ assert.ok(status.includes("MOVED_OR_RENAMED"));
+ assert.ok(status.includes("FOLDER_IDENTITY_NOT_VERIFIED"));
+ assert.ok(!status.includes("UPDATE file_hub_bindings"));
+});
