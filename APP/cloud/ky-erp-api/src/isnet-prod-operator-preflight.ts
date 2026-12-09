@@ -1,7 +1,8 @@
 // One preparation record per canonical draft; original XML only in private R2 staging.
 // Operator input supplies missing structured addresses, never provider proof or arbitrary XML.
-import {buildProdUblFromOperatorDraft} from "./isnet-operator-ubl.ts";
+import {buildProdUblFromOperatorDraft,buildSourceLinkedProdUbl} from "./isnet-operator-ubl.ts";
 import {normalizeDraft,type DraftKind} from "./e-belge-draft-core.ts";
+import {resolveOfficialSourceAllocations,officialSourceAtomicGuard,type OfficialSourceProof} from "./isnet-official-source-proof.ts";
 import {queuePreparedLiveSend,liveSendStatus} from "./isnet-prod-send-queue.ts";
 import {prodDraftEditGuard} from "./isnet-prod-send-journal.ts";
 import {officeFenceCondition,officeLeaseKey,OFFICE_LEASE_SCOPE,OFFICE_HEARTBEAT_SCOPE,type OfficeFence,type VerifiedOfficeDevice} from "./isnet-office-coordinator.ts";
@@ -20,14 +21,15 @@ const assert=(ok:unknown,code:string)=>{if(!ok)throw Error(code)};
 function identity(tenant:string,id:string){assert(safeTenant.test(tenant)&&UUID.test(id),"LIVE_PREP_IDENTITY")}
 type DraftRow={id:string;kind:DraftKind;provider_key:string;party_company_id:string;payload:string;version:number;state:string};
 type Parties={sender:{id:string;name:string;taxNo:string;taxOffice:string;address:string};receiver:{id:string;name:string;taxNo:string;taxOffice:string;address:string}};
-type Prep={id:string;tenant:string;draftId:string;version:number;kind:"E_FATURA"|"E_IRSALIYE";ettn:string;contentSha256:string;payloadSha256:string;snapshotSha256:string;partiesSha256:string;createdBy:string;createdAt:string;expiresAt:number;status:"QUEUED"|"VALIDATING"|"READY_FOR_APPROVAL"|"REVIEW_REQUIRED";attempt?:{id:string;deviceId:string;instanceId:string;fence:string;at:number};error?:string;evidence?:Row};
-type Payload={xml:string;senderTax:string;receiverTax:string;preferredTag?:string};
+type Prep={id:string;tenant:string;draftId:string;version:number;kind:"E_FATURA"|"E_IRSALIYE";ettn:string;contentSha256:string;payloadSha256:string;snapshotSha256:string;partiesSha256:string;createdBy:string;createdAt:string;expiresAt:number;status:"QUEUED"|"VALIDATING"|"READY_FOR_APPROVAL"|"REVIEW_REQUIRED";attempt?:{id:string;deviceId:string;instanceId:string;fence:string;at:number};error?:string;evidence?:Row;sourceProofSha256?:string};
+type Payload={xml:string;senderTax:string;receiverTax:string;preferredTag?:string;sourceProof?:OfficialSourceProof};
+type SourceReader=(assetId:string)=>Promise<string|Uint8Array>;
 async function snapshot(db:DB,tenant:string,id:string){
  identity(tenant,id);
  const row=await db.prepare("SELECT id,kind,provider_key,party_company_id,payload,version,state FROM accounting_document_drafts WHERE main_company_slug=? AND id=?").bind(tenant,id).first<DraftRow>();
  assert(row&&row.provider_key==="ISNET"&&row.state==="CHECKED"&&["INVOICE","DISPATCH"].includes(row.kind),"LIVE_CHECKED_DRAFT_REQUIRED");
  const d=row!,payload=JSON.parse(d.payload),normalized=normalizeDraft(payload,d.kind);
- assert(!normalized.sourceReconciliationRequired,"LIVE_SOURCE_RECONCILIATION_REQUIRED");
+ // Linked sources can enter the preparation flow; approval remains gated separately.
  assert(!normalized.blockingWarnings.length,"LIVE_DRAFT_CONTROL_REQUIRED");
  const [a,b]=await Promise.all([
  db.prepare("SELECT id,name,legal_name,tax_number,tax_office,address FROM main_companies WHERE slug=? AND is_active=1 LIMIT 2").bind(tenant).all<Row>(),
@@ -46,7 +48,8 @@ async function getRow(db:DB,tenant:string,draftId:string):Promise<{raw:string;p:
 async function readPayload(bucket:Bucket,p:Prep):Promise<Payload>{
  const object=await bucket.get(objectKey(p.tenant,p.id));assert(object&&object.size<=10000000,"LIVE_PREP_PAYLOAD_MISSING");
  const raw=await object!.text();assert(await digest(raw)===p.payloadSha256,"LIVE_PREP_PAYLOAD_CHANGED");const v=JSON.parse(raw) as Payload;
- assert(typeof v.xml==="string"&&await digest(v.xml)===p.contentSha256&&tax.test(v.senderTax)&&tax.test(v.receiverTax)&&v.senderTax!==v.receiverTax,"LIVE_PREP_PAYLOAD_CHANGED");return v;
+ assert(typeof v.xml==="string"&&await digest(v.xml)===p.contentSha256&&tax.test(v.senderTax)&&tax.test(v.receiverTax)&&v.senderTax!==v.receiverTax,"LIVE_PREP_PAYLOAD_CHANGED");
+ assert(v.sourceProof?Array.isArray(v.sourceProof)&&v.sourceProof.length===1&&await digest(JSON.stringify(v.sourceProof))===p.sourceProofSha256:!p.sourceProofSha256,"LIVE_PREP_SOURCE_PROOF_CHANGED");return v;
 }
 function details(base:Parties["sender"],extra:Row){
  assert(extra&&typeof extra==="object"&&extra.confirmedAddress===true,"LIVE_STRUCTURED_ADDRESS_REQUIRED");
@@ -62,10 +65,10 @@ export async function operatorLivePreparationView(db:DB,bucket:Bucket,tenant:str
  const base={draftId,version:s.draft.version,kind:s.draft.kind,parties:s.parties,canPrepare:true,canApprove:false};
  if(!p||p.version!==s.draft.version||p.snapshotSha256!==s.snapshotSha256||p.partiesSha256!==s.partiesSha256)return {...base,status:"PREPARATION_REQUIRED"};
  if(p.expiresAt<=now)return {...base,status:"EXPIRED_REVIEW_REQUIRED"};
- if(p.status==="READY_FOR_APPROVAL"){const v=await readPayload(bucket,p);return {...base,status:p.status,canPrepare:false,canApprove:true,preparationId:p.id,contentSha256:p.contentSha256,expiresAt:p.expiresAt,series:p.evidence?.series,receiverTag:p.evidence?.receiverTag,xml:v.xml}}
+ if(p.status==="READY_FOR_APPROVAL"){const v=await readPayload(bucket,p);const linked=s.normalized.sourceReconciliationRequired;return {...base,status:linked?"SOURCE_VALIDATED_REVIEW_REQUIRED":p.status,canPrepare:false,canApprove:!linked,sourceValidated:linked&&!!p.sourceProofSha256,preparationId:p.id,contentSha256:p.contentSha256,expiresAt:p.expiresAt,series:p.evidence?.series,receiverTag:p.evidence?.receiverTag,xml:v.xml}}
  return {...base,status:p.status,canPrepare:p.status==="REVIEW_REQUIRED",error:p.error??null};
 }
-export async function createOperatorLivePreparation(db:DB,bucket:Bucket,tenant:string,userId:string,draftId:string,input:Row){
+export async function createOperatorLivePreparation(db:DB,bucket:Bucket,tenant:string,userId:string,draftId:string,input:Row,readOriginal?:SourceReader){
  const s=await snapshot(db,tenant,draftId),d=s.draft,n=s.normalized;
  assert(Number(input.version)===d.version&&input.confirmPreparation===true,"LIVE_PREP_VERSION");
  const existing=await getRow(db,tenant,draftId),now=Date.now();assert(!existing||existing.p.expiresAt<=now||existing.p.status==="REVIEW_REQUIRED"||existing.p.version!==d.version||existing.p.snapshotSha256!==s.snapshotSha256||existing.p.partiesSha256!==s.partiesSha256,"LIVE_PREP_ALREADY_ACTIVE");
@@ -74,16 +77,19 @@ export async function createOperatorLivePreparation(db:DB,bucket:Bucket,tenant:s
  // Do not infer a different delivery address from the billing address.
  if(ship){assert(extra.confirmedDeliveryAddress===true,"LIVE_DELIVERY_ADDRESS_REQUIRED");const a=extra.deliveryAddress||{};ship.deliveryAddress={street:clean(a.street),buildingNumber:clean(a.buildingNumber),district:clean(a.district),city:clean(a.city),postalCode:clean(a.postalCode),country:"Türkiye"}}
  const id=crypto.randomUUID(),ettn=crypto.randomUUID(),localNumber="LOC"+n.issueDate.slice(0,4)+"000000001";
- const built=buildProdUblFromOperatorDraft({environment:"PROD",kind:d.kind,draft:n,sender,receiver,localEttn:ettn,localDocumentNo:localNumber,issueTime:timeIstanbul(now),shipment:ship});
+ const proof=n.sourceReconciliationRequired?await resolveOfficialSourceAllocations(db,tenant,draftId,d.kind,d.payload,sender.taxNo,receiver.taxNo,readOriginal??(async()=>{throw Error("LIVE_SOURCE_ORIGINAL_REQUIRED")})):[];
+ const sourceGate=officialSourceAtomicGuard(tenant,draftId,d.kind,d.payload,proof);
+ const ublInput={environment:"PROD" as const,kind:d.kind,draft:n,sender,receiver,localEttn:ettn,localDocumentNo:localNumber,issueTime:timeIstanbul(now),shipment:ship};
+ const built=proof.length?buildSourceLinkedProdUbl(ublInput,proof):buildProdUblFromOperatorDraft(ublInput);
  const preferredTag=clean(input.preferredTag);assert(!preferredTag||/^urn:mail:[^\s<>]{1,490}$/i.test(preferredTag),"LIVE_TAG_SELECTION_INVALID");
- const data:Payload={xml:built.xml,senderTax:sender.taxNo,receiverTax:receiver.taxNo,...(preferredTag?{preferredTag}:{})};
+ const data:Payload={xml:built.xml,senderTax:sender.taxNo,receiverTax:receiver.taxNo,...(preferredTag?{preferredTag}:{}),...(proof.length?{sourceProof:proof}:{})};
  const raw=JSON.stringify(data),sha=await digest(raw),contentSha256=await digest(data.xml);
  assert(raw.length<=10000000,"LIVE_PREP_PAYLOAD_LIMIT");
  const path=objectKey(tenant,id);await bucket.put(path,raw,{httpMetadata:{contentType:"application/json"},customMetadata:{purpose:"PRIVATE_ISNET_PREPARATION",sha256:sha}});
  const obj=await bucket.get(path);assert(obj&&obj.size<=10000000&&await digest(await obj.text())===sha,"LIVE_PREP_PAYLOAD_READBACK");
- const p:Prep={id,tenant,draftId,version:d.version,kind:built.kind,ettn,contentSha256,payloadSha256:sha,snapshotSha256:s.snapshotSha256,partiesSha256:s.partiesSha256,createdBy:userId,createdAt:new Date(now).toISOString(),expiresAt:now+10*60000,status:"QUEUED"};
+ const p:Prep={id,tenant,draftId,version:d.version,kind:built.kind,ettn,contentSha256,payloadSha256:sha,snapshotSha256:s.snapshotSha256,partiesSha256:s.partiesSha256,createdBy:userId,createdAt:new Date(now).toISOString(),expiresAt:now+10*60000,status:"QUEUED",...(proof.length?{sourceProofSha256:await digest(JSON.stringify(proof))}:{})};
  const guard=prodDraftEditGuard(tenant,draftId),ts=nowIso(),rowKey=key(tenant,draftId);
- const q=await db.prepare("INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) SELECT ?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM accounting_document_drafts WHERE main_company_slug=? AND id=? AND version=? AND state='CHECKED' AND provider_key='ISNET' AND payload=?)"+guard.sql+" ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE scope=excluded.scope AND main_company_slug=excluded.main_company_slug AND data=?").bind(rowKey,SCOPE,tenant,rowKey,JSON.stringify(p),ts,ts,tenant,draftId,d.version,d.payload,...guard.args,existing?.raw??"").run();
+ const q=await db.prepare("INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) SELECT ?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM accounting_document_drafts WHERE main_company_slug=? AND id=? AND version=? AND state='CHECKED' AND provider_key='ISNET' AND payload=?)"+guard.sql+sourceGate.sql+" ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE scope=excluded.scope AND main_company_slug=excluded.main_company_slug AND data=?").bind(rowKey,SCOPE,tenant,rowKey,JSON.stringify(p),ts,ts,tenant,draftId,d.version,d.payload,...guard.args,...sourceGate.args,existing?.raw??"").run();
  assert(Number(q.meta.changes)===1,"LIVE_PREP_CONFLICT");return {status:p.status,preparationId:id};
 }
 export async function nextOperatorLivePreparation(db:DB,bucket:Bucket,lease:OfficeFence){
@@ -93,7 +99,7 @@ export async function nextOperatorLivePreparation(db:DB,bucket:Bucket,lease:Offi
  const v=await readPayload(bucket,p),attempt={id:crypto.randomUUID(),deviceId:lease.deviceId,instanceId:lease.instanceId,fence:lease.fence,at:now};
  const changed=await db.prepare("UPDATE json_store SET data=?,updated_at=? WHERE id=? AND scope=? AND main_company_slug=? AND data=?"+gate.sql).bind(JSON.stringify({...p,status:"VALIDATING",attempt}),nowIso(),key(lease.tenant,p.draftId),SCOPE,lease.tenant,row.data,...gate.args).run();
  if(Number(changed.meta.changes)!==1)return null;
- return {preparationId:p.id,draftId:p.draftId,attemptId:attempt.id,tenant:p.tenant,deviceId:lease.deviceId,instanceId:lease.instanceId,fence:lease.fence,kind:p.kind,contentSha256:p.contentSha256,expiresAt:p.expiresAt,...v};
+ return {preparationId:p.id,draftId:p.draftId,attemptId:attempt.id,tenant:p.tenant,deviceId:lease.deviceId,instanceId:lease.instanceId,fence:lease.fence,kind:p.kind,contentSha256:p.contentSha256,expiresAt:p.expiresAt,xml:v.xml,senderTax:v.senderTax,receiverTax:v.receiverTax,preferredTag:v.preferredTag};
 }
 const fresh=(v:unknown,now:number)=>typeof v==="string"&&Number.isFinite(Date.parse(v))&&Date.parse(v)<=now&&now-Date.parse(v)<=10*60000;
 export async function settleOperatorLivePreparation(db:DB,bucket:Bucket,device:VerifiedOfficeDevice,input:Row){
@@ -114,6 +120,7 @@ async function leader(db:DB,tenant:string):Promise<OfficeFence>{
 }
 export async function approveOperatorLivePreparation(db:DB,bucket:Bucket,tenant:string,userId:string,draftId:string,input:Row){
  const s=await snapshot(db,tenant,draftId),old=await getRow(db,tenant,draftId),p=old?.p,now=Date.now();
+ assert(!s.normalized.sourceReconciliationRequired&&!p?.sourceProofSha256,"LIVE_SOURCE_SEND_REVIEW_REQUIRED");
  assert(p&&p.status==="READY_FOR_APPROVAL"&&p.expiresAt>now&&p.id===input.preparationId&&p.contentSha256===input.contentSha256&&p.version===s.draft.version&&p.version===Number(input.version)&&p.snapshotSha256===s.snapshotSha256&&p.partiesSha256===s.partiesSha256&&input.explicit===true&&input.confirmLegalSend===true,"LIVE_APPROVAL_CHANGED");
  const e=p!.evidence!,f=await leader(db,tenant),data=await readPayload(bucket,p!);
  const bytes=new TextEncoder().encode(data.xml);let base64="";for(let i=0;i<bytes.length;i+=3*8192){base64+=btoa(String.fromCharCode(...bytes.subarray(i,i+3*8192)))}
