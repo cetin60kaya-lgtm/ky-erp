@@ -344,6 +344,7 @@ export async function sendSecurityWake(c: any, deviceValue: AnyRow) {
     ));
     const response = await fetch(endpoint, {
       method: "POST",
+      signal: AbortSignal.timeout(5000),
       headers: {
         TTL: "60",
         Urgency: "high",
@@ -387,7 +388,9 @@ export async function sendSecurityWake(c: any, deviceValue: AnyRow) {
     });
     return true;
   } catch (error) {
-    const message = error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300);
+    // Provider exceptions may contain the private push endpoint. Persist only
+    // the category, never the raw exception or endpoint in diagnostics.
+    const message = error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name) ? "PUSH_TIMEOUT" : "PUSH_TRANSPORT_ERROR";
     await saveSecurityDevice(c, {
       ...device,
       lastError: message,
