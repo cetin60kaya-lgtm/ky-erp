@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {buildTestUblFromOperatorDraft,buildProdUblFromOperatorDraft} from "./isnet-operator-ubl.ts";
+import {buildTestUblFromOperatorDraft,buildProdUblFromOperatorDraft,buildSourceLinkedProdUbl} from "./isnet-operator-ubl.ts";
 import {buildTestTagRequest,parseTestTagResponse,queryTestTags} from "./isnet-test-tag-evidence.ts";
 import {requireProviderUnsignedStructure} from "./isnet-soap-provider-numbering.ts";
 import {parseCanonicalEBelgeUbl} from "./e-belge-ubl.ts";
@@ -102,4 +102,13 @@ test("PROD ordinary line discount preserves GIB gross total and canonical net/VA
  assert.equal(parsed.subtotal,933.82);assert.equal(parsed.discountTotal,104.76);assert.equal(parsed.taxTotal,183.38);assert.equal(parsed.payableTotal,1117.20);assert.equal(parsed.lines[0].lineTotal,900);assert.equal(parsed.lines[0].discountTotal,100);
  const qr=expectedOfficialQr(built.xml,"E_FATURA");assert.equal(qr.malhizmettoplam,"1038.58");assert.equal(qr["kdvmatrah(20)"],"900.00");assert.equal(qr.odenecek,"1117.20");
  assert.equal(built.sendAllowed,false);
+});
+test("source-linked dispatch keeps 4000 quantity and original 5000 source identity, no send",()=>{
+ const ref={sourceDocumentId:"source",sourceLineId:"line"};
+ const proof=[{sourceDocumentId:"source",sourceAssetId:"asset",documentNo:"SRC2026000000001",issueDate:"2026-11-25",ettn:"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",xmlSha256:"a".repeat(64),allocations:[{lineIndex:0,...ref,sourceUblLineId:"7",unit:"C62",quantity:"4000.000"}],canonicalLines:[{id:"line",lineNo:1,description:"Emprime baskı",unit:"C62",quantityMilli:5000000}]}];
+ const input={...dispatch,environment:"PROD" as const,draft:{...dispatch.draft,note:"",lines:[{...line("Emprime baskı","4000","0","0"),...ref}]}};
+ const r=buildSourceLinkedProdUbl(input,proof);
+ assert.equal(r.sendAllowed,false);assert.match(r.xml,/<cbc:DeliveredQuantity unitCode="C62">4000.000/);assert.match(r.xml,/<cac:AdditionalDocumentReference><cbc:ID>SRC2026000000001/);
+ assert.throws(()=>buildSourceLinkedProdUbl({...input,draft:{...input.draft,lines:[{...input.draft.lines[0],quantity:"4001"}]}},proof),/PROOF_CHANGED/);
+ assert.throws(()=>buildProdUblFromOperatorDraft(input),/SOURCE_RECONCILIATION_REQUIRED/);
 });
