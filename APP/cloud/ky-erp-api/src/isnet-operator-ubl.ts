@@ -71,7 +71,18 @@ export function buildSourceLinkedProdUbl(x:Omit<Input,"environment"|"sourceDespa
  if(/urn:kyerp:qa:never-send|UNSIGNED_TEST_ONLY|NOT FOR SENDING|GONDERILMEYECEK|GÖNDERİLMEYECEK|RESM[IİÎ] BELGE DEĞ[Iİ]LD[Iİ]R/i.test(result.xml))throw Error("UBL_PROD_FIXTURE_NOT_ALLOWED");
  return result;
 }
-function buildUnsignedOperatorUbl(x:Omit<Input,"environment">&{environment:"TEST"|"PROD"},proof?:OfficialSourceProof){
+/** Ordinary domestic, non-internet B2B paper delivery preparation.
+ * The caller still needs distinct İşNet archive membership, series and delivery
+ * evidence. No archive payload can enter the ordinary e-Fatura sender. */
+export function buildArchiveProdUbl(x:Omit<Input,"environment"|"sourceDespatches"|"exemptions"|"shipment">&{environment:"PROD";delivery:"KAGIT";internetSale:false},proof?:OfficialSourceProof){
+ if(x.environment!=="PROD"||x.kind!=="INVOICE"||x.delivery!=="KAGIT"||x.internetSale!==false||x.sender.taxNo.length!==10||x.receiver.taxNo.length!==10)throw Error("UBL_ARCHIVE_SCOPE_REQUIRED");
+ if(normalizeDraft(x.draft,x.kind).scenario!=="EARSIVFATURA")throw Error("UBL_ARCHIVE_PROFILE_REQUIRED");
+ if(proof?.length)officialSourceAtomicGuard("PREPARATION","PREPARATION",x.kind,JSON.stringify(x.draft),proof);
+ const result=buildUnsignedOperatorUbl({...x,exemptions:[],sourceDespatches:[]},proof,true);
+ if(/urn:kyerp:qa:never-send|UNSIGNED_TEST_ONLY|NOT FOR SENDING|GONDERILMEYECEK|GÖNDERİLMEYECEK|RESM[IİÎ] BELGE DEĞ[Iİ]LD[Iİ]R/i.test(result.xml))throw Error("UBL_PROD_FIXTURE_NOT_ALLOWED");
+ return {...result,kind:"E_ARSIV" as const,delivery:"KAGIT" as const,validationMode:"earchive" as const};
+}
+function buildUnsignedOperatorUbl(x:Omit<Input,"environment">&{environment:"TEST"|"PROD"},proof?:OfficialSourceProof,archive=false){
  if(!["INVOICE","DISPATCH"].includes(x.kind))throw Error("UBL_KIND_UNSUPPORTED");
  if(!uuid.test(x.localEttn)||!number.test(x.localDocumentNo)||!time(x.issueTime))throw Error("UBL_LOCAL_IDENTITY");
  const d=normalizeDraft(x.draft,x.kind),inv=x.kind==="INVOICE";
@@ -79,7 +90,7 @@ function buildUnsignedOperatorUbl(x:Omit<Input,"environment">&{environment:"TEST
  // A future trusted source resolver must supply verified official references and
  // line allocation evidence before this builder can accept sourced drafts.
  if(d.sourceReconciliationRequired!==Boolean(proof?.length))throw Error("UBL_SOURCE_RECONCILIATION_REQUIRED");
- if(d.currency!=="TRY"||(inv?!["TEMELFATURA","TICARIFATURA"].includes(d.scenario):d.scenario!=="TEMELIRSALIYE"))throw Error("UBL_UNSUPPORTED_SCENARIO");
+ if(d.currency!=="TRY"||(inv?!(archive?["EARSIVFATURA"]:["TEMELFATURA","TICARIFATURA"]).includes(d.scenario):d.scenario!=="TEMELIRSALIYE"))throw Error("UBL_UNSUPPORTED_SCENARIO");
  if(!x.sender||!x.receiver||x.sender.taxNo===x.receiver.taxNo||d.partyId!==x.receiver.id)throw Error("UBL_PARTY_MISMATCH");
  const sender=party(x.sender),receiver=party(x.receiver);
  // Draft totals are always recomputed from raw line quantities, prices and rates.
@@ -123,6 +134,7 @@ function buildUnsignedOperatorUbl(x:Omit<Input,"environment">&{environment:"TEST
   // Source ETTN remains bound to the immutable private source proof.
   body+=a("DespatchDocumentReference",c("ID",r.documentNo)+c("IssueDate",r.issueDate));
  }
+ if(archive)body+=a("AdditionalDocumentReference",c("ID","KAGIT")+c("IssueDate",d.issueDate)+c("DocumentTypeCode","EREPSENDT"));
  if(proof?.length&&!inv){
   const r=proof[0]!;
   if(!number.test(r.documentNo)||!date(r.issueDate)||r.issueDate>d.issueDate||!uuid.test(r.ettn))throw Error("UBL_SOURCE_REFERENCE_INVALID");

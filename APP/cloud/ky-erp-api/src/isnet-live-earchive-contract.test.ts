@@ -1,0 +1,50 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {buildArchiveProdUbl,buildProdUblFromOperatorDraft} from "./isnet-operator-ubl.ts";
+import {prepareLiveArchiveNumberedRequest,parseLiveArchiveAcknowledgement,classifyArchiveReadback} from "./isnet-live-earchive-contract.ts";
+import {prepareLiveProviderNumberedRequest,LIVE_SEND_CONTRACT_SHA256} from "./isnet-live-send-contract.ts";
+import {LIVE_ENDPOINTS} from "./isnet-live-contract.ts";
+import type {Draft,Approval,Profile} from "./isnet-official-acceptance.ts";
+const sha=async(s:string)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(s))),x=>x.toString(16).padStart(2,"0")).join("");
+const address={street:"Sentetik",buildingNumber:"1",district:"Merkez",city:"Istanbul",postalCode:"34000",country:"Türkiye"};
+const sender={id:"sender",taxNo:"0000000000",name:"Sentetik Tedarikci",taxOffice:"Sentetik",address},receiver={id:"receiver",taxNo:"1111111111",name:"Sentetik Alici",taxOffice:"Sentetik",address};
+const input={environment:"PROD" as const,kind:"INVOICE" as const,delivery:"KAGIT" as const,internetSale:false as const,sender,receiver,localEttn:"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",localDocumentNo:"LOC2026000000001",issueTime:"10:00:00",draft:{issueDate:"2026-12-09",partyId:"receiver",scenario:"EARSIVFATURA",currency:"TRY",lines:[{description:"Baski",quantity:"100",price:"10",vatRate:"20",discountRate:"10",unit:"C62"}]}};
+async function fixture(){
+ const u=buildArchiveProdUbl(input),now=Date.now(),at=new Date(now).toISOString(),contentSha256=await sha(u.xml),tenant="fixture";
+ const draft:Draft&{kind:"E_ARSIV"}={tenant,environment:"PROD",kind:"E_ARSIV",direction:"OUTGOING",id:crypto.randomUUID(),ettn:u.localEttn,contentSha256,version:"1",status:"APPROVED"};
+ const approval:Approval={tenant,environment:"PROD",draftId:draft.id,ettn:draft.ettn,contentSha256,version:"1",userId:"fixture",approvedAt:at,explicit:true};
+ const profile:Profile={tenant,environment:"PROD",contractRevision:LIVE_SEND_CONTRACT_SHA256,endpoint:LIVE_ENDPOINTS.InvoiceService,reviewedEndpoints:[LIVE_ENDPOINTS.InvoiceService],credentialRef:"fixture",companyVerified:true,enabled:true,evidence:[{tenant,environment:"PROD",contractRevision:LIVE_SEND_CONTRACT_SHA256,companyVerified:true,providerVerified:true,evidenceId:"fixture",operation:"document.submit",kind:"E_ARSIV",direction:"OUTGOING"}]};
+ const evidence={tenant,environment:"PROD" as const,kind:"E_ARSIV" as const,contractHash:LIVE_SEND_CONTRACT_SHA256,wsdlVerifiedAt:at,senderHash:await sha(sender.taxNo),receiverHash:await sha(receiver.taxNo),companyPermissionVerified:true as const,companyResponseSha256:"b".repeat(64),companyVerifiedAt:at,series:"ARS",recipientNonMemberVerified:true as const,recipientResponseSha256:"c".repeat(64),recipientVerifiedAt:at,deliveryContractVerified:true as const,delivery:"KAGIT" as const,internetSale:false as const,validation:{mode:"earchive" as const,contentSha256,providerUnsignedInputVerified:true as const,validationCopySchemaVerified:true as const,validationCopySchematronVerified:true as const,verifiedAt:at}};
+ return {u,now,at,draft,approval,profile,evidence,base64:Buffer.from(u.xml).toString("base64")};
+}
+test("separate archive profile reuses ordinary discount totals; no automatic delivery or send",async()=>{
+ const f=await fixture();assert.equal(f.u.kind,"E_ARSIV");assert.equal(f.u.net,"900.00");assert.equal(f.u.vat,"180.00");assert.equal(f.u.total,"1080.00");
+ assert.match(f.u.xml,/<cbc:ProfileID>EARSIVFATURA/);assert.match(f.u.xml,/<cbc:DocumentTypeCode>EREPSENDT/);assert.equal(f.u.sendAllowed,false);
+ assert.throws(()=>buildProdUblFromOperatorDraft(input),/UBL_UNSUPPORTED_SCENARIO/);
+ const req=await prepareLiveArchiveNumberedRequest(f);assert.equal(req.sendAllowed,false);
+ assert.match(req.body,/<m:ArchiveInvoiceContent>/);assert.match(req.body,/<m:SendMailAutomatically>false/);assert.doesNotMatch(req.body,/ReceiverTag|CompanyVendorNumber/);
+ await assert.rejects(()=>prepareLiveArchiveNumberedRequest({...f,evidence:{...f.evidence,recipientNonMemberVerified:false as true}}),/REGISTRATION_REQUIRED/);
+ await assert.rejects(()=>prepareLiveArchiveNumberedRequest({...f,evidence:{...f.evidence,validation:{...f.evidence.validation,mode:"efatura" as "earchive"}}}),/VALIDATION_REQUIRED/);
+ const ordinary={...f,profile:{...f.profile,evidence:f.profile.evidence.map(e=>({...e,kind:"E_FATURA" as const}))},draft:{...f.draft,kind:"E_FATURA" as const},evidence:{...f.evidence,kind:"E_FATURA" as const,receiverTag:"urn:mail:fixture",tagVerifiedAt:f.at,providerTagVerified:true as const,providerNumberingVerified:true as const,providerNumberingVerifiedAt:f.at}};
+ await assert.rejects(()=>prepareLiveProviderNumberedRequest(ordinary),/ARCHIVE_SEPARATE_CONTRACT_REQUIRED/);
+});
+const response='<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" xmlns:t="http://tempuri.org/" xmlns:m="http://schemas.datacontract.org/2004/07/EInvoice.Service.Model"><s:Body><t:SendArchiveInvoiceXmlWithoutInvoiceNumberResponse><t:SendArchiveInvoiceXmlWithoutInvoiceNumberResult><m:Result>Success</m:Result><m:ArchiveInvoices><m:ArchiveInvoiceReturn><m:ArchiveInvoiceNumber>ARS2026000000001</m:ArchiveInvoiceNumber><m:Ettn>aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee</m:Ettn></m:ArchiveInvoiceReturn></m:ArchiveInvoices></t:SendArchiveInvoiceXmlWithoutInvoiceNumberResult></t:SendArchiveInvoiceXmlWithoutInvoiceNumberResponse></s:Body></s:Envelope>';
+test("archive numbered acknowledgement cannot be confused with report acceptance",async()=>{
+ const accepted=await parseLiveArchiveAcknowledgement(response,LIVE_SEND_CONTRACT_SHA256,"ARS");assert.equal(accepted.explicitAcceptance,true);assert.equal(accepted.finalStatusVerified,false);
+ assert.equal((await parseLiveArchiveAcknowledgement(response,LIVE_SEND_CONTRACT_SHA256,"ABC")).explicitAcceptance,undefined);
+ const f={status:"Fatura_Olusturuldu",approvalStatus:"Onaylandi",reportStatus:"Gibe_Gonderildi",sendingStatus:"Musteriye_Gonderilmedi",isCanceled:false,isContested:false};
+ assert.equal(classifyArchiveReadback(f).providerFinalReported,false);
+ const final={...f,reportStatus:"Gib_Raporu_Kabul_Etti"};assert.equal(classifyArchiveReadback(final).providerFinalReported,true);assert.equal(classifyArchiveReadback(final).customerDeliveryReported,false);
+ assert.equal(classifyArchiveReadback({...final,isCanceled:true}).reviewRequired,true);
+ assert.equal(classifyArchiveReadback({...final,isContested:true}).providerFinalReported,false);
+ assert.throws(()=>classifyArchiveReadback({...final,reportStatus:"1300"}),/ENUM_REQUIRED/);
+});
+
+// @ts-expect-error native Windows agent JavaScript is intentionally independent of Worker bundling
+import {parseLiveArchiveCompanyEvidence} from "../../../../TOOLS/isnet/office-live-evidence.mjs";
+test("archive company permission and its own series never fall back to e-invoice or web sales",()=>{
+ const xml='<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" xmlns:t="http://tempuri.org/" xmlns:m="http://schemas.datacontract.org/2004/07/EInvoice.Service.Model"><s:Body><t:GetCompanyResponse><t:GetCompanyResult><m:Result>Success</m:Result><m:VknTckn>0000000000</m:VknTckn><m:BayiMi>false</m:BayiMi><m:EArsivEkleyebilir>true</m:EArsivEkleyebilir><m:EArsivSeri>ARS</m:EArsivSeri><m:EArsivWebSeri>WEB</m:EArsivWebSeri><m:Seri>INV</m:Seri></t:GetCompanyResult></t:GetCompanyResponse></s:Body></s:Envelope>';
+ assert.equal(parseLiveArchiveCompanyEvidence(xml,"0000000000").series,"ARS");
+ assert.throws(()=>parseLiveArchiveCompanyEvidence(xml.replace("<m:EArsivEkleyebilir>true","<m:EArsivEkleyebilir>false"),"0000000000"),/ARCHIVE_PERMISSION/);
+ assert.throws(()=>parseLiveArchiveCompanyEvidence(xml.replace("<m:EArsivSeri>ARS</m:EArsivSeri>",""),"0000000000"),/FIELD/);
+});

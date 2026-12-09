@@ -57,7 +57,9 @@ def validate(xml, ubl, gib, compiler=None, mode='efatura'):
         if kind not in ('Invoice', 'DespatchAdvice') or doc.tag != '{'+NS+kind+'-2}'+kind:
             return dict(result, error='DOCUMENT_KIND_INVALID')
         result['kind'] = kind
-        if mode == 'earchive' and kind != 'Invoice':
+        profile = doc.findall('{'+NS+'CommonBasicComponents-2}ProfileID')
+        is_archive = len(profile) == 1 and (profile[0].text or '').strip() == 'EARSIVFATURA'
+        if mode not in ('efatura', 'earchive') or (mode == 'earchive' and kind != 'Invoice') or is_archive != (mode == 'earchive'):
             return dict(result, error='MODE_KIND_MISMATCH')
         with tempfile.TemporaryDirectory(prefix='ky-gib-') as tmp:
             root = Path(tmp)
@@ -120,7 +122,7 @@ def validate(xml, ubl, gib, compiler=None, mode='efatura'):
     except Exception:
         return dict(result, error='PACKAGE_OR_XML_INVALID')
 
-def validate_provider_unsigned(xml, ubl, gib, compiler=None):
+def validate_provider_unsigned(xml, ubl, gib, compiler=None, mode='efatura'):
     """Validate only an isolated copy, never alter or release the original bytes.
     The provider input requires empty ExtensionContent; the final GIB XSD does
     not. An arbitrary input that passes final XSD is not an unsigned input."""
@@ -159,15 +161,16 @@ def validate_provider_unsigned(xml, ubl, gib, compiler=None):
             values=shipment.findall('{'+a+'}GoodsItem/{'+b+'}ValueAmount')
             if len(values)!=1 or values[0].get('currencyID')!='TRY' or not (values[0].text or '').strip():
                 raise ValueError('SHIPMENT')
+        evidence['validationMode']=mode
         evidence['providerUnsignedInputVerified']=True
         # First verify that the original actually fails XSD. Never report a
         # final-schema PASS for a placeholder signature.
-        raw=validate(xml,ubl,gib,None)
+        raw=validate(xml,ubl,gib,None,mode)
         if raw.get('error')!='XSD_INVALID':
             return dict(evidence,error='UNSIGNED_XSD_EXPECTED',originalSchemaVerified=raw.get('schemaVerified',False))
         etree.SubElement(node,'{urn:kyerp:qa:never-send}UnsignedFixture').text='NOT FOR SENDING'
         copy=etree.tostring(doc,encoding='UTF-8',xml_declaration=True)
-        checked=validate(copy,ubl,gib,compiler)
+        checked=validate(copy,ubl,gib,compiler,mode)
         evidence.update(validationCopySha256=sha(copy),
                         validationCopySchemaVerified=checked.get('schemaVerified',False),
                         validationCopySchematronVerified=checked.get('schematronVerified',False),
@@ -190,10 +193,7 @@ if __name__ == '__main__':
     a = ap.parse_args()
     try:
         if a.provider_unsigned:
-            if a.mode != 'efatura':
-                r = dict(localValidationPassed=False,error='PROVIDER_UNSIGNED_MODE_UNSUPPORTED')
-            else:
-                r = validate_provider_unsigned(a.xml.read_bytes(), a.ubl, a.gib, a.iso_compiler)
+            r = validate_provider_unsigned(a.xml.read_bytes(), a.ubl, a.gib, a.iso_compiler, a.mode)
         else:
             r = validate(a.xml.read_bytes(), a.ubl, a.gib, a.iso_compiler, a.mode)
     except OSError:
