@@ -1,6 +1,7 @@
 import {useEffect,useState,useRef} from "react";
 import {apiGet,apiPost} from "../../../utils/api";
 import {displayPrice} from "./pricingWorkspaceCore.js";
+import PricingInvoiceComparison from "./PricingInvoiceComparison.jsx";
 const unwrap=r=>r?.data?.data??r?.data??r;
 export default function PricingVerbalReview({tenant,job,history,reload}){
  const [references,setReferences]=useState([]),[globalIssues,setGlobalIssues]=useState([]);
@@ -30,5 +31,6 @@ export default function PricingVerbalReview({tenant,job,history,reload}){
  {data?<div className="prw-scroll"><table><thead><tr><th>Kapsam / adet</th><th>Son taslak</th><th>Teyitli fiyat referansı</th><th>Karar veren</th><th>Durum</th></tr></thead><tbody>{references.map((r,i)=><tr key={i}><td>{r.scope.specification} · {r.scope.season} · {r.scope.minQty}–{r.scope.maxQty} {r.scope.unit} · KDV {r.scope.tax==="INCLUDED"?"dahil":"hariç"}</td><td>{r.latestDraft?displayPrice(r.latestDraft.amount)+" "+r.scope.currency:"—"}</td><td>{r.reference?displayPrice(r.reference.amount)+" "+r.scope.currency:"—"}</td><td>{r.reference?.priceApprovedBy||"—"}</td><td>{r.reference?"Sözlü fiyat teyidi":r.issues.length?r.issues.join(" · "):"Onaylı fiyat yok"}</td></tr>)}</tbody></table>{!references.length?<p>Fiyat referansı bulunamadı.</p>:null}</div>:null}
  <div className="prw-scroll"><table><thead><tr><th>Tur / tarih</th><th>Sonuç</th><th>Yetki teyidi</th><th>İşlem</th></tr></thead><tbody>{declarations.map(h=>{const s=statuses.get(h.id);return <tr key={h.id}><td>{h.round_number} · {h.occurred_at}</td><td>{h.outcome}</td><td>{s?.status==="ROLE_REVIEW_CONFIRMED"?"Tarihli rol teyidi mevcut":s?.status==="ROLE_REVIEW_REQUIRED"?"Tekrar inceleme gerekli":data?"Teyit bekliyor":"Okunuyor / teyitsiz"}</td><td><button type="button" disabled={busy||!data||Boolean(s?.reviewId)} onClick={()=>{setSelected(h.id);setNote("");setConfirmed(false);setError("");}}>Teyit et</button></td></tr>;})}</tbody></table></div>
  {selected?<div className="prw-form"><label>Görüşme teyit açıklaması<textarea rows={3} maxLength={4000} value={note} disabled={busy} onChange={e=>{setNote(e.target.value);setConfirmed(false);}}/></label><label><input type="checkbox" checked={confirmed} disabled={busy} onChange={e=>setConfirmed(e.target.checked)}/> Gerçek görüşme ve fiyat kararını kontrol ettim.</label><button type="button" disabled={busy||!confirmed||note.trim().length<10} onClick={()=>void save()}>Teyidi Kaydet</button><button type="button" disabled={busy} onClick={()=>setSelected("")}>Vazgeç</button></div>:null}
+ {data?<PricingInvoiceComparison key={JSON.stringify(references)} tenant={tenant} job={job} references={references}/>:null}
  </section>;
 }
