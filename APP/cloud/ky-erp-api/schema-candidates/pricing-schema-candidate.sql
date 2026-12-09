@@ -20,7 +20,7 @@ CREATE TABLE pricing_events (
   main_company_slug TEXT NOT NULL,
   id TEXT NOT NULL,
   case_id TEXT NOT NULL,
-  kind TEXT NOT NULL CHECK(kind IN ('REQUEST','HISTORICAL','CUSTOMER_REPORTED','TARGET','DRAFT','OFFER_SENT','CUSTOMER_APPROVAL','PHONE_DECLARATION','ASSIGNMENT','INVOICED','REMINDER','PRICE_CHANGE_REQUEST','CANCEL_REQUESTED','CANCELLED')),
+  kind TEXT NOT NULL CHECK(kind IN ('REQUEST','HISTORICAL','CUSTOMER_REPORTED','TARGET','DRAFT','OFFER_SENT','CUSTOMER_APPROVAL','PRICE_REJECTED','PHONE_DECLARATION','ASSIGNMENT','INVOICED','REMINDER','PRICE_CHANGE_REQUEST','CANCEL_REQUESTED','CANCELLED')),
   round_number INTEGER CHECK(round_number IS NULL OR round_number>0),
   amount_scaled TEXT CHECK(amount_scaled IS NULL OR (length(amount_scaled)>0 AND amount_scaled NOT GLOB '*[^0-9]*' AND (amount_scaled='0' OR substr(amount_scaled,1,1)<>'0'))),
   currency TEXT,
@@ -47,3 +47,48 @@ CREATE TABLE pricing_events (
 CREATE INDEX pricing_events_case_history ON pricing_events(main_company_slug,case_id,occurred_at,id);
 CREATE TRIGGER pricing_events_no_update BEFORE UPDATE ON pricing_events BEGIN SELECT RAISE(ABORT,'PRICING_EVENTS_IMMUTABLE'); END;
 CREATE TRIGGER pricing_events_no_delete BEFORE DELETE ON pricing_events BEGIN SELECT RAISE(ABORT,'PRICING_EVENTS_IMMUTABLE'); END;
+
+-- Evidence metadata is append-only and linked to exactly one price event.
+-- Person and authority identifiers must resolve through the existing authenticated firm directory.
+CREATE TABLE pricing_decision_evidence (
+  main_company_slug TEXT NOT NULL,
+  event_id TEXT NOT NULL,
+  evidence_id TEXT NOT NULL CHECK(length(trim(evidence_id))>0),
+  channel TEXT NOT NULL CHECK(channel IN ('MAIL','PHONE','FACE_TO_FACE')),
+  outcome TEXT NOT NULL CHECK(outcome IN ('PRICE_GIVEN','PRICE_APPROVED','PRICE_REJECTED','ASSIGNED','DISCUSSION')),
+  our_person_id TEXT NOT NULL CHECK(length(trim(our_person_id))>0),
+  customer_person_id TEXT NOT NULL CHECK(length(trim(customer_person_id))>0),
+  customer_department_id TEXT,
+  giver_side TEXT CHECK(giver_side IN ('OUR','CUSTOMER')),
+  giver_person_id TEXT,
+  decider_person_id TEXT,
+  decider_department_id TEXT,
+  authority_status TEXT NOT NULL CHECK(authority_status IN ('CONFIRMED','UNCONFIRMED')),
+  authority_evidence_id TEXT,
+  recorded_by TEXT NOT NULL CHECK(length(trim(recorded_by))>0),
+  recorded_at TEXT NOT NULL,
+  source_note TEXT NOT NULL CHECK(length(trim(source_note))>0),
+  PRIMARY KEY(main_company_slug,event_id),
+  UNIQUE(main_company_slug,evidence_id),
+  FOREIGN KEY(main_company_slug,event_id) REFERENCES pricing_events(main_company_slug,id),
+  CHECK((giver_side IS NULL AND giver_person_id IS NULL) OR (giver_side IS NOT NULL AND giver_person_id IS NOT NULL AND length(trim(giver_person_id))>0)),
+  CHECK(outcome<>'PRICE_GIVEN' OR giver_person_id IS NOT NULL),
+  CHECK(outcome NOT IN ('PRICE_APPROVED','PRICE_REJECTED','ASSIGNED') OR (decider_person_id IS NOT NULL AND length(trim(decider_person_id))>0)),
+  CHECK(authority_status<>'CONFIRMED' OR (authority_evidence_id IS NOT NULL AND length(trim(authority_evidence_id))>0))
+);
+CREATE TRIGGER pricing_decision_evidence_source_guard BEFORE INSERT ON pricing_decision_evidence
+WHEN NOT EXISTS (
+  SELECT 1 FROM pricing_events e WHERE e.main_company_slug=NEW.main_company_slug AND e.id=NEW.event_id
+    AND e.actor_id=NEW.recorded_by
+    AND julianday(NEW.recorded_at)>=julianday(e.occurred_at)
+    AND (NEW.outcome NOT IN ('PRICE_GIVEN','PRICE_APPROVED','PRICE_REJECTED','ASSIGNED') OR (e.amount_scaled IS NOT NULL AND e.currency IS NOT NULL AND e.unit IS NOT NULL AND e.tax IS NOT NULL AND e.scope_key IS NOT NULL))
+    AND ((NEW.channel IN ('PHONE','FACE_TO_FACE') AND e.source_kind='USER' AND e.kind='PHONE_DECLARATION')
+      OR (NEW.channel='MAIL' AND e.source_kind='MAIL' AND (
+        (NEW.outcome='PRICE_GIVEN' AND e.kind IN ('OFFER_SENT','TARGET','CUSTOMER_REPORTED'))
+        OR (NEW.outcome='PRICE_APPROVED' AND e.kind='CUSTOMER_APPROVAL')
+        OR (NEW.outcome='ASSIGNED' AND e.kind='ASSIGNMENT')
+        OR (NEW.outcome='PRICE_REJECTED' AND e.kind='PRICE_REJECTED')
+        OR (NEW.outcome='DISCUSSION' AND e.kind IN ('REQUEST','CUSTOMER_REPORTED')))))
+) BEGIN SELECT RAISE(ABORT,'PRICING_DECISION_SOURCE_MISMATCH'); END;
+CREATE TRIGGER pricing_decision_evidence_no_update BEFORE UPDATE ON pricing_decision_evidence BEGIN SELECT RAISE(ABORT,'PRICING_DECISION_IMMUTABLE'); END;
+CREATE TRIGGER pricing_decision_evidence_no_delete BEFORE DELETE ON pricing_decision_evidence BEGIN SELECT RAISE(ABORT,'PRICING_DECISION_IMMUTABLE'); END;
