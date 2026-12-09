@@ -13,7 +13,7 @@ import {LIVE_ENDPOINTS,LIVE_NOT_BEFORE,normalizeLiveProbe} from "./isnet-live-co
 import {nextLiveOfficeSend,grantQueuedLiveSend,settleQueuedLiveSend,liveSendStatus,nextLiveReconcileTask,isLiveReconcileTask,acceptLiveReconcileOriginal} from "./isnet-prod-send-queue.ts";
 import {processLiveDocumentArchive} from "./isnet-prod-drive-proof.ts";
 import {nextOperatorLivePreparation,settleOperatorLivePreparation} from "./isnet-prod-operator-preflight.ts";
-import {requestIsnetDriveScope,verifyIsnetDriveScopeStep,requireIsnetDriveScope,repairIsnetDriveScopeStep,maintainIsnetDriveScope,reconcileIsnetScopeXml,isnetScopeXmlReadSteps,isnetScopeConflictEvidenceSource} from "./file-hub-cloud-oauth.ts";
+import {readFileHubAssetForMail,requestIsnetDriveScope,verifyIsnetDriveScopeStep,requireIsnetDriveScope,repairIsnetDriveScopeStep,maintainIsnetDriveScope,reconcileIsnetScopeXml,isnetScopeXmlReadSteps,isnetScopeConflictEvidenceSource} from "./file-hub-cloud-oauth.ts";
 import {getScopeIndexConflictDetails,getScopeProofView} from "./isnet-archive-scope.ts";
 import {getScopeXmlRead,queueScopeXmlRead,stepScopeXmlRead} from "./isnet-scope-xml-read.ts";
 import {canManageOwnCompanyStorage} from "./file-hub-company-owner-access";
@@ -97,7 +97,7 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
    const row=await c.env.DB.prepare("SELECT data FROM json_store WHERE id=? AND scope=? AND main_company_slug=?").bind(officeLeaseKey(d.tenant),OFFICE_LEASE_SCOPE,d.tenant).first<{data:string}>();
    const lease=JSON.parse(row?.data||"null") as OfficeFence|null;
    if(!lease||lease.tenant!==d.tenant||lease.deviceId!==d.deviceId||lease.instanceId!==d.instanceId||lease.expiresAt<=Date.now())return c.json(error("OFFICE_LEASE_EXPIRED"),409);
-   const data=await grantQueuedLiveSend(c.env.DB,c.env.FILES,d,lease,b.draftId,b.binding);
+   const data=await grantQueuedLiveSend(c.env.DB,c.env.FILES,d,lease,b.draftId,b.binding,async asset=>(await readFileHubAssetForMail(c,d.tenant,asset,8*1024*1024)).bytes);
    return c.json({ok:true,data});
   }catch{return c.json(error("LIVE_GRANT_REVIEW_REQUIRED"),409)}
  });
