@@ -5,6 +5,7 @@ import { getAuthenticatedUser } from "./auth-cloud";
 import { canManageOwnCompanyStorage, canReadOwnCompanyStorage } from "./file-hub-company-owner-access";
 import { verifyFileHubAgentCredential } from "./file-hub-agent-auth";
 import { buildFileHubSmartDiagnostics } from "./file-hub-smart-diagnostics";
+import { verifySelectedGoogleBindingFolder } from "./file-hub-cloud-oauth";
 
 type Bindings = Cloudflare.Env & { FILE_HUB_AGENT_KEY?: string };
 type Variables = { requestId: string };
@@ -101,13 +102,17 @@ export function registerFileHubRoutes(app: Hono<AppEnv>) {
     const b=await bodyOf(c),owner=await requireCompanyOwner(c,b); if(!owner) return c.json(err("COMPANY_OWNER_ONLY","Bölüm / dosya depolama yönlendirmesini yalnız firma sahibi veya kendi firmasında uygulama sahibi değiştirebilir."),403);
     const slug=slugOf(c,b),moduleCode=upper(b.moduleCode),purposeCode=upper(b.purposeCode),connectionId=text(b.storageConnectionId),ts=now();
     if(!moduleCode||!purposeCode||!connectionId) return c.json(err("REQUIRED","Modül, amaç ve depolama bağlantısı zorunludur."),422);
-    const conn=await c.env.DB.prepare(`SELECT id FROM file_hub_connections WHERE id=? AND main_company_slug=? AND is_active=1`).bind(connectionId,slug).first<Row>(); if(!conn) return c.json(err("INVALID_CONNECTION","Aktif depolama bağlantısı bulunamadı."),422);
+    const conn=await c.env.DB.prepare(`SELECT id,provider_type,sync_mode FROM file_hub_connections WHERE id=? AND main_company_slug=? AND is_active=1`).bind(connectionId,slug).first<Row>(); if(!conn) return c.json(err("INVALID_CONNECTION","Aktif depolama bağlantısı bulunamadı."),422);
+    let verifiedFolderId="";
+    if(text(b.selectedFolderId)&&upper(conn.provider_type)==="GOOGLE_DRIVE"&&upper(conn.sync_mode)==="CLOUD_API"){
+      try{verifiedFolderId=await verifySelectedGoogleBindingFolder(c,slug,connectionId,text(b.selectedFolderId),text(b.rootPath))}catch{return c.json(err("FOLDER_SELECTION_CHANGED","Seçilen Drive klasörü artık aynı konumda veya tekil değil. Klasör Seç ile yeniden doğrulayın."),409)}
+    }
     try{
       const old=await c.env.DB.prepare(`SELECT id,is_default FROM file_hub_bindings WHERE main_company_slug=? AND module_code=? AND purpose_code=?`).bind(slug,moduleCode,purposeCode).first<Row>(); const id=text(old?.id)||crypto.randomUUID();
       const isDefault=b.isDefault==null?Number(old?.is_default||0):bool(b.isDefault,false)?1:0;
       const change=old?c.env.DB.prepare(`UPDATE file_hub_bindings SET storage_connection_id=?,root_path=?,read_enabled=?,write_enabled=?,sync_enabled=?,is_default=?,updated_at=? WHERE id=? AND main_company_slug=?`).bind(connectionId,text(b.rootPath),bool(b.readEnabled,true)?1:0,bool(b.writeEnabled,true)?1:0,bool(b.syncEnabled,true)?1:0,isDefault,ts,id,slug)
         :c.env.DB.prepare(`INSERT INTO file_hub_bindings(id,main_company_slug,module_code,purpose_code,storage_connection_id,root_path,read_enabled,write_enabled,sync_enabled,is_default,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).bind(id,slug,moduleCode,purposeCode,connectionId,text(b.rootPath),bool(b.readEnabled,true)?1:0,bool(b.writeEnabled,true)?1:0,bool(b.syncEnabled,true)?1:0,isDefault,ts,ts);
-      const audit=c.env.DB.prepare(`INSERT INTO file_hub_events(id,main_company_slug,storage_connection_id,file_asset_id,event_type,actor_type,actor_id,device_name,details,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)`).bind(crypto.randomUUID(),slug,connectionId,null,"BINDING_SAVED","USER",text(owner.id)||null,null,JSON.stringify({moduleCode,purposeCode,rootPath:text(b.rootPath)}),ts);
+      const audit=c.env.DB.prepare(`INSERT INTO file_hub_events(id,main_company_slug,storage_connection_id,file_asset_id,event_type,actor_type,actor_id,device_name,details,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)`).bind(crypto.randomUUID(),slug,connectionId,null,"BINDING_SAVED","USER",text(owner.id)||null,null,JSON.stringify({moduleCode,purposeCode,rootPath:text(b.rootPath),...(verifiedFolderId?{verifiedFolderId}:{})}),ts);
       await c.env.DB.batch([change,audit]);
       return c.json({ok:true,data:{id}});
     }catch{return c.json(err("BINDING_SAVE_UNVERIFIED","Atama kaydı sunucuda doğrulanamadı. Yenile ile mevcut kaydı kontrol edin; tekrar kaydetmeden önce sonucu doğrulayın."),503)}
