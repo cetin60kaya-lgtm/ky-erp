@@ -66,7 +66,7 @@ async function publishPreparedTask(db:DB,bucket:Bucket,fence:OfficeFence,task:Ta
 }
 export async function nextLiveOfficeSend(db:DB,bucket:Bucket,lease:OfficeFence):Promise<Task|null>{
  const now=Date.now(),gate=officeFenceCondition(lease,lease.tenant,now);
- const r=await db.prepare("SELECT data FROM json_store WHERE scope=? AND main_company_slug=? AND json_extract(data,'$.status')='READY' AND json_extract(data,'$.deviceId')=? AND json_extract(data,'$.instanceId')=? AND json_extract(data,'$.fence')=? AND json_extract(data,'$.expiresAt')>? AND json_extract(data,'$.payloadSha256') IS NOT NULL"+gate.sql+" ORDER BY created_at,id LIMIT 1").bind(PROD_SEND_SCOPE,lease.tenant,lease.deviceId,lease.instanceId,lease.fence,now,...gate.args).first<{data:string}>();
+ const r=await db.prepare("SELECT data FROM json_store WHERE scope=? AND main_company_slug=? AND json_extract(data,'$.status')='READY' AND json_extract(data,'$.kind') IN ('E_FATURA','E_IRSALIYE') AND json_extract(data,'$.deviceId')=? AND json_extract(data,'$.instanceId')=? AND json_extract(data,'$.fence')=? AND json_extract(data,'$.expiresAt')>? AND json_extract(data,'$.payloadSha256') IS NOT NULL"+gate.sql+" ORDER BY created_at,id LIMIT 1").bind(PROD_SEND_SCOPE,lease.tenant,lease.deviceId,lease.instanceId,lease.fence,now,...gate.args).first<{data:string}>();
  if(!r)return null;const j=JSON.parse(r.data) as Row;
  if(j.kind==="E_ARSIV")return null; // live archive handoff intentionally disabled
  if(j.tenant!==lease.tenant||j.deviceId!==lease.deviceId||j.instanceId!==lease.instanceId||j.fence!==lease.fence||j.status!=="READY")return null;
