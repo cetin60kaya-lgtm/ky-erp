@@ -145,7 +145,7 @@ test("source-linked invoice: exact XML approval, one-shot grant and final canoni
   local.sql.prepare("INSERT INTO accounting_documents VALUES(?,?,'receiver',?,'OUTGOING','GIDEN_FATURA',NULL,'OFFICIAL','child-xml','{\"ublVerified\":true}','REVIEW_REQUIRED',?,'2026-12-08')").run(child,tenant,assignedNo,assignedEttn);
   local.sql.prepare("INSERT INTO accounting_document_lines VALUES('child-line',?,?,1,'Service','C62',2)").run(tenant,child);
   return {existing:false,pdf:false,documentId:child};
- });
+ },Date.now(),read);
  assert.equal(result.state,"WAITING");assert.equal(result.sourceRelationVerified,true);assert.equal(result.canonicalIntake,true);
  const rel=local.sql.prepare("SELECT document_id,related_document_id,relation_type FROM accounting_document_relations").all();assert.equal(rel.length,1);assert.equal(rel[0]?.document_id,child);assert.equal(rel[0]?.related_document_id,"source");assert.equal(rel[0]?.relation_type,"INVOICE_OF");
 });
