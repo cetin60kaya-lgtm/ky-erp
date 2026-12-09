@@ -471,7 +471,15 @@ export default function LoginPage({ onClose }) {
       }
       // Pending is not a new flow. Preserve delivery metadata, user input and
       // explicit code errors instead of clearing them on every poll.
-      if (nextStage === "PHONE_APPROVAL_PENDING") return;
+      if (nextStage === "PHONE_APPROVAL_PENDING") {
+        if (typeof response.pushDeliveryPending === "boolean") {
+          setFlow(previous => previous.phoneApprovalId === flow.phoneApprovalId &&
+            (previous.pushDeliveryPending !== response.pushDeliveryPending || previous.pushDelivered !== response.pushDelivered)
+            ? { ...previous, pushDeliveryPending: response.pushDeliveryPending, pushDelivered: response.pushDelivered }
+            : previous);
+        }
+        return;
+      }
       state.settled = true;
       applyResponse(response);
     } catch (requestError) {
@@ -826,7 +834,7 @@ export default function LoginPage({ onClose }) {
                   <div>
                     <span className="auth-section-label">KY ERP TELEFON ONAYI</span>
                     <h3>{flow.pushDeliveryPending ? "Telefon onayı hazır" : flow.pushDelivered === false ? "KY Güvenlik uygulamasını açın" : "Telefonunuza bildirim gönderildi"}</h3>
-                    <p>{flow.pushDeliveryPending ? "Bildirim gönderiliyor. KY Güvenlik uygulamasındaki Onaylar bölümünü de açabilirsiniz. " : ""}Telefonda aşağıdaki eşleştirme numarasını seçin, ardından <strong>Onayla</strong> deyin. Cihaz güvenliği açıksa parmak izi / PIN doğrulaması istenir.</p>
+                    <p>{flow.pushDeliveryPending ? "KY Güvenlik uygulamasındaki Onaylar bölümünü doğrudan açabilirsiniz. " : ""}Telefonda aşağıdaki eşleştirme numarasını seçin, ardından <strong>Onayla</strong> deyin. Cihaz güvenliği açıksa parmak izi / PIN doğrulaması istenir.</p>
                   </div>
                 </div>
                 {flow.matchNumber ? <div className="auth-match-number auth-match-number-compact"><span>EŞLEŞTİRME NUMARASI</span><strong>{flow.matchNumber}</strong></div> : null}
