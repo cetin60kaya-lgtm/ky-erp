@@ -41,10 +41,28 @@ test("archive numbered acknowledgement cannot be confused with report acceptance
 });
 
 // @ts-expect-error native Windows agent JavaScript is intentionally independent of Worker bundling
-import {parseLiveArchiveCompanyEvidence} from "../../../../TOOLS/isnet/office-live-evidence.mjs";
+import {parseLiveArchiveCompanyEvidence,parseArchiveRecipientLookup,queryLiveSendEvidence} from "../../../../TOOLS/isnet/office-live-evidence.mjs";
 test("archive company permission and its own series never fall back to e-invoice or web sales",()=>{
  const xml='<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" xmlns:t="http://tempuri.org/" xmlns:m="http://schemas.datacontract.org/2004/07/EInvoice.Service.Model"><s:Body><t:GetCompanyResponse><t:GetCompanyResult><m:Result>Success</m:Result><m:VknTckn>0000000000</m:VknTckn><m:BayiMi>false</m:BayiMi><m:EArsivEkleyebilir>true</m:EArsivEkleyebilir><m:EArsivSeri>ARS</m:EArsivSeri><m:EArsivWebSeri>WEB</m:EArsivWebSeri><m:Seri>INV</m:Seri></t:GetCompanyResult></t:GetCompanyResponse></s:Body></s:Envelope>';
  assert.equal(parseLiveArchiveCompanyEvidence(xml,"0000000000").series,"ARS");
  assert.throws(()=>parseLiveArchiveCompanyEvidence(xml.replace("<m:EArsivEkleyebilir>true","<m:EArsivEkleyebilir>false"),"0000000000"),/ARCHIVE_PERMISSION/);
  assert.throws(()=>parseLiveArchiveCompanyEvidence(xml.replace("<m:EArsivSeri>ARS</m:EArsivSeri>",""),"0000000000"),/FIELD/);
+});
+
+test("archive lookup separates registered, no-entry, failed and malformed responses",()=>{
+ const wrap=(payload:string,result="Success")=>'<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" xmlns:t="http://tempuri.org/" xmlns:m="http://schemas.datacontract.org/2004/07/EInvoice.Service.Model"><s:Body><t:GetTaxPayerResponse><t:GetTaxPayerResult><m:Result>'+result+'</m:Result>'+payload+'</t:GetTaxPayerResult></t:GetTaxPayerResponse></s:Body></s:Envelope>';
+ const registered=wrap('<m:TaxPayers><m:TaxPayer><m:TaxPayerTaxCode>1111111111</m:TaxPayerTaxCode></m:TaxPayer></m:TaxPayers>');
+ assert.equal(parseArchiveRecipientLookup(registered,"1111111111").recipientState,"EINVOICE_REGISTERED");
+ const empty=parseArchiveRecipientLookup(wrap("<m:TaxPayers/>"),"1111111111");assert.equal(empty.recipientState,"NO_ENTRY_UNCONFIRMED");assert.equal(empty.recipientNonMemberVerified,undefined);
+ assert.throws(()=>parseArchiveRecipientLookup(wrap("<m:TaxPayers/>","Failed"),"1111111111"),/REJECTED/);
+ assert.throws(()=>parseArchiveRecipientLookup(registered,"2222222222"),/RECEIVER/);
+ assert.throws(()=>parseArchiveRecipientLookup(wrap(""),"1111111111"),/FIELD/);
+ assert.throws(()=>parseArchiveRecipientLookup(wrap('<m:TaxPayers xmlns:i="http://www.w3.org/2001/XMLSchema-instance" i:nil="true"/>'),"1111111111"),/RESPONSE/);
+});
+test("archive native evidence query only invokes pinned read operations",async()=>{
+ const ns='<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" xmlns:t="http://tempuri.org/" xmlns:m="http://schemas.datacontract.org/2004/07/EInvoice.Service.Model"><s:Body>';
+ const wrap=(op:string,inner:string)=>ns+'<t:'+op+'Response><t:'+op+'Result><m:Result>Success</m:Result>'+inner+'</t:'+op+'Result></t:'+op+'Response></s:Body></s:Envelope>';
+ const calls:string[]=[],now=Date.now();
+ const result=await queryLiveSendEvidence({senderTax:"0000000000",receiverTax:"1111111111",kind:"E_ARSIV"},{clock:()=>now,probe:async()=>({checkedAt:now,services:[{service:"InvoiceService",status:"WSDL_DISCOVERED",httpStatus:200,sha256:LIVE_SEND_CONTRACT_SHA256},{service:"AddressBookService",status:"WSDL_DISCOVERED",httpStatus:200,sha256:"f241ca3b9f469aa985fd1986c5641eaedf453e02dc9051f5e6e0c67ecb19ea4f"}]}),fetcher:async(url:string,init:RequestInit)=>{const body=String(init.body);calls.push(body);if(url===LIVE_ENDPOINTS.InvoiceService&&body.includes("<GetCompany "))return new Response(wrap("GetCompany","<m:VknTckn>0000000000</m:VknTckn><m:BayiMi>false</m:BayiMi><m:EArsivEkleyebilir>true</m:EArsivEkleyebilir><m:EArsivSeri>ARS</m:EArsivSeri>"));if(url===LIVE_ENDPOINTS.AddressBookService&&body.includes("<GetTaxPayer "))return new Response(wrap("GetTaxPayer","<m:TaxPayers/>"));throw Error("unexpected operation");}});
+ assert.equal(calls.length,2);assert.equal(result.series,"ARS");assert.equal(result.recipientState,"NO_ENTRY_UNCONFIRMED");assert.equal(result.recipientNonMemberVerified,false);assert.equal(result.deliveryContractVerified,false);assert.ok(calls.every(c=>!c.includes("SendArchive")));
 });
