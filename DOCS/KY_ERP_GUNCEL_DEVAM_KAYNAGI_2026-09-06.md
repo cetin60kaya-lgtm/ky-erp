@@ -1,5 +1,12 @@
 # KY ERP — GÜNCEL DEVAM + YAPILAN İŞLER ANA KAYNAĞI
 
+## 09.12.2026 — KYERP tek sağlık ve MCP R003–R005 geliştirme
+
+- Canonical #856 korunarak mevcut Platform Yönetimi / Genel Bakış ve Worker altında 20 sağlık başlığı, 13 D1 şema grubu; API/D1/R2, File Hub oturum firması kayıtları ve mevcut Sentinel heartbeat tek salt okunur sağlık sözleşmesine bağlandı. Şema, heartbeat, provider readback, iş akışı, CI ve gerçek yayın kabulü ayrı; eksik kanıt PASS olmaz. Yeni cron, DB veya paralel ERP yok.
+- MCP üç pilot araç çekirdeği; uygulama sahibi ve ayrı iki taraflı scope ile ortak sağlık projeksiyonu, sabit GitHub release kaynağı; gerçek SDK/OAuth/transport ve canlı tenant kabulü henüz açık. AI komut önizleme audit ham metin/e-posta yerine sabit sınıflandırma, aktör kimliği ve correlationId saklar; önceki kayıtlar değişmedi. Resmî gönderim, ödeme, migration, otomatik onarım veya deploy açılmadı.
+- Geliştirme dalı `codex/kyerp-platform-health-mcp-r003-20261209`; R004–R005 34 izole yerel test PASS ve strict TypeScript çekirdek kontrolü. R003 önceki 83 test kanıtı korunur; değiştirilmiş final commit tam canonical CI, gerçek HTTP/UI ve saha kabulü PR üzerinden ayrıca izlenir. Ayrıntı: `DOCS/KYERP_PLATFORM_HEALTH_MCP_R004.md`, `DOCS/KYERP_PLATFORM_HEALTH_MCP_R005.md`.
+
+
 ## 09.12.2026 — e-Arşiv ortak operatör hazırlığı ve gönderim altyapısı
 
 - #855 yayımlanan kaynak ac9ab9f5, Worker ca9d731f-8c4e-464b-8257-f83d9e4a4ea5; health true. Yeni paket mevcut e-Arşiv taslak menüsü, CHECKED/ISNET taslağından aynı özel D1/R2 hazırlık kuyruğu, DESEN earchive XSD/SCH mode, firma yetkisi/seri ve kesin VKN sorgusu. Boş başarılı liste `NO_ENTRY_UNCONFIRMED`, kayıtlı alıcı `EINVOICE_REGISTERED`; hata veya nil liste nonmember sayılmaz. Kağıt teslim kullanıcı teyidi ve internet satışı yok şartı. `ARCHIVE_VALIDATED_REVIEW_REQUIRED` durumunda dahi gönderim yok.
