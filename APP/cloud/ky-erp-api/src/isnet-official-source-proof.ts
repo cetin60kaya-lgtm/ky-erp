@@ -37,7 +37,7 @@ export function verifySourceOriginal(row:Row,xml:string,dbLines:Row[],direction:
  }
  return {ettn,documentNo,issueDate,lines:result};
 }
-export async function resolveOfficialSourceAllocations(db:DB,tenant:string,draftId:string,kind:DraftKind,storedPayload:string,senderTax:string,receiverTax:string,readOriginal:(assetId:string)=>Promise<string>){
+export async function resolveOfficialSourceAllocations(db:DB,tenant:string,draftId:string,kind:DraftKind,storedPayload:string,senderTax:string,receiverTax:string,readOriginal:(assetId:string)=>Promise<string|Uint8Array>){
  const d=normalizeDraft(JSON.parse(storedPayload),kind);
  if(!d.sourceReconciliationRequired)return [];
  // First supported scenario: one source document, every child line allocated.
@@ -52,7 +52,8 @@ export async function resolveOfficialSourceAllocations(db:DB,tenant:string,draft
  ensure(row&&row.document_type===(direction==="INCOMING"?"GELEN_IRSALIYE":"GIDEN_IRSALIYE")&&row.xml_file_asset_id,"LIVE_SOURCE_DOCUMENT_REQUIRED");
  const lines=(await db.prepare("SELECT id,line_no,description,unit_code,quantity FROM accounting_document_lines WHERE main_company_slug=? AND document_id=? ORDER BY line_no,id LIMIT 201").bind(tenant,sourceId).all<Row>()).results;
  ensure(lines.length<=200,"LIVE_SOURCE_LINE_LIMIT");
- const xml=await readOriginal(row!.xml_file_asset_id);
+ const originalBytes=await readOriginal(row!.xml_file_asset_id);
+ const xml=typeof originalBytes==="string"?originalBytes:new TextDecoder("utf-8",{fatal:true}).decode(originalBytes);
  const checked=verifySourceOriginal(row!,xml,lines,direction,senderTax,receiverTax);
  ensure(checked.issueDate<=d.issueDate,"LIVE_SOURCE_DATE");
  const seen=new Set<string>(),allocations=d.lines.map((l,index)=>{
@@ -62,6 +63,6 @@ export async function resolveOfficialSourceAllocations(db:DB,tenant:string,draft
   seen.add(sourceLineId);return {lineIndex:index,sourceDocumentId:sourceId,sourceLineId,sourceUblLineId:original!.ublLineId,unit:l.unit,quantity:l.quantity};
  });
  if(kind==="INVOICE")ensure(seen.size===checked.lines.size,"LIVE_SOURCE_INVOICE_ALL_LINES_REQUIRED");
- const xmlSha256=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(xml))),x=>x.toString(16).padStart(2,"0")).join("");
+ const xmlSha256=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",typeof originalBytes==="string"?new TextEncoder().encode(originalBytes):new Uint8Array(originalBytes))),x=>x.toString(16).padStart(2,"0")).join("");
  return [{sourceDocumentId:sourceId,documentNo:checked.documentNo,issueDate:checked.issueDate,ettn:checked.ettn,xmlSha256,allocations}];
 }
