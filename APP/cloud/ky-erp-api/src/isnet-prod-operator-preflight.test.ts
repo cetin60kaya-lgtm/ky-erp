@@ -149,3 +149,23 @@ test("source-linked invoice: exact XML approval, one-shot grant and final canoni
  assert.equal(result.state,"WAITING");assert.equal(result.sourceRelationVerified,true);assert.equal(result.canonicalIntake,true);
  const rel=local.sql.prepare("SELECT document_id,related_document_id,relation_type FROM accounting_document_relations").all();assert.equal(rel.length,1);assert.equal(rel[0]?.document_id,child);assert.equal(rel[0]?.related_document_id,"source");assert.equal(rel[0]?.relation_type,"INVOICE_OF");
 });
+
+test("archive operator uses common prep queue, exact archive mode and fail-closed membership; no send even with forged approval",async()=>{
+ for(const recipientState of ["EINVOICE_REGISTERED","NO_ENTRY_UNCONFIRMED","WRONG_MODE"]){
+  const f=await fixture(),{local,db,bucket,tenant,id}=f;
+  local.sql.prepare("UPDATE accounting_document_drafts SET payload=json_set(payload,'$.scenario','EARSIVFATURA') WHERE id=?").run(id);
+  await assert.rejects(()=>createOperatorLivePreparation(db,bucket,tenant,"actor",id,input),/PAPER_DELIVERY_REQUIRED/);
+  await createOperatorLivePreparation(db,bucket,tenant,"actor",id,{...input,confirmArchivePaperDelivery:true,internetSale:false});
+  const t=await nextOperatorLivePreparation(db,bucket,f.f);assert.ok(t);assert.equal(t.kind,"E_ARSIV");assert.match(t.xml,/<cbc:ProfileID>EARSIVFATURA/);assert.equal(await nextLiveOfficeSend(db,bucket,f.f),null);
+  const response=await report(f,t),at=new Date().toISOString();
+  Object.assign(response.report.evidence,{companyPermissionVerified:true,recipientResponseSha256:"b".repeat(64),companyVerifiedAt:at,recipientVerifiedAt:at,recipientState:recipientState==="WRONG_MODE"?"NO_ENTRY_UNCONFIRMED":recipientState,recipientNonMemberVerified:true,deliveryContractVerified:true});
+  Object.assign(response.report.validation,{validationMode:recipientState==="WRONG_MODE"?"efatura":"earchive"});
+  const result=await settleOperatorLivePreparation(db,bucket,f.d,response);
+  assert.equal(result.status,recipientState==="WRONG_MODE"?"REVIEW_REQUIRED":"ARCHIVE_VALIDATED_REVIEW_REQUIRED");
+  const v=await operatorLivePreparationView(db,bucket,tenant,id);
+  assert.equal(v.canApprove,false);
+  if(recipientState!=="WRONG_MODE"){assert.ok("archiveValidation" in v);assert.equal(v.archiveValidation?.recipientNonMemberVerified,false);assert.equal(v.archiveValidation?.deliveryContractVerified,false);}
+  await assert.rejects(()=>approveOperatorLivePreparation(db,bucket,tenant,"actor",id,{version:1,preparationId:t.preparationId,contentSha256:t.contentSha256,explicit:true,confirmLegalSend:true}),/ARCHIVE_SEND_REVIEW_REQUIRED/);
+  assert.equal(await nextLiveOfficeSend(db,bucket,f.f),null);
+ }
+});
