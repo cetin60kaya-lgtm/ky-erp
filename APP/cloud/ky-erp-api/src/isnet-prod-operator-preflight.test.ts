@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
 import {createOperatorLivePreparation,nextOperatorLivePreparation,settleOperatorLivePreparation,operatorLivePreparationView,approveOperatorLivePreparation} from "./isnet-prod-operator-preflight.ts";
 import {authorizeOfficeDevice,heartbeatOfficeDevice} from "./isnet-office-coordinator.ts";
-import {nextLiveOfficeSend,grantQueuedLiveSend,settleQueuedLiveSend,nextLiveReconcileTask,acceptLiveReconcileOriginal,liveSendStatus} from "./isnet-prod-send-queue.ts";
+import {queuePreparedArchiveSend,nextLiveOfficeSend,grantQueuedLiveSend,settleQueuedLiveSend,nextLiveReconcileTask,acceptLiveReconcileOriginal,liveSendStatus} from "./isnet-prod-send-queue.ts";
+import {LIVE_ENDPOINTS} from "./isnet-live-contract.ts";
 import {LIVE_SEND_CONTRACT_SHA256} from "./isnet-live-send-contract.ts";
 import {expectedOfficialQr} from "./isnet-official-qr.ts";
 const sha=async(v:string)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(v))),x=>x.toString(16).padStart(2,"0")).join("");
@@ -168,4 +169,33 @@ test("archive operator uses common prep queue, exact archive mode and fail-close
   await assert.rejects(()=>approveOperatorLivePreparation(db,bucket,tenant,"actor",id,{version:1,preparationId:t.preparationId,contentSha256:t.contentSha256,explicit:true,confirmLegalSend:true}),/ARCHIVE_SEND_REVIEW_REQUIRED/);
   assert.equal(await nextLiveOfficeSend(db,bucket,f.f),null);
  }
+});
+
+test("archive internal queue stays isolated from production handoff; distinct report readback and canonical original",async()=>{
+ const f=await fixture(),{local,db,bucket,tenant,id}=f;
+ local.sql.prepare("UPDATE accounting_document_drafts SET payload=json_set(payload,'$.scenario','EARSIVFATURA') WHERE id=?").run(id);
+ await createOperatorLivePreparation(db,bucket,tenant,"actor",id,{...input,confirmArchivePaperDelivery:true,internetSale:false});
+ const t=await nextOperatorLivePreparation(db,bucket,f.f);assert.ok(t);
+ const at=new Date().toISOString(),now=Date.now(),localEttn=/<cbc:UUID>([^<]+)<\/cbc:UUID>/.exec(t.xml)![1]!,contentSha256=t.contentSha256;
+ const draft={tenant,environment:"PROD" as const,kind:"E_ARSIV" as const,direction:"OUTGOING" as const,id,version:"1",ettn:localEttn,contentSha256,status:"APPROVED" as const};
+ const approval={tenant,environment:"PROD" as const,draftId:id,version:"1",ettn:localEttn,contentSha256,userId:"synthetic-only",approvedAt:at,explicit:true as const};
+ const profile={tenant,environment:"PROD" as const,contractRevision:LIVE_SEND_CONTRACT_SHA256,endpoint:LIVE_ENDPOINTS.InvoiceService,reviewedEndpoints:[LIVE_ENDPOINTS.InvoiceService],credentialRef:"fixture",companyVerified:true,enabled:true,evidence:[{tenant,environment:"PROD" as const,contractRevision:LIVE_SEND_CONTRACT_SHA256,companyVerified:true,providerVerified:true,evidenceId:"fixture",operation:"document.submit" as const,kind:"E_ARSIV" as const,direction:"OUTGOING" as const}]};
+ const evidence={tenant,environment:"PROD" as const,kind:"E_ARSIV" as const,contractHash:LIVE_SEND_CONTRACT_SHA256,wsdlVerifiedAt:at,senderHash:await sha(f.sender),receiverHash:await sha(f.receiver),companyPermissionVerified:true as const,companyResponseSha256:"b".repeat(64),companyVerifiedAt:at,series:"ABC",recipientNonMemberVerified:true as const,recipientResponseSha256:"c".repeat(64),recipientVerifiedAt:at,deliveryContractVerified:true as const,delivery:"KAGIT" as const,internetSale:false as const,validation:{mode:"earchive" as const,contentSha256,providerUnsignedInputVerified:true as const,validationCopySchemaVerified:true as const,validationCopySchematronVerified:true as const,verifiedAt:at}};
+ const storedPayload=String(local.sql.prepare("SELECT payload FROM accounting_document_drafts WHERE id=?").get(id)?.payload);
+ const queued=await queuePreparedArchiveSend(db,bucket,{prepared:{profile,draft,approval,evidence,base64:Buffer.from(t.xml).toString("base64"),now},fence:f.f,storedPayload});assert.ok(queued);
+ assert.equal(await nextLiveOfficeSend(db,bucket,f.f),null);
+ const task=JSON.parse(await (await bucket.get("isnet-private-send/"+tenant+"/"+queued.claimId+".json"))!.text());
+ const binding={claimId:task.claimId,tenant:task.tenant,deviceId:task.deviceId,instanceId:task.instanceId,fence:task.fence,localEttn:task.ettn,contentSha256:task.contentSha256,contractHash:task.contractHash,requestSha256:task.requestSha256};
+ assert.equal((await grantQueuedLiveSend(db,bucket,f.d,f.f,id,binding)).granted,false);
+ // Synthetic SQLite fixture only: inject an already accepted provider outcome
+ // to exercise the readback independently of the intentionally disabled grant.
+ local.sql.prepare("UPDATE json_store SET data=json_set(data,'$.status','PROVIDER_ACCEPTED','$.providerEttn',?,'$.documentNo',?) WHERE scope='ISNET_PROD_SEND_CLAIM_V1'").run(assignedEttn,assignedNo);
+ const original=t.xml.replace(/<cbc:ID>LOC[0-9]{13}<\/cbc:ID>/,"<cbc:ID>"+assignedNo+"</cbc:ID>").replace(/<cbc:UUID>[^<]+<\/cbc:UUID>/,"<cbc:UUID>"+assignedEttn+"</cbc:UUID>");
+ const first=await nextLiveReconcileTask(db,bucket,f.f);assert.ok(first);assert.equal(first.source,"ARCHIVE_OUT");
+ const form=(task:typeof first,reportStatus:string)=>{const v=readbackForm(task,original,"Fatura_Olusturuldu","");for(const [k,val] of Object.entries({archiveApprovalStatus:"Onaylandi",archiveReportStatus:reportStatus,archiveSendingStatus:"Musteriye_Gonderilmedi",archiveCanceled:"false",archiveContested:"false"}))v.set(k,val);return v;};
+ let calls=0;const intake=async(input:any)=>{calls++;assert.equal(input.entry.source,"ARCHIVE_OUT");assert.equal(input.pdf,null);return {existing:false,pdf:false}};
+ const readNow=Date.now();const pending=await acceptLiveReconcileOriginal(db,bucket,f.f,form(first,"Gibe_Gonderildi"),intake,readNow);assert.equal(pending.state,"WAITING");assert.equal(calls,0);
+ const later=readNow+62000,lease=(await heartbeatOfficeDevice(db,f.d,later,null,1,1)).lease!,next=await nextLiveReconcileTask(db,bucket,lease,later);assert.ok(next);
+ const final=await acceptLiveReconcileOriginal(db,bucket,lease,form(next,"Gib_Raporu_Kabul_Etti"),intake,later);assert.equal(final.state,"WAITING");assert.equal(calls,1);
+ const view=await liveSendStatus(db,tenant,id);assert.equal(view?.finalStatusVerified,true);assert.equal(view?.readback?.archiveFinalReported,true);assert.equal(view?.readback?.provider1300Reported,false);assert.equal(view?.readback?.archiveSendingStatus,"Musteriye_Gonderilmedi");assert.equal(view?.readback?.driveArchiveVerified,false);
 });
