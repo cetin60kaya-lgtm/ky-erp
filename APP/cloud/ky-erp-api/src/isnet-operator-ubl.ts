@@ -2,6 +2,7 @@
 // Shared unsigned preparation for TEST/PROD e-Fatura (TRY, TEMEL/TICARI, SATIS) and TEMELIRSALIYE.
 // No external I/O, numbering, signing, legal tax inference or provider authorization here.
 import {normalizeDraft,type DraftKind} from "./e-belge-draft-core.ts";
+import {officialSourceAtomicGuard,type OfficialSourceProof} from "./isnet-official-source-proof.ts";
 const U="urn:oasis:names:specification:ubl:schema:xsd:";
 const esc=(s:string)=>s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&apos;");
 const clean=(v:unknown,max:number,name:string)=>{
@@ -60,14 +61,24 @@ export function buildProdUblFromOperatorDraft(x:Omit<Input,"environment">&{envir
  if(/urn:kyerp:qa:never-send|UNSIGNED_TEST_ONLY|NOT FOR SENDING|GONDERILMEYECEK|GÖNDERİLMEYECEK|RESM[IİÎ] BELGE DEĞ[Iİ]LD[Iİ]R/i.test(result.xml))throw Error("UBL_PROD_FIXTURE_NOT_ALLOWED");
  return result;
 }
-function buildUnsignedOperatorUbl(x:Omit<Input,"environment">&{environment:"TEST"|"PROD"}){
+/** Source-linked preparation uses only the server-resolved original proof.
+ * Separate from legal approval / send; never accept user-provided references. */
+export function buildSourceLinkedProdUbl(x:Omit<Input,"environment"|"sourceDespatches">&{environment:"PROD"},proof:OfficialSourceProof){
+ if(x.environment!=="PROD"||!proof.length)throw Error("UBL_SOURCE_RECONCILIATION_REQUIRED");
+ // Reuse exactly the same draft/proof consistency checks as the DB gate.
+ officialSourceAtomicGuard("PREPARATION","PREPARATION",x.kind,JSON.stringify(x.draft),proof);
+ const result=buildUnsignedOperatorUbl(x,proof);
+ if(/urn:kyerp:qa:never-send|UNSIGNED_TEST_ONLY|NOT FOR SENDING|GONDERILMEYECEK|GÖNDERİLMEYECEK|RESM[IİÎ] BELGE DEĞ[Iİ]LD[Iİ]R/i.test(result.xml))throw Error("UBL_PROD_FIXTURE_NOT_ALLOWED");
+ return result;
+}
+function buildUnsignedOperatorUbl(x:Omit<Input,"environment">&{environment:"TEST"|"PROD"},proof?:OfficialSourceProof){
  if(!["INVOICE","DISPATCH"].includes(x.kind))throw Error("UBL_KIND_UNSUPPORTED");
  if(!uuid.test(x.localEttn)||!number.test(x.localDocumentNo)||!time(x.issueTime))throw Error("UBL_LOCAL_IDENTITY");
  const d=normalizeDraft(x.draft,x.kind),inv=x.kind==="INVOICE";
  // No source-linked document may silently lose provenance in a TEST XML.
  // A future trusted source resolver must supply verified official references and
  // line allocation evidence before this builder can accept sourced drafts.
- if(d.sourceReconciliationRequired)throw Error("UBL_SOURCE_RECONCILIATION_REQUIRED");
+ if(d.sourceReconciliationRequired!==Boolean(proof?.length))throw Error("UBL_SOURCE_RECONCILIATION_REQUIRED");
  if(d.currency!=="TRY"||(inv?!["TEMELFATURA","TICARIFATURA"].includes(d.scenario):d.scenario!=="TEMELIRSALIYE"))throw Error("UBL_UNSUPPORTED_SCENARIO");
  if(!x.sender||!x.receiver||x.sender.taxNo===x.receiver.taxNo||d.partyId!==x.receiver.id)throw Error("UBL_PARTY_MISMATCH");
  const sender=party(x.sender),receiver=party(x.receiver);
@@ -102,14 +113,20 @@ function buildUnsignedOperatorUbl(x:Omit<Input,"environment">&{environment:"TEST
  body+=c("UBLVersionID","2.1")+c("CustomizationID","TR1.2.1")+c("ProfileID",d.scenario)+c("ID",x.localDocumentNo)+c("CopyIndicator","false")+c("UUID",x.localEttn)+c("IssueDate",d.issueDate)+c("IssueTime",x.issueTime)+c(inv?"InvoiceTypeCode":"DespatchAdviceTypeCode",inv?"SATIS":"SEVK");
  if(d.note)body+=c("Note",d.note);
  if(inv)body+=c("DocumentCurrencyCode","TRY")+c("LineCountNumeric",String(d.lines.length));
- const refs=x.sourceDespatches||[];
+ const refs=proof?.length&&inv?proof:x.sourceDespatches||[];
  if(refs.length>100||(!inv&&refs.length))throw Error("UBL_SOURCE_REFERENCE_INVALID");
  const refIds=new Set<string>();
  for(const r of refs){
   if(!number.test(r.documentNo)||!date(r.issueDate)||r.issueDate>d.issueDate||refIds.has(r.documentNo)||(r.ettn!==undefined&&!uuid.test(r.ettn)))throw Error("UBL_SOURCE_REFERENCE_INVALID");
   refIds.add(r.documentNo);
-  // DespatchDocumentReference is part of the original invoice UBL order.
-  body+=a("DespatchDocumentReference",c("ID",r.documentNo)+(r.ettn?c("UUID",r.ettn):"")+c("IssueDate",r.issueDate));
+  // Pinned GIB UBL-TR DocumentReferenceType permits ID and IssueDate, not UUID.
+  // Source ETTN remains bound to the immutable private source proof.
+  body+=a("DespatchDocumentReference",c("ID",r.documentNo)+c("IssueDate",r.issueDate));
+ }
+ if(proof?.length&&!inv){
+  const r=proof[0]!;
+  if(!number.test(r.documentNo)||!date(r.issueDate)||r.issueDate>d.issueDate||!uuid.test(r.ettn))throw Error("UBL_SOURCE_REFERENCE_INVALID");
+  body+=a("AdditionalDocumentReference",c("ID",r.documentNo)+c("IssueDate",r.issueDate)+c("DocumentType","Kaynak irsaliye"));
  }
  body+=signature(x.sender)+a(inv?"AccountingSupplierParty":"DespatchSupplierParty",a("Party",sender))+a(inv?"AccountingCustomerParty":"DeliveryCustomerParty",a("Party",receiver));
  if(inv){
@@ -134,7 +151,9 @@ function buildUnsignedOperatorUbl(x:Omit<Input,"environment">&{environment:"TEST
  for(let i=0;i<d.lines.length;i++){
   const l=d.lines[i];if(!/^[A-Z0-9]{2,3}$/.test(l.unit))throw Error("UBL_UNIT_CODE");
   let line=c("ID",String(i+1))+(l.note?c("Note",l.note):"")+c(inv?"InvoicedQuantity":"DeliveredQuantity",l.quantity,' unitCode="'+l.unit+'"');
-  if(inv){const v=allowances[i]!;line+=money("LineExtensionAmount",l.net);if(v.rate>0n)line+=a("AllowanceCharge",c("ChargeIndicator","false")+c("AllowanceChargeReason","ISKONTO")+c("MultiplierFactorNumeric",v.rate.toString().padStart(5,"0").replace(/(\d{4})$/,".$1"))+money("Amount",fmt(v.discount))+money("BaseAmount",fmt(v.gross)));line+=tax([rows[i]!]);}
+  if(inv){const v=allowances[i]!;line+=money("LineExtensionAmount",l.net);
+   if(proof?.length){const r=proof[0]!,allocation=r.allocations[i]!;line+=a("DespatchLineReference",c("LineID",clean(allocation.sourceUblLineId,100,"sourceUblLineId"))+a("DocumentReference",c("ID",r.documentNo)+c("IssueDate",r.issueDate)));}
+   if(v.rate>0n)line+=a("AllowanceCharge",c("ChargeIndicator","false")+c("AllowanceChargeReason","ISKONTO")+c("MultiplierFactorNumeric",v.rate.toString().padStart(5,"0").replace(/(\d{4})$/,".$1"))+money("Amount",fmt(v.discount))+money("BaseAmount",fmt(v.gross)));line+=tax([rows[i]!]);}
   else line+=a("OrderLineReference",c("LineID",String(i+1)));
   line+=a("Item",c("Name",l.description));
   if(inv)line+=moneyPrice(l.price);
