@@ -795,7 +795,7 @@ export async function streamPublishedDesignViewerFile(c:Context<AppEnv>,slug:str
 // Google Drive orijinalini R2'ye kopyalamadan, sağlayıcının küçük JPEG önizlemesini cache'le.
 export async function ensureCloudModelImagePreview(c: Context<AppEnv>, slug: string, assetId: string, connectionId=""): Promise<boolean> {
   const row = await c.env.DB.prepare(
-    `SELECT a.extension,a.mime_type,l.provider_file_id,x.oauth_account_id
+    `SELECT a.extension,a.mime_type,a.metadata asset_metadata,l.provider_file_id,l.provider_modified_at,l.storage_connection_id,x.oauth_account_id
        FROM file_hub_assets a
        JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1
        JOIN file_hub_connections sc ON sc.id=l.storage_connection_id AND sc.main_company_slug=l.main_company_slug
@@ -808,9 +808,12 @@ export async function ensureCloudModelImagePreview(c: Context<AppEnv>, slug: str
   if (!row || ![...basicImageExtensions,...documentPreviewExtensions].includes(upper(row.extension))) return false;
   const { accessToken } = await usableAccount(c,slug,text(row.oauth_account_id));
   const metadata = await providerJson(
-    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(text(row.provider_file_id))}?fields=thumbnailLink,mimeType`,
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(text(row.provider_file_id))}?fields=thumbnailLink,mimeType,modifiedTime,md5Checksum,sha256Checksum,trashed`,
     accessToken,
   );
+  const stamp=text(row.provider_modified_at),indexed=json(row.asset_metadata);
+  const matchesSource=(m:Row)=>Boolean(stamp&&m.trashed!==true&&text(m.modifiedTime)===stamp&&(!indexed.checksum||text(m.md5Checksum)===text(indexed.checksum))&&(!indexed.providerSha256||text(m.sha256Checksum).toLowerCase()===text(indexed.providerSha256).toLowerCase()));
+  if(!matchesSource(metadata))return false;
   const link = text(metadata.thumbnailLink);
   if (!link) return false;
   const thumbnail = new URL(link);
@@ -823,13 +826,23 @@ export async function ensureCloudModelImagePreview(c: Context<AppEnv>, slug: str
   if (Number(response.headers.get("content-length") || 0) > 2_000_000) return false;
   const bytes = await response.arrayBuffer();
   if (!bytes.byteLength || bytes.byteLength > 2_000_000) return false;
-  const key = `file-hub/previews/cloud/${encodeURIComponent(slug)}/${encodeURIComponent(assetId)}`;
+  // Recheck the provider revision before publishing the small cache object.
+  // An immutable revision key and a conditional D1 update prevent a late
+  // thumbnail request from overwriting an approved newer/full-canvas preview.
+  const current=await providerJson(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(text(row.provider_file_id))}?fields=modifiedTime,md5Checksum,sha256Checksum,trashed`,accessToken);
+  if(!matchesSource(current))return false;
+  const revision=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify([row.storage_connection_id,row.provider_file_id,stamp,text(current.md5Checksum),text(current.sha256Checksum)])))),b=>b.toString(16).padStart(2,"0")).join("");
+  const key = `file-hub/previews/cloud/${encodeURIComponent(slug)}/${encodeURIComponent(assetId)}/${revision}`;
   await c.env.FILES.put(key,bytes,{httpMetadata:{contentType:mime}});
-  await c.env.DB.prepare(
+  const written=await c.env.DB.prepare(
     `UPDATE file_hub_assets SET preview_storage_key=?,preview_status='READY',updated_at=?
-       WHERE id=? AND main_company_slug=?`,
-  ).bind(key,now(),assetId,slug).run();
-  return true;
+       WHERE id=? AND main_company_slug=? AND status='AVAILABLE'
+         AND COALESCE(metadata,'')=COALESCE(?,'')
+         AND (preview_storage_key IS NULL OR preview_storage_key='' OR preview_storage_key LIKE 'file-hub/previews/cloud/%')
+         AND EXISTS(SELECT 1 FROM file_hub_locations l WHERE l.file_asset_id=file_hub_assets.id AND l.main_company_slug=file_hub_assets.main_company_slug AND l.storage_connection_id=? AND l.provider_file_id=? AND l.provider_modified_at=? AND l.is_available=1)`,
+  ).bind(key,now(),assetId,slug,row.asset_metadata??null,row.storage_connection_id,row.provider_file_id,stamp).run();
+  return Number(written.meta?.changes||0)===1;
 }
 
 /** Stream an authorized PSD/PSB directly from its provider to the existing
