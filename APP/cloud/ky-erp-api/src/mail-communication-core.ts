@@ -1,5 +1,8 @@
 // @ts-nocheck
 import { getAuthenticatedUser } from "./auth-cloud.ts";
+import { accountingAccess, accountingTenantReadAllowed } from "./accounting-access-policy.ts";
+import { extractPricingMailTables } from "./pricing-mail-tables.ts";
+import { stagePricingTable } from "./pricing-table-intake.ts";
 import { mailProviderRegistry, normalizeMailProvider } from "./mail-connection-broker.ts";
 import { gmailOAuthClientReadiness } from "./mail-google-client-boundary.ts";
 import { readFileHubAssetForMail } from "./file-hub-cloud-oauth.ts";
@@ -537,6 +540,23 @@ export function registerMailCommunicationRoutes(app:any){
     args.push(take);
     const r=await c.env.DB.prepare("SELECT m.*,COALESCE(us.is_pinned,0) is_pinned,us.pinned_at FROM mail_messages m LEFT JOIN mail_message_user_state us ON us.main_company_slug=m.main_company_slug AND us.message_id=m.id AND us.user_id=? WHERE "+where.join(" AND ")+" ORDER BY COALESCE(us.is_pinned,0) DESC,COALESCE(us.pinned_at,'') DESC,COALESCE(m.received_at,m.sent_at,m.created_at) DESC LIMIT ?").bind(...args).all<AnyRow>();
     return c.json({ok:true,data:r.results||[]});
+  });
+
+  // Pricing reads the existing local mailbox only. No sync, mark-read or provider action.
+  app.get("/api/mail/messages/:id/pricing-preview",async(c:any)=>{
+    const a:any=await currentAndTenant(c);if(a.error)return a.error;const{current,tenant}=a;
+    const candidates=[text(c.req.query("mainCompanySlug")),text(c.req.header("X-KYERP-Tenant-Slug"))].filter(Boolean);
+    if(!candidates.length||candidates.some(x=>x!==tenant)||["DENETIM","PERSONNEL"].includes(upper(current?.role))||!hasMailPermission(current)||!accountingAccess(current,"GET",c.req.path)||!accountingTenantReadAllowed(current,tenant))return c.json(jsonError("PRICING_MAIL_FORBIDDEN","Mail ve muhasebe yetkisi gerekli."),403);
+    const id=text(c.req.param("id")),accountId=text(c.req.query("accountId"));
+    if(!id||!accountId||!(await canAccessAccount(c,current,tenant,accountId,"can_view")))return c.json(jsonError("PRICING_MAIL_FORBIDDEN","Posta kutusuna erişim yok."),403);
+    const row=await c.env.DB.prepare("SELECT m.id,m.direction,m.body_html,m.sent_at,m.received_at,m.has_attachments,f.folder_type,f.name folder_name FROM mail_messages m JOIN mail_accounts a ON a.main_company_slug=m.main_company_slug AND a.id=m.account_id JOIN mail_folders f ON f.main_company_slug=m.main_company_slug AND f.account_id=m.account_id AND f.id=m.folder_id WHERE m.main_company_slug=? AND m.account_id=? AND m.id=? AND a.provider_type='MICROSOFT_365' AND a.account_type='PERSONAL' AND a.status='ACTIVE' AND a.provider_connected=1").bind(tenant,accountId,id).first();
+    if(!row||!["INBOX","SENT"].includes(upper(row.folder_type))&&text(row.folder_name).toLocaleLowerCase("tr-TR")!=="fiyat verilmeyenler")return c.json(jsonError("PRICING_MAIL_SCOPE_INVALID","Kaynak izinli Outlook klasöründe değil."),404);
+    const extracted=extractPricingMailTables(row.body_html);
+    // Source segment cannot be inferred from direction or flattened HTML.
+    // Even a recognized table remains a candidate until independently reviewed.
+    const tables=extracted.tables.map(t=>({index:t.index,header:t.header,...stagePricingTable(t.header,t.rows,"UNKNOWN")}));
+    c.header("Cache-Control","private, no-store");
+    return c.json({ok:true,data:{messageId:id,accountId,direction:row.direction,occurredAt:row.received_at||row.sent_at,segment:"UNVERIFIED",authoritative:false,hasAttachments:Boolean(row.has_attachments),issues:extracted.issues,tables}});
   });
 
   app.put("/api/mail/messages/:id/pin",async(c:any)=>{

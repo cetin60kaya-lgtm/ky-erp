@@ -10,10 +10,11 @@ const err=e=>e?.message||"İşlem tamamlanamadı.";
 const emptyDraft=()=>({quantity:"",round:"1",productionYear:"",specification:"",season:"",unit:"",currency:"TRY",tax:"",price:""});
 function MailSources({tenant}){
   const [accounts,setAccounts]=useState([]),[account,setAccount]=useState(""),[folders,setFolders]=useState([]),[folder,setFolder]=useState(""),[messages,setMessages]=useState([]),[detail,setDetail]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState("");
+  const [preview,setPreview]=useState(null),[previewBusy,setPreviewBusy]=useState(false),[previewError,setPreviewError]=useState("");
   const sequence=useRef(0);
   useEffect(()=>()=>{sequence.current+=1;},[]);
   async function load(kind,id){
-    const seq=++sequence.current;setBusy(true);setError("");setDetail(null);
+    const seq=++sequence.current;setBusy(true);setError("");setDetail(null);setPreview(null);setPreviewError("");
     try{
       if(kind==="accounts"){
         setAccount("");setFolder("");setFolders([]);setMessages([]);setAccounts([]);
@@ -33,6 +34,18 @@ function MailSources({tenant}){
     }catch(e){if(seq===sequence.current)setError(err(e));}
     finally{if(seq===sequence.current)setBusy(false);}
   }
+  async function loadPreview(){
+    if(!detail||!account||previewBusy)return;
+    const seq=++sequence.current;setPreview(null);setPreviewError("");setPreviewBusy(true);
+    try{
+      const r=unwrap(await apiGet("/mail/messages/"+encodeURIComponent(detail.id)+"/pricing-preview",{mainCompanySlug:tenant,accountId:account},{forceFresh:true}));
+      if(seq===sequence.current){
+        if(r?.messageId!==detail.id||r?.accountId!==account||r?.authoritative!==false||!Array.isArray(r?.tables))throw Error("Kaynak doğrulanamadı.");
+        setPreview(r);
+      }
+    }catch(e){if(seq===sequence.current)setPreviewError(err(e));}
+    finally{if(seq===sequence.current)setPreviewBusy(false);}
+  }
   return <section className="prw-panel">
     <p>Mevcut ERP posta arşivini salt okunur inceler. Yeni senkronizasyon, gönderim, okundu işareti veya fiyat kaydı oluşturmaz. Görünen liste en fazla 100 önbellek kaydıdır; tam posta geçmişi değildir.</p>
     <div className="prw-actions"><button type="button" disabled={busy||!tenant} onClick={()=>void load("accounts","")}>Bağlı Outlook hesaplarını getir</button>
@@ -41,8 +54,13 @@ function MailSources({tenant}){
       <button type="button" disabled={busy||!folder} onClick={()=>void load("messages",folder)}>Yenile</button>
     </div>
     {error?<p role="alert">{error}</p>:null}{busy?<p role="status">Okunuyor…</p>:null}
-    <div className="prw-scroll"><table><thead><tr><th>Tarih</th><th>Yön</th><th>Konu</th><th>Gönderen</th><th>Ek</th><th>İşlem</th></tr></thead><tbody>{messages.map(m=><tr key={m.id}><td>{m.received_at||m.sent_at||"—"}</td><td>{m.direction}</td><td>{m.subject||"(Konusuz)"}</td><td>{m.sender_email||"—"}</td><td>{Number(m.has_attachments)?"Var":"—"}</td><td><button type="button" onClick={()=>setDetail(m)}>İncele</button></td></tr>)}</tbody></table></div>
-    {detail?<KyRecordDialog title="Mail kaynak önizlemesi" subtitle={detail.subject||"(Konusuz)"} onClose={()=>setDetail(null)}><p>{detail.sender_email||"—"}</p><p>Kaynak ID: {detail.id}</p><pre className="prw-mail-text">{detail.body_text||"Düz metin mevcut değil. HTML ve ekler bu önizlemede ayrıştırılmadı."}</pre></KyRecordDialog>:null}
+    <div className="prw-scroll"><table><thead><tr><th>Tarih</th><th>Yön</th><th>Konu</th><th>Gönderen</th><th>Ek</th><th>İşlem</th></tr></thead><tbody>{messages.map(m=><tr key={m.id}><td>{m.received_at||m.sent_at||"—"}</td><td>{m.direction}</td><td>{m.subject||"(Konusuz)"}</td><td>{m.sender_email||"—"}</td><td>{Number(m.has_attachments)?"Var":"—"}</td><td><button type="button" onClick={()=>{setPreview(null);setPreviewError("");setDetail(m);}}>İncele</button></td></tr>)}</tbody></table></div>
+    {detail?<KyRecordDialog title="Mail kaynak önizlemesi" subtitle={detail.subject||"(Konusuz)"} busy={previewBusy} onClose={()=>{setPreview(null);setPreviewError("");setDetail(null);}}><p>{detail.sender_email||"—"}</p><p>Kaynak ID: {detail.id}</p><button type="button" disabled={previewBusy} onClick={()=>void loadPreview()}>{previewBusy?"Tablo okunuyor…":"Fiyat tablosu adaylarını incele"}</button>
+      {previewError?<p role="alert">{previewError}</p>:null}
+      {preview?<section className="prw-panel"><strong>İnceleme adayları — kesin fiyat/onay değil</strong><p>Mailin yeni metni ile geçmiş alıntıları ayrıştırılarak doğrulanmadı. Hiçbir fiyat kaydı oluşturulmadı.</p><p>{arr(preview.issues).join(" · ")}</p>{preview.hasAttachments?<p>Ekler mevcut; bu işlem ekleri açmadı.</p>:null}
+        {preview.tables.map(t=><section key={t.index}><h3>Tablo {t.index}</h3><p>{arr(t.issues).join(" · ")}</p><div className="prw-scroll"><table><thead><tr><th>Model / PLM</th><th>Varyant</th><th>Adet</th><th>Teknik</th><th>Tur / fiyat adayları</th><th>Kontrol</th></tr></thead><tbody>{arr(t.rows).map(r=><tr key={r.sourceRow}><td>{r.model} · {r.plm||"—"}</td><td>{r.variant||"—"}</td><td>{r.quantity??"Belirsiz"}</td><td>{r.technique||r.detail||"—"}</td><td>{arr(r.cells).map(c=><div key={c.column}>Tur {c.round??"?"} · {c.operation} · {c.raw||"Boş"}{c.amount!==null?" ("+displayPrice(c.amount)+")":""}</div>)}</td><td>{arr(r.issues).join(" · ")}</td></tr>)}</tbody></table></div></section>)}
+        {!preview.tables.length?<p>Yapısal olarak okunabilen tablo bulunamadı.</p>:null}</section>:null}
+      <pre className="prw-mail-text">{detail.body_text||"Düz metin mevcut değil. Ekler bu önizlemede ayrıştırılmadı."}</pre></KyRecordDialog>:null}
   </section>;
 }
 export default function PricingWorkspace({activeMainCompany}){
