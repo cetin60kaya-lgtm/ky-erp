@@ -1,5 +1,5 @@
 // Pure pricing domain. No mail, database or network writes.
-export type PriceKind = "HISTORICAL" | "TARGET" | "DRAFT" | "OFFER_SENT" | "CUSTOMER_APPROVAL" | "PHONE_DECLARATION" | "ASSIGNMENT" | "INVOICED";
+export type PriceKind = "HISTORICAL" | "CUSTOMER_REPORTED" | "PRICE_REJECTED" | "TARGET" | "DRAFT" | "OFFER_SENT" | "CUSTOMER_APPROVAL" | "PHONE_DECLARATION" | "ASSIGNMENT" | "INVOICED";
 export type PriceUnit = "PIECE" | "SET" | "POSITION";
 export type TaxMode = "EXCLUDED" | "INCLUDED";
 export type PriceScope = {
@@ -17,7 +17,7 @@ export type PriceEvent = {
 };
 const nonempty = (value: string) => typeof value === "string" && value.trim().length > 0;
 const positiveInt = (value: number) => Number.isSafeInteger(value) && value > 0;
-const kinds: ReadonlySet<string> = new Set(["HISTORICAL","TARGET","DRAFT","OFFER_SENT","CUSTOMER_APPROVAL","PHONE_DECLARATION","ASSIGNMENT","INVOICED"]);
+const kinds: ReadonlySet<string> = new Set(["HISTORICAL","CUSTOMER_REPORTED","PRICE_REJECTED","TARGET","DRAFT","OFFER_SENT","CUSTOMER_APPROVAL","PHONE_DECLARATION","ASSIGNMENT","INVOICED"]);
 export function parseTurkishPrice(value: string): string {
   // A decimal comma is explicit; dot-only numbers are deliberately rejected.
   const input = value.trim();
