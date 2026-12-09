@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
 import {sourceReservationGuard,sourceLookupSql,sourceBrowseSql,incomingSourceBrowseSql,billedOutgoingSourceSql} from "./e-belge-source-reservation.ts";
 import {normalizeDraft} from "./e-belge-draft-core.ts";
+import {officialSourceAtomicGuard,type OfficialSourceProof} from "./isnet-official-source-proof.ts";
 function fixture(){
  const db=new DatabaseSync(":memory:");
  db.exec(`CREATE TABLE accounting_documents(id TEXT,main_company_slug TEXT,party_company_id TEXT,document_no TEXT,direction TEXT,document_type TEXT,deleted_at TEXT,record_scope TEXT,xml_file_asset_id TEXT,raw_metadata TEXT,status TEXT);
@@ -98,4 +99,27 @@ test("5000 incoming -> 4000 outgoing official -> 1000 remaining; own outgoing in
  assert.equal(insert(db,"duplicate-official",payload(line("1"))),0);
  assert.equal(browse.get("a","p","","","in","in",201,0)?.reservedMilli,5000000);
  }finally{db.close();}
+});
+
+test("official source snapshot rejects changed source XML pointer, document identity, line quantity and new invoice owner",()=>{
+ const db=fixture();try{
+  db.exec("ALTER TABLE accounting_documents ADD COLUMN issue_date TEXT; UPDATE accounting_documents SET uuid='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',issue_date='2026-11-26' WHERE main_company_slug='a' AND id='d1';");
+  const stored=JSON.stringify(payload(line("10")));
+  assert.equal(insert(db,"one",payload(line("10"))),1);
+  const proof:OfficialSourceProof=[{sourceDocumentId:"d1",sourceAssetId:"xml",documentNo:"N1",issueDate:"2026-11-26",ettn:"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",xmlSha256:"a".repeat(64),allocations:[{lineIndex:0,sourceDocumentId:"d1",sourceLineId:"l1",sourceUblLineId:"7",unit:"C62",quantity:"10.000"}],canonicalLines:[{id:"l1",lineNo:1,description:"Print",unit:"C62",quantityMilli:10000}]}];
+  const g=officialSourceAtomicGuard("a","one","INVOICE",stored,proof);
+  const ok=()=>Boolean(db.prepare("SELECT 1 AS ok WHERE 1=1"+g.sql).get(...g.args));
+  assert.equal(ok(),true);
+  for(const [change,restore] of [
+   ["UPDATE accounting_documents SET xml_file_asset_id='changed' WHERE id='d1'","UPDATE accounting_documents SET xml_file_asset_id='xml' WHERE id='d1'"],
+   ["UPDATE accounting_documents SET document_no='changed' WHERE id='d1'","UPDATE accounting_documents SET document_no='N1' WHERE id='d1'"],
+   ["UPDATE accounting_document_lines SET quantity=11 WHERE document_id='d1'","UPDATE accounting_document_lines SET quantity=10 WHERE document_id='d1'"],
+   ["UPDATE accounting_document_lines SET line_no=2 WHERE document_id='d1'","UPDATE accounting_document_lines SET line_no=1 WHERE document_id='d1'"],
+   ["INSERT INTO accounting_document_lines VALUES('extra','a','d1',2,'Print','C62',1)","DELETE FROM accounting_document_lines WHERE id='extra'"],
+  ]){db.exec(change!);assert.equal(ok(),false);db.exec(restore!);assert.equal(ok(),true)}
+  db.prepare("INSERT INTO accounting_document_drafts(id,main_company_slug,kind,state,payload) VALUES('other','a','INVOICE','CHECKED',?)").run(stored);
+  assert.equal(ok(),false);
+  assert.throws(()=>officialSourceAtomicGuard("a","one","INVOICE",stored,[]),/PROOF_REQUIRED/);
+  assert.throws(()=>officialSourceAtomicGuard("a","one","INVOICE",stored,[{...proof[0]!,allocations:[{...proof[0]!.allocations[0]!,quantity:"9.000"}]}]),/PROOF_CHANGED/);
+ }finally{db.close()}
 });
