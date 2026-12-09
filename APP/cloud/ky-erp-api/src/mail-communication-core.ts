@@ -3,6 +3,9 @@ import { getAuthenticatedUser } from "./auth-cloud.ts";
 import { accountingAccess, accountingTenantReadAllowed } from "./accounting-access-policy.ts";
 import { extractPricingMailTables } from "./pricing-mail-tables.ts";
 import { stagePricingTable } from "./pricing-table-intake.ts";
+import {selectPricingMailCell,matchPricingMailCases,pricingMailCandidateDigest} from "./pricing-mail-candidate.ts";
+import {directory} from "./company-contact-routes";
+import {projectCompanyContacts} from "./company-contact-directory.ts";
 import {pricingMailWindow,pricingMailFolderAllowed,pricingMailCursor,pricingMailReviewKind} from "./pricing-mail-worklist.ts";
 import { mailProviderRegistry, normalizeMailProvider } from "./mail-connection-broker.ts";
 import { gmailOAuthClientReadiness } from "./mail-google-client-boundary.ts";
@@ -577,6 +580,60 @@ export function registerMailCommunicationRoutes(app:any){
     const last=page[page.length-1],next=result.results.length>10&&last?{at:last.occurred_at,id:last.id}:null;
     const missingFolders=[...standard.flatMap((list,i)=>list.length?[]:[["INBOX","SENT"][i]]),...(special.length?[]:["SPECIAL"])];
     return c.json({ok:true,data:{accountId,window,folders:allowed.map(f=>({id:f.id,name:f.name,type:f.folder_type,enabled:Number(f.sync_enabled)===1,lastSuccessAt:f.last_success_at||null,pending:Boolean(f.last_error)})),items,next,source:"LOCAL_CACHE",complete:false,missingFolders,unknownDateCount:Number(unknown?.n||0)}});
+  });
+
+  // Reuse canonical mail_relations: immutable-at-this-API candidate link, not a price event.
+  async function pricingLinkContext(c:any,writing:boolean){
+    const b=writing?await bodyOf(c):{},a=await currentAndTenant(c,b);if(a.error)return {failure:a.error};
+    const {current,tenant}=a;
+    const candidates=[text(c.req.query("mainCompanySlug")),text(c.req.header("X-KYERP-Tenant-Slug")),text(b.mainCompanySlug)].filter(Boolean);
+    const fail=(code:string,message:string,status:number)=>({failure:c.json(jsonError(code,message),status)});
+    c.header("Cache-Control","private, no-store");
+    if(!candidates.length||candidates.some(x=>x!==tenant)||["DENETIM","PERSONNEL"].includes(upper(current?.role))||!hasMailPermission(current)||!accountingAccess(current,c.req.method,c.req.path)||!accountingTenantReadAllowed(current,tenant))return fail("PRICING_MAIL_FORBIDDEN","Mail ve muhasebe yetkisi gerekli.",403);
+    const accountId=text(writing?b.accountId:c.req.query("accountId")),messageId=text(c.req.param("id"));
+    if(!accountId||!messageId||!await canAccessAccount(c,current,tenant,accountId,"can_view")||writing&&(!hasMailPermission(current,"canUpdate")||!await canAccessAccount(c,current,tenant,accountId,"can_link_entity")))return fail("PRICING_MAIL_FORBIDDEN","Posta kutusu bağlantı yetkisi gerekli.",403);
+    const m=await c.env.DB.prepare("SELECT m.id,m.body_html,m.sender_email,m.direction,m.internet_message_id,m.updated_at,f.folder_type,f.name folder_name FROM mail_messages m JOIN mail_accounts a ON a.main_company_slug=m.main_company_slug AND a.id=m.account_id JOIN mail_folders f ON f.main_company_slug=m.main_company_slug AND f.account_id=m.account_id AND f.id=m.folder_id WHERE m.main_company_slug=? AND m.account_id=? AND m.id=? AND a.provider_type='MICROSOFT_365' AND a.account_type='PERSONAL' AND a.status='ACTIVE' AND a.approval_status='APPROVED' AND a.provider_connected=1").bind(tenant,accountId,messageId).first();
+    if(!m||!pricingMailFolderAllowed(m.folder_type,m.folder_name))return fail("PRICING_MAIL_SCOPE_INVALID","Kaynak izinli klasörde bulunamadı.",404);
+    const integer=(v:unknown)=>typeof v==="number"?v:typeof v==="string"&&/^\d{1,4}$/.test(v)?Number(v):NaN;
+    let candidate;
+    try{candidate=selectPricingMailCell(m.body_html,integer(writing?b.table:c.req.query("table")),integer(writing?b.row:c.req.query("row")),integer(writing?b.column:c.req.query("column")));}catch{return fail("PRICING_MAIL_SCOPE_UNRESOLVED","Model, varyant, adet ve operasyonu kesinleştirin.",422);}
+    const d=await directory(c,tenant);if(!d)return fail("PRICING_DIRECTORY_LIMIT","Firma rehberi inceleme gerekli.",409);
+    const contacts=projectCompanyContacts(tenant,d.companies,d.aliases,d.records).contacts;
+    const addresses=m.direction==="INCOMING"?[text(m.sender_email).toLowerCase()]:m.direction==="OUTGOING"?(await c.env.DB.prepare("SELECT email_address FROM mail_recipients WHERE main_company_slug=? AND message_id=? AND recipient_type IN ('TO','CC') LIMIT 101").bind(tenant,messageId).all()).results.map(x=>text(x.email_address).toLowerCase()):[];
+    if(addresses.length>100)return fail("PRICING_MAIL_SCOPE_UNRESOLVED","Alıcı kapsamı inceleme gerekli.",409);
+    const customerIds=contacts.filter(p=>addresses.includes(p.email)).map(p=>p.companyId);
+    const result=await c.env.DB.prepare("SELECT p.id,p.customer_id,p.model_id,p.variant_key,p.work_key,p.operation_key,m.model_name,m.model_code FROM pricing_cases p JOIN model_records m ON m.main_company_slug=p.main_company_slug AND m.id=p.model_id AND m.deleted_at IS NULL JOIN companies co ON co.main_company_slug=p.main_company_slug AND co.id=p.customer_id AND co.deleted_at IS NULL AND co.is_active=1 WHERE p.main_company_slug=? AND COALESCE(NULLIF(TRIM(m.company_id),''),NULLIF(TRIM(m.customer_id),''))=p.customer_id AND (NULLIF(TRIM(m.company_id),'') IS NULL OR NULLIF(TRIM(m.customer_id),'') IS NULL OR m.company_id=m.customer_id) AND (m.model_name=? COLLATE NOCASE OR (?<>'' AND m.model_code=? COLLATE NOCASE)) LIMIT 201").bind(tenant,candidate.model,candidate.plm||"",candidate.plm||"").all();
+    if(result.results.length>200)return fail("PRICING_MAIL_SCOPE_UNRESOLVED","Model eşleşme sınırı aşıldı.",409);
+    const jobs=matchPricingMailCases(candidate,result.results,customerIds),digest=await pricingMailCandidateDigest(tenant,accountId,messageId,candidate);
+    return {b,current,tenant,accountId,messageId,m,candidate,jobs,digest};
+  }
+  app.get("/api/mail/messages/:id/pricing-candidate",async(c:any)=>{
+    const a=await pricingLinkContext(c,false);if(a.failure)return a.failure;
+    return c.json({ok:true,data:{messageId:a.messageId,accountId:a.accountId,digest:a.digest,jobs:a.jobs,authoritative:false}});
+  });
+  app.post("/api/mail/messages/:id/pricing-candidate",async(c:any)=>{
+    const a=await pricingLinkContext(c,true);if(a.failure)return a.failure;
+    if(Object.keys(a.b).some(k=>!["mainCompanySlug","accountId","table","row","column","caseId","expectedDigest"].includes(k))||a.b.expectedDigest!==a.digest||!a.jobs.some(j=>j.id===a.b.caseId))return c.json(jsonError("PRICING_MAIL_LINK_REVIEW","Kaynak veya fiyat işi değişmiş; yeniden inceleyin."),409);
+    const relation="PRICING_CELL:"+a.candidate.table+":"+a.candidate.row+":"+a.candidate.column,caseId=text(a.b.caseId);
+    const metadata=JSON.stringify({accountId:a.accountId,sourceDigest:a.digest,table:a.candidate.table,row:a.candidate.row,column:a.candidate.column,authoritative:false,linkedBy:text(a.current.id)});
+    // One source cell may not be assigned to multiple cases without an explicit correction workflow.
+    const id=crypto.randomUUID();
+    await c.env.DB.prepare("INSERT INTO mail_relations(id,main_company_slug,message_id,entity_type,entity_id,relation_type,confidence,source,metadata,created_at) SELECT ?,?,?,'PRICING_CASE',?,?,NULL,'PRICING_REVIEW',?,? WHERE EXISTS(SELECT 1 FROM mail_messages WHERE main_company_slug=? AND account_id=? AND id=? AND updated_at=? AND body_html=?) AND NOT EXISTS(SELECT 1 FROM mail_relations WHERE main_company_slug=? AND message_id=? AND entity_type='PRICING_CASE' AND relation_type=?)").bind(id,a.tenant,a.messageId,caseId,relation,metadata,nowIso(),a.tenant,a.accountId,a.messageId,a.m.updated_at,a.m.body_html,a.tenant,a.messageId,relation).run();
+    const existing=await c.env.DB.prepare("SELECT id,entity_id,metadata FROM mail_relations WHERE main_company_slug=? AND message_id=? AND entity_type='PRICING_CASE' AND relation_type=? AND source='PRICING_REVIEW' LIMIT 2").bind(a.tenant,a.messageId,relation).all();
+    const e=existing.results[0];let saved;try{saved=JSON.parse(text(e?.metadata));}catch{}
+    if(existing.results.length!==1||e.entity_id!==caseId||saved?.sourceDigest!==a.digest)return c.json(jsonError("PRICING_MAIL_LINK_CONFLICT","Kaynak daha önce bağlanmış veya değişmiş."),409);
+    return c.json({ok:true,data:{id:e.id,caseId,messageId:a.messageId,authoritative:false}});
+  });
+  app.get("/api/mail/pricing-case-sources",async(c:any)=>{
+    const a=await currentAndTenant(c);if(a.error)return a.error;const {current,tenant}=a;
+    c.header("Cache-Control","private, no-store");
+    const caseId=text(c.req.query("caseId")),scope=[text(c.req.query("mainCompanySlug")),text(c.req.header("X-KYERP-Tenant-Slug"))].filter(Boolean);
+    if(!caseId||!scope.length||scope.some(x=>x!==tenant)||["DENETIM","PERSONNEL"].includes(upper(current?.role))||!hasMailPermission(current)||!accountingAccess(current,"GET",c.req.path)||!accountingTenantReadAllowed(current,tenant))return c.json(jsonError("PRICING_MAIL_FORBIDDEN","Mail ve muhasebe yetkisi gerekli."),403);
+    if(!await c.env.DB.prepare("SELECT id FROM pricing_cases WHERE main_company_slug=? AND id=?").bind(tenant,caseId).first())return c.json(jsonError("PRICING_CASE_NOT_FOUND","Fiyat işi bulunamadı."),404);
+    const elevated=ownerRole(current.role)||companyAdminRole(current.role);
+    const member=elevated?"":" AND EXISTS(SELECT 1 FROM mail_account_members mm WHERE mm.main_company_slug=a.main_company_slug AND mm.account_id=a.id AND mm.user_id=? AND mm.can_view=1)";
+    const result=await c.env.DB.prepare("SELECT l.id,l.message_id,l.relation_type,l.created_at,m.subject,m.account_id FROM mail_relations l JOIN mail_messages m ON m.main_company_slug=l.main_company_slug AND m.id=l.message_id JOIN mail_accounts a ON a.main_company_slug=m.main_company_slug AND a.id=m.account_id WHERE l.main_company_slug=? AND l.entity_type='PRICING_CASE' AND l.entity_id=? AND l.source='PRICING_REVIEW' AND a.provider_type='MICROSOFT_365' AND a.status='ACTIVE' AND a.approval_status='APPROVED' AND a.provider_connected=1"+member+" ORDER BY l.created_at DESC,l.id DESC LIMIT 101").bind(tenant,caseId,...(elevated?[]:[text(current.id)])).all();
+    return c.json({ok:true,data:{caseId,rows:result.results.slice(0,100),truncated:result.results.length>100,authoritative:false}});
   });
 
   // Pricing reads the existing local mailbox only. No sync, mark-read or provider action.
