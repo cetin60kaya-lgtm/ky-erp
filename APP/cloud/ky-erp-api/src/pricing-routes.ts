@@ -87,6 +87,14 @@ export function registerPricingRoutes(app:Hono<Env>){
   });
 
   // Real canonical model identities only. No automatic new model or order creation.
+  app.get(base+"/models/:modelId/history",async c=>{
+    const a=await access(c);if(a.response)return a.response;
+    const modelId=text(c.req.param("modelId"));
+    if(!modelId||modelId.length>200)return c.json(error("PRICING_MODEL_INVALID"),400);
+    if(!await c.env.DB.prepare("SELECT id FROM model_records WHERE main_company_slug=? AND id=? AND deleted_at IS NULL").bind(a.tenant,modelId).first())return c.json(error("PRICING_MODEL_NOT_FOUND"),404);
+    const rows=await c.env.DB.prepare("SELECT p.id case_id,p.model_id,p.customer_id,p.variant_key,p.work_key,p.operation_key,e.id,e.kind,e.round_number,e.amount_scaled,e.currency,e.unit,e.tax,e.min_qty,e.max_qty,e.occurred_at,d.channel,d.outcome,d.authority_status FROM pricing_cases p JOIN pricing_events e ON e.main_company_slug=p.main_company_slug AND e.case_id=p.id LEFT JOIN pricing_decision_evidence d ON d.main_company_slug=e.main_company_slug AND d.event_id=e.id WHERE p.main_company_slug=? AND p.model_id=? AND e.source_kind='USER' AND (e.kind='DRAFT' OR (e.kind='PHONE_DECLARATION' AND d.event_id IS NOT NULL)) ORDER BY e.occurred_at DESC,e.id DESC LIMIT 201").bind(a.tenant,modelId).all();
+    return c.json({ok:true,data:{modelId,rows:rows.results.slice(0,200),truncated:rows.results.length>200}});
+  });
   app.get(base+"/models",async c=>{
     const a=await access(c);if(a.response)return a.response;
     const q=text(c.req.query("q"));
