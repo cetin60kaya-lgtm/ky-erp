@@ -67,3 +67,18 @@ test("pasif sağlayıcı veya başka firma bağlantısı yanlışlıkla hazır s
 });
 
 test("okuması kapalı klasör kullanıma hazır sayılmaz",()=>{const t=archiveBindingFor("E_BELGE","E_DOCUMENT");assert.equal(archiveAssignmentStatus(t,[{module_code:"E_BELGE",purpose_code:"E_DOCUMENT",storage_connection_id:"c",root_path:"archive",readEnabled:false}],[{id:"c",isActive:true}]).state,"READ_DISABLED");});
+
+
+test("PRO arşiv şablonu model/renk ve personel kimliğini korur; yeni hedefler öneridir",()=>{
+ const section=key=>ARCHIVE_SECTIONS.find(x=>x.key===key);
+ assert.ok(section("BOYAHANE").areas.some(x=>x.includes("Model / Renk")));
+ assert.ok(section("IK").areas.some(x=>x.includes("Personel ID")));
+ assert.ok(section("IMALAT").areas.some(x=>x.includes("Model / Sipariş")));
+ assert.ok(section("DENETIM").areas.some(x=>x.includes("Yangın Tüpleri")));
+ assert.equal(archiveBindingFor("MUHASEBE","BANK_RECEIPT").rootPath,"MUHASEBE/Banka ve Kasa");
+ assert.equal(archiveBindingFor("IK","PERSONNEL_DOCUMENT").rootPath,"İK/Personel Evrakları");
+ const ui=readFileSync(new URL("./AdminStorageCenter.jsx",import.meta.url),"utf8");
+ assert.match(ui,/selectedFolderId:v\.id/);
+ assert.match(ui,/Onaylı hesaplar ve eklenebilir servisler/);
+ assert.match(ui,/createConnectionId=\{connection\.provider_type==="GOOGLE_DRIVE"/);
+});
