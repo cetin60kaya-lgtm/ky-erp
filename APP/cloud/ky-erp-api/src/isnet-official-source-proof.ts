@@ -71,7 +71,7 @@ export type OfficialSourceProof=Awaited<ReturnType<typeof resolveOfficialSourceA
 /** The original bytes must also be re-read and compared outside this predicate.
  * This is a DB compare-and-set guard, not a replacement for physical XML proof.
  * Append to the same SQL statement that reserves or consumes the send claim. */
-export function officialSourceAtomicGuard(tenant:string,draftId:string,kind:DraftKind,storedPayload:string,proof:OfficialSourceProof){
+export function officialSourceAtomicGuard(tenant:string,draftId:string,kind:DraftKind,storedPayload:string,proof:OfficialSourceProof,afterAcceptance=false){
  const d=normalizeDraft(JSON.parse(storedPayload),kind);
  if(!d.sourceReconciliationRequired){ensure(proof.length===0,"LIVE_SOURCE_PROOF_UNEXPECTED");return {sql:"",args:[] as (string|number)[]}}
  ensure(proof.length===1,"LIVE_SOURCE_PROOF_REQUIRED");
@@ -84,8 +84,8 @@ export function officialSourceAtomicGuard(tenant:string,draftId:string,kind:Draf
   if(kind==="INVOICE")ensure(milli(l.quantity)===src!.quantityMilli,"LIVE_SOURCE_INVOICE_FULL_QUANTITY_REQUIRED");
  }
  if(kind==="INVOICE")ensure(p.allocations.length===p.canonicalLines.length,"LIVE_SOURCE_INVOICE_ALL_LINES_REQUIRED");
- const g=sourceReservationGuard(tenant,draftId,d.partyId,storedPayload,kind);
+ const g=afterAcceptance?{sql:"",args:[]}:sourceReservationGuard(tenant,draftId,d.partyId,storedPayload,kind);
  const direction=kind==="DISPATCH"?"INCOMING":"OUTGOING";
- const sql=g.sql+" AND EXISTS (SELECT 1 FROM accounting_documents x WHERE x.main_company_slug=? AND x.id=? AND x.party_company_id=? AND x.direction=? AND x.document_type=? AND x.deleted_at IS NULL AND COALESCE(x.record_scope,'OFFICIAL')='OFFICIAL' AND lower(x.uuid)=lower(?) AND x.document_no=? AND substr(x.issue_date,1,10)=? AND x.xml_file_asset_id=? AND (SELECT COUNT(*) FROM accounting_document_lines l WHERE l.main_company_slug=x.main_company_slug AND l.document_id=x.id)=? AND NOT EXISTS (SELECT 1 FROM json_each(?) j WHERE NOT EXISTS (SELECT 1 FROM accounting_document_lines l WHERE l.main_company_slug=x.main_company_slug AND l.document_id=x.id AND l.id=json_extract(j.value,'$.id') AND l.line_no=json_extract(j.value,'$.lineNo') AND l.description=json_extract(j.value,'$.description') AND l.unit_code=json_extract(j.value,'$.unit') AND ABS(l.quantity*1000-json_extract(j.value,'$.quantityMilli'))<0.00001)))";
+ const sql=g.sql+" AND EXISTS (SELECT 1 FROM accounting_documents x WHERE x.main_company_slug=? AND x.id=? AND x.party_company_id=? AND x.direction=? AND x.document_type=? AND x.deleted_at IS NULL AND COALESCE(x.record_scope,'OFFICIAL')='OFFICIAL' AND lower(x.uuid)=lower(?) AND x.document_no=? AND substr(x.issue_date,1,10)=? AND x.xml_file_asset_id=? AND CASE WHEN json_valid(x.raw_metadata) THEN json_extract(x.raw_metadata,'$.ublVerified') ELSE 0 END=1 AND UPPER(COALESCE(x.status,'')) NOT IN ('CANCELLED','CANCELED','REJECTED','IPTAL','REDDEDILDI') AND (SELECT COUNT(*) FROM accounting_document_lines l WHERE l.main_company_slug=x.main_company_slug AND l.document_id=x.id)=? AND NOT EXISTS (SELECT 1 FROM json_each(?) j WHERE NOT EXISTS (SELECT 1 FROM accounting_document_lines l WHERE l.main_company_slug=x.main_company_slug AND l.document_id=x.id AND l.id=json_extract(j.value,'$.id') AND l.line_no=json_extract(j.value,'$.lineNo') AND l.description=json_extract(j.value,'$.description') AND l.unit_code=json_extract(j.value,'$.unit') AND ABS(l.quantity*1000-json_extract(j.value,'$.quantityMilli'))<0.00001)))";
  return {sql,args:[...g.args,tenant,p.sourceDocumentId,d.partyId,direction,direction==="INCOMING"?"GELEN_IRSALIYE":"GIDEN_IRSALIYE",p.ettn,p.documentNo,p.issueDate,p.sourceAssetId,p.canonicalLines.length,JSON.stringify(p.canonicalLines)]};
 }

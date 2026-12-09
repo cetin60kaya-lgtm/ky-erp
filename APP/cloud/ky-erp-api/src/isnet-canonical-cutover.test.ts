@@ -25,7 +25,7 @@ test("native office heartbeat, original intake and one-shot send are exempt only
  assert.match(routes,/path===OFFICE_SEND_RECEIPT_PATH&&method==="POST"/);
  assert.match(routes,/app\.post\(OFFICE_SEND_GRANT_PATH/);
  assert.match(routes,/app\.post\(OFFICE_SEND_RECEIPT_PATH/);
- assert.match(routes,/grantQueuedLiveSend\(c.env.DB,c.env.FILES,d,lease,b.draftId,b.binding\)/);
+ assert.match(routes,/grantQueuedLiveSend\(c.env.DB,c.env.FILES,d,lease,b.draftId,b.binding,async asset=>\(await readFileHubAssetForMail\(c,d.tenant,asset,8\*1024\*1024\)\)\.bytes\)/);
  assert.match(routes,/settleQueuedLiveSend\(c.env.DB,c.env.FILES,d,b.draftId,b.claimId,b.receipt\)/);
  assert.match(routes,/lease\.instanceId!==d\.instanceId/);
  assert.match(routes,/authorizeOfficeDevice\(officeRegistry/);

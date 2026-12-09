@@ -1,5 +1,11 @@
 # KY ERP — GÜNCEL DEVAM + YAPILAN İŞLER ANA KAYNAĞI
 
+## 09.12.2026 — Kaynaklı resmî gönderim zinciri
+
+- #851–853 production Worker 3fcb2650-17a7-45ac-9ef2-3d5ba6ee5335; merge 846f1bff, sağlık başarılı. #853 gerçek DESEN GİB paketli sentetik kaynaklı sevk 13/0, fatura 26/0 kural/hata; XSD DocumentReference UUID kabul etmez, kaynak ETTN özel kanıtta korunur.
+- Yeni paket: onay ve grant sırasında kaynak özgün XML/tahsis yeniden okunur, aynı SQL rezervasyon/consume koruması ve özel R2 proof SHA; GİB 1300 ve özgün çıktı eşleşmesi sonrası mevcut canonical ilişki tablosuna tekil bağlantı, kalem ve firma doğrulaması. Gerçek resmî belge gönderilmedi. CI, yayın, gerçek kullanıcı saha kabulü ve eski belge ilişkilerinin miktar kanıtı ayrı kontrol edilmelidir.
+
+
 ## 09.12.2026 — Resmî kaynak XML ve kalem tahsis ön kontrolü
 
 - #850 müşteri takip ekranı Worker yayını doğrulandı; Pages commit kaydı var, ayrı canlı kabul açık. #851 kaynak ön kontrolü: mevcut File Hub özgün UBL, iki taraf VKN/TCKN, ETTN/numara/tarih, XML satır ID, canonical satır sırası, açıklama/birim/miktar ve #849 rezervasyonu doğrulanır. Tek kaynak irsaliye, kısmi çıkış; kendi çıkışının faturasında bütün kaynak kalemleri ve miktarları tam olmalıdır. Çok kaynak ve karışık tahsis inceleme gerektirir.

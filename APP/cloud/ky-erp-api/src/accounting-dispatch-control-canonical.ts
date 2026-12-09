@@ -197,7 +197,7 @@ export async function buildIncomingDispatchBilling(c:Context<AppEnv>){
   if(complete)for(let offset=0;offset<docIds.length;offset+=200){
     const part=JSON.stringify(docIds.slice(offset,offset+200));
     const [dr,lr]=await Promise.all([
-      c.env.DB.prepare("SELECT id,direction,document_type,party_company_id,party_tax_no,xml_file_asset_id,raw_metadata,status FROM accounting_documents WHERE main_company_slug=? AND deleted_at IS NULL AND COALESCE(record_scope,'OFFICIAL')='OFFICIAL' AND id IN (SELECT value FROM json_each(?))").bind(slug,part).all<Row>(),
+      c.env.DB.prepare("SELECT d.id,d.direction,d.document_type,d.party_company_id,d.party_tax_no,d.xml_file_asset_id,d.raw_metadata,d.status,CASE WHEN EXISTS (SELECT 1 FROM json_store j WHERE j.main_company_slug=d.main_company_slug AND j.scope='ISNET_PROD_SEND_CLAIM_V1' AND json_extract(j.data,'$.sourceProofSha256') IS NOT NULL AND lower(json_extract(j.data,'$.providerEttn'))=lower(d.uuid) AND (COALESCE(json_extract(j.data,'$.reconcile.sourceRelationVerified'),0)<>1 OR COALESCE(json_extract(j.data,'$.reconcile.canonicalIntake'),0)<>1 OR COALESCE(json_extract(j.data,'$.documentNo'),'')<>COALESCE(d.document_no,'') OR COALESCE(json_extract(j.data,'$.reconcile.documentId'),'')<>d.id OR COALESCE(json_extract(j.data,'$.reconcile.providerStatus'),'') IN ('Alici_Reddetti','Alici_Iade_Etti','Iade_Edildi','Reddedildi'))) THEN 1 ELSE 0 END AS source_relation_pending FROM accounting_documents d WHERE d.main_company_slug=? AND d.deleted_at IS NULL AND COALESCE(d.record_scope,'OFFICIAL')='OFFICIAL' AND d.id IN (SELECT value FROM json_each(?))").bind(slug,part).all<Row>(),
       c.env.DB.prepare("SELECT document_id,product_id,supplier_product_code,product_code,description,unit_code,quantity FROM accounting_document_lines WHERE main_company_slug=? AND document_id IN (SELECT value FROM json_each(?)) LIMIT 20001").bind(slug,part).all<Row>()
     ]);
     if((lr.results||[]).length>20000){complete=false;break}
@@ -207,7 +207,7 @@ export async function buildIncomingDispatchBilling(c:Context<AppEnv>){
       const direction=upper(d.direction),kind=direction==="INCOMING"&&isDispatch(d.document_type)?"INCOMING":direction==="OUTGOING"&&isDispatch(d.document_type)?"DISPATCH":direction==="OUTGOING"&&isInvoice(d.document_type)?"INVOICE":null;
       if(!kind)continue;
       const metadata=json(d.raw_metadata),status=upper(d.status);
-      const valid=Boolean(status)&&!["CANCELLED","CANCELED","REJECTED","IPTAL","REDDEDILDI","DRAFT","PENDING","FAILED","UNKNOWN_REVIEW_REQUIRED"].includes(status)&&!/(IADE|RETURN)/.test(upper(d.document_type))&&(kind!=="INVOICE"||["SATIS","ISTISNA","TEVKIFAT","OZELMATRAH","IHRACKAYITLI"].includes(upper(metadata.invoiceTypeCode)));
+      const valid=Number(d.source_relation_pending)!==1&&Boolean(status)&&!["CANCELLED","CANCELED","REJECTED","IPTAL","REDDEDILDI","DRAFT","PENDING","FAILED","UNKNOWN_REVIEW_REQUIRED"].includes(status)&&!/(IADE|RETURN)/.test(upper(d.document_type))&&(kind!=="INVOICE"||["SATIS","ISTISNA","TEVKIFAT","OZELMATRAH","IHRACKAYITLI"].includes(upper(metadata.invoiceTypeCode)));
       workDocs.set(text(d.id),{id:text(d.id),party:text(d.party_company_id),tax:normalizedTax(d.party_tax_no),kind,valid,verified:Boolean(d.xml_file_asset_id)&&metadata.ublVerified===true,lines:grouped.get(text(d.id))||[]});
     }
   }
