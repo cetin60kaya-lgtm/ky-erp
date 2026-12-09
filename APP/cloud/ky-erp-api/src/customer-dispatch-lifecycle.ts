@@ -23,11 +23,12 @@ export function customerWorkLifecycle(source:WorkDocument,docs:Map<string,WorkDo
   const q=quantities(d);
   if(!sameParty(source,d)||!d.verified||!d.valid||sources.length!==1||sources[0]!==source.id||!linked(source.id,d.id,sevkTypes)||!q||[...q.keys()].some(k=>!initial.has(k))){issues.add("DISPATCH_ALLOCATION_REVIEW");continue}
   for(const [k,v] of q)shipped.set(k,(shipped.get(k)||0)+v.qty);
+  if(peers(d.id).some(id=>!docs.has(id)))issues.add("UNRESOLVED_RELATION");
   const invoices=peers(d.id).map(id=>docs.get(id)).filter((p):p is WorkDocument=>p?.kind==="INVOICE");
   if(!invoices.length)continue;
   if(invoices.length!==1){issues.add("MULTIPLE_INVOICES_REVIEW");continue}
   const i=invoices[0]!,parents=peers(i.id).filter(id=>docs.get(id)?.kind==="DISPATCH"),otherSources=peers(i.id).filter(id=>docs.get(id)?.kind==="INCOMING"&&id!==source.id),iq=quantities(i);
-  if(!sameParty(source,i)||!i.verified||!i.valid||parents.length!==1||parents[0]!==d.id||otherSources.length||!linked(d.id,i.id,invoiceTypes)||matchedInvoices.has(i.id)||!iq||iq.size!==q.size||[...q].some(([k,v])=>iq.get(k)?.qty!==v.qty)){issues.add("INVOICE_ALLOCATION_REVIEW");continue}
+  if(peers(i.id).some(id=>!docs.has(id))||!sameParty(source,i)||!i.verified||!i.valid||parents.length!==1||parents[0]!==d.id||otherSources.length||!linked(d.id,i.id,invoiceTypes)||matchedInvoices.has(i.id)||!iq||iq.size!==q.size||[...q].some(([k,v])=>iq.get(k)?.qty!==v.qty)){issues.add("INVOICE_ALLOCATION_REVIEW");continue}
   matchedInvoices.add(i.id);for(const [k,v] of q)billed.set(k,(billed.get(k)||0)+v.qty);
  }
  for(const id of peers(source.id))if(!docs.has(id)||docs.get(id)?.kind==="INVOICE"&&!matchedInvoices.has(id)||docs.get(id)?.kind==="INCOMING")issues.add("UNRESOLVED_RELATION");
