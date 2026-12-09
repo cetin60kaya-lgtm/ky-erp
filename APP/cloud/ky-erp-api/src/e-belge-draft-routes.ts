@@ -17,7 +17,7 @@ import {prodDraftEditGuard} from "./isnet-prod-send-journal.ts";
 import {operatorLivePreparationView,createOperatorLivePreparation,approveOperatorLivePreparation} from "./isnet-prod-operator-preflight.ts";
 import {liveArchiveProofTarget} from "./isnet-prod-send-queue.ts";
 import {verifyLiveDrivePair} from "./isnet-prod-drive-proof.ts";
-import {resolveOfficialSourceAllocations} from "./isnet-official-source-proof.ts";
+import {resolveOfficialSourceAllocations,officialSourceAtomicGuard} from "./isnet-official-source-proof.ts";
 import {readFileHubAssetForMail} from "./file-hub-cloud-oauth.ts";
 type Env={Bindings:Cloudflare.Env;Variables:{requestId:string}};
 type Row=Record<string,any>;
@@ -123,7 +123,10 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
         const original=await readFileHubAssetForMail(c,a.tenant,asset,8*1024*1024);
         return original.bytes;
       });
-      return c.json({ok:true,data:{mainCompanySlug:a.tenant,draftId:id,version:d.version,status:proof.length?"SOURCE_PROOF_READY":"NO_SOURCE_REQUIRED",sources:proof,sendAllowed:false}});
+      const gate=officialSourceAtomicGuard(a.tenant,id,kind,d.payload,proof);
+      const unchanged=await c.env.DB.prepare("SELECT 1 AS ok WHERE EXISTS (SELECT 1 FROM accounting_document_drafts WHERE main_company_slug=? AND id=? AND version=? AND payload=? AND state='CHECKED' AND provider_key='ISNET')"+gate.sql).bind(a.tenant,id,d.version,d.payload,...gate.args).first();
+      if(!unchanged)throw Error("LIVE_SOURCE_SNAPSHOT_CHANGED");
+      return c.json({ok:true,data:{mainCompanySlug:a.tenant,draftId:id,version:d.version,status:proof.length?"SOURCE_PROOF_READY":"NO_SOURCE_REQUIRED",sources:proof.map(({canonicalLines,sourceAssetId,...visible})=>visible),sendAllowed:false}});
     }catch(e){return c.json(liveError(e),409)}
   });
   app.get(liveBase,async c=>{
