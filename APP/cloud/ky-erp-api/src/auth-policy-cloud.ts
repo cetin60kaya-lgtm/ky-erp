@@ -986,7 +986,7 @@ export function registerAuthPolicyRoutes(app: any) {
     if (!approval || approval.status !== "PENDING") return c.json(jsonError("PHONE_APPROVAL_INVALID", "Telefon giriş onayı bulunamadı veya artık beklemiyor."), 401);
     const user = await userById(c, text(approval.userId));
     if (!user || !Boolean(user.is_active)) return c.json(jsonError("USER_UNAVAILABLE", "Kullanıcı hesabı aktif değil."), 403);
-    await cancelPhoneApproval(c, approval.id);
+    if (!(await cancelPhoneApproval(c, approval.id))) return c.json(jsonError("PHONE_APPROVAL_NOT_PENDING", "Telefon onayının durumu değişti. Mevcut isteğin sonucunu kontrol edin."), 409);
     await audit(c, "PHONE_LOGIN_FALLBACK_TO_TOTP", user.id, user.id, text(user.main_company_slug), "", { phoneApprovalId: approval.id });
     return c.json(await beginPolicyLogin(c, user, {
       deviceLabel: approval.deviceLabel,
