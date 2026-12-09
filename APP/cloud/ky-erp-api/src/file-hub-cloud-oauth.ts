@@ -21,6 +21,7 @@ import {repairScopeIndexStep,type RepairSource,type ScopeRepairRequest} from "./
 import type {OfficeFence} from "./isnet-office-coordinator.ts";
 
 import {createMicrosoftFolder,inspectMicrosoftFolder} from "./file-hub-microsoft-folders";
+import {mergeFolderReview} from "./file-hub-folder-review";
 type Bindings = Cloudflare.Env & {
   GOOGLE_DRIVE_CLIENT_ID?: string;
   GOOGLE_DRIVE_CLIENT_SECRET?: string;
@@ -1207,6 +1208,16 @@ export async function inspectSelectedGoogleBindingFolder(c:Context<AppEnv>,slug:
   if(parent!==actualId)throw Error("FOLDER_IDENTITY_CHANGED");
   return {folderId:actualId,path};
 }
+// Only a current version-bound audit proof can identify a bound folder outside the selected root.
+async function isRecordedBindingFolder(c:Context<AppEnv>,slug:string,connectionId:string,folderId:string){
+ return Boolean(await c.env.DB.prepare(`SELECT 1 AS known FROM file_hub_bindings b JOIN file_hub_events e
+  ON e.main_company_slug=b.main_company_slug AND e.storage_connection_id=b.storage_connection_id AND e.created_at=b.updated_at
+  AND e.event_type='BINDING_SAVED'
+  WHERE b.main_company_slug=? AND b.storage_connection_id=?
+  AND json_extract(CASE WHEN json_valid(e.details) THEN e.details ELSE '{}' END,'$.bindingId')=b.id
+  AND json_extract(CASE WHEN json_valid(e.details) THEN e.details ELSE '{}' END,'$.rootPath')=b.root_path
+  AND json_extract(CASE WHEN json_valid(e.details) THEN e.details ELSE '{}' END,'$.verifiedFolderId')=? LIMIT 1`).bind(slug,connectionId,folderId).first<Row>());
+}
 async function runGoogleDeltaBatch(
   c: Context<AppEnv>, slug: string, connectionId: string, link: Row, accessToken: string,
   raw: string, metadata: Row,
@@ -1225,6 +1236,7 @@ async function runGoogleDeltaBatch(
   if(Number(claim.meta?.changes||0)!==1)return {inProgress:true,busy:true};
 
   let changed=0, unlinked=0, conflicts=0, folderChanges=false;
+  const reviewSignals:Array<{id:string;path:string|null;state:"OBSERVED"|"UNAVAILABLE"}>=[];
   try {
     const scopedRootId=rootId==="root"
       ? text((await providerJson("https://www.googleapis.com/drive/v3/files/root?fields=id",accessToken)).id)||rootId
@@ -1255,18 +1267,22 @@ async function runGoogleDeltaBatch(
         await remove();
         if(cloudRemovalRequiresFullReconciliation(
           wasIndexedFile,text(file?.mimeType)==="application/vnd.google-apps.folder"
-        ))folderChanges=true;
+        )){folderChanges=true;reviewSignals.push({id:fileId,path:null,state:"UNAVAILABLE"});}
         continue;
       }
       const parents=Array.isArray(file.parents)?file.parents:[];
       const parentId=text(parents[0]);
-      if(!parentId){folderChanges=true;continue;}
+      if(fileId===scopedRootId&&text(file.mimeType)==="application/vnd.google-apps.folder"){folderChanges=true;reviewSignals.push({id:fileId,path:"",state:"OBSERVED"});continue;}
+      if(!parentId){folderChanges=true;reviewSignals.push({id:fileId,path:null,state:"UNAVAILABLE"});continue;}
       const base=await googleRelativeFolderPath(accessToken,parentId,scopedRootId,folderCache);
-      if(base===null){await remove();continue;}
+      if(base===null){
+        if(text(file.mimeType)==="application/vnd.google-apps.folder"&&await isRecordedBindingFolder(c,slug,connectionId,fileId)){folderChanges=true;reviewSignals.push({id:fileId,path:null,state:"UNAVAILABLE"});}
+        await remove();continue;
+      }
       if(text(file.mimeType)==="application/vnd.google-apps.folder"){
         // A changed folder can rename descendants. Schedule a safe full
         // reconciliation rather than silently treating their old paths as new.
-        folderChanges=true;continue;
+        folderChanges=true;reviewSignals.push({id:fileId,path:base?base+"/"+text(file.name):text(file.name),state:"OBSERVED"});continue;
       }
       const relativePath=base?base+"/"+text(file.name):text(file.name);
       const item={id:fileId,name:text(file.name),mimeType:text(file.mimeType),
@@ -1288,6 +1304,7 @@ async function runGoogleDeltaBatch(
       cloudDeltaUnavailable:Number(metadata.cloudDeltaUnavailable||0)+unlinked,
       cloudDesignPathConflicts:Number(metadata.cloudDesignPathConflicts||0)+conflicts,
       cloudNeedsFullRescan:Boolean(metadata.cloudNeedsFullRescan||folderChanges),
+      cloudFolderReview:mergeFolderReview(metadata.cloudFolderReview,reviewSignals,finished),
       cloudDeltaError:null
     };
     const saved=await c.env.DB.prepare(
@@ -1371,6 +1388,7 @@ async function runMicrosoftDeltaBatch(
   ).bind(JSON.stringify({...meta,cloudSyncLeaseId:leaseId,cloudSyncLeaseUntil:leaseUntil}),connectionId,slug,raw).run();
   if(Number(claim.meta?.changes||0)!==1)return{busy:true,inProgress:true};
   let changed=0,unlinked=0,folderChanges=false;
+  const reviewSignals:Array<{id:string;path:string|null;state:"OBSERVED"|"UNAVAILABLE"}>=[];
   try{
     const scopedRootId=rootId==="root"
       ? text((await providerJson(driveId
@@ -1396,14 +1414,15 @@ async function runMicrosoftDeltaBatch(
           "AND storage_connection_id=? AND provider_file_id=? LIMIT 1"
         ).bind(slug,connectionId,fileId).first<Row>());
         await remove();
-        if(cloudRemovalRequiresFullReconciliation(wasIndexedFile,Boolean(item.folder)))folderChanges=true;
+        if(cloudRemovalRequiresFullReconciliation(wasIndexedFile,Boolean(item.folder))){folderChanges=true;reviewSignals.push({id:fileId,path:null,state:"UNAVAILABLE"});}
         continue;
       }
       const parentId=text(item.parentReference?.id);
-      if(!parentId){folderChanges=true;continue;}
+      if(fileId===scopedRootId&&item.folder){folderChanges=true;reviewSignals.push({id:fileId,path:"",state:"OBSERVED"});continue;}
+      if(!parentId){folderChanges=true;reviewSignals.push({id:fileId,path:null,state:"UNAVAILABLE"});continue;}
       const base=await graphRelativeFolderPath(accessToken,parentId,scopedRootId,driveId,folders);
-      if(base===null){await remove();continue;}
-      if(item.folder){folderChanges=true;continue;}
+      if(base===null){if(item.folder&&await isRecordedBindingFolder(c,slug,connectionId,fileId)){folderChanges=true;reviewSignals.push({id:fileId,path:null,state:"UNAVAILABLE"});}await remove();continue;}
+      if(item.folder){folderChanges=true;reviewSignals.push({id:fileId,path:base?base+"/"+text(item.name):text(item.name),state:"OBSERVED"});continue;}
       if(!item.file)continue;
       const relativePath=base?base+"/"+text(item.name):text(item.name);
       const file={id:fileId,name:text(item.name),mimeType:text(item.file.mimeType),
@@ -1420,7 +1439,7 @@ async function runMicrosoftDeltaBatch(
       cloudGraphDeltaLink:last?validateGraphDeltaUrl(last):text(meta.cloudGraphDeltaLink),
       cloudDeltaCheckedAt:updated,cloudDeltaChanges:Number(meta.cloudDeltaChanges||0)+changed,
       cloudDeltaUnavailable:Number(meta.cloudDeltaUnavailable||0)+unlinked,
-      cloudNeedsFullRescan:Boolean(meta.cloudNeedsFullRescan||folderChanges),cloudDeltaError:null};
+      cloudNeedsFullRescan:Boolean(meta.cloudNeedsFullRescan||folderChanges),cloudFolderReview:mergeFolderReview(meta.cloudFolderReview,reviewSignals,updated),cloudDeltaError:null};
     const saved=await c.env.DB.prepare(
       "UPDATE file_hub_connections SET metadata=?,connection_status='CONNECTED',last_error=NULL,last_sync_at=?,updated_at=? " +
       "WHERE id=? AND main_company_slug=? AND json_extract(metadata,'$.cloudSyncLeaseId')=?"
@@ -1822,6 +1841,7 @@ export function registerFileHubCloudOauthRoutes(app: Hono<AppEnv>) {
       sync:{...progress, state:progress.state==="ERROR"?"ERROR":inProgress?(leaseActive?"RUNNING":"WAITING"):progress.state||"NOT_STARTED",
         inProgress, leaseActive, pendingFolders:Number(progress.pendingFolders||metadata.cloudSyncCursor?.queue?.length||0)},
       changeTracking:{checkedAt:text(metadata.cloudDeltaCheckedAt)||null,changes:Number(metadata.cloudDeltaChanges||0),unavailable:Number(metadata.cloudDeltaUnavailable||0),needsFullRescan:Boolean(metadata.cloudNeedsFullRescan),enabled:Boolean(metadata.cloudDeltaToken||metadata.cloudGraphDeltaLink)},
+      folderReview:{observedAt:text(metadata.cloudFolderReview?.observedAt)||null,signalCount:Array.isArray(metadata.cloudFolderReview?.signals)?metadata.cloudFolderReview.signals.length:0,truncated:Boolean(metadata.cloudFolderReview?.truncated)},
       autoIndexEnabled:metadata.cloudIndexAutoStart===true||metadata.cloudIndexAutoStart===1,
       modelImageSync:json(metadata.modelImageFastProgress)
     }});

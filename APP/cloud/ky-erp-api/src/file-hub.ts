@@ -7,6 +7,7 @@ import { verifyFileHubAgentCredential } from "./file-hub-agent-auth";
 import { buildFileHubSmartDiagnostics } from "./file-hub-smart-diagnostics";
 import {storeSnapshot,storeGuard,storeAbsentGuard,storeUpdate,storeInsert,stableStoreId,commitStoreBatch} from "./atomic-json-store";
 import {TEMPLATE_SCOPE,normalizeFolderTemplate,renderFolderTemplate} from "./file-hub-folder-templates";
+import {bindingFolderReview} from "./file-hub-folder-review";
 import { inspectSelectedGoogleBindingFolder, inspectSelectedMicrosoftBindingFolder, verifySelectedGoogleBindingFolder } from "./file-hub-cloud-oauth";
 
 type Bindings = Cloudflare.Env & { FILE_HUB_AGENT_KEY?: string };
@@ -189,6 +190,25 @@ export function registerFileHubRoutes(app: Hono<AppEnv>) {
     }catch{return c.json(err("BINDING_SAVE_UNVERIFIED","Atama kaydı sunucuda doğrulanamadı. Yenile ile mevcut kaydı kontrol edin; tekrar kaydetmeden önce sonucu doğrulayın."),503)}
   });
 
+  // Only recorded delta observations. No provider calls or changes to the binding.
+  app.get("/api/file-hub/cloud/folder-review",async c=>{
+    if(!await requireCompanyOwner(c))return c.json(err("COMPANY_OWNER_ONLY","Klasör incelemesi firma sahibine açıktır."),403);
+    const slug=slugOf(c),offset=Math.max(0,Math.min(100000,Math.floor(Number(c.req.query("offset"))||0)));
+    const result=await c.env.DB.prepare(`SELECT b.*,s.metadata connection_metadata,
+      (SELECT CASE WHEN COUNT(*)=1 THEN MAX(json_extract(CASE WHEN json_valid(e.details) THEN e.details ELSE '{}' END,'$.verifiedFolderId')) ELSE NULL END
+       FROM file_hub_events e WHERE e.main_company_slug=b.main_company_slug AND e.storage_connection_id=b.storage_connection_id
+       AND e.event_type='BINDING_SAVED' AND e.created_at=b.updated_at
+       AND json_extract(CASE WHEN json_valid(e.details) THEN e.details ELSE '{}' END,'$.bindingId')=b.id
+       AND json_extract(CASE WHEN json_valid(e.details) THEN e.details ELSE '{}' END,'$.rootPath')=b.root_path
+       AND json_extract(CASE WHEN json_valid(e.details) THEN e.details ELSE '{}' END,'$.moduleCode')=b.module_code
+       AND json_extract(CASE WHEN json_valid(e.details) THEN e.details ELSE '{}' END,'$.purposeCode')=b.purpose_code) folder_id
+      FROM file_hub_bindings b JOIN file_hub_connections s ON s.id=b.storage_connection_id AND s.main_company_slug=b.main_company_slug
+      WHERE b.main_company_slug=? AND s.is_active=1 AND s.sync_mode='CLOUD_API'
+      AND s.provider_type IN ('GOOGLE_DRIVE','ONEDRIVE','SHAREPOINT')
+      ORDER BY b.module_code,b.purpose_code,b.id LIMIT 51 OFFSET ?`).bind(slug,offset).all<Row>();
+    const rows=result.results||[];
+    return c.json({ok:true,data:rows.slice(0,50).map(row=>bindingFolderReview(row,text(row.folder_id),json(row.connection_metadata).cloudFolderReview)),page:{offset,hasMore:rows.length>50}});
+  });
   // On-demand, read-only provider check. Never rewrites a binding or moves files.
   app.get("/api/file-hub/cloud/bindings/:id/folder-status",async c=>{
     if(!await requireCompanyOwner(c))return c.json(err("COMPANY_OWNER_ONLY","Klasör doğrulaması firma sahibine açıktır."),403);
