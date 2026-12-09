@@ -4,15 +4,9 @@
  */
 import { authorizePilotTool, visiblePilotTools, projectSystemHealth, projectFileHubHealth, type VerifiedPrincipal } from './mcp-pilot-read-contract.ts';
 import { projectUnifiedPlatformHealth } from './platform-mcp-projection.ts';
+import {projectCanonicalWorkflowRuns} from './platform-release-evidence.ts';
 
-const BRANCH = 'codex/model-uretim-kontrol-merkezi-final';
-const releaseWorkflows = new Map([
-  ['KY ERP Frontend Canonical Deploy', 'FRONTEND'],
-  ['KY ERP Worker Canli Yayin', 'WORKER'],
-  ['KY ERP Canli Yayin - Hedefli D1 + Worker + Pages', 'BOTH'],
-]);
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
-const isSha = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{40}$/.test(v);
 const owners = new Set(['SUPER_ADMIN', 'ADMIN']);
 const slug = (v: unknown): v is string => typeof v === 'string' && /^[a-z0-9][a-z0-9_-]{0,127}$/.test(v);
 export type VerifiedGrant = Readonly<{ issuer: string; audience: string; subject: string; sessionId: string; tenant: string; expiresAt: number; scopes: readonly string[] }>;
@@ -38,17 +32,13 @@ function deny(code: string): never { throw new PilotError(code); }
 // Match existing releaseHistory.js workflow names; no CI/merge can imply live.
 // The history endpoint shows run evidence ONLY, not current deployment/ancestry.
 export function projectReleaseHistory(raw: unknown) {
-  if (!Array.isArray(raw) || raw.length > 100) deny('INVALID_DOMAIN_RESPONSE');
-  const runs: { runId: number; kind: string; commit: string; evidence: 'WORKFLOW_SUCCESS' }[] = [];
-  for (const row of raw) {
-    if (!object(row) || row.head_branch !== BRANCH || row.status !== 'completed' || row.conclusion !== 'success') continue;
-    const kind = typeof row.name === 'string' ? releaseWorkflows.get(row.name) : undefined;
-    if (!kind) continue;
-    if (!Number.isSafeInteger(row.id) || Number(row.id) <= 0 || !isSha(row.head_sha)) deny('INVALID_DOMAIN_RESPONSE');
-    const runId = Number(row.id);
-    if (!runs.some(r => r.runId === runId)) runs.push({ runId, kind, commit: row.head_sha, evidence: 'WORKFLOW_SUCCESS' });
-  }
-  return { runs: runs.slice(0, 10), currentDeployment: 'NOT_VERIFIED', ancestry: 'NOT_VERIFIED' } as const;
+  try {
+    const runs=projectCanonicalWorkflowRuns(raw,Date.now(),100,true)
+      .filter(row=>row.kind!=='CI'&&row.state==='PASSED')
+      .slice(0,10)
+      .map(row=>({runId:row.runId,kind:row.kind,commit:row.commit,evidence:'WORKFLOW_SUCCESS' as const}));
+    return {runs,currentDeployment:'NOT_VERIFIED',ancestry:'NOT_VERIFIED'} as const;
+  } catch { deny('INVALID_DOMAIN_RESPONSE'); }
 }
 
 export function createPilotService(deps: PilotDependencies, config: { issuer: string; audience: string; timeoutMs?: number }) {
