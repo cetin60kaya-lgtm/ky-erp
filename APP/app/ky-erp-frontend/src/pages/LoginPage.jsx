@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import InlineSecurityApproval from "../pro/InlineSecurityApproval";
 import { useAuth } from "../context/AuthContext";
 import "./LoginPage.css";
-import { approvalFailureKind, approvalRetryDelay } from "../lib/authApprovalReliability.js";
+import { approvalFailureKind, approvalRetryDelay, beginPhoneAction } from "../lib/authApprovalReliability.js";
 import "./LoginPageV2.css";
 import "../styles/ky-pro-access.css";
 
@@ -452,9 +452,11 @@ export default function LoginPage({ onClose }) {
   async function refreshPhoneApproval() {
     if (!flow.phoneApprovalId || !flow.phoneApprovalToken) return;
     const state = phoneApprovalCheckRef.current;
-    if (state.busy || state.settled || state.codeBusy || state.id !== String(flow.phoneApprovalId) || Date.now() < (state.nextAt || 0)) return;
+    if (state.busy || state.settled || state.actionBusy || state.id !== String(flow.phoneApprovalId) || Date.now() < (state.nextAt || 0)) return;
     const isCurrent = () => phoneApprovalCheckRef.current === state && !state.settled;
     state.busy = true;
+    let finishPoll;
+    state.pollDone = new Promise(resolve => { finishPoll = resolve; });
     try {
       const response = await checkPhoneApproval({
         phoneApprovalId: flow.phoneApprovalId,
@@ -505,11 +507,16 @@ export default function LoginPage({ onClose }) {
       setError(requestError?.message || "Telefon onayı durumu kontrol edilemedi.");
     } finally {
       state.busy = false;
+      state.pollDone = null;
+      finishPoll();
     }
   }
 
   async function resendPhoneApprovalNotification() {
     if (!flow.phoneApprovalId || !flow.phoneApprovalToken || loading) return;
+    const state = phoneApprovalCheckRef.current;
+    const isCurrent = () => phoneApprovalCheckRef.current === state && !state.settled && state.id === String(flow.phoneApprovalId);
+    if (!(await beginPhoneAction(state, isCurrent))) return;
     try {
       setLoading(true);
       setError("");
@@ -518,12 +525,14 @@ export default function LoginPage({ onClose }) {
         phoneApprovalId: flow.phoneApprovalId,
         phoneApprovalToken: flow.phoneApprovalToken,
       });
+      if (!isCurrent()) return;
       setFlow(previous => previous.phoneApprovalId === flow.phoneApprovalId ? { ...previous, pushDeliveryPending: false, pushDelivered: response?.pushDelivered } : previous);
       setPhoneStatusMessage(response?.message || "Giriş bildirimi KY ERP Güvenlik uygulamasına yeniden gönderildi.");
     } catch (requestError) {
-      setError(requestError?.message || "Telefon bildirimi yeniden gönderilemedi. KY ERP Güvenlik uygulamasında Bağlantıyı Yenile işlemini kullanın.");
+      if (isCurrent()) setError(requestError?.message || "Telefon bildirimi yeniden gönderilemedi. KY ERP Güvenlik uygulamasında Bağlantıyı Yenile işlemini kullanın.");
     } finally {
-      setLoading(false);
+      state.actionBusy = false;
+      if (isCurrent()) setLoading(false);
     }
   }
 
@@ -536,8 +545,8 @@ export default function LoginPage({ onClose }) {
       return;
     }
     const state = phoneApprovalCheckRef.current;
-    if (state.settled || state.codeBusy || state.id !== String(flow.phoneApprovalId)) return;
-    state.codeBusy = true;
+    const isCurrent = () => phoneApprovalCheckRef.current === state && !state.settled && state.id === String(flow.phoneApprovalId);
+    if (!(await beginPhoneAction(state, isCurrent))) return;
     try {
       setLoading(true);
       setError("");
@@ -562,14 +571,17 @@ export default function LoginPage({ onClose }) {
         return;
       }
     } finally {
-      state.codeBusy = false;
-      setLoading(false);
+      state.actionBusy = false;
+      if (isCurrent()) setLoading(false);
     }
     await refreshPhoneApproval();
   }
 
   async function switchToAuthenticator(method = "AUTHENTICATOR") {
     if (!flow.phoneApprovalId || !flow.phoneApprovalToken) return;
+    const state = phoneApprovalCheckRef.current;
+    const isCurrent = () => phoneApprovalCheckRef.current === state && !state.settled && state.id === String(flow.phoneApprovalId);
+    if (!(await beginPhoneAction(state, isCurrent))) return;
     try {
       setLoading(true);
       setError("");
@@ -577,7 +589,9 @@ export default function LoginPage({ onClose }) {
         phoneApprovalId: flow.phoneApprovalId,
         phoneApprovalToken: flow.phoneApprovalToken,
       });
+      if (!isCurrent()) return;
       applyResponse(response);
+      state.settled = true;
       const recoveryRequested = method === "RECOVERY";
       const recoveryAvailable = Boolean(response?.ownerRecoveryAvailable);
       setSecurityMethod(recoveryRequested && recoveryAvailable ? "RECOVERY" : "AUTHENTICATOR");
@@ -585,10 +599,16 @@ export default function LoginPage({ onClose }) {
         setError("Bu hesapta Hesap Kurtarma henüz yapılandırılmamış. Authenticator ile devam edebilirsiniz.");
       }
     } catch (requestError) {
-      setError(requestError?.message || "Alternatif kurumsal doğrulama açılamadı.");
+      if (isCurrent()) {
+        // A fallback request may have already closed the phone challenge. Never replay it automatically.
+        setError(requestError?.message || "Alternatif kurumsal doğrulama açılamadı.");
+        state.nextAt = 0;
+      }
     } finally {
-      setLoading(false);
+      state.actionBusy = false;
+      if (phoneApprovalCheckRef.current === state) setLoading(false);
     }
+    if (isCurrent()) await refreshPhoneApproval();
   }
 
   async function refreshApproval() {
@@ -626,7 +646,7 @@ export default function LoginPage({ onClose }) {
 
   useEffect(() => {
     if (flow.stage !== "PHONE_APPROVAL_PENDING") return undefined;
-    const state = { busy: false, settled: false, codeBusy: false, failures: 0, nextAt: 0, id: String(flow.phoneApprovalId || "") };
+    const state = { busy: false, settled: false, actionBusy: false, pollDone: null, failures: 0, nextAt: 0, id: String(flow.phoneApprovalId || "") };
     phoneApprovalCheckRef.current = state;
     const kickoff = window.setTimeout(refreshPhoneApproval, 700);
     const timer = window.setInterval(refreshPhoneApproval, 2200);
