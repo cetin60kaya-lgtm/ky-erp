@@ -35,7 +35,8 @@ export function validatePriceDecision(d:PriceDecision):void{
   if(["PRICE_APPROVED","ASSIGNED","PRICE_REJECTED"].includes(d.outcome)&&!d.decidedBy)throw new Error("PRICE_DECIDER_MISSING");
   if(d.channel!=="MAIL"&&d.event.kind!=="PHONE_DECLARATION")throw new Error("VERBAL_EVIDENCE_KIND_MISMATCH");
   if(d.channel==="MAIL"){
-    const expected=d.outcome==="PRICE_APPROVED"?"CUSTOMER_APPROVAL":d.outcome==="ASSIGNED"?"ASSIGNMENT":d.outcome==="PRICE_GIVEN"?"OFFER_SENT":null;
+    const expected=d.outcome==="PRICE_APPROVED"?"CUSTOMER_APPROVAL":d.outcome==="ASSIGNED"?"ASSIGNMENT":d.outcome==="PRICE_REJECTED"?"PRICE_REJECTED":d.outcome==="PRICE_GIVEN"&&d.priceGivenBy?.company===d.ourContact.company?"OFFER_SENT":null;
+    if(d.outcome==="PRICE_GIVEN"&&d.priceGivenBy?.company===s.customer&&!["TARGET","CUSTOMER_REPORTED"].includes(d.event.kind))throw new Error("CUSTOMER_PRICE_KIND_MISMATCH");
     if(expected&&d.event.kind!==expected)throw new Error("MAIL_EVIDENCE_KIND_MISMATCH");
     if(d.event.kind==="PHONE_DECLARATION")throw new Error("MAIL_EVIDENCE_KIND_MISMATCH");
   }
