@@ -38,7 +38,10 @@ try{
  const login=async username=>{const r=expect(await request("/api/auth/login","",{username,password,deviceLabel:"Pricing local smoke"}),200,"login");assert.equal(r.stage,"AUTHENTICATED");assert.ok(r.token);return r.token;};
  const token=await login("pricing-user"),readOnly=await login("pricing-readonly"),foreign=await login("pricing-other"),denied=await login("pricing-denied"),approver=await login("pricing-approver");
  expect(await request(url("/cases")),401,"no session");expect(await request(url("/cases"),token),503,"migration missing");
- await stop();sql(["--file","migrations/0065_pricing_core.sql"]);sql(["--file","migrations/0066_company_contact_authority.sql"]);await start();
+ await stop();
+ for(const file of ["0030_file_hub_multistorage.sql","0034_accounting_document_core.sql","0050_mail_communication_core.sql","0065_pricing_core.sql","0066_company_contact_authority.sql","0067_pricing_mail_cache_review.sql","0068_pricing_invoice_review_records.sql"])sql(["--file","migrations/"+file]);
+ const invoiceDate=new Date(Date.now()-86400000).toISOString().slice(0,10);
+ sql(["--command",`INSERT INTO file_hub_assets(id,main_company_slug,file_name,sha256,size_bytes,status,first_seen_at,last_seen_at,created_at,updated_at) VALUES('xml1','${t}','synthetic.xml','${"a".repeat(64)}',100,'AVAILABLE',${quote(now)},${quote(now)},${quote(now)},${quote(now)});INSERT INTO accounting_documents(id,main_company_slug,direction,document_type,status,record_scope,document_no,issue_date,currency,party_company_id,xml_file_asset_id,raw_metadata,created_at,updated_at) VALUES('invoice1','${t}','OUTGOING','INVOICE','APPROVED','OFFICIAL','SYNTHETIC-1',${quote(invoiceDate)},'TRY','c1','xml1','{"ublVerified":true}',${quote(now)},${quote(now)});INSERT INTO accounting_document_lines(id,main_company_slug,document_id,line_no,description,quantity,unit_code,unit_price,discount_total,tax_amount,line_total,raw_metadata,created_at,updated_at) VALUES('line1','${t}','invoice1',1,'Synthetic model line',100,'C62',8,0,160,800,'{"modelId":"model1"}',${quote(now)},${quote(now)});`]);await start();
  const models=expect(await request(url("/models?q=Sample"),token),200,"canonical model search").data.rows;assert.equal(models.length,1);assert.equal(models[0].model_id,"model1");
  expect(await request(url("/cases"),denied),403,"no accounting view");expect(await request(url("/cases"),foreign),403,"foreign tenant");
  const body={mainCompanySlug:t,customerId:"c1",modelId:"model1",variantKey:"V1",workKey:"ORDER1",operationKey:"PRINT",previousCaseId:null};
@@ -49,11 +52,11 @@ try{
  const [a,b]=await Promise.all([request(url(path+"/drafts"),token,draft),request(url(path+"/drafts"),token,draft)]);assert.equal(expect(a,200,"draft").data.id,expect(b,200,"duplicate draft").data.id);
  expect(await request(url(path+"/drafts"),token,{...draft,amount:"90000"}),409,"changed request conflict");expect(await request(url(path+"/history",other),foreign),404,"foreign case id");
  const parties=expect(await request(url(path+"/verbal-parties"),token),200,"directory parties").data;assert.equal(parties.external.length,1);assert.equal(parties.external[0].id,"p1");
- const call={...draft,requestId:"local-call-1",occurredAt:new Date(Date.now()-1000).toISOString(),channel:"PHONE",outcome:"PRICE_APPROVED",ourPersonId:"pricing-user",customerPersonId:"p1",giverSide:"OUR",giverPersonId:"pricing-user",deciderPersonId:"p1",sourceNote:"Synthetic call, not actual approval"};
+ const call={...draft,requestId:"local-call-1",occurredAt:new Date(Date.now()-2*86400000).toISOString(),channel:"PHONE",outcome:"PRICE_APPROVED",ourPersonId:"pricing-user",customerPersonId:"p1",giverSide:"OUR",giverPersonId:"pricing-user",deciderPersonId:"p1",sourceNote:"Synthetic call, not actual approval"};
  expect(await request(url(path+"/verbal-declarations"),token,{...call,customerAuthority:"CONFIRMED"}),400,"authority injection refused");expect(await request(url(path+"/verbal-declarations"),token,{...call,customerPersonId:"unknown"}),400,"unknown party rejected");
  const c=expect(await request(url(path+"/verbal-declarations"),token,call),200,"atomic verbal declaration").data;assert.equal(c.authority_status,"UNCONFIRMED");assert.equal(expect(await request(url(path+"/verbal-declarations"),token,call),200,"verbal retry").data.id,c.id);
  const roleUrl="/api/muhasebe/company-contacts/c1/p1/authority/approve?mainCompanySlug="+t;
- const role={mainCompanySlug:t,requestId:"role-fixture-1",role:"PRICE_APPROVER",action:"GRANT",effectiveAt:new Date(Date.now()-86400000).toISOString(),sourceNote:"Synthetic approved customer role"};
+ const role={mainCompanySlug:t,requestId:"role-fixture-1",role:"PRICE_APPROVER",action:"GRANT",effectiveAt:new Date(Date.now()-3*86400000).toISOString(),sourceNote:"Synthetic approved customer role"};
  const reviewUrl=url(path+"/verbal-declarations/"+c.id+"/approve"),review={mainCompanySlug:t,sourceNote:"Synthetic independently reviewed conversation"};
  expect(await request(reviewUrl,approver,review),409,"approval without customer role rejected");
  expect(await request(roleUrl,token,role),403,"creator cannot grant authority");
@@ -66,12 +69,23 @@ try{
  const reviewList=expect(await request(url(path+"/verbal-reviews"),readOnly),200,"review history").data.items;
  assert.equal(reviewList[0].status,"ROLE_REVIEW_CONFIRMED");
  assert.equal(expect(await request(url(path+"/verbal-reviews"),readOnly),200,"current reviewed price").data.references[0].reference.amount,"85000");
+ const currentReference=expect(await request(url(path+"/verbal-reviews"),readOnly),200,"reference for invoice review").data.references[0].reference;
+ const invoiceReview={mainCompanySlug:t,documentId:"invoice1",lineId:"line1",referenceEvidenceId:currentReference.evidenceId,expectedReference:"85000",expectedActual:"80000",expectedQuantity:100,sourceNote:"Synthetic same order and technical scope review"};
+ const invoiceUrl=url(path+"/invoice-reviews/approve");
+ expect(await request(invoiceUrl,token,invoiceReview),403,"creator cannot approve invoice review");
+ expect(await request(invoiceUrl,approver,{...invoiceReview,expectedActual:"90000"}),409,"stale invoice preview refused");
+ const inv=expect(await request(invoiceUrl,approver,invoiceReview),200,"persistent manual invoice difference").data;
+ assert.equal(inv.total_delta_scaled,"-500000");assert.equal(inv.source,"HISTORICAL_MANUAL_REVIEW");
+ assert.equal(expect(await request(invoiceUrl,approver,invoiceReview),200,"same invoice review idempotent").data.id,inv.id);
+ expect(await request(invoiceUrl,approver,{...invoiceReview,sourceNote:"Different synthetic review note"}),409,"existing invoice review conflict");
+ expect(await request(url(path+"/invoice-reviews",other),foreign),404,"foreign invoice review history denied");
+ const beforeRestart=expect(await request(url(path+"/invoice-reviews"),readOnly),200,"invoice review history").data;assert.equal(beforeRestart.rows.length,1);
  const revoke={...role,requestId:"role-fixture-2",action:"REVOKE",effectiveAt:new Date(Date.parse(call.occurredAt)-500).toISOString()};
  expect(await request(roleUrl,approver,revoke),200,"retroactive revoke kept in history");
  const invalidated=expect(await request(url(path+"/verbal-reviews"),token),200,"retroactive review invalidation").data;
  assert.equal(invalidated.items[0].status,"ROLE_REVIEW_REQUIRED");assert.equal(invalidated.references[0].reference,null);
  const history=expect(await request(url(path+"/history"),readOnly),200,"read-only history").data;assert.equal(history.length,2);assert.equal(history.find(r=>r.kind==="PHONE_DECLARATION")?.recorded_by,"pricing-user");
- await stop();await start();const persisted=expect(await request(url(path+"/history"),token),200,"restart retained history").data;assert.deepEqual(persisted,history);const list=expect(await request(url("/cases"),token),200,"restart case list").data;assert.equal(list.rows.length,1);
+ await stop();await start();const persisted=expect(await request(url(path+"/history"),token),200,"restart retained history").data;assert.deepEqual(persisted,history);assert.deepEqual(expect(await request(url(path+"/invoice-reviews"),token),200,"restart retained invoice review").data,beforeRestart);const list=expect(await request(url("/cases"),token),200,"restart case list").data;assert.equal(list.rows.length,1);
  console.log(JSON.stringify({ok:true,checks,scope:"isolated LOCAL Worker/D1",caseCount:list.rows.length,eventCount:persisted.length,verbalAuthority:"UNCONFIRMED"}));
 }catch(e){console.error(e?.stack||e);console.error(logs.slice(-10000));process.exitCode=1;}
 finally{await stop();rmSync(dir,{recursive:true,force:true});}
