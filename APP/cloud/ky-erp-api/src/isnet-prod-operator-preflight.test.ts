@@ -105,3 +105,26 @@ test("exact PDF digest and QR evidence are needed before attaching PDF",async()=
  let calls=0;const result=await acceptLiveReconcileOriginal(f.db,f.bucket,f.f,form,async input=>{calls++;assert.ok(input.pdf);assert.equal(input.strictPdf,true);return {existing:false,pdf:true}});
  assert.equal(result.state,"COMPLETE");assert.equal(calls,1);assert.equal((await liveSendStatus(f.db,f.tenant,f.id))?.readback?.qrVerified,true);
 });
+
+test("source-linked invoice reaches the existing GIB preparation queue, not the send queue",async()=>{
+ const f=await fixture(),{local,db,bucket,tenant,id}=f;
+ local.sql.exec("CREATE TABLE accounting_documents(id TEXT,main_company_slug TEXT,party_company_id TEXT,document_no TEXT,direction TEXT,document_type TEXT,deleted_at TEXT,record_scope TEXT,xml_file_asset_id TEXT,raw_metadata TEXT,status TEXT,uuid TEXT,issue_date TEXT); CREATE TABLE accounting_document_lines(id TEXT,main_company_slug TEXT,document_id TEXT,line_no INTEGER,description TEXT,unit_code TEXT,quantity REAL); CREATE TABLE accounting_document_relations(main_company_slug TEXT,document_id TEXT,related_document_id TEXT,relation_type TEXT);");
+ const sourceEttn="cccccccc-bbbb-cccc-dddd-eeeeeeeeeeee",no="SRC2026000000001",U="urn:oasis:names:specification:ubl:schema:xsd:";
+ local.sql.prepare("INSERT INTO accounting_documents VALUES('source',?,'receiver',?,'OUTGOING','GIDEN_IRSALIYE',NULL,'OFFICIAL','asset','{\"ublVerified\":true}','POSTED',?,'2026-12-07')").run(tenant,no,sourceEttn);
+ local.sql.prepare("INSERT INTO accounting_document_lines VALUES('line',?,'source',1,'Service','C62',2)").run(tenant);
+ const raw=JSON.parse(String(local.sql.prepare("SELECT payload FROM accounting_document_drafts WHERE id=?").get(id)?.payload));
+ raw.lines[0].sourceDocumentId="source";raw.lines[0].sourceLineId="line";
+ local.sql.prepare("UPDATE accounting_document_drafts SET payload=? WHERE id=?").run(JSON.stringify(raw),id);
+ const party=(n:string,tax:string)=>'<a:'+n+'><a:Party><a:PartyIdentification><b:ID schemeID="VKN">'+tax+'</b:ID></a:PartyIdentification></a:Party></a:'+n+'>';
+ const xml='<DespatchAdvice xmlns="'+U+'DespatchAdvice-2" xmlns:b="'+U+'CommonBasicComponents-2" xmlns:a="'+U+'CommonAggregateComponents-2"><b:ID>'+no+'</b:ID><b:UUID>'+sourceEttn+'</b:UUID><b:IssueDate>2026-12-07</b:IssueDate>'+party("DespatchSupplierParty",f.sender)+party("DeliveryCustomerParty",f.receiver)+'<a:DespatchLine><b:ID>7</b:ID><b:DeliveredQuantity unitCode="C62">2.000</b:DeliveredQuantity><a:Item><b:Name>Service</b:Name></a:Item></a:DespatchLine></DespatchAdvice>';
+ await assert.rejects(()=>createOperatorLivePreparation(db,bucket,tenant,"actor",id,input),/LIVE_SOURCE_ORIGINAL_REQUIRED/);
+ await createOperatorLivePreparation(db,bucket,tenant,"actor",id,{...input,sourceProof:{forged:true}},async asset=>{assert.equal(asset,"asset");return xml});
+ const t=await nextOperatorLivePreparation(db,bucket,f.f);assert.ok(t);
+ assert.match(t.xml,/<cac:DespatchDocumentReference><cbc:ID>SRC2026000000001/);
+ assert.match(t.xml,/<cac:DespatchLineReference><cbc:LineID>7/);assert.equal("sourceProof" in t,false);
+ assert.equal(await nextLiveOfficeSend(db,bucket,f.f),null);
+ await settleOperatorLivePreparation(db,bucket,f.d,await report(f,t));
+ const view=await operatorLivePreparationView(db,bucket,tenant,id);assert.equal(view.status,"SOURCE_VALIDATED_REVIEW_REQUIRED");assert.equal(view.canApprove,false);
+ await assert.rejects(()=>approveOperatorLivePreparation(db,bucket,tenant,"actor",id,{version:1,preparationId:t.preparationId,contentSha256:t.contentSha256,explicit:true,confirmLegalSend:true}),/LIVE_SOURCE_SEND_REVIEW_REQUIRED/);
+ assert.equal(await nextLiveOfficeSend(db,bucket,f.f),null);
+});
