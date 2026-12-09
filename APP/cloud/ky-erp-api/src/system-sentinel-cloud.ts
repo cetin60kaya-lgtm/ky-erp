@@ -255,6 +255,13 @@ async function allDevices(c: any) {
   }).filter(Boolean);
 }
 
+// Owner-only metadata projection of the existing bounded device inventory.
+export async function readPlatformSentinelHeartbeat(c: any) {
+  if (!await ownerOnly(c)) throw Error("OWNER_ONLY");
+  const rows = await allDevices(c);
+  return {rows: rows.map((device: AnyRow) => ({active:device.active,lastSeenAt:device.lastSeenAt})),windowMs:ONLINE_WINDOW_MS};
+}
+
 async function event(c: any, actorId: string, action: string, detail: AnyRow = {}, deviceId = "") {
   const id = crypto.randomUUID();
   const data = {

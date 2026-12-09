@@ -1,6 +1,7 @@
 import { registerBrowserSessionRoutes } from "./auth-browser-session";
 import { Hono } from "hono";
-import { collectPlatformHealth, isPlatformHealthOwner } from "./platform-health-control";
+import { isPlatformHealthOwner } from "./platform-health-control";
+import { collectUnifiedHealth, SCHEMA_TABLES } from "./platform-health-readiness";
 import { cors } from "hono/cors";
 import app from "./index";
 import { getAuthenticatedUser } from "./auth-cloud";
@@ -12,7 +13,7 @@ import { registerAdminStorageRoutes } from "./admin-storage-cloud";
 import { registerAdminBackupRoutes } from "./admin-backup-cloud";
 import { registerAdminBackupSqlRoutes } from "./admin-backup-sql";
 import { registerAdminBuildCenterRoutes } from "./admin-build-center-cloud";
-import { registerSystemSentinelRoutes } from "./system-sentinel-cloud";
+import { registerSystemSentinelRoutes, readPlatformSentinelHeartbeat } from "./system-sentinel-cloud";
 import { registerAuthAdminHistoryRoutes } from "./auth-admin-history";
 import { registerAuthRecoveryCodeFallbackRoutes } from "./auth-policy-recovery-code";
 import { registerAuthOwnerGuardRoutes } from "./auth-policy-owner-guard";
@@ -521,9 +522,22 @@ shell.get("/api/platform-health/overview", async (c) => {
   const user = await getAuthenticatedUser(c);
   if (!user) return c.json({ok:false,error:{code:"UNAUTHORIZED"}},401);
   if (!isPlatformHealthOwner(user.role)) return c.json({ok:false,error:{code:"FORBIDDEN"}},403);
-  const data = await collectPlatformHealth(async () => {
-    const row = await c.env.DB.prepare("SELECT 1 AS ready").first<{ready:number}>();
-    return row?.ready === 1;
+  const tenant = String(user.mainCompanySlug || user.main_company_slug || user.security?.main_company_slug || "").trim();
+  const data = await collectUnifiedHealth({
+    d1: async () => (await c.env.DB.prepare("SELECT 1 AS ready").first<{ready:number}>())?.ready === 1,
+    r2: async () => Array.isArray((await c.env.FILES.list({limit:1})).objects),
+    schema: async () => {
+      const rows = await c.env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN (" + SCHEMA_TABLES.map(() => "?").join(",") + ")").bind(...SCHEMA_TABLES).all<{name:string}>();
+      if (!rows.success || !Array.isArray(rows.results)) throw Error("SCHEMA_READ_FAILED");
+      return rows.results.map(row => row.name);
+    },
+    fileHub: async () => {
+      if (!/^[a-z0-9][a-z0-9_-]{0,127}$/.test(tenant)) throw Error("SESSION_COMPANY_REQUIRED");
+      const rows = await c.env.DB.prepare("SELECT connection_status,sync_mode,last_sync_at FROM file_hub_connections WHERE main_company_slug=? AND is_active=1 LIMIT 101").bind(tenant).all<Record<string,unknown>>();
+      if (!rows.success || !Array.isArray(rows.results)) throw Error("FILEHUB_READ_FAILED");
+      return rows.results;
+    },
+    sentinel: () => readPlatformSentinelHeartbeat(c),
   });
   return c.json({ok:true,data});
 });
