@@ -85,7 +85,7 @@ test("archive QR and readback enforce approved identity, profile, tax and amount
  const f=await fixture(),original=f.u.xml.replace("LOC2026000000001","ARS2026000000001"),identity={ettn:f.draft.ettn,documentNo:"ARS2026000000001"};
  compareApprovedOriginal(f.u.xml,original,"E_ARSIV",identity);
  const q=expectedOfficialQr(original,"E_ARSIV");assert.equal(q.senaryo,"EARSIVFATURA");assert.equal(q.odenecek,"1080.00");assert.equal(q.malhizmettoplam,"1000.00");
- const spaced={...q,"hesaplanankdv (20)":q["hesaplanankdv(20)"]};delete spaced["hesaplanankdv(20)"];
+ const spaced:Record<string,string>={...q,"hesaplanankdv (20)":q["hesaplanankdv(20)"]!};delete spaced["hesaplanankdv(20)"];
  verifyDecodedOfficialQr(original,"E_ARSIV",JSON.stringify(spaced));
  assert.throws(()=>verifyDecodedOfficialQr(original,"E_ARSIV",JSON.stringify({...spaced,"hesaplanankdv(20)":"180.00"})),/DUPLICATE/);
  assert.throws(()=>verifyDecodedOfficialQr(original,"E_ARSIV",JSON.stringify({...spaced,odenecek:"1081.00"})));
