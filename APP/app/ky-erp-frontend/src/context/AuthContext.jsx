@@ -768,9 +768,10 @@ export function AuthProvider({ children }) {
       body: { recoveryId, recoveryToken, otp, answers },
     })), [runAuthOnce]);
 
-  const checkApproval = useCallback(({ approvalId, approvalToken }) =>
+  const checkApproval = useCallback(({ approvalId, approvalToken, isCurrent }) =>
     runAuthOnce(`APPROVAL-STATUS:${approvalId}`, async () => {
       const response = await directAuthRequest(`/auth/approval/${approvalId}/status`, { body: { approvalToken }, timeoutMs: 25000 });
+      if (isCurrent && !isCurrent()) return null;
       return finalizeResponse(response);
     }), [finalizeResponse, runAuthOnce]);
 

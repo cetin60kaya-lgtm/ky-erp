@@ -165,6 +165,7 @@ export default function LoginPage({ onClose }) {
   const loginAliveRef = useRef(true);
   const qrRef = useRef(null);
   const phoneApprovalCheckRef = useRef({ busy: false, settled: false, id: "" });
+  const managerApprovalCheckRef = useRef({ busy: false, settled: false, id: "" });
   const turnstileRef = useRef(null);
   const turnstileWidgetRef = useRef(null);
   const otpUri = useMemo(() => compatibleOtpUri(flow.otpauthUri), [flow.otpauthUri]);
@@ -275,6 +276,7 @@ export default function LoginPage({ onClose }) {
 
   function resetToCredentials(message = "") {
     phoneApprovalCheckRef.current.settled = true;
+    managerApprovalCheckRef.current.settled = true;
     setPhoneStatusMessage("");
     setFlow({ stage: "CREDENTIALS" });
     setPassword("");
@@ -591,17 +593,35 @@ export default function LoginPage({ onClose }) {
 
   async function refreshApproval() {
     if (!flow.approvalId || !flow.approvalToken) return;
+    const state = managerApprovalCheckRef.current;
+    if (state.busy || state.settled || state.id !== String(flow.approvalId) || Date.now() < (state.nextAt || 0)) return;
+    const isCurrent = () => managerApprovalCheckRef.current === state && !state.settled;
+    state.busy = true;
     try {
-      const response = await checkApproval({ approvalId: flow.approvalId, approvalToken: flow.approvalToken });
+      const response = await checkApproval({ approvalId: flow.approvalId, approvalToken: flow.approvalToken, isCurrent });
+      if (!isCurrent() || !response) return;
+      state.failures = 0;
+      state.nextAt = 0;
+      setError("");
       const stage = String(response?.stage || "").toUpperCase();
       if (["APPROVAL_DENIED", "APPROVAL_EXPIRED"].includes(stage)) {
         resetToCredentials(response?.message || "Giriş onayı tamamlanmadı. Yeniden giriş yapın.");
         return;
       }
+      if (stage === "APPROVAL_PENDING") return;
+      state.settled = true;
       applyResponse(response);
     } catch (requestError) {
-      setError(requestError?.message || "Onay durumu kontrol edilemedi.");
-    }
+      if (!isCurrent()) return;
+      if (approvalFailureKind(requestError) === "TEMPORARY") {
+        state.failures = (state.failures || 0) + 1;
+        state.nextAt = Date.now() + approvalRetryDelay(state.failures);
+        setError("Bağlantı gecikti. Mevcut yönetici onayı korunuyor; otomatik kontrol sürüyor.");
+      } else {
+        state.settled = true;
+        setError(approvalFailureKind(requestError) === "CONSUMED" ? "Onay kullanıldı ancak oturum yanıtı alınamadı. Güvenlik için yeniden giriş yapın." : requestError?.message || "Onay durumu kontrol edilemedi.");
+      }
+    } finally { state.busy = false; }
   }
 
   useEffect(() => {
@@ -620,8 +640,11 @@ export default function LoginPage({ onClose }) {
 
   useEffect(() => {
     if (flow.stage !== "APPROVAL_PENDING") return undefined;
+    const state = { busy: false, settled: false, failures: 0, nextAt: 0, id: String(flow.approvalId || "") };
+    managerApprovalCheckRef.current = state;
+    const kickoff = window.setTimeout(refreshApproval, 700);
     const timer = window.setInterval(refreshApproval, 3500);
-    return () => window.clearInterval(timer);
+    return () => { state.settled = true; window.clearTimeout(kickoff); window.clearInterval(timer); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [flow.stage, flow.approvalId, flow.approvalToken]);
 

@@ -318,7 +318,7 @@ export async function securityPushPublicKey(c: any) {
 
 // Push delivery is advisory, never a device enrollment or authorization write.
 // A delayed response must not overwrite a revoked device or rotated subscription.
-async function recordSecurityPushOutcome(c: any, sentDevice: AnyRow, reachable: boolean, error: string, gone: boolean) {
+export async function recordSecurityPushOutcome(c: any, sentDevice: AnyRow, reachable: boolean, error: string, gone: boolean) {
   const stored = await c.env.DB.prepare(
     "SELECT id,data FROM json_store WHERE scope=? AND file_name=? ORDER BY updated_at DESC,id DESC LIMIT 1",
   ).bind(AUTH_SECURITY_SCOPES.DEVICE, text(sentDevice.id)).first<AnyRow>();

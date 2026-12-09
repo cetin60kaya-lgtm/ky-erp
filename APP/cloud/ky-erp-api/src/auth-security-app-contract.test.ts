@@ -85,8 +85,9 @@ test("security app creates a one-minute direct login code without a pending brow
 });
 
 test("push transport expiry never revokes the trusted security device and phone approval stays primary",()=>{
-  assert.match(core,/device\.securityApp === true \? true/);
-  assert.match(core,/pushReachable: false/);
+  assert.match(core,/gone && current\.securityApp !== true \? \{ isActive: false \}/);
+  assert.match(core,/pushReachable: reachable/);
+  assert.match(core,/trustedDeviceIsRetired\(current\)/);
   assert.match(push,/SECURITY_DEVICE_REACTIVATED_AFTER_PUSH_EXPIRY/);
   assert.match(push,/PHONE_LOGIN_APPROVAL_PUSH_DEFERRED/);
   assert.match(push,/pushDelivered: sent > 0/);
