@@ -81,10 +81,20 @@ function buildUnsignedOperatorUbl(x:Omit<Input,"environment">&{environment:"TEST
  const rows:TaxRow[]=inv?d.lines.map((l,i)=>{
   const e=exemptions.get(i),zero=l.vatRate==="0.00";
   if(zero!==Boolean(e))throw Error("UBL_EXEMPTION_APPROVAL");
-  // Allowance/discount needs its own GIB contract acceptance, not silent omission.
-  if(l.discountRate!=="0.00")throw Error("UBL_DISCOUNT_REVIEW_REQUIRED");
+  // 100% discount is a separate free-supply/tax review, not ordinary discount.
+  if(l.discountRate==="100.00")throw Error("UBL_FULL_DISCOUNT_REVIEW_REQUIRED");
   return {net:cents(l.net),vat:cents(l.vat),rate:l.vatRate,...(e?{code:e.code,reason:e.reason.trim()}: {})};
  }):[];
+ // Canonical draft rounds gross and discount to cents before computing VAT.
+ // Recompute exact gross using normalized quantity (3) and price (4).
+ const allowances=inv?d.lines.map(l=>{
+  const gross=(cents(l.quantity)*cents(l.price)+50000n)/100000n;
+  const rate=cents(l.discountRate),discount=(gross*rate+5000n)/10000n;
+  if(gross-discount!==cents(l.net))throw Error("UBL_DISCOUNT_TOTAL_MISMATCH");
+  return {gross,discount,rate};
+ }):[];
+ const grossTotal=allowances.reduce((n,l)=>n+l.gross,0n),discountTotal=allowances.reduce((n,l)=>n+l.discount,0n);
+ if(inv&&grossTotal-discountTotal!==cents(d.net))throw Error("UBL_DISCOUNT_TOTAL_MISMATCH");
  const grouped=new Map<string,TaxRow>();
  for(const r of rows){const k=JSON.stringify([r.rate,r.code||"",r.reason||""]),old=grouped.get(k);grouped.set(k,old?{...old,net:old.net+r.net,vat:old.vat+r.vat}:r);}
  const root=inv?"Invoice":"DespatchAdvice";
@@ -103,7 +113,7 @@ function buildUnsignedOperatorUbl(x:Omit<Input,"environment">&{environment:"TEST
  }
  body+=signature(x.sender)+a(inv?"AccountingSupplierParty":"DespatchSupplierParty",a("Party",sender))+a(inv?"AccountingCustomerParty":"DeliveryCustomerParty",a("Party",receiver));
  if(inv){
-  body+=tax([...grouped.values()])+a("LegalMonetaryTotal",money("LineExtensionAmount",d.net)+money("TaxExclusiveAmount",d.net)+money("TaxInclusiveAmount",d.total)+money("PayableAmount",d.total));
+  body+=tax([...grouped.values()])+a("LegalMonetaryTotal",money("LineExtensionAmount",fmt(grossTotal))+money("TaxExclusiveAmount",d.net)+money("TaxInclusiveAmount",d.total)+(discountTotal>0n?money("AllowanceTotalAmount",fmt(discountTotal)):"")+money("PayableAmount",d.total));
  }else{
   const sh=x.shipment;
   if(!sh||sh.currency!=="TRY"||!/^\d{1,15}(?:\.\d{1,2})?$/.test(sh.value))throw Error("UBL_SHIPMENT_REQUIRED");
@@ -124,7 +134,7 @@ function buildUnsignedOperatorUbl(x:Omit<Input,"environment">&{environment:"TEST
  for(let i=0;i<d.lines.length;i++){
   const l=d.lines[i];if(!/^[A-Z0-9]{2,3}$/.test(l.unit))throw Error("UBL_UNIT_CODE");
   let line=c("ID",String(i+1))+(l.note?c("Note",l.note):"")+c(inv?"InvoicedQuantity":"DeliveredQuantity",l.quantity,' unitCode="'+l.unit+'"');
-  if(inv)line+=money("LineExtensionAmount",l.net)+tax([rows[i]!]);
+  if(inv){const v=allowances[i]!;line+=money("LineExtensionAmount",l.net);if(v.rate>0n)line+=a("AllowanceCharge",c("ChargeIndicator","false")+c("AllowanceChargeReason","ISKONTO")+c("MultiplierFactorNumeric",v.rate.toString().padStart(5,"0").replace(/(\d{4})$/,".$1"))+money("Amount",fmt(v.discount))+money("BaseAmount",fmt(v.gross)));line+=tax([rows[i]!]);}
   else line+=a("OrderLineReference",c("LineID",String(i+1)));
   line+=a("Item",c("Name",l.description));
   if(inv)line+=moneyPrice(l.price);
