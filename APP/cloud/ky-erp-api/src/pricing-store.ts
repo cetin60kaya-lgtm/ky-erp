@@ -6,7 +6,8 @@ type Row=Record<string,unknown>;
 type Statement={bind(...args:SqlValue[]):Statement;first<T=Row>():Promise<T|null>;all<T=Row>():Promise<{results:T[]}>;run():Promise<unknown>};
 export type PricingDb={prepare(sql:string):Statement};
 export class PricingStoreError extends Error{
-  constructor(public readonly code:string){super(code);}
+  readonly code:string;
+  constructor(code:string){super(code);this.code=code;}
 }
 const fail=(code:string):never=>{throw new PricingStoreError(code);};
 const id=(v:unknown):v is string=>typeof v==="string"&&v.length>0&&v.length<=200&&v.trim()===v&&!/[\u0000-\u001f\u007f]/.test(v);
