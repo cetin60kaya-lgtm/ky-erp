@@ -11,3 +11,9 @@ test("mail assignment with explicit price can establish approval; no unknown pri
 test("verbal assignment is not written assignment",()=>{const s=priceDecisionStatus({...d,outcome:"ASSIGNED"});assert.equal(s.verbalAssignmentReported,true);assert.equal(s.assigned,false);});
 test("price given by customer is not approval",()=>{const s=priceDecisionStatus({...d,outcome:"PRICE_GIVEN",decidedBy:null,priceGivenBy:customer});assert.equal(s.priceGivenBy,"buyer-1");assert.equal(s.priceApproved,false);assert.equal(s.priceApprovedBy,null);});
 test("wrong company, tenant, missing approver and wrong channel fail closed",()=>{for(const bad of [{...d,decidedBy:null},{...d,decidedBy:{...approver,tenant:"t2"}},{...d,customerContact:{...customer,company:"other"}},{...d,channel:"MAIL" as const},{...d,recordedAt:"2026-11-01T10:00:00Z"}])assert.throws(()=>validatePriceDecision(bad));});
+test("incoming customer price is not a sent offer; explicit rejection is separate",()=>{
+ const incoming:PriceDecision={...d,channel:"MAIL",outcome:"PRICE_GIVEN",priceGivenBy:customer,decidedBy:null,event:{...d.event,kind:"TARGET"}};
+ assert.equal(priceDecisionStatus(incoming).priceApproved,false);
+ assert.throws(()=>validatePriceDecision({...incoming,event:{...incoming.event,kind:"OFFER_SENT"}}));
+ assert.equal(priceDecisionStatus({...d,channel:"MAIL",outcome:"PRICE_REJECTED",event:{...d.event,kind:"PRICE_REJECTED"}}).priceApproved,false);
+});
