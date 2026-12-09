@@ -2,7 +2,7 @@
 type Row=Record<string,unknown>;
 const object=(v:unknown):Row=>v&&typeof v==="object"&&!Array.isArray(v)?v as Row:{};
 const str=(v:unknown)=>typeof v==="string"?v.trim():"";
-const profilesOf=(raw:unknown)=>{const r=object(raw);if(r.profiles!==undefined&&!Array.isArray(r.profiles))throw Error("DEFAULTS_INVALID");return (r.profiles||[]) as Row[];};
+const profilesOf=(raw:unknown)=>{const r=object(raw);if(r.profiles!==undefined&&!Array.isArray(r.profiles))throw Error("DEFAULTS_INVALID");const profiles=(r.profiles||[]) as Row[];if(profiles.some(p=>!p||typeof p!=="object"||Array.isArray(p))||profiles.length&&!str(r.version))throw Error("DEFAULTS_INVALID");return profiles;};
 const stringField=(v:unknown,max:number)=>typeof v==="string"?v.trim().slice(0,max):"";
 const rate=(v:unknown)=>{const s=String(v??"").trim();return /^\d{1,3}(?:\.\d{1,2})?$/.test(s)&&Number(s)<=100?String(Number(s)):null;};
 const currencies=["TRY","USD","EUR","GBP"];
