@@ -52,6 +52,7 @@ export function priceDecisionStatus(d:PriceDecision){
     verbalAssignmentReported:d.outcome==="ASSIGNED"&&verbal,
     authorityReview:!confirmed&&["PRICE_APPROVED","ASSIGNED","PRICE_REJECTED"].includes(d.outcome),
     approvalSource:approved?(verbal?"VERBAL":"WRITTEN"):null,
+    approvalBasis:approved?(d.outcome==="ASSIGNED"?"ASSIGNMENT_PRICE":"EXPLICIT_APPROVAL"):null,
     priceGivenBy:d.priceGivenBy?.person??null,
     customerContact:d.customerContact.person,
     priceApprovedBy:approved?d.decidedBy?.person??null:null,
