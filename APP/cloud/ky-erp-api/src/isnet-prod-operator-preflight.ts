@@ -65,7 +65,7 @@ export async function operatorLivePreparationView(db:DB,bucket:Bucket,tenant:str
  const base={draftId,version:s.draft.version,kind:s.draft.kind,parties:s.parties,canPrepare:true,canApprove:false};
  if(!p||p.version!==s.draft.version||p.snapshotSha256!==s.snapshotSha256||p.partiesSha256!==s.partiesSha256)return {...base,status:"PREPARATION_REQUIRED"};
  if(p.expiresAt<=now)return {...base,status:"EXPIRED_REVIEW_REQUIRED"};
- if(p.status==="READY_FOR_APPROVAL"){const v=await readPayload(bucket,p);const linked=s.normalized.sourceReconciliationRequired;return {...base,status:linked?"SOURCE_VALIDATED_REVIEW_REQUIRED":p.status,canPrepare:false,canApprove:!linked,sourceValidated:linked&&!!p.sourceProofSha256,preparationId:p.id,contentSha256:p.contentSha256,expiresAt:p.expiresAt,series:p.evidence?.series,receiverTag:p.evidence?.receiverTag,xml:v.xml}}
+ if(p.status==="READY_FOR_APPROVAL"){const v=await readPayload(bucket,p);const linked=s.normalized.sourceReconciliationRequired;return {...base,status:linked&&!p.sourceProofSha256?"SOURCE_VALIDATED_REVIEW_REQUIRED":p.status,canPrepare:false,canApprove:!linked||!!p.sourceProofSha256,sourceValidated:linked&&!!p.sourceProofSha256,preparationId:p.id,contentSha256:p.contentSha256,expiresAt:p.expiresAt,series:p.evidence?.series,receiverTag:p.evidence?.receiverTag,xml:v.xml}}
  return {...base,status:p.status,canPrepare:p.status==="REVIEW_REQUIRED",error:p.error??null};
 }
 export async function createOperatorLivePreparation(db:DB,bucket:Bucket,tenant:string,userId:string,draftId:string,input:Row,readOriginal?:SourceReader){
@@ -118,15 +118,19 @@ async function leader(db:DB,tenant:string):Promise<OfficeFence>{
  const h=await db.prepare("SELECT data FROM json_store WHERE scope=? AND main_company_slug=? AND json_extract(data,'$.deviceId')=? AND json_extract(data,'$.instanceId')=?").bind(OFFICE_HEARTBEAT_SCOPE,tenant,f!.deviceId,f!.instanceId).first<{data:string}>();
  const hb=JSON.parse(h?.data||"null");assert(hb?.prepareProtocol===1&&Number.isSafeInteger(hb.lastSeenAt)&&Date.now()-hb.lastSeenAt>=0&&Date.now()-hb.lastSeenAt<90000,"LIVE_OFFICE_VALIDATOR_NOT_READY");return f!;
 }
-export async function approveOperatorLivePreparation(db:DB,bucket:Bucket,tenant:string,userId:string,draftId:string,input:Row){
+export async function approveOperatorLivePreparation(db:DB,bucket:Bucket,tenant:string,userId:string,draftId:string,input:Row,readOriginal?:SourceReader){
  const s=await snapshot(db,tenant,draftId),old=await getRow(db,tenant,draftId),p=old?.p,now=Date.now();
- assert(!s.normalized.sourceReconciliationRequired&&!p?.sourceProofSha256,"LIVE_SOURCE_SEND_REVIEW_REQUIRED");
+
  assert(p&&p.status==="READY_FOR_APPROVAL"&&p.expiresAt>now&&p.id===input.preparationId&&p.contentSha256===input.contentSha256&&p.version===s.draft.version&&p.version===Number(input.version)&&p.snapshotSha256===s.snapshotSha256&&p.partiesSha256===s.partiesSha256&&input.explicit===true&&input.confirmLegalSend===true,"LIVE_APPROVAL_CHANGED");
- const e=p!.evidence!,f=await leader(db,tenant),data=await readPayload(bucket,p!);
+ const e=p!.evidence!,data=await readPayload(bucket,p!);
+ const linked=s.normalized.sourceReconciliationRequired;
+ assert(linked===!!data.sourceProof,"LIVE_SOURCE_PROOF_REQUIRED");
+ if(linked){assert(readOriginal,"LIVE_SOURCE_ORIGINAL_REQUIRED");const current=await resolveOfficialSourceAllocations(db,tenant,draftId,s.draft.kind,s.draft.payload,s.parties.sender.taxNo,s.parties.receiver.taxNo,readOriginal!);assert(await digest(JSON.stringify(current))===p!.sourceProofSha256,"LIVE_SOURCE_PROOF_CHANGED");}
+ const f=await leader(db,tenant);
  const bytes=new TextEncoder().encode(data.xml);let base64="";for(let i=0;i<bytes.length;i+=3*8192){base64+=btoa(String.fromCharCode(...bytes.subarray(i,i+3*8192)))}
  const draft={tenant,environment:"PROD" as const,kind:p!.kind,direction:"OUTGOING" as const,id:draftId,version:String(p!.version),ettn:p!.ettn,contentSha256:p!.contentSha256,status:"APPROVED" as const};
  const profile={tenant,environment:"PROD" as const,contractRevision:LIVE_SEND_CONTRACT_SHA256,endpoint:LIVE_ENDPOINTS.InvoiceService,reviewedEndpoints:[LIVE_ENDPOINTS.InvoiceService],credentialRef:"OFFICE_IP_VERIFIED",companyVerified:true,enabled:true,evidence:[{tenant,environment:"PROD" as const,contractRevision:LIVE_SEND_CONTRACT_SHA256,companyVerified:true,providerVerified:true,evidenceId:String(e.companyResponseSha256),operation:"document.submit" as const,kind:p!.kind,direction:"OUTGOING" as const}]};
  const approval={tenant,environment:"PROD" as const,draftId,version:draft.version,ettn:draft.ettn,contentSha256:draft.contentSha256,userId,approvedAt:new Date(now).toISOString(),explicit:true as const};
- const result=await queuePreparedLiveSend(db,bucket,{prepared:{profile,draft,approval,base64,evidence:e as Parameters<typeof queuePreparedLiveSend>[2]["prepared"]["evidence"],now},fence:f,storedPayload:s.draft.payload});
+ const result=await queuePreparedLiveSend(db,bucket,{prepared:{profile,draft,approval,base64,evidence:e as Parameters<typeof queuePreparedLiveSend>[2]["prepared"]["evidence"],now},fence:f,storedPayload:s.draft.payload,sourceProof:data.sourceProof});
  assert(result,"LIVE_SEND_ALREADY_RESERVED");return result;
 }
