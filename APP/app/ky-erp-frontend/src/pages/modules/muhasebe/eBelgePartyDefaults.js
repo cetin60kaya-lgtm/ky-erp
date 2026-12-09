@@ -5,7 +5,7 @@ export function applyPartyDocumentDefaults(form,defaults,invoice,archive=false,b
  const put=(key,value)=>{if(!baseline||form[key]===baseline[key])patch[key]=value};
  put("note",invoice?defaults.invoiceNote:defaults.dispatchNote);
  if(invoice){
-  if(!archive)put("scenario",defaults.scenario);
+  if(!archive&&form.scenario!=="EARSIVFATURA")put("scenario",defaults.scenario);
   put("currency",defaults.currency);
   patch.lines=form.lines.map((line,i)=>{
    if(line.freeKind||line.withholdingTenths||line.taxReviewCode||line.taxReviewNote)return line;
