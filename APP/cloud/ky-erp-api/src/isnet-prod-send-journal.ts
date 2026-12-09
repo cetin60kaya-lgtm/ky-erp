@@ -57,7 +57,7 @@ function sameOffice(d:VerifiedOfficeDevice,b:Binding){return d.tenant===b.tenant
 export async function consumeLiveOfficeSend(db:DB,d:VerifiedOfficeDevice,f:OfficeFence,t:Task,b:Binding,verifiedSource?:OfficialSourceProof){
  if(!sameOffice(d,b)||b.claimId!==t.claimId||b.tenant!==t.tenant||b.deviceId!==t.deviceId||b.instanceId!==t.instanceId||b.fence!==t.fence||b.localEttn!==t.localEttn||b.contentSha256!==t.contentSha256||b.requestSha256!==t.requestSha256||b.contractHash!==t.contractHash||f.fence!==b.fence||f.deviceId!==d.deviceId||f.instanceId!==d.instanceId)throw Error("LIVE_GRANT_IDENTITY");
  const now=Date.now(),gate=officeFenceCondition(f,d.tenant,now),ts=new Date(now).toISOString();
- if(t.expiresAt<=now)return {granted:false as const};
+ if(t.expiresAt<=now||t.kind==="E_ARSIV")return {granted:false as const}; // archive live grant remains disabled pending real evidence
  if(t.source&&(!verifiedSource||JSON.stringify(verifiedSource)!==JSON.stringify(t.source.proof)))return {granted:false as const};
  const sourceGate=t.source?officialSourceAtomicGuard(t.tenant,t.draftId,t.kind==="E_IRSALIYE"?"DISPATCH":"INVOICE",t.source.storedPayload,t.source.proof):{sql:"",args:[]};
  const payloadGate=t.source?" AND EXISTS (SELECT 1 FROM accounting_document_drafts WHERE main_company_slug=? AND id=? AND payload=?)":"";
