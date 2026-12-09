@@ -86,6 +86,8 @@ function buildUnsignedOperatorUbl(x:Omit<Input,"environment">&{environment:"TEST
  if(!["INVOICE","DISPATCH"].includes(x.kind))throw Error("UBL_KIND_UNSUPPORTED");
  if(!uuid.test(x.localEttn)||!number.test(x.localDocumentNo)||!time(x.issueTime))throw Error("UBL_LOCAL_IDENTITY");
  const d=normalizeDraft(x.draft,x.kind),inv=x.kind==="INVOICE";
+ // Draft-only estimates and unverified tax notes must never become ordinary SATIS UBL.
+ if(inv&&d.lines.some(l=>l.withholdingTenths||l.taxReviewCode||l.taxReviewNote))throw Error("UBL_SPECIAL_TAX_REVIEW_REQUIRED");
  // No source-linked document may silently lose provenance in a TEST XML.
  // A future trusted source resolver must supply verified official references and
  // line allocation evidence before this builder can accept sourced drafts.
