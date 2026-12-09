@@ -1,5 +1,12 @@
 # KY ERP — GÜNCEL DEVAM + YAPILAN İŞLER ANA KAYNAĞI
 
+## 09.12.2026 — e-Arşiv ayrı hazırlık sözleşmesi
+
+- #854 Worker yayın kanıtı: merge dc17c2a90f898ed141ff7550cb1dc75244b5ec70, version 21abacba-74bd-47bf-a77b-79de8c1f78e3, health true; kaynaklı gerçek gönderim saha kabulü ve Pages aktif sürüm kontrolü açık.
+- DESEN canlı pinli InvoiceService ve AddressBookService WSDL tekrar eşleşti. e-Arşiv `SendArchiveInvoiceXmlWithoutInvoiceNumber`, `ArchiveInvoiceContent`, `SendMailAutomatically`; `EArsivEkleyebilir` ve `EArsivSeri` ayrı. e-Fatura ReceiverTag kullanılmaz. İlk kabul ayrı; `Fatura_Olusturuldu`, `Onaylandi`, `Gib_Raporu_Kabul_Etti`, müşteri teslim/iptal/itiraz ayrı durumlar. e-Fatura 1300 kodu burada kullanılmaz.
+- İlk hazırlık kapsamı yurtiçi VKN kurumsal normal satış, TRY, KAGIT, internet satışı yok, otomatik e-posta yok. Mevcut miktar/iskonto hesapları; e-Arşiv profil/mod ayrımı; DESEN gerçek GİB paketli sentetik imzasız kontrol kopyası XSD/SCH 26 kural/0 hata, yanlış efatura modu reddedildi. EREPSENDT kağıt teslim referansının İşNet tarafından işlenmesi ayrıca doğrulanmalı. GetTaxPayer yanıtı Success/Failed ve TaxPayers listesi; başarısız/boş cevaptan kesin mükellef değil sonucu çıkarılmaz. Ayrı alıcı kayıt kontrolü ve gerçek sağlayıcı kanıtı, mevcut tekil kuyruk/native transport/rapor readback/UI entegrasyonu açık. Bu paket hiçbir e-Arşiv POST veya onay izni açmaz. Gerçek belge gönderilmedi.
+
+
 ## 09.12.2026 — Kaynaklı resmî gönderim zinciri
 
 - #851–853 production Worker 3fcb2650-17a7-45ac-9ef2-3d5ba6ee5335; merge 846f1bff, sağlık başarılı. #853 gerçek DESEN GİB paketli sentetik kaynaklı sevk 13/0, fatura 26/0 kural/hata; XSD DocumentReference UUID kabul etmez, kaynak ETTN özel kanıtta korunur.
