@@ -1,8 +1,9 @@
 import type {Context,Hono} from "hono";
 import {getAuthenticatedUser} from "./auth-cloud";
-import {accountingTenantCandidates,accountingTenantReadAllowed} from "./accounting-access-policy";
+import {accountingTenantCandidates,accountingTenantReadAllowed,accountingAccess} from "./accounting-access-policy";
 import {model360CanReadIdentity,model360PublicIdentity} from "./model-360-identity-core";
 import {model360CanonicalLineAudit} from "./model-360-document-lines-core";
+import {pricingInvoiceEvidence} from "./pricing-invoice-evidence.ts";
 
 type Env={Bindings:Cloudflare.Env;Variables:{requestId:string}};
 type Row=Record<string,any>;
@@ -36,6 +37,8 @@ export function registerModel360IdentityRoutes(app:Hono<Env>){
    if(candidates.length!==1||!accountingTenantReadAllowed(user,candidates[0]))
      return c.json({ok:false,error:{code:"MODEL_360_TENANT_FORBIDDEN",message:"Ana firma erişimi reddedildi."}},403);
    const slug=candidates[0],id=str(c.req.param("modelId"));
+   const pricingRequested=c.req.query("includePricing")==="1";
+   if(pricingRequested&&!accountingAccess(user,"GET",c.req.path))return c.json({ok:false,error:{code:"MODEL_PRICING_FORBIDDEN",message:"Fiyat bilgisi için Muhasebe görüntüleme yetkisi gerekli."}},403);
    if(!/^[A-Za-z0-9_-]{8,80}$/.test(id))
      return c.json({ok:false,error:{code:"MODEL_ID_INVALID",message:"Model kimliği geçersiz."}},400);
    const model=await c.env.DB.prepare("SELECT id,company_id,customer_id FROM model_records WHERE main_company_slug=? AND id=? AND deleted_at IS NULL LIMIT 1").bind(slug,id).first<Row>();
@@ -45,6 +48,7 @@ export function registerModel360IdentityRoutes(app:Hono<Env>){
    const linkedRows=hasModelLineLinks?(await c.env.DB.prepare(`
      SELECT d.id AS document_id,d.document_no,d.document_type,d.direction,d.party_company_id,
        d.status AS document_status,d.record_scope,d.duplicate_of_id,d.raw_metadata AS document_raw_metadata,l.raw_metadata AS line_raw_metadata,
+       d.currency,d.issue_date,d.xml_file_asset_id,l.unit_price,l.discount_total,l.tax_amount,l.line_total,
        l.id AS line_id,l.description,l.quantity,l.unit_code,x.model_id,
        (SELECT COUNT(DISTINCT x2.model_id) FROM accounting_document_model_links x2
         WHERE x2.main_company_slug=x.main_company_slug AND x2.document_id=x.document_id AND x2.document_line_id=x.document_line_id) AS link_count
@@ -68,6 +72,7 @@ export function registerModel360IdentityRoutes(app:Hono<Env>){
    const directRows=(await c.env.DB.prepare(`
      SELECT d.id AS document_id,d.document_no,d.document_type,d.direction,d.party_company_id,
        d.status AS document_status,d.record_scope,d.duplicate_of_id,d.raw_metadata AS document_raw_metadata,l.raw_metadata AS line_raw_metadata,
+       d.currency,d.issue_date,d.xml_file_asset_id,l.unit_price,l.discount_total,l.tax_amount,l.line_total,
        l.id AS line_id,l.description,l.quantity,l.unit_code,? AS model_id,1 AS link_count
      FROM accounting_document_lines l
      JOIN accounting_documents d ON d.main_company_slug=l.main_company_slug AND d.id=l.document_id AND d.deleted_at IS NULL
@@ -83,6 +88,7 @@ export function registerModel360IdentityRoutes(app:Hono<Env>){
      audit.status="SOURCE_UNAVAILABLE";
    }
    c.header("Cache-Control","private, no-store");
-   return c.json({ok:true,data:audit});
+   const companyConflict=Boolean(str(model.company_id)&&str(model.customer_id)&&str(model.company_id)!==str(model.customer_id));
+   return c.json({ok:true,data:pricingRequested?{...audit,invoicePricing:pricingInvoiceEvidence(rows.slice(0,1500),audit.items,companyConflict,truncated)}:audit});
  });
 }
