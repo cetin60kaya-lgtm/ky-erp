@@ -1,5 +1,12 @@
 # KY ERP — GÜNCEL DEVAM + YAPILAN İŞLER ANA KAYNAĞI
 
+## 09.12.2026 — KYERP PRO R02 / ortak cihaz platformu ve giriş dayanıklılığı
+
+- Kullanıcı kararı: PC, Android/iOS telefon ve tablet, web sitesi, KYGRAFİK ve PC PDKS tek canonical kimlik/tenant/API/D1/File Hub üzerinden uyumlu çalışacak; mevcut PWA kimliği, cihaz eşleşmeleri ve imzalı güvenlik protokolü korunacak. Yeni ücretli hizmet, paralel veri kaynağı veya bağımsız güvenlik motoru açılmayacak.
+- #861 merge b5a5302fe5852b6da105fd1b0261c6bda1397fb4; CI 48329467425 başarılı (Worker 1562/1562, yerel auth integration 18/18), Pages ve Worker build checks SUCCESS. Push teslimi ve onay ayrı; eşzamanlı/iptal edilmiş cihaz koruması, tek uçuş ve gecikme ölçümü. Gerçek telefon/Windows kabulü ve kayıp tüketilmiş onay oturum teslimi için güvenli iki aşama açık. Cloudflare WAF/MCP hesap erişimi/Passkey ayrı kabul.
+- #863 merge b742913dbc80406c38ca8ef0a4d18a2ee9c621de; CI 48331515054 SUCCESS. R02 adaptive PRO, manifest orientation any; cihaz kimliği, start_url, scope ve güvenlik protokolü değişmedi. Ortalı modül modalı, görünür sekme ve rota, tablet/PC yerleşimi, güvenli alan/dock. #862 sonrasında canonical HEAD 8c87935f; #862 CI 48330701592 SUCCESS. Canlı read-only kontrol: API ok=true, web ve PRO erişilebilir; Security host hâlâ eski portrait-primary manifest sunuyordu. Mevcut özel Security Canonical Final Deploy tetikleyicisi yalnız bir kez kullanılır; ayrı host yayını, R02 manifest ve gerçek cihaz kabulü kanıtlanmadan tam canlı denmez.
+- Kalan kabul: her modülün 360/390/768/1024/1440 ekran ve rol/firma işlem matrisi; fiziksel Windows/Android/iPhone/iPad kurulum ve bildirim; native EXE/APK/iOS mağaza paketi üretilmedi. PDKS/KYGRAFİK aktif istemcileri ayrı doğrulanır. Bu çalışma gerçek iş kaydı, migration, resmî gönderim, kullanıcı/cihaz sıfırlama veya ücret değişikliği yapmaz.
+
 ## 09.12.2026 — Fatura günlük kullanım önceliği (R01/R02)
 
 - Kullanıcı kararı: normal TRY SATIS e-Fatura ve e-İrsaliye günlük işlem akışına öncelik verilir; özel tevkifat/istisna, bedelsiz numune/sakat, henüz doğrulanmamış e-Arşiv gönderimi ve diğer desteklenmeyen senaryolar İşNet üzerinden yürütülür. Mevcut ortak File Hub/XML mutabakatı kullanılır; belirsiz veya gönderilmiş ERP taslağı için İşNet'te yeniden belge oluşturulmaz. Özel işlemler genel fatura kullanımını bekletmez.
