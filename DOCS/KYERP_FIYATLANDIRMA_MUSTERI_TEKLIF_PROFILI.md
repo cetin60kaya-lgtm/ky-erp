@@ -2,7 +2,10 @@
 
 Bu belge gerçek mailden öğrenilen genel iş kurallarını içerir; özel müşteri adları, model adları, fiyatlar, mail adresleri, kişi bilgileri ve belge numaraları içermez. Üretim verisi ve gönderim yapılmadı.
 
-## Teklif görünümü
+## Teklif görünümü (görsel tasarım açık, kullanıcıyla belirlenecek)
+
+09.12.2026 son karar: önceki kurumsal teklif görünümü kabul edilmedi. Kullanıcının istediği basit, seri, doğrudan kullanımlı fiyat tablosu birlikte netleştirilecek. Aşağıdaki alanlar veri sözleşmesi/adaydır; hepsinin müşteri tablosunda görünmesi zorunlu değildir. Yeni görsel tasarım yayınlanmayacak. Mevcut müşterinin kendi tablosunu koruma ve iç verileri dışa sızdırmama kuralları geçerlidir.
+
 - Firma kimliği, logo (mevcut firma ayarından), teklif referansı, tarih, müşteri/firma, departman ve ilgili kişi; teklif dönemi/geçerliliği.
 - Satırlar: sıra, model/PLM, renk-varyant, baskı tekniği/bölgesi, adet veya adet şartı, birim (adet/takım/iş/pano), teklif birim fiyatı, para birimi, KDV durumu, açıklama. Belirsiz alanı sıfır veya tahminle doldurma. Satır toplamı ancak adet ve fiyat birimi doğrulanmışsa; genel toplam yalnız aynı para birimi/vergi ve karşılıklı alternatif olmayan satırlar için.
 - Müşterinin verdiği tablo varsa orijinal sütun ve satır sırasını koru; yalnız istenen tur/iş hücrelerini doldur. Standart Hakan teklif tablosu alternatif olarak kullanılabilir. Müşteri istemedikçe önceki teklif veya hedef fiyatı dışarıya ekleme.
