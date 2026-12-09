@@ -17,6 +17,8 @@ import {prodDraftEditGuard} from "./isnet-prod-send-journal.ts";
 import {operatorLivePreparationView,createOperatorLivePreparation,approveOperatorLivePreparation} from "./isnet-prod-operator-preflight.ts";
 import {liveArchiveProofTarget} from "./isnet-prod-send-queue.ts";
 import {verifyLiveDrivePair} from "./isnet-prod-drive-proof.ts";
+import {resolveOfficialSourceAllocations} from "./isnet-official-source-proof.ts";
+import {readFileHubAssetForMail} from "./file-hub-cloud-oauth.ts";
 type Env={Bindings:Cloudflare.Env;Variables:{requestId:string}};
 type Row=Record<string,any>;
 const clean=(v:unknown)=>String(v??"").trim();
@@ -103,6 +105,27 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
   // tenant and accounting permission checks. No client-provided SOAP, XML or proof.
   const liveError=(e:unknown)=>{const raw=String((e as Error)?.message||"");const code=/^(?:LIVE|UBL|PROFILE|CAPABILITY|APPROVAL|DRAFT)_[A-Z0-9_]{1,75}$/.test(raw)?raw:"LIVE_PREPARATION_REVIEW_REQUIRED";return err(code,"Resmî belge işlemi doğrulanamadı ("+code+"). Gönderim sonucunu kontrol etmeden tekrar göndermeyin.");};
   const liveBase="/api/e-belge/operator-drafts/:id/official";
+  // Read-only source readiness: same accounting permission and canonical draft.
+  // No legal approval or queue release is implied by this result.
+  app.get(liveBase+"/source-proof",async c=>{
+    c.header("Cache-Control","private, no-store");
+    const a=await operatorAccess(c,"GET"),id=clean(c.req.param("id"));
+    if(!a||!idOk(id))return c.json(err("FORBIDDEN","Firma/taslak erişimi gerekli."),403);
+    try{
+      const d=await c.env.DB.prepare("SELECT kind,party_company_id,payload,version FROM accounting_document_drafts WHERE main_company_slug=? AND id=? AND state='CHECKED' AND provider_key='ISNET'").bind(a.tenant,id).first<Row>();
+      const kind=kindOf(d?.kind);
+      if(!d||!kind)throw Error("LIVE_CHECKED_DRAFT_REQUIRED");
+      const sender=await c.env.DB.prepare("SELECT tax_number FROM main_companies WHERE slug=? AND is_active=1").bind(a.tenant).first<Row>();
+      const receiver=await c.env.DB.prepare("SELECT tax_no FROM companies WHERE main_company_slug=? AND id=? AND is_active=1 AND deleted_at IS NULL").bind(a.tenant,d.party_company_id).first<Row>();
+      const senderTax=clean(sender?.tax_number),receiverTax=clean(receiver?.tax_no);
+      if(!/^\d{10,11}$/.test(senderTax)||!/^\d{10,11}$/.test(receiverTax)||senderTax===receiverTax)throw Error("LIVE_SOURCE_PARTY");
+      const proof=await resolveOfficialSourceAllocations(c.env.DB,a.tenant,id,kind,d.payload,senderTax,receiverTax,async asset=>{
+        const original=await readFileHubAssetForMail(c,a.tenant,asset,8*1024*1024);
+        return new TextDecoder("utf-8",{fatal:true}).decode(original.bytes);
+      });
+      return c.json({ok:true,data:{mainCompanySlug:a.tenant,draftId:id,version:d.version,status:proof.length?"SOURCE_PROOF_READY":"NO_SOURCE_REQUIRED",sources:proof,sendAllowed:false}});
+    }catch(e){return c.json(liveError(e),409)}
+  });
   app.get(liveBase,async c=>{
     c.header("Cache-Control","private, no-store");const a=await operatorAccess(c,"GET"),id=clean(c.req.param("id"));
     if(!a||!idOk(id))return c.json(err("FORBIDDEN","Firma/taslak erişimi gerekli."),403);
