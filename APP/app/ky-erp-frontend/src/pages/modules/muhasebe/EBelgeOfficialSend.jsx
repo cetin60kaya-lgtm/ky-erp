@@ -18,6 +18,8 @@ function unwrap(v,slug){const d=v?.ok===true?v.data:v;if(v?.ok===false)throw Err
 export default function EBelgeOfficialSend({slug,draft}){
  const path="/e-belge/operator-drafts/"+encodeURIComponent(draft.id)+"/official";
  const [view,setView]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(""),[sender,setSender]=useState(party),[receiver,setReceiver]=useState(party),[shipment,setShipment]=useState(()=>({value:"",driverFirstName:"",driverLastName:"",driverNationalityId:"",deliveryAddress:address(),confirmedDeliveryAddress:false})),[preferredTag,setPreferredTag]=useState(""),[confirm,setConfirm]=useState(false);
+ const [sourceProof,setSourceProof]=useState(null),[sourceBusy,setSourceBusy]=useState(false),[sourceError,setSourceError]=useState("");
+ const sourceLinked=Boolean(draft.payload?.lines?.some(l=>l.sourceDocumentId||l.sourceLineId));
  const active=useRef(false),seq=useRef(0),lock=useRef(false);
  async function refresh(){
   const id=++seq.current;try{const d=unwrap(await apiGet(path,{mainCompanySlug:slug},{forceFresh:true}),slug);if(active.current&&id===seq.current){setView(d);setError("");}}catch(e){if(active.current&&id===seq.current)setError(e.message||"Resmî durum okunamadı.")}
@@ -28,10 +30,23 @@ export default function EBelgeOfficialSend({slug,draft}){
   if(lock.current)return;lock.current=true;setBusy(true);setError("");setConfirm(false);
   try{unwrap(await apiPost(path+"/"+name,{mainCompanySlug:slug,version:draft.version,...body}),slug);await refresh()}catch(e){if(active.current)setError(e.message||"İşlem doğrulanamadı. Tekrar göndermeden önce durumu yenileyin.")}finally{lock.current=false;if(active.current)setBusy(false)}
  }
+ async function verifySource(){
+  if(lock.current)return;lock.current=true;setSourceBusy(true);setSourceProof(null);setSourceError("");
+  try{const d=unwrap(await apiGet(path+"/source-proof",{mainCompanySlug:slug},{forceFresh:true}),slug);
+    if(d.draftId!==draft.id||d.version!==draft.version||d.status!=="SOURCE_PROOF_READY"||!Array.isArray(d.sources)||!d.sources.length||d.sendAllowed!==false)throw Error("Kaynak/taslak sürümü doğrulanamadı.");
+    if(active.current)setSourceProof(d);
+  }catch(e){if(active.current)setSourceError(e.message||"Kaynak mutabakatı doğrulanamadı.");}
+  finally{lock.current=false;if(active.current)setSourceBusy(false)}
+ }
  const isDispatch=draft.kind==="DISPATCH";
  return <div className="ebo-dispatch-settings" aria-busy={busy}><p>İşNet üretim servisi · Belgeye özel doğrulama ve onay. İlk sağlayıcı kabulü, GİB nihai kabulü değildir.</p>{error&&<p className="ebo-error" role="alert">{error}</p>}
  <div className="ebo-heading"><strong>{names[view?.status]||view?.status||"Durum okunuyor…"}</strong><button type="button" disabled={busy} onClick={()=>void refresh()}>Durumu Yenile</button></div>
  {view?.error&&<p role="alert">{explain[view.error]||view.error}</p>}
+ {sourceLinked&&<section className="ebo-dispatch-settings"><h4>Kaynak irsaliye mutabakatı</h4><p>Özgün XML, cari, satır kimliği, miktar ve mevcut rezervasyon kontrol edilir. Bu kontrol resmî gönderim onayı değildir.</p><button type="button" disabled={busy||sourceBusy} onClick={()=>void verifySource()}>{sourceBusy?"Kontrol ediliyor…":"Özgün Kaynağı Doğrula"}</button>
+ {sourceError&&<p className="ebo-error" role="alert">{sourceError}</p>}
+ {sourceProof&&<><p role="status">Kaynak kimliği ve tahsis doğrulandı. Resmî gönderim bağlantısı henüz açık değil.</p>{sourceProof.sources.map(src=><div key={src.sourceDocumentId}><strong>{src.documentNo}</strong> · {src.issueDate}<p>{src.allocations.map(l=><span key={l.sourceLineId}>Satır {l.sourceUblLineId}: {Number(l.quantity).toLocaleString("tr-TR",{maximumFractionDigits:3})} {l.unit} · </span>)}</p></div>)}</>}
+ </section>}
+
  {view?.canPrepare&&view.parties&&<fieldset disabled={busy} className="ebo-form"><legend>Eksik resmî alanları doğrula</legend>
  <PartyFields title="Düzenleyen firma" record={view.parties.sender} value={sender} onChange={setSender}/><PartyFields title="Alıcı cari" record={view.parties.receiver} value={receiver} onChange={setReceiver}/>
  {isDispatch&&<section className="ebo-dispatch-settings"><h4>Sevk bilgileri</h4><p>{draft.payload.deliveryAddress}</p><label>Mal değeri (TRY)<input value={shipment.value} onChange={e=>setShipment(v=>({...v,value:e.target.value}))} inputMode="decimal"/></label>{draft.payload.transportMode!=="CARRIER"&&<div className="ebo-dispatch-settings-fields"><label>Sürücü adı<input value={shipment.driverFirstName} onChange={e=>setShipment(v=>({...v,driverFirstName:e.target.value}))}/></label><label>Sürücü soyadı<input value={shipment.driverLastName} onChange={e=>setShipment(v=>({...v,driverLastName:e.target.value}))}/></label><label>Sürücü TCKN<input inputMode="numeric" maxLength={11} value={shipment.driverNationalityId} onChange={e=>setShipment(v=>({...v,driverNationalityId:e.target.value}))}/></label></div>}
