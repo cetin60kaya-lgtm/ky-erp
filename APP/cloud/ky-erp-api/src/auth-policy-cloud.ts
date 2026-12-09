@@ -911,7 +911,12 @@ export function registerAuthPolicyRoutes(app: any) {
         message: "Bu bekleme penceresinin yerine daha yeni bir giriş isteği açıldı. Eski istek reddedilmiş sayılmaz.",
       });
     }
+    if (approval.status === "FALLBACK") {
+      return c.json({ ok: true, stage: "PHONE_APPROVAL_SUPERSEDED", message: "Bu telefon isteği alternatif doğrulama için kapatıldı." });
+    }
     if (approval.status !== "APPROVED") {
+      const delivery = text(approval.pushDeliveryState);
+      const pushDeliveryPending = delivery === "PENDING" && Date.now() - Date.parse(text(approval.requestedAt)) < 30000;
       return c.json({
         ok: true,
         stage: "PHONE_APPROVAL_PENDING",
@@ -919,6 +924,7 @@ export function registerAuthPolicyRoutes(app: any) {
         phoneApprovalToken: text(body.phoneApprovalToken),
         phoneApprovalExpiresAt: approval.expiresAt,
         matchNumber: text(approval.matchNumber),
+        ...(delivery ? { pushDeliveryPending, ...(pushDeliveryPending ? {} : { pushDelivered: delivery === "DELIVERED" }) } : {}),
         message: "Telefonunuzdan onay bekleniyor.",
       });
     }
