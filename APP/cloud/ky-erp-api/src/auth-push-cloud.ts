@@ -634,31 +634,56 @@ export async function startPhoneApprovalChallenge(c: any, user: AnyRow, source: 
     consumedAt: "",
   });
 
-  const selfSent = await sendWakeMany(c, selfDevices);
-  const observerSent = await sendWakeMany(c, observerDevices);
-  const sent = selfSent + observerSent;
-  await audit(
-    c,
-    sent ? "PHONE_LOGIN_APPROVAL_REQUESTED" : "PHONE_LOGIN_APPROVAL_PUSH_DEFERRED",
-    user.id,
-    user.id,
-    companySlug,
-    {
-      challengeId: id,
-      notifiedDevices: sent,
-      selfDevices: selfDevices.length,
-      selfNotifiedDevices: selfSent,
-      observerDevices: observerDevices.length,
-      observerNotifiedDevices: observerSent,
-    },
-  );
-  return {
+  // The persisted challenge is the authority; Web Push is only a wake-up signal.
+  // A slow provider must not hold the password request open or create a new challenge.
+  const dispatch = async () => {
+    const started = Date.now();
+    const selfSent = await sendWakeMany(c, selfDevices);
+    const observerSent = await sendWakeMany(c, observerDevices);
+    const sent = selfSent + observerSent;
+    await audit(
+      c,
+      sent ? "PHONE_LOGIN_APPROVAL_REQUESTED" : "PHONE_LOGIN_APPROVAL_PUSH_DEFERRED",
+      user.id,
+      user.id,
+      companySlug,
+      {
+        challengeId: id,
+        notifiedDevices: sent,
+        selfDevices: selfDevices.length,
+        selfNotifiedDevices: selfSent,
+        observerDevices: observerDevices.length,
+        observerNotifiedDevices: observerSent,
+      },
+    );
+    console.info(JSON.stringify({ event: "auth_phone_push_dispatch", durationMs: Date.now() - started, delivered: sent > 0 }));
+    return { sent, selfSent, observerSent };
+  };
+  const pendingResponse = {
     ok: true,
     stage: "PHONE_APPROVAL_PENDING",
     phoneApprovalId: id,
     phoneApprovalToken: token,
     phoneApprovalExpiresAt: expiresAt,
     matchNumber,
+  };
+  let executionCtx;
+  try { executionCtx = c.executionCtx; } catch { /* non-Worker test runtime */ }
+  if (typeof executionCtx?.waitUntil === "function") {
+    executionCtx.waitUntil(dispatch().catch(() => {
+      // Do not log endpoints, secrets, user identifiers or raw provider errors.
+      console.warn(JSON.stringify({ event: "auth_phone_push_dispatch_failed" }));
+    }));
+    return {
+      ...pendingResponse,
+      pushDeliveryPending: true,
+      message: "Telefon onayı hazır. Bildirim gönderiliyor; KY ERP Güvenlik uygulamasındaki Onaylar bölümünü de açabilirsiniz.",
+    };
+  }
+
+  const { sent, selfSent, observerSent } = await dispatch();
+  return {
+    ...pendingResponse,
     notifiedDevices: sent,
     selfNotifiedDevices: selfSent,
     observerNotifiedDevices: observerSent,
