@@ -847,15 +847,16 @@ export async function verifySecurityLoginCode(c: any, idValue: unknown, tokenVal
 
 export async function consumePhoneApproval(c: any, idValue: unknown) {
   const row = await storeGet(c, PHONE_SCOPE, text(idValue));
-  if (!row || upper(row.status) !== "APPROVED" || text(row.consumedAt)) return false;
+  if (!row || upper(row.status) !== "APPROVED" || text(row.consumedAt) || !(Date.parse(text(row.expiresAt)) > Date.now())) return false;
   const update = await atomicPhoneUpdate(c, row, "APPROVED", { consumedAt: nowIso() });
   return update.changed;
 }
 
 export async function cancelPhoneApproval(c: any, idValue: unknown) {
   const row = await storeGet(c, PHONE_SCOPE, text(idValue));
-  if (!row || upper(row.status) !== "PENDING" || text(row.consumedAt)) return;
-  await atomicPhoneUpdate(c, row, "PENDING", { status: "FALLBACK", consumedAt: nowIso() });
+  if (!row || upper(row.status) !== "PENDING" || text(row.consumedAt) || !(Date.parse(text(row.expiresAt)) > Date.now())) return false;
+  const update = await atomicPhoneUpdate(c, row, "PENDING", { status: "FALLBACK", consumedAt: nowIso() });
+  return update.changed;
 }
 
 export async function notifyManagerApproval(c: any, approvalId: string, companySlug: string) {
