@@ -1,11 +1,10 @@
 # KY ERP — PROJE KONTROL MERKEZİ
 
-## 09.12.2026 — KYERP tek sağlık ve MCP R003–R005 geliştirme
+## 09.12.2026 — Fatura günlük kullanım önceliği (R01/R02)
 
-- Canonical #856 korunarak mevcut Platform Yönetimi / Genel Bakış ve Worker altında 20 sağlık başlığı, 13 D1 şema grubu; API/D1/R2, File Hub oturum firması kayıtları ve mevcut Sentinel heartbeat tek salt okunur sağlık sözleşmesine bağlandı. Şema, heartbeat, provider readback, iş akışı, CI ve gerçek yayın kabulü ayrı; eksik kanıt PASS olmaz. Yeni cron, DB veya paralel ERP yok.
-- MCP üç pilot araç çekirdeği; uygulama sahibi ve ayrı iki taraflı scope ile ortak sağlık projeksiyonu, sabit GitHub release kaynağı; gerçek SDK/OAuth/transport ve canlı tenant kabulü henüz açık. AI komut önizleme audit ham metin/e-posta yerine sabit sınıflandırma, aktör kimliği ve correlationId saklar; önceki kayıtlar değişmedi. Resmî gönderim, ödeme, migration, otomatik onarım veya deploy açılmadı.
-- Geliştirme dalı `codex/kyerp-platform-health-mcp-r003-20261209`; R004–R005 34 izole yerel test PASS ve strict TypeScript çekirdek kontrolü. R003 önceki 83 test kanıtı korunur; değiştirilmiş final commit tam canonical CI, gerçek HTTP/UI ve saha kabulü PR üzerinden ayrıca izlenir. Ayrıntı: `DOCS/KYERP_PLATFORM_HEALTH_MCP_R004.md`, `DOCS/KYERP_PLATFORM_HEALTH_MCP_R005.md`.
-
+- Kullanıcı kararı: normal TRY SATIS e-Fatura ve e-İrsaliye günlük işlem akışına öncelik verilir; özel tevkifat/istisna, bedelsiz numune/sakat, henüz doğrulanmamış e-Arşiv gönderimi ve diğer desteklenmeyen senaryolar İşNet üzerinden yürütülür. Mevcut ortak File Hub/XML mutabakatı kullanılır; belirsiz veya gönderilmiş ERP taslağı için İşNet'te yeniden belge oluşturulmaz. Özel işlemler genel fatura kullanımını bekletmez.
+- #858 kaynaklı e-Arşiv ilişki motoru merge 1ab5920f0c2d852e28ac5406b172b0893fc54ef9; CI 48302135877, Worker 1570/1570. #859 özel vergi taslak incelemesi ve tevkifat ön hesabı merge 85c75f1cf170199896312affe1785ce9b554e40a; CI 48303395522, Worker 1573/1573, frontend başarılı, kod incelemesinde bulgu yok. Normal belge gönderim sözleşmesi ve tekil claim korunur. R02 resmî özel vergi XML desteği değildir.
+- Normal belge için mevcut CHECKED/ISNET → ofis GİB doğrulaması → belgeye özel açık yasal onay → tekil grant → sağlayıcı sonucu → doğrulanmış XML/PDF/Drive zinciri kullanılır. Ek global izin açma veya güvenlik bypass yapılmaz. Gerçek ilk belge saha kabulü, güncel ofis ajanı sağlığı ve canlı Worker/Pages doğrulaması ayrı gereklidir. Herhangi bir gerçek belge bu çalışma ile gönderilmedi.
 
 ## 09.12.2026 — e-Arşiv ortak operatör hazırlığı ve gönderim altyapısı
 
