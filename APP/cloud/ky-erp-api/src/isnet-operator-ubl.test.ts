@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {buildTestUblFromOperatorDraft,buildProdUblFromOperatorDraft} from "./isnet-operator-ubl.ts";
 import {buildTestTagRequest,parseTestTagResponse,queryTestTags} from "./isnet-test-tag-evidence.ts";
 import {requireProviderUnsignedStructure} from "./isnet-soap-provider-numbering.ts";
+import {parseCanonicalEBelgeUbl} from "./e-belge-ubl.ts";
+import {expectedOfficialQr} from "./isnet-official-qr.ts";
 const address={street:"TEST Sokak",buildingNumber:"1",district:"Merkez",city:"Istanbul",postalCode:"34000",country:"Türkiye"};
 const sender={id:"sender",taxNo:"0000000000",name:"TEST Tedarikçi",taxOffice:"TEST",address};
 const receiver={id:"receiver",taxNo:"1111111111",name:"TEST Alıcı",taxOffice:"TEST",address};
@@ -96,5 +98,8 @@ test("PROD ordinary line discount preserves GIB gross total and canonical net/VA
  assert.match(built.xml,/<cac:LegalMonetaryTotal><cbc:LineExtensionAmount currencyID="TRY">1038.58<\/cbc:LineExtensionAmount><cbc:TaxExclusiveAmount currencyID="TRY">933.82<\/cbc:TaxExclusiveAmount>/);
  assert.match(built.xml,/<cbc:AllowanceTotalAmount currencyID="TRY">104.76<\/cbc:AllowanceTotalAmount>/);
  assert.match(built.xml,/<cbc:LineExtensionAmount currencyID="TRY">900.00<\/cbc:LineExtensionAmount><cac:AllowanceCharge>/);
+ const parsed=parseCanonicalEBelgeUbl(built.xml,"OUTGOING");
+ assert.equal(parsed.subtotal,933.82);assert.equal(parsed.discountTotal,104.76);assert.equal(parsed.taxTotal,183.38);assert.equal(parsed.payableTotal,1117.20);assert.equal(parsed.lines[0].lineTotal,900);assert.equal(parsed.lines[0].discountTotal,100);
+ const qr=expectedOfficialQr(built.xml,"E_FATURA");assert.equal(qr.malhizmettoplam,"1038.58");assert.equal(qr["kdvmatrah(20)"],"900.00");assert.equal(qr.odenecek,"1117.20");
  assert.equal(built.sendAllowed,false);
 });
