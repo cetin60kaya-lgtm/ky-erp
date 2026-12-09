@@ -7,13 +7,15 @@ import {compareApprovedOriginal,readbackProviderState} from "./isnet-prod-reconc
 import {expectedOfficialQr,verifyDecodedOfficialQr} from "./isnet-official-qr.ts";
 import {validateOfficeArchiveXml,OFFICE_ARCHIVE_MAX_BYTES} from "./isnet-office-archive-identity.ts";
 import {verifyIsnetDownloadedFile} from "./isnet-file-validation.ts";
+import {resolveOfficialSourceAllocations,type OfficialSourceProof} from "./isnet-official-source-proof.ts";
+type SourceReader=(asset:string)=>Promise<string|Uint8Array>;
 type DB=Cloudflare.Env["DB"];
 type Bucket=Cloudflare.Env["FILES"];
 type Task=NonNullable<Awaited<ReturnType<typeof reserveLiveOfficeSend>>>;
 type Reserve=Parameters<typeof reserveLiveOfficeSend>[1];
 type Binding=Parameters<typeof consumeLiveOfficeSend>[4];
 type Receipt=Parameters<typeof settleLiveOfficeSend>[3];
-type Row={claimId:string;tenant:string;draftId:string;deviceId:string;instanceId:string;fence:string;environment:string;kind:string;version:string;ettn:string;contentSha256:string;contractHash:string;requestSha256:string;expectedSeries:string;expiresAt:number;status:string;payloadSha256?:string;documentNo?:string;providerEttn?:string;reconcile?:Reconcile};
+type Row={claimId:string;tenant:string;draftId:string;deviceId:string;instanceId:string;fence:string;environment:string;kind:string;version:string;ettn:string;contentSha256:string;contractHash:string;requestSha256:string;expectedSeries:string;expiresAt:number;status:string;payloadSha256?:string;sourceProofSha256?:string;documentNo?:string;providerEttn?:string;reconcile?:Reconcile};
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i,hex=/^[a-f0-9]{64}$/,tenantId=/^[A-Za-z0-9_-]{1,100}$/;
 const digest=async(v:string)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(v))),x=>x.toString(16).padStart(2,"0")).join("");
 const key=(tenant:string,draft:string)=>PROD_SEND_SCOPE+":"+JSON.stringify([tenant,draft]);
@@ -33,6 +35,7 @@ async function readTask(bucket:Bucket,j:Row):Promise<Task>{
  if(!obj||obj.size>15000000)throw Error("LIVE_QUEUE_PAYLOAD_MISSING");
  const raw=await obj.text();if(await digest(raw)!==j.payloadSha256)throw Error("LIVE_QUEUE_PAYLOAD_HASH");
  const task=JSON.parse(raw) as Task;if(!taskMatches(task,j))throw Error("LIVE_QUEUE_TASK_CHANGED");
+ if(task.source?await digest(JSON.stringify(task.source.proof))!==j.sourceProofSha256:!!j.sourceProofSha256)throw Error("LIVE_QUEUE_SOURCE_PROOF_CHANGED");
  return task;
 }
 /** Called only after server-side official approval, provider capability, UBL
@@ -59,12 +62,19 @@ export async function nextLiveOfficeSend(db:DB,bucket:Bucket,lease:OfficeFence):
  const r=await db.prepare("SELECT data FROM json_store WHERE scope=? AND main_company_slug=? AND json_extract(data,'$.status')='READY' AND json_extract(data,'$.deviceId')=? AND json_extract(data,'$.instanceId')=? AND json_extract(data,'$.fence')=? AND json_extract(data,'$.expiresAt')>? AND json_extract(data,'$.payloadSha256') IS NOT NULL"+gate.sql+" ORDER BY created_at,id LIMIT 1").bind(PROD_SEND_SCOPE,lease.tenant,lease.deviceId,lease.instanceId,lease.fence,now,...gate.args).first<{data:string}>();
  if(!r)return null;const j=JSON.parse(r.data) as Row;
  if(j.tenant!==lease.tenant||j.deviceId!==lease.deviceId||j.instanceId!==lease.instanceId||j.fence!==lease.fence||j.status!=="READY")return null;
- return readTask(bucket,j);
+ const {source,...transport}=await readTask(bucket,j);return transport;
 }
-export async function grantQueuedLiveSend(db:DB,bucket:Bucket,device:VerifiedOfficeDevice,lease:OfficeFence,draftId:string,binding:Binding){
+export async function grantQueuedLiveSend(db:DB,bucket:Bucket,device:VerifiedOfficeDevice,lease:OfficeFence,draftId:string,binding:Binding,readOriginal?:SourceReader){
  const j=await readRow(db,device.tenant,draftId);
  if(!j||j.status!=="READY"||j.deviceId!==device.deviceId||j.instanceId!==device.instanceId||j.fence!==lease.fence||j.expiresAt<=Date.now())return {granted:false as const};
- return consumeLiveOfficeSend(db,device,lease,await readTask(bucket,j),binding);
+ const t=await readTask(bucket,j);
+ let verified:OfficialSourceProof|undefined;
+ if(t.source){
+  if(!readOriginal)return {granted:false as const};
+  const qr=expectedOfficialQr(approvedXml(t),t.kind);
+  verified=await resolveOfficialSourceAllocations(db,t.tenant,t.draftId,t.kind==="E_FATURA"?"INVOICE":"DISPATCH",t.source.storedPayload,qr.vkntckn!,qr.avkntckn!,readOriginal);
+ }
+ return consumeLiveOfficeSend(db,device,lease,t,binding,verified);
 }
 export async function settleQueuedLiveSend(db:DB,bucket:Bucket,device:VerifiedOfficeDevice,draftId:string,claimId:string,receipt:Receipt){
  const j=await readRow(db,device.tenant,draftId);
