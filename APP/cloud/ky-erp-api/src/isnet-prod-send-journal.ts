@@ -27,14 +27,15 @@ export async function reserveLiveOfficeSend(db:DB,args:{prepared:Prepare;fence:O
 }
 /** Trusted server-only adapter. No operator or native route may construct the
  * archive evidence from an empty taxpayer query or user input. */
-export async function reserveLiveArchiveOfficeSend(db:DB,args:{prepared:ArchivePrepare;fence:OfficeFence;storedPayload:string}):Promise<Task|null>{return reserveLiveDocument(db,args,true)}
+export async function reserveLiveArchiveOfficeSend(db:DB,args:{prepared:ArchivePrepare;fence:OfficeFence;storedPayload:string;sourceProof?:OfficialSourceProof}):Promise<Task|null>{return reserveLiveDocument(db,args,true)}
 async function reserveLiveDocument(db:DB,args:{prepared:Prepare|ArchivePrepare;fence:OfficeFence;storedPayload:string;sourceProof?:OfficialSourceProof},archive:boolean):Promise<Task|null>{
  const {prepared:p,fence:f,storedPayload}=args,d=p.draft,now=Date.now();
  if(archive!==(d.kind==="E_ARSIV"))throw Error("LIVE_ARCHIVE_SEPARATE_CONTRACT_REQUIRED");
  if(!uuid.test(d.id)||!/^\d{1,15}$/.test(d.version)||!Number.isSafeInteger(Number(d.version))||Number(d.version)<1||typeof storedPayload!=="string"||!storedPayload.length)throw Error("LIVE_DRAFT_SNAPSHOT_REQUIRED");
  const kind=d.kind==="E_IRSALIYE"?"DISPATCH":"INVOICE";
  let linked:boolean;try{const v=JSON.parse(storedPayload);if(archive!==(v.scenario==="EARSIVFATURA"))return null;linked=Boolean(v.lines?.some((l:any)=>l.sourceDocumentId||l.sourceLineId));}catch{return null;}
- if(archive&&linked)throw Error("LIVE_ARCHIVE_SOURCE_REVIEW_REQUIRED");
+ // Source-linked archive reservations use the same immutable source guard.
+ // Actual archive handoff and grant remain blocked until provider acceptance.
  if(linked!==Boolean(args.sourceProof?.length))throw Error("LIVE_SOURCE_PROOF_REQUIRED");
  const sourceGate=linked?officialSourceAtomicGuard(d.tenant,d.id,kind,storedPayload,args.sourceProof!):{sql:"",args:[]};
  const req=archive?await prepareLiveArchiveNumberedRequest({...p as ArchivePrepare,now}):await prepareLiveProviderNumberedRequest({...p as Prepare,now});
