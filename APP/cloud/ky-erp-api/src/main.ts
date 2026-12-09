@@ -27,6 +27,7 @@ import { registerAccountingCompanyProfileRoutes } from "./accounting-company-pro
 import { registerAccountingDocumentArchiveRoutes } from "./accounting-document-archive";
 import { registerAccountingOperationRoutes } from "./accounting-operations";
 import { registerCanonicalDispatchControlRoutes } from "./accounting-dispatch-control-canonical";
+import { registerPricingRoutes } from "./pricing-routes";
 import { registerEBelgeCenterRoutes } from "./e-belge-center-cloud";
 import { registerEBelgeAccountingPrintRoutes } from "./e-belge-accounting-print-routes";
 import { registerEBelgeVisualProfileRoutes } from "./e-belge-visual-profile-routes";
@@ -398,6 +399,7 @@ shell.use("/api/e-belge/*", enforceAccountingTenant);
 // Tüm Muhasebe endpointleri aynı tenant/yetki kilidine tabidir; tenant yoksa fail-closed çalışır.
 shell.use("/api/muhasebe/*", enforceAccountingTenant);
 registerCanonicalDispatchControlRoutes(shell);
+registerPricingRoutes(shell);
 
 // Sistem Yönetimi yalnız uygulama sahibidir. Eski bir kullanıcı kaydında ADMIN
 // izni kalmış olsa bile auth cevabından normal/firma yöneticisine taşınmaz.
