@@ -1,0 +1,18 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {partyDefaultsView,replacePartyDefault} from "./e-belge-party-defaults.ts";
+const logistics={transportMode:"OWN",carrier:"General",driver:"Driver",plate:"TEST",deliveryAddress:"Address"};
+const settings={version:"v1",profiles:[{id:"a",companyId:"a",isDefault:true,vat:"10",scenario:"TEMEL",driver:"A",plate:"A1",custom:"keep"},{id:"b",companyId:"b",isDefault:true,vat:20,scenario:"TICARI",driver:"B"},{id:"g",companyId:"",isDefault:true,vat:20,scenario:"TICARI"}],other:"keep"};
+test("exact party overrides general profile, no cross-party leak",()=>{
+ const a=partyDefaultsView(settings,"a",logistics);assert.equal(a.source,"PARTY");assert.equal(a.defaults.vatRate,"10");assert.equal(a.defaults.scenario,"TEMELFATURA");assert.equal(a.defaults.driver,"A");assert.equal(partyDefaultsView(settings,"b",logistics).defaults.driver,"B");
+ const c=partyDefaultsView(settings,"c",logistics);assert.equal(c.source,"GENERAL");assert.equal(c.defaults.driver,"Driver");
+ const d=partyDefaultsView({},"c",logistics);assert.equal(d.source,"STANDARD");assert.equal(d.defaults.vatRate,"20");
+});
+test("versioned save keeps other caries and legacy fields, invalid profiles fail closed",()=>{
+ const defaults=partyDefaultsView(settings,"a",logistics).defaults;
+ const next=replacePartyDefault(settings,"a","v1",{...defaults,vatRate:"20",driver:"New driver"},"v2","new");
+ assert.equal(next.version,"v2");assert.equal(next.other,"keep");assert.equal(next.profiles[0].custom,"keep");assert.deepEqual(next.profiles[1],settings.profiles[1]);assert.equal(partyDefaultsView(next,"a",logistics).defaults.driver,"New driver");
+ assert.throws(()=>replacePartyDefault(settings,"a","old",defaults,"v2","new"),/CONFLICT/);
+ assert.throws(()=>replacePartyDefault(settings,"a","v1",{...defaults,vatRate:"-1"},"v2","new"),/INVALID/);
+ assert.throws(()=>partyDefaultsView({...settings,profiles:[...settings.profiles,settings.profiles[0]]},"a",logistics),/CONFLICT/);
+});
