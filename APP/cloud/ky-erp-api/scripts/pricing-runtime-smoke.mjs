@@ -65,9 +65,11 @@ try{
  assert.equal(expect(await request(reviewUrl,approver,review),200,"review idempotency").data.id,verified.id);
  const reviewList=expect(await request(url(path+"/verbal-reviews"),readOnly),200,"review history").data.items;
  assert.equal(reviewList[0].status,"ROLE_REVIEW_CONFIRMED");
+ assert.equal(expect(await request(url(path+"/verbal-reviews"),readOnly),200,"current reviewed price").data.references[0].reference.amount,"85000");
  const revoke={...role,requestId:"role-fixture-2",action:"REVOKE",effectiveAt:new Date(Date.parse(call.occurredAt)-500).toISOString()};
  expect(await request(roleUrl,approver,revoke),200,"retroactive revoke kept in history");
- assert.equal(expect(await request(url(path+"/verbal-reviews"),token),200,"retroactive review invalidation").data.items[0].status,"ROLE_REVIEW_REQUIRED");
+ const invalidated=expect(await request(url(path+"/verbal-reviews"),token),200,"retroactive review invalidation").data;
+ assert.equal(invalidated.items[0].status,"ROLE_REVIEW_REQUIRED");assert.equal(invalidated.references[0].reference,null);
  const history=expect(await request(url(path+"/history"),readOnly),200,"read-only history").data;assert.equal(history.length,2);assert.equal(history.find(r=>r.kind==="PHONE_DECLARATION")?.recorded_by,"pricing-user");
  await stop();await start();const persisted=expect(await request(url(path+"/history"),token),200,"restart retained history").data;assert.deepEqual(persisted,history);const list=expect(await request(url("/cases"),token),200,"restart case list").data;assert.equal(list.rows.length,1);
  console.log(JSON.stringify({ok:true,checks,scope:"isolated LOCAL Worker/D1",caseCount:list.rows.length,eventCount:persisted.length,verbalAuthority:"UNCONFIRMED"}));

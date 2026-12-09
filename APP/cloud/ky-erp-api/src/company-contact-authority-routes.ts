@@ -4,6 +4,7 @@ import {accountingAccess,accountingTenantReadAllowed} from "./accounting-access-
 import {directory} from "./company-contact-routes";
 import {managedCompanyContacts} from "./company-contact-management.ts";
 import {validateAuthorityInput,reviewVerbalAuthority} from "./company-contact-authority-core.ts";
+import {persistedPriceReferences} from "./pricing-persisted-reference.ts";
 type Env={Bindings:Cloudflare.Env;Variables:{requestId:string}};
 type Row=Record<string,unknown>;
 type Ctx=Context<Env>;
@@ -41,11 +42,16 @@ export function registerCompanyContactAuthorityRoutes(app:Hono<Env>){
  app.get("/api/muhasebe/pricing/cases/:caseId/verbal-reviews",async c=>{
   const a=await access(c);if(a.failure)return a.failure;
   const caseId=c.req.param("caseId")??"",now=new Date().toISOString();
-  if(!await c.env.DB.prepare("SELECT id FROM pricing_cases WHERE main_company_slug=? AND id=?").bind(a.tenant,caseId).first())return c.json(err("PRICING_CASE_NOT_FOUND","Fiyat işi bulunamadı."),404);
-  const r=await c.env.DB.prepare("SELECT e.id,e.main_company_slug,e.kind,e.source_kind,e.amount_scaled,e.occurred_at,p.customer_id,d.outcome,d.authority_status,d.decider_person_id,d.decider_department_id,v.id review_id,v.authority_event_id,v.reviewer_id,v.reviewed_at FROM pricing_events e JOIN pricing_cases p ON p.main_company_slug=e.main_company_slug AND p.id=e.case_id JOIN pricing_decision_evidence d ON d.main_company_slug=e.main_company_slug AND d.event_id=e.id LEFT JOIN pricing_verbal_reviews v ON v.main_company_slug=e.main_company_slug AND v.event_id=e.id WHERE e.main_company_slug=? AND e.case_id=? AND e.kind='PHONE_DECLARATION' ORDER BY e.occurred_at DESC,e.id DESC LIMIT 201").bind(a.tenant,caseId).all<Row>();
-  if(r.results.length>200)return c.json(err("PRICING_REVIEW_LIMIT","Görüşme sayısı sınırı aşıldı; eksik teyit gösterilmez."),409);
-  const cache=new Map<string,Row[]|null>(),items=[];
-  for(const event of r.results){
+  const job=await c.env.DB.prepare("SELECT * FROM pricing_cases WHERE main_company_slug=? AND id=?").bind(a.tenant,caseId).first<Row>();
+  if(!job)return c.json(err("PRICING_CASE_NOT_FOUND","Fiyat işi bulunamadı."),404);
+  const model=await c.env.DB.prepare("SELECT company_id,customer_id,deleted_at FROM model_records WHERE main_company_slug=? AND id=?").bind(a.tenant,job.model_id).first<Row>();
+  const company=await c.env.DB.prepare("SELECT id FROM companies WHERE main_company_slug=? AND id=? AND deleted_at IS NULL AND is_active=1").bind(a.tenant,job.customer_id).first<Row>();
+  const links=model?[model.company_id,model.customer_id].map(text).filter(Boolean):[];
+  const canonical=Boolean(company&&model&&!model.deleted_at&&links.length&&links.every(x=>x===job.customer_id));
+  const r=await c.env.DB.prepare("SELECT e.*,p.customer_id,d.evidence_id,d.channel,d.outcome,d.our_person_id,d.customer_person_id,d.customer_department_id,d.giver_side,d.giver_person_id,d.authority_status,d.decider_person_id,d.decider_department_id,d.recorded_by,d.recorded_at,d.source_note,v.id review_id,v.authority_event_id,v.reviewer_id,v.reviewed_at FROM pricing_events e JOIN pricing_cases p ON p.main_company_slug=e.main_company_slug AND p.id=e.case_id LEFT JOIN pricing_decision_evidence d ON d.main_company_slug=e.main_company_slug AND d.event_id=e.id LEFT JOIN pricing_verbal_reviews v ON v.main_company_slug=e.main_company_slug AND v.event_id=e.id WHERE e.main_company_slug=? AND e.case_id=? ORDER BY e.occurred_at DESC,e.id DESC LIMIT 201").bind(a.tenant,caseId).all<Row>();
+  if(r.results.length>200)return c.json(err("PRICING_REVIEW_LIMIT","Fiyat olayları sınırı aşıldı; eksik teyit gösterilmez."),409);
+  const cache=new Map<string,Row[]|null>(),items=[],confirmed=new Set<string>();
+  for(const event of r.results.filter(e=>e.kind==="PHONE_DECLARATION")){
     let status="UNREVIEWED";
     if(event.review_id){
       const key=text(event.decider_person_id);
@@ -53,9 +59,10 @@ export function registerCompanyContactAuthorityRoutes(app:Hono<Env>){
       const roles=cache.get(key);
       try{const d=roles?reviewVerbalAuthority(event,roles,now):null;status=d?.status==="CONFIRMED"&&d.evidenceId===event.authority_event_id?"ROLE_REVIEW_CONFIRMED":"ROLE_REVIEW_REQUIRED";}catch{status="ROLE_REVIEW_REQUIRED";}
     }
+    if(status==="ROLE_REVIEW_CONFIRMED")confirmed.add(text(event.id));
     items.push({eventId:event.id,reviewId:event.review_id||null,reviewedAt:event.reviewed_at||null,reviewerId:event.reviewer_id||null,status});
   }
-  return c.json({ok:true,data:{items,source:"VERBAL_REVIEW_HISTORY"}});
+  return c.json({ok:true,data:{items,...persistedPriceReferences(job,r.results,confirmed,now,canonical),source:"VERBAL_REVIEW_HISTORY"}});
  });
 
  const route="/api/muhasebe/company-contacts/:companyId/:contactId/authority";
