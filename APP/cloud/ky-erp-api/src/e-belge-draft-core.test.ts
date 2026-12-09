@@ -27,3 +27,16 @@ test("carrier company dispatch has separate required VKN; own vehicle remains pr
  assert.ok(normalizeDraft({...ds,transportMode:"OWN"},"DISPATCH").blockingWarnings.length);
  assert.throws(()=>normalizeDraft({...ds,carrierTaxNo:"00000000000"},"DISPATCH"),/10 haneli/);
 });
+
+test("partial withholding estimate is cent-exact, persisted, never a legal approval",()=>{
+ const a=normalizeDraft({...base,lines:[{...line,withholdingTenths:"7",taxReviewCode:"601",taxReviewNote:"Sentetik inceleme",approved:true},{...line,quantity:"0.333",price:"1.2345",withholdingTenths:3}]},"INVOICE");
+ assert.equal(a.net,"1000.41");assert.equal(a.vat,"200.08");assert.equal(a.total,"1200.49");
+ assert.equal(a.withholdingEstimate,"140.02");assert.equal(a.estimatedPayable,"1060.47");
+ assert.equal(a.lines[0].withholdingTenths,7);assert.equal(a.lines[0].withholdingEstimate,"140.00");assert.equal(a.lines[0].taxReviewCode,"601");assert.equal("approved" in a.lines[0],false);
+ assert.deepEqual(normalizeDraft(a,"INVOICE"),a);assert.ok(a.blockingWarnings.length);
+});
+test("special tax inputs and zero/full-discount review fail closed",()=>{
+ for(const patch of [{withholdingTenths:"10"},{withholdingTenths:"7.5"},{withholdingTenths:"-1"},{withholdingTenths:7,vatRate:"0"},{withholdingTenths:7,freeKind:"SAMPLE",price:"0",vatRate:"0"},{taxReviewCode:"abc"}])assert.throws(()=>normalizeDraft({...base,lines:[{...line,...patch}]},"INVOICE"));
+ for(const patch of [{price:"0"},{discountRate:"100"},{taxReviewNote:"Unverified"}])assert.ok(normalizeDraft({...base,lines:[{...line,...patch}]},"INVOICE").blockingWarnings.length);
+ const plain=normalizeDraft(base,"INVOICE");assert.equal(plain.blockingWarnings.length,0);assert.equal("withholdingEstimate" in plain,false);
+});
