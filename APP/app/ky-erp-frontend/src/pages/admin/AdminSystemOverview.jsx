@@ -31,6 +31,7 @@ function browserKey(row = {}) {
 
 export default function AdminSystemOverview({ activeMainCompany }) {
   const [state, setState] = useState({ system: null, users: [], sessions: [], approvals: [], audit: [], recovery: null, storage: null, delivery: null });
+  const [health, setHealth] = useState(null);
   const [busy, setBusy] = useState(false);
   const [sourceReady, setSourceReady] = useState({ system: false, users: false, sessions: false, approvals: false, recovery: false, storage: false, delivery: false });
   const [message, setMessage] = useState("Yönetim merkezi hazırlanıyor...");
@@ -39,6 +40,7 @@ export default function AdminSystemOverview({ activeMainCompany }) {
   const load = useCallback(async () => {
     const seq=++loadSeq.current;
     setBusy(true);
+    setHealth(null);
     setSourceReady({ system: false, users: false, sessions: false, approvals: false, recovery: false, storage: false, delivery: false });
     const companyParams = { mainCompanyId: activeMainCompany?.id || "", mainCompanySlug: activeMainCompany?.slug || "" };
     const jobs = await Promise.allSettled([
@@ -50,8 +52,11 @@ export default function AdminSystemOverview({ activeMainCompany }) {
       getOwnerRecoveryConfig(),
       apiGet("/admin/file-storage/status", companyParams),
       apiGet("/admin/security/delivery-capabilities", { _ts: Date.now() }),
+      apiGet("/platform-health/overview", { _ts: Date.now() }),
     ]);
     if(seq!==loadSeq.current)return;
+    const report = jobs[8].status === "fulfilled" ? jobs[8].value?.data || jobs[8].value : null;
+    setHealth(Array.isArray(report?.checks) ? report : null);
     setState((current) => ({
       ...current,
       system: jobs[0].status === "fulfilled" ? jobs[0].value : current.system,
@@ -111,6 +116,15 @@ export default function AdminSystemOverview({ activeMainCompany }) {
           <div className={`admpro-health-item ${sourceReady.delivery&&delivery.email?"ok":"warn"}`}><span className="dot"/><div><strong>E-posta Doğrulama</strong><small>{delivery.email?`${delivery.emailProvider||"Gönderim servisi"} bağlı`:"Gönderim servisi bağlı değil"}</small></div><span className={`admpro-badge ${sourceReady.delivery&&delivery.email?"ok":"warn"}`}>{!sourceReady.delivery?"Doğrulanmadı":delivery.email?"Hazır":"Eksik"}</span></div>
           <div className={`admpro-health-item ${sourceReady.recovery&&recovery.recoveryEnabled?"ok":"warn"}`}><span className="dot"/><div><strong>Süper Yönetici Kurtarma</strong><small>{recovery.recoveryEnabled?"Kurtarma kanalları aktif":"Kurtarma kurulumu tamamlanmamış"}</small></div><span className={`admpro-badge ${sourceReady.recovery&&recovery.recoveryEnabled?"ok":"warn"}`}>{!sourceReady.recovery?"Doğrulanmadı":recovery.recoveryEnabled?"Hazır":"Kurulum"}</span></div>
         </div></div>
+      </section>
+      <section className="admpro-card" aria-label="Bölüm ve yayın sağlık kontrolleri">
+        <div className="admpro-card-head"><div><h3>Bölüm ve Yayın Sağlığı · R003</h3><p>Kanıtı olmayan kontrol başarılı sayılmaz. Kod, saha ve gerçek yayın ayrı değerlendirilir.</p></div></div>
+        {!health ? <p>{busy ? "Sağlık kontrolü sürüyor." : "Sağlık kanıtı alınamadı."}</p> : <>
+          <p>{health.overall === "HEALTHY" ? "Doğrulanmış" : health.overall === "DEGRADED" ? "Sorun tespit edildi" : "Kabul eksik"} · {health.counts?.PASS ?? 0} doğrulandı · {health.counts?.FAIL ?? 0} hata · {health.counts?.BLOCKED ?? 0} engelli · {health.counts?.NOT_RUN ?? 0} bekliyor</p>
+          <div className="admpro-table"><table><thead><tr><th>Kontrol</th><th>Tür</th><th>Durum</th><th>Kanıt zamanı</th></tr></thead><tbody>
+            {health.checks.map(row => <tr key={row.id}><td>{row.label}</td><td>{row.kind}</td><td>{({PASS:"Doğrulandı",FAIL:"Hata",BLOCKED:"Engelli",NOT_RUN:"Test bekliyor"})[row.status] || "Bilinmiyor"}</td><td>{formatDate(row.observedAt)}</td></tr>)}
+          </tbody></table></div>
+        </>}
       </section>
       <section className="admpro-card admpro-decision-center">
         <div className="admpro-card-head"><div><h3>Karar Merkezi</h3><p>Giriş ve mail hesabı talepleri aynı karar merkezinde görünür; İlgili işlemdeki mevcut yetki ve firma onayı kuralları geçerlidir.</p></div></div>

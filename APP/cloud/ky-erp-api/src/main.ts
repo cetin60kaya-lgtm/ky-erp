@@ -1,5 +1,6 @@
 import { registerBrowserSessionRoutes } from "./auth-browser-session";
 import { Hono } from "hono";
+import { collectPlatformHealth, isPlatformHealthOwner } from "./platform-health-control";
 import { cors } from "hono/cors";
 import app from "./index";
 import { getAuthenticatedUser } from "./auth-cloud";
@@ -514,6 +515,18 @@ registerBrowserSessionRoutes(shell, sanitizeNonOwnerUser);
 registerAuthPushRoutes(shell);
 registerAuthPolicyRoutes(shell);
 registerSecurityActionRoutes(shell);
+// Existing owner-only platform overview; no MCP bearer accepted here.
+shell.get("/api/platform-health/overview", async (c) => {
+  c.header("Cache-Control", "no-store");
+  const user = await getAuthenticatedUser(c);
+  if (!user) return c.json({ok:false,error:{code:"UNAUTHORIZED"}},401);
+  if (!isPlatformHealthOwner(user.role)) return c.json({ok:false,error:{code:"FORBIDDEN"}},403);
+  const data = await collectPlatformHealth(async () => {
+    const row = await c.env.DB.prepare("SELECT 1 AS ready").first<{ready:number}>();
+    return row?.ready === 1;
+  });
+  return c.json({ok:true,data});
+});
 shell.route("/", app);
 
 shell.onError((error, c) => {
