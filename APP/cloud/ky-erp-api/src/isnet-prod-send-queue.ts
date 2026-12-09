@@ -8,6 +8,7 @@ import {expectedOfficialQr,verifyDecodedOfficialQr} from "./isnet-official-qr.ts
 import {validateOfficeArchiveXml,OFFICE_ARCHIVE_MAX_BYTES} from "./isnet-office-archive-identity.ts";
 import {verifyIsnetDownloadedFile} from "./isnet-file-validation.ts";
 import {resolveOfficialSourceAllocations,type OfficialSourceProof} from "./isnet-official-source-proof.ts";
+import {recordOfficialSourceRelation} from "./isnet-official-source-relation.ts";
 type SourceReader=(asset:string)=>Promise<string|Uint8Array>;
 type DB=Cloudflare.Env["DB"];
 type Bucket=Cloudflare.Env["FILES"];
@@ -85,10 +86,10 @@ export async function liveSendStatus(db:DB,tenant:string,draftId:string,now=Date
  const j=await readRow(db,tenant,draftId);if(!j)return null;
  const status=j.status==="READY"&&j.expiresAt<=now?"EXPIRED_REVIEW_REQUIRED":j.status==="DISPATCHED"&&j.expiresAt+90000<=now?"UNKNOWN_REVIEW_REQUIRED":j.status;
  const r=j.reconcile;
- return {claimId:j.claimId,draftId:j.draftId,version:j.version,kind:j.kind,status,expiresAt:j.expiresAt,documentNo:j.documentNo??null,providerEttn:j.providerEttn??null,finalStatusVerified:r?.provider1300Reported===true&&r?.xmlVerified===true,readback:r?{state:r.state,attempts:r.attempts,providerStatus:r.providerStatus??null,providerDetailStatus:r.providerDetailStatus??null,provider1300Reported:r.provider1300Reported===true,xmlVerified:r.xmlVerified===true,pdfState:r.pdfState??null,canonicalIntake:r.canonicalIntake===true,driveArchiveVerified:false,qrVerified:r.qrVerified===true,canonicalPdf:r.canonicalPdf===true,code:r.code??null,checkedAt:r.checkedAt??null}:null};
+ return {claimId:j.claimId,draftId:j.draftId,version:j.version,kind:j.kind,status,expiresAt:j.expiresAt,documentNo:j.documentNo??null,providerEttn:j.providerEttn??null,finalStatusVerified:r?.provider1300Reported===true&&r?.xmlVerified===true,readback:r?{state:r.state,attempts:r.attempts,providerStatus:r.providerStatus??null,providerDetailStatus:r.providerDetailStatus??null,provider1300Reported:r.provider1300Reported===true,xmlVerified:r.xmlVerified===true,pdfState:r.pdfState??null,canonicalIntake:r.canonicalIntake===true,sourceRelationVerified:r.sourceRelationVerified===true,driveArchiveVerified:false,qrVerified:r.qrVerified===true,canonicalPdf:r.canonicalPdf===true,code:r.code??null,checkedAt:r.checkedAt??null}:null};
 }
 
-type Reconcile={state:"READING"|"WAITING"|"INTAKING"|"COMPLETE"|"REVIEW_REQUIRED";attempts:number;nextAt:number;attemptId?:string;fence?:string;deviceId?:string;instanceId?:string;checkedAt?:number;providerStatus?:string;providerDetailStatus?:string;provider1300Reported?:boolean;xmlVerified?:boolean;xmlSha256?:string;pdfState?:"AVAILABLE_UNVERIFIED"|"VERIFIED"|"MISSING"|"INVALID";pdfSha256?:string;qrVerified?:boolean;canonicalIntake?:boolean;canonicalPdf?:boolean;documentId?:string;code?:string};
+type Reconcile={state:"READING"|"WAITING"|"INTAKING"|"COMPLETE"|"REVIEW_REQUIRED";attempts:number;nextAt:number;attemptId?:string;fence?:string;deviceId?:string;instanceId?:string;checkedAt?:number;providerStatus?:string;providerDetailStatus?:string;provider1300Reported?:boolean;xmlVerified?:boolean;xmlSha256?:string;pdfState?:"AVAILABLE_UNVERIFIED"|"VERIFIED"|"MISSING"|"INVALID";pdfSha256?:string;qrVerified?:boolean;canonicalIntake?:boolean;canonicalPdf?:boolean;sourceRelationVerified?:boolean;documentId?:string;code?:string};
 const MAX_RECONCILE_ATTEMPTS=16,READ_CLAIM_MS=120000;
 async function saveReconcile(db:DB,lease:OfficeFence,j:Row,previous:string,next:Reconcile,now=Date.now()){
  const g=officeFenceCondition(lease,lease.tenant,now);
@@ -137,9 +138,9 @@ export async function acceptLiveReconcileOriginal(db:DB,bucket:Bucket,lease:Offi
  if(form.get("source")!==source)throw Error("LIVE_READBACK_TASK_MISMATCH");
  const save=async(next:Reconcile)=>{if(!await saveReconcile(db,lease,j,saved.raw,next,now))throw Error("LIVE_READBACK_CONFLICT");return next};
  if(form.get("result")!=="OK")return save(wait(r,now,safeCode(form.get("errorCode"))));
- let xml:ArrayBuffer,identity:ReturnType<typeof validateOfficeArchiveXml>,proof:Reconcile,pdfBytes:ArrayBuffer|null=null;
+ let xml:ArrayBuffer,identity:ReturnType<typeof validateOfficeArchiveXml>,proof:Reconcile,pdfBytes:ArrayBuffer|null=null,task:Task;
  try{
-  const t=await readTask(bucket,j),scope=await taxAndDate(db,t),file=form.get("xml");
+  const t=task=await readTask(bucket,j),scope=await taxAndDate(db,t),file=form.get("xml");
   if(!(file instanceof File)||file.size>OFFICE_ARCHIVE_MAX_BYTES)throw Error("LIVE_READBACK_XML_REQUIRED");
   xml=await file.arrayBuffer();identity=validateOfficeArchiveXml(xml,{source,ettn:j.providerEttn!},scope.taxCode,scope.from,scope.to);
   compareApprovedOriginal(approvedXml(t),new TextDecoder("utf-8",{fatal:true}).decode(xml),t.kind,{ettn:j.providerEttn!,documentNo:j.documentNo!});
@@ -150,7 +151,7 @@ export async function acceptLiveReconcileOriginal(db:DB,bucket:Bucket,lease:Offi
   const pdf=form.get("pdf");
   if(pdf instanceof File&&pdf.size&&pdf.size+file.size<=OFFICE_ARCHIVE_MAX_BYTES){try{const bytes=await pdf.arrayBuffer();verifyIsnetDownloadedFile("pdf",bytes,"application/pdf");pdfSha256=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),v=>v.toString(16).padStart(2,"0")).join("");pdfState="AVAILABLE_UNVERIFIED";if(form.get("qrPdfSha256")===pdfSha256&&typeof form.get("qrText")==="string"){verifyDecodedOfficialQr(new TextDecoder("utf-8",{fatal:true}).decode(xml),t.kind,String(form.get("qrText")));pdfBytes=bytes;pdfState="VERIFIED"}}catch{/* not a verified PDF */}}
   proof={...r,providerStatus:p.status,providerDetailStatus:p.detail,provider1300Reported:p.provider1300Reported,xmlVerified:true,xmlSha256,pdfState,pdfSha256,qrVerified:pdfState==="VERIFIED",checkedAt:now,code:undefined};
-  if(p.reviewRequired)return save({...proof,state:"REVIEW_REQUIRED",code:"LIVE_PROVIDER_STATUS_REVIEW_REQUIRED"});
+  if(p.reviewRequired||(t.source&&["Alici_Reddetti","Alici_Iade_Etti","Iade_Edildi"].includes(p.status)))return save({...proof,state:"REVIEW_REQUIRED",code:"LIVE_PROVIDER_STATUS_REVIEW_REQUIRED"});
  }catch(e){return save({...r,state:"REVIEW_REQUIRED",checkedAt:now,code:safeCode((e as Error).message)})}
  if(!proof.provider1300Reported)return save(wait(proof,now,"LIVE_GIB_STATUS_PENDING"));
  // First immutable XML and QR-verified PDF enter the existing canonical intake.
@@ -161,7 +162,7 @@ export async function acceptLiveReconcileOriginal(db:DB,bucket:Bucket,lease:Offi
  const claimed=await reconcileByAttempt(db,lease.tenant,r.attemptId);
  if(!claimed||claimed.j.reconcile?.state!=="INTAKING")throw Error("LIVE_READBACK_CONFLICT");
  let final:Reconcile;
- try{const result=await intake({entry:{source,ettn:j.providerEttn!},identity,xml,pdf:pdfBytes,strictPdf:!!pdfBytes});if(pdfBytes&&!result.pdf)throw Error("LIVE_PDF_INTAKE_REVIEW");const done={...claiming,canonicalIntake:true,canonicalPdf:!!pdfBytes&&result.pdf,documentId:result.documentId??claiming.documentId,checkedAt:Date.now()};final=done.canonicalPdf?{...done,state:"COMPLETE",code:"LIVE_DRIVE_ARCHIVE_PENDING"}:wait(done,now,"LIVE_PDF_QR_PENDING")}
+ try{const result=await intake({entry:{source,ettn:j.providerEttn!},identity,xml,pdf:pdfBytes,strictPdf:!!pdfBytes});if(pdfBytes&&!result.pdf)throw Error("LIVE_PDF_INTAKE_REVIEW");if(task.source){if(!result.documentId||!j.sourceProofSha256||!r.attemptId)throw Error("LIVE_SOURCE_RELATION_IDENTITY");await recordOfficialSourceRelation(db,lease,{tenant:j.tenant,draftId:j.draftId,claimId:j.claimId,version:j.version,kind:task.kind,storedPayload:task.source.storedPayload,proof:task.source.proof,childId:result.documentId,providerEttn:j.providerEttn!,documentNo:j.documentNo!,sourceProofSha256:j.sourceProofSha256,attemptId:r.attemptId});}const done={...claiming,canonicalIntake:true,sourceRelationVerified:!!task.source,canonicalPdf:!!pdfBytes&&result.pdf,documentId:result.documentId??claiming.documentId,checkedAt:Date.now()};final=done.canonicalPdf?{...done,state:"COMPLETE",code:"LIVE_DRIVE_ARCHIVE_PENDING"}:wait(done,now,"LIVE_PDF_QR_PENDING")}
  catch(e){final={...claiming,state:"REVIEW_REQUIRED",checkedAt:Date.now(),code:safeCode((e as Error).message)}}
  if(!await saveReconcile(db,lease,j,claimed.raw,final,Date.now()))throw Error("LIVE_INTAKE_RESULT_UNCERTAIN");
  return final;
