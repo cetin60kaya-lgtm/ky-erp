@@ -33,7 +33,7 @@ async function reserveLiveDocument(db:DB,args:{prepared:Prepare|ArchivePrepare;f
  if(archive!==(d.kind==="E_ARSIV"))throw Error("LIVE_ARCHIVE_SEPARATE_CONTRACT_REQUIRED");
  if(!uuid.test(d.id)||!/^\d{1,15}$/.test(d.version)||!Number.isSafeInteger(Number(d.version))||Number(d.version)<1||typeof storedPayload!=="string"||!storedPayload.length)throw Error("LIVE_DRAFT_SNAPSHOT_REQUIRED");
  const kind=d.kind==="E_IRSALIYE"?"DISPATCH":"INVOICE";
- let linked:boolean;try{const v=JSON.parse(storedPayload);linked=Boolean(v.lines?.some((l:any)=>l.sourceDocumentId||l.sourceLineId));}catch{return null;}
+ let linked:boolean;try{const v=JSON.parse(storedPayload);if(archive!==(v.scenario==="EARSIVFATURA"))return null;linked=Boolean(v.lines?.some((l:any)=>l.sourceDocumentId||l.sourceLineId));}catch{return null;}
  if(archive&&linked)throw Error("LIVE_ARCHIVE_SOURCE_REVIEW_REQUIRED");
  if(linked!==Boolean(args.sourceProof?.length))throw Error("LIVE_SOURCE_PROOF_REQUIRED");
  const sourceGate=linked?officialSourceAtomicGuard(d.tenant,d.id,kind,storedPayload,args.sourceProof!):{sql:"",args:[]};
