@@ -39,3 +39,12 @@ test("archive numbered acknowledgement cannot be confused with report acceptance
  assert.equal(classifyArchiveReadback({...final,isContested:true}).providerFinalReported,false);
  assert.throws(()=>classifyArchiveReadback({...final,reportStatus:"1300"}),/ENUM_REQUIRED/);
 });
+
+// @ts-expect-error native Windows agent JavaScript is intentionally independent of Worker bundling
+import {parseLiveArchiveCompanyEvidence} from "../../../../TOOLS/isnet/office-live-evidence.mjs";
+test("archive company permission and its own series never fall back to e-invoice or web sales",()=>{
+ const xml='<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" xmlns:t="http://tempuri.org/" xmlns:m="http://schemas.datacontract.org/2004/07/EInvoice.Service.Model"><s:Body><t:GetCompanyResponse><t:GetCompanyResult><m:Result>Success</m:Result><m:VknTckn>0000000000</m:VknTckn><m:BayiMi>false</m:BayiMi><m:EArsivEkleyebilir>true</m:EArsivEkleyebilir><m:EArsivSeri>ARS</m:EArsivSeri><m:EArsivWebSeri>WEB</m:EArsivWebSeri><m:Seri>INV</m:Seri></t:GetCompanyResult></t:GetCompanyResponse></s:Body></s:Envelope>';
+ assert.equal(parseLiveArchiveCompanyEvidence(xml,"0000000000").series,"ARS");
+ assert.throws(()=>parseLiveArchiveCompanyEvidence(xml.replace("<m:EArsivEkleyebilir>true","<m:EArsivEkleyebilir>false"),"0000000000"),/ARCHIVE_PERMISSION/);
+ assert.throws(()=>parseLiveArchiveCompanyEvidence(xml.replace("<m:EArsivSeri>ARS</m:EArsivSeri>",""),"0000000000"),/FIELD/);
+});
