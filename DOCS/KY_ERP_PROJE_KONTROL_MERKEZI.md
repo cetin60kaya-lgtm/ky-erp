@@ -1,5 +1,12 @@
 # KY ERP — PROJE KONTROL MERKEZİ
 
+## 09.12.2026 — Gelen irsaliye kısmi sevk / giden irsaliye tek fatura kuralı
+
+- Kullanıcı kararı: müşteriden gelen kaynak irsaliye miktar bazında takip edilir. Örnek 5.000 adet → 4.000 çıkış irsaliyesi → o çıkışa tek fatura → gelen kaynakta 1.000 bakiye → ikinci çıkış ve ayrı tek fatura. Gelen kaynak, ilk sevk veya ilk faturada bütünüyle kapatılmaz. Adet elle düzenlenebilir; iç rezervasyon toplamı kaynak adedini aşamaz. Kaynak ve kalem kimlikleri korunur.
+- Kendi giden irsaliyesi için belge bazında tek aktif fatura taslağı ve tek resmî fatura; aynı taslak düzenlenebilir, gönderim rezervasyonundan önce iptal edilirse kapasite açılır. Faturalandırılmış kaynak ikinci kez kullanılamaz. Gelen irsaliye bakiyesi ise fatura kesilmesinden etkilenmez. Bilinen resmî çıkış tahsisi kilitli taslak + PROD kabul günlüğü ile tek kez sayılır; geçmiş ilişkisi olup kesin tahsis kanıtı olmayan belge inceleme gerektirir, otomatik sıfır veya tam açık sayılmaz.
+- Bu paket iç miktar rezervasyonu, kaynak görünümü, ikinci fatura engeli ve sentetik SQLite testlerini kapsar. Kaynaklı UBL üretimi, gerçek resmi kaynak XML çözümleme ve kalem tahsisi, canonical ilişki yazımı ve uçtan uca canlı kabul ayrıca açık. Gerçek belge gönderme onayı değildir. CI ve canlı yayın kanıtı PR üzerinden izlenir.
+
+
 ## 08.12.2026 — İK Aylık R08 güvenli kapanış paketi
 
 - R07 (#836) canlı Pages kimliği 3345e583d08965320a7a3981e544f8ad58d2c6ac. R08 (#837): ortak modal/alan/log bileşenleri ayrıldı; ödenmiş/kilitli bordronun alternatif giriş ve hareket işlemleri ön yüzde korunur. Worker dönem ve PAID guardları korunur. Yeni hareket kaydı audit kaynağına gerçek hareket kimliğini yazar; eski tekil kaynağı belirsiz log salt okunur kalır. Banka hazırlığı PAID ve banka tutarı sıfır satırları dışlar, boş seçim tüm personele genişlemez; PDF/Excel/fiş ödeme yapmaz. SGK ön izleme renkleri, ücret hesaplaması ve üretim verisi değişmedi.
