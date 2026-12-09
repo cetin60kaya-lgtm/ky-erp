@@ -61,7 +61,7 @@ export function registerPricingRoutes(app:Hono<Env>){
       exactKeys(b.scope,["tenant","customer","model","variant","technique","specification","season","productionYear","unit","currency","tax","minQty","maxQty"]);
       if(!["tenant","customer","model","variant","technique","specification","season","unit","currency","tax"].every(k=>typeof (b.scope as Record<string,unknown>)[k]==="string")||!["productionYear","minQty","maxQty"].every(k=>typeof (b.scope as Record<string,unknown>)[k]==="number"))throw new PricingStoreError("PRICING_SCOPE_INVALID");
       if(b.scope.tenant!==a.tenant)throw new PricingStoreError("PRICING_SCOPE_MISMATCH");
-      const data=await a.store.appendDraft(c.req.param("id"),{requestId:text(b.requestId),scope:b.scope as unknown as PriceScope,round:b.round,amount:b.amount});
+      const data=await a.store.appendDraft(c.req.param("id")??"",{requestId:text(b.requestId),scope:b.scope as unknown as PriceScope,round:b.round,amount:b.amount});
       return c.json({ok:true,data});
     }catch(e){return handled(c,e);}
   });
@@ -70,7 +70,7 @@ export function registerPricingRoutes(app:Hono<Env>){
     try{
       const limit=c.req.query("limit");
       if(limit!==undefined&&!/^\d{1,3}$/.test(limit))throw new PricingStoreError("PRICING_HISTORY_QUERY_INVALID");
-      const data=await a.store.history(c.req.param("id"),limit===undefined?100:Number(limit));
+      const data=await a.store.history(c.req.param("id")??"",limit===undefined?100:Number(limit));
       return c.json({ok:true,data:data.filter(row=>row.source_kind==="USER"&&row.kind==="DRAFT")});
     }catch(e){return handled(c,e);}
   });
