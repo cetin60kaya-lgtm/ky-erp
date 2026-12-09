@@ -16,3 +16,13 @@ test("versioned save keeps other caries and legacy fields, invalid profiles fail
  assert.throws(()=>replacePartyDefault(settings,"a","v1",{...defaults,vatRate:"-1"},"v2","new"),/INVALID/);
  assert.throws(()=>partyDefaultsView({...settings,profiles:[...settings.profiles,settings.profiles[0]]},"a",logistics),/CONFLICT/);
 });
+
+test("new shared workflow profiles have required delivery method and bounded capacity",()=>{
+ const defaults=partyDefaultsView({},"a",logistics).defaults;
+ const next=replacePartyDefault({},"a","",defaults,"v1","new");
+ assert.equal(next.profiles[0].deliveryMethod,"ELDEN_TESLIM");
+ const carrier=replacePartyDefault({},"a","",{...defaults,transportMode:"CARRIER"},"v1","new");
+ assert.equal(carrier.profiles[0].deliveryMethod,"NAKLIYE");
+ const full={version:"v1",profiles:Array.from({length:50},(_,i)=>({id:String(i),companyId:String(i),isDefault:true}))};
+ assert.throws(()=>replacePartyDefault(full,"a","v1",defaults,"v2","new"),/INVALID/);
+});
