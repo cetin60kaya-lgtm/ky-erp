@@ -239,17 +239,21 @@ export function registerFileHubRoutes(app: Hono<AppEnv>) {
 
   app.get("/api/file-hub/files", async c => {
     if(!await requireUser(c)) return c.json(err("UNAUTHORIZED","Oturum gerekli."),401); const slug=slugOf(c),q=text(c.req.query("q")),status=upper(c.req.query("status")),take=Math.min(500,Math.max(1,Number(c.req.query("take")||100))),offset=Math.min(1000000,Math.max(0,Math.floor(Number(c.req.query("offset")||0)||0)));
-    const connectionId=text(c.req.query("connectionId")),relation=upper(c.req.query("relation"));
+    const connectionId=text(c.req.query("connectionId")),relation=upper(c.req.query("relation")),extension=upper(c.req.query("extension"));
+    if(extension&&!/^[A-Z0-9]{1,12}$/.test(extension))return c.json(err("INVALID_EXTENSION_FILTER","Geçersiz dosya türü."),422);
     if(relation&&!["LINKED","UNLINKED"].includes(relation))return c.json(err("INVALID_RELATION_FILTER","Geçersiz ilişki filtresi."),422);
     const where=["a.main_company_slug=?",currentIndexAssetPredicate],args:any[]=[slug];
     if(connectionId){where.push("l.storage_connection_id=?");args.push(connectionId);}
+    if(extension){where.push("upper(a.extension)=?");args.push(extension);}
     if(relation)where.push((relation==="UNLINKED"?"NOT ":"")+"EXISTS(SELECT 1 FROM file_hub_relations rf WHERE rf.main_company_slug=a.main_company_slug AND rf.file_asset_id=a.id)");
     if(q){where.push("(a.file_name LIKE ? OR a.logical_key LIKE ? OR l.relative_path LIKE ?)"); const like=`%${q}%`; args.push(like,like,like);} if(status){where.push("a.status=?");args.push(status);}
     const whereSql=where.join(" AND ");
-    const totalRow=await c.env.DB.prepare(`SELECT COUNT(DISTINCT a.id) total FROM file_hub_assets a ${preferredIndexLocationJoin} WHERE ${whereSql}`).bind(...args).first<Row>();
+    // Count only the canonical asset set; preferred location is needed only for path/service filters.
+    const countJoin=q||connectionId?preferredIndexLocationJoin:"";
+    const totalRow=await c.env.DB.prepare(`SELECT COUNT(DISTINCT a.id) total FROM file_hub_assets a ${countJoin} WHERE ${whereSql}`).bind(...args).first<Row>();
     const total=Number(totalRow?.total||0);
     args.push(take,offset);
-    const r=await c.env.DB.prepare(`SELECT a.*,l.id location_id,l.storage_connection_id,l.relative_path,l.location_role,l.is_available,c.provider_type,c.name connection_name,(SELECT COUNT(*) FROM file_hub_relations x WHERE x.file_asset_id=a.id AND x.main_company_slug=a.main_company_slug) relation_count FROM file_hub_assets a ${preferredIndexLocationJoin} LEFT JOIN file_hub_connections c ON c.id=l.storage_connection_id AND c.main_company_slug=l.main_company_slug WHERE ${where.join(" AND ")} ORDER BY a.updated_at DESC LIMIT ? OFFSET ?`).bind(...args).all<Row>();
+    const r=await c.env.DB.prepare(`SELECT a.*,l.id location_id,l.storage_connection_id,l.relative_path,l.location_role,l.is_available,c.provider_type,c.name connection_name,(SELECT COUNT(*) FROM file_hub_relations x WHERE x.file_asset_id=a.id AND x.main_company_slug=a.main_company_slug) relation_count FROM file_hub_assets a ${preferredIndexLocationJoin} LEFT JOIN file_hub_connections c ON c.id=l.storage_connection_id AND c.main_company_slug=l.main_company_slug WHERE ${where.join(" AND ")} ORDER BY a.updated_at DESC,a.id ASC LIMIT ? OFFSET ?`).bind(...args).all<Row>();
     return c.json({ok:true,data:(r.results||[]).map(rowView),page:{total,offset,take,hasMore:offset+(r.results||[]).length<total}});
   });
 

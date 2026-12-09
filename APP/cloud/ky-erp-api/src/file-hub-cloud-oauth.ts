@@ -22,6 +22,7 @@ import type {OfficeFence} from "./isnet-office-coordinator.ts";
 
 import {createMicrosoftFolder,inspectMicrosoftFolder} from "./file-hub-microsoft-folders";
 import {mergeFolderReview} from "./file-hub-folder-review";
+import {readBoundedFileBody,supportedThumbnailSignature} from "./file-hub-bounded-read";
 type Bindings = Cloudflare.Env & {
   GOOGLE_DRIVE_CLIENT_ID?: string;
   GOOGLE_DRIVE_CLIENT_SECRET?: string;
@@ -825,9 +826,9 @@ export async function ensureCloudModelImagePreview(c: Context<AppEnv>, slug: str
   if (!response.ok) return false;
   const mime = text(response.headers.get("content-type")).split(";")[0].toLowerCase();
   if (!["image/jpeg","image/png","image/webp"].includes(mime)) return false;
-  if (Number(response.headers.get("content-length") || 0) > 2_000_000) return false;
-  const bytes = await response.arrayBuffer();
-  if (!bytes.byteLength || bytes.byteLength > 2_000_000) return false;
+  let bytes:Uint8Array;
+  try{bytes=await readBoundedFileBody(response.body,2_000_000,Number(response.headers.get("content-length")||0))}catch{return false}
+  if(!supportedThumbnailSignature(bytes,mime))return false;
   // Recheck the provider revision before publishing the small cache object.
   // An immutable revision key and a conditional D1 update prevent a late
   // thumbnail request from overwriting an approved newer/full-canvas preview.
@@ -894,16 +895,15 @@ export async function readFileHubAssetForMail(c:any,slug:string,assetId:string,m
   if(upper(asset.source_type)==="ACCOUNTING_STAGING"&&text(asset.preview_storage_key)){
     const object=await c.env.FILES.get(text(asset.preview_storage_key));
     if(!object)throw Object.assign(new Error("Muhasebe belge eki R2 intake alanında bulunamadı."),{code:"MAIL_ATTACHMENT_R2_MISSING",status:404});
-    const buffer=await object.arrayBuffer();
-    if(buffer.byteLength>maxBytes)throw Object.assign(new Error("Mail eki 25 MB sınırını aşıyor."),{code:"MAIL_ATTACHMENT_TOO_LARGE",status:413,sizeBytes:buffer.byteLength,maxBytes});
-    return{fileAssetId:assetId,fileName,mimeType,sizeBytes:buffer.byteLength,bytes:new Uint8Array(buffer),source:"R2_INTAKE"};
+    const bytes=await readBoundedFileBody(object.body,maxBytes,Number(object.size||0));
+    return{fileAssetId:assetId,fileName,mimeType,sizeBytes:bytes.byteLength,bytes,source:"R2_INTAKE"};
   }
 
   const row=await c.env.DB.prepare(`SELECT l.provider_file_id,l.storage_connection_id,x.oauth_account_id,x.provider_drive_id,c.provider_type
     FROM file_hub_locations l
     JOIN file_hub_connections c ON c.id=l.storage_connection_id AND c.main_company_slug=l.main_company_slug
     JOIN file_hub_cloud_connection_accounts x ON x.connection_id=c.id AND x.main_company_slug=c.main_company_slug
-    WHERE l.file_asset_id=? AND l.main_company_slug=? AND l.is_available=1
+    WHERE l.file_asset_id=? AND l.main_company_slug=? AND l.is_available=1 AND c.is_active=1
     ORDER BY CASE WHEN l.location_role='PRIMARY' THEN 0 ELSE 1 END,l.updated_at DESC LIMIT 1`).bind(assetId,slug).first<Row>();
   if(!row)throw Object.assign(new Error("Bu File Hub dosyasının Worker tarafından okunabilir bulut kaynağı yok. Yerel/NAS dosyasını önce bağlı bulut arşivine veya belge yükleme alanına alın."),{code:"MAIL_ATTACHMENT_SOURCE_OFFLINE",status:409});
   const {accessToken}=await usableAccount(c,slug,text(row.oauth_account_id));
@@ -913,13 +913,10 @@ export async function readFileHubAssetForMail(c:any,slug:string,assetId:string,m
     :driveId
       ?`https://graph.microsoft.com/v1.0/drives/${encodeURIComponent(driveId)}/items/${encodeURIComponent(fileId)}/content`
       :`https://graph.microsoft.com/v1.0/me/drive/items/${encodeURIComponent(fileId)}/content`;
-  const response=await fetch(url,{headers:{Authorization:`Bearer ${accessToken}`},redirect:"follow"});
+  const response=provider==="DROPBOX"?await fetch("https://content.dropboxapi.com/2/files/download",{method:"POST",headers:{Authorization:`Bearer ${accessToken}`,"Dropbox-API-Arg":JSON.stringify({path:fileId})}}):await fetch(url,{headers:{Authorization:`Bearer ${accessToken}`},redirect:"follow"});
   if(!response.ok)throw Object.assign(new Error(`File Hub eki sağlayıcıdan alınamadı (HTTP ${response.status}).`),{code:"MAIL_ATTACHMENT_DOWNLOAD_FAILED",status:502});
-  const length=Number(response.headers.get("Content-Length")||0);
-  if(length>maxBytes)throw Object.assign(new Error("Mail eki 25 MB sınırını aşıyor."),{code:"MAIL_ATTACHMENT_TOO_LARGE",status:413,sizeBytes:length,maxBytes});
-  const buffer=await response.arrayBuffer();
-  if(buffer.byteLength>maxBytes)throw Object.assign(new Error("Mail eki 25 MB sınırını aşıyor."),{code:"MAIL_ATTACHMENT_TOO_LARGE",status:413,sizeBytes:buffer.byteLength,maxBytes});
-  return{fileAssetId:assetId,fileName,mimeType:text(response.headers.get("Content-Type"))||mimeType,sizeBytes:buffer.byteLength,bytes:new Uint8Array(buffer),source:provider};
+  const bytes=await readBoundedFileBody(response.body,maxBytes,Number(response.headers.get("Content-Length")||0));
+  return{fileAssetId:assetId,fileName,mimeType:provider==="DROPBOX"?mimeType:text(response.headers.get("Content-Type"))||mimeType,sizeBytes:bytes.byteLength,bytes,source:provider};
 }
 
 

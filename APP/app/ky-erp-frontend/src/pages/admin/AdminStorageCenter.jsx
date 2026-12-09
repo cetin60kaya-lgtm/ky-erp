@@ -123,7 +123,7 @@ export default function AdminStorageCenter({activeMainCompany,activeTab,showTool
  const [verifiedScope,setVerifiedScope]=useState("");
  const [sectionHealth,setSectionHealth]=useState({});
  const [serviceWarning,setServiceWarning]=useState("");
- const [planSearch,setPlanSearch]=useState(""),[planSection,setPlanSection]=useState(""),[planState,setPlanState]=useState(""),[bindingSearch,setBindingSearch]=useState(""),[browseId,setBrowseId]=useState(""),[browseFolder,setBrowseFolder]=useState(null),[fileService,setFileService]=useState(""),[fileRelation,setFileRelation]=useState(""),[folderReview,setFolderReview]=useState(null),[reviewOffset,setReviewOffset]=useState(0);
+ const [planSearch,setPlanSearch]=useState(""),[planSection,setPlanSection]=useState(""),[planState,setPlanState]=useState(""),[bindingSearch,setBindingSearch]=useState(""),[browseId,setBrowseId]=useState(""),[browseFolder,setBrowseFolder]=useState(null),[fileService,setFileService]=useState(""),[fileRelation,setFileRelation]=useState(""),[fileExtension,setFileExtension]=useState(""),[folderReview,setFolderReview]=useState(null),[reviewOffset,setReviewOffset]=useState(0);
  const [scanSession,setScanSession]=useState(null),scanRun=useRef(null);
  const stopScan=()=>{if(scanRun.current)scanRun.current.stop=true;setScanSession(x=>x?{...x,state:"Durduruluyor"}:x)};
  useEffect(()=>()=>{if(scanRun.current)scanRun.current.stop=true},[slug,tab]);
@@ -152,13 +152,13 @@ export default function AdminStorageCenter({activeMainCompany,activeTab,showTool
     if(!current())return;
     if(wantAgent)await load(()=>apiGet("/file-hub/agent-credential",tenantParams),r=>{setCredential(r?.data||null);health.agent=!!r?.data});
     if(!current())return;
-    if(tab==="files")await load(()=>apiGet("/file-hub/files",{...tenantParams,q:search||undefined,status:statusFilter||undefined,connectionId:fileService||undefined,relation:fileRelation||undefined,take:100,offset:fileOffset}),f=>{setFiles(f?.data||[]);setFileTotal(f?.page?.total??null);health.files=Array.isArray(f?.data)});
+    if(tab==="files")await load(()=>apiGet("/file-hub/files",{...tenantParams,q:search||undefined,status:statusFilter||undefined,connectionId:fileService||undefined,relation:fileRelation||undefined,extension:fileExtension||undefined,take:100,offset:fileOffset}),f=>{setFiles(f?.data||[]);setFileTotal(f?.page?.total??null);health.files=Array.isArray(f?.data)});
     if(!current())return;
     if(tab==="overview")await load(()=>apiGet("/file-hub/diagnostics",tenantParams),r=>{setInsights(r?.data||[]);health.diagnostics=Array.isArray(r?.data)});
     if(current()){setSectionHealth(old=>({...old,...health}));if(failed)setServiceWarning("Ana bağlantılar ve atamalar doğrulandı. Bazı yardımcı servis bilgileri okunamadı.")}
   }catch(e){if(current())setError(e?.message||"Depolama Merkezi yüklenemedi.")}
   finally{if(current())setLoading(false)}
- },[search,statusFilter,fileService,fileRelation,fileOffset,tenantParams,slug,tab]);
+ },[search,statusFilter,fileService,fileRelation,fileExtension,fileOffset,tenantParams,slug,tab]);
  useEffect(()=>{refresh();return()=>{refreshSeq.current+=1}},[refresh]);
  const archiveHealth=archiveBindingReadiness(verifiedScope===slug&&!!slug,bindings,connections);
  const navigateTab=key=>{if(!showToolbar&&openModule){const route=Object.keys(ROUTE_TO_TAB).find(k=>ROUTE_TO_TAB[k]===key);if(route){openModule("depolama",{tabKey:route});return;}}setTab(key);};
@@ -183,7 +183,7 @@ export default function AdminStorageCenter({activeMainCompany,activeTab,showTool
    return ()=>{alive=false;window.clearInterval(timer);document.removeEventListener("visibilitychange",onVisible)};
  },[slug,tab,watchKey]);
  useEffect(()=>{setBinding(x=>{if(connections.some(row=>row.isActive&&row.id===x.storageConnectionId))return x;const next=connections.find(row=>row.isActive&&row.isPrimary)||connections.filter(row=>row.isActive).length===1&&connections.find(row=>row.isActive);return {...x,storageConnectionId:next?.id||"",rootPath:"",selectedFolderId:"",folderSelected:false}})},[connections,slug]);
- useEffect(()=>{setVerifiedScope("");setSectionHealth({});setMessage("");setError("");setServiceWarning("");setWizard(null);setFolderPicker(null);setBrowseFolder(null);setBrowseId("");setPlanSearch("");setPlanSection("");setPlanState("");setBindingSearch("");setFileService("");setFileRelation("");setSearch("");setSearchDraft("");setStatusFilter("");setFileOffset(0);setFolderReview(null);setReviewOffset(0);setConnections([]);setAccounts([]);setBindings([]);setFiles([]);setFileTotal(null);setOverview({});setInsights([]);setMailAccounts([]);setBinding({moduleCode:"DESEN",purposeCode:"MODEL_IMAGE",storageConnectionId:"",rootPath:"",readEnabled:true,writeEnabled:true,syncEnabled:true,folderSelected:false})},[slug]);
+ useEffect(()=>{setVerifiedScope("");setSectionHealth({});setPreview(null);setPreviewLoading(false);setMessage("");setError("");setServiceWarning("");setWizard(null);setFolderPicker(null);setBrowseFolder(null);setBrowseId("");setPlanSearch("");setPlanSection("");setPlanState("");setBindingSearch("");setFileService("");setFileRelation("");setFileExtension("");setSearch("");setSearchDraft("");setStatusFilter("");setFileOffset(0);setFolderReview(null);setReviewOffset(0);setConnections([]);setAccounts([]);setBindings([]);setFiles([]);setFileTotal(null);setOverview({});setInsights([]);setMailAccounts([]);setBinding({moduleCode:"DESEN",purposeCode:"MODEL_IMAGE",storageConnectionId:"",rootPath:"",readEnabled:true,writeEnabled:true,syncEnabled:true,folderSelected:false})},[slug]);
  useEffect(()=>{const p=new URLSearchParams(window.location.search),accountId=p.get("storageAccount"),provider=p.get("storageProvider"),oauthError=p.get("storageError");if(oauthError){
    const hints={
      OAUTH_TOKEN_INVALID_CLIENT:"Google OAuth istemci kimliği ve gizli anahtarı birbiriyle uyuşmuyor. Google Cloud'daki KY ERP - Google Drive istemcisiyle Cloudflare iki Secret kaydını karşılaştırın. Değerleri sohbete göndermeyin.",
@@ -257,13 +257,14 @@ export default function AdminStorageCenter({activeMainCompany,activeTab,showTool
    try{
      let blob;
      try{blob=await apiFetch(`/file-hub/files/${encodeURIComponent(row.id)}/preview`,{params:{mainCompanySlug:slug},responseType:"blob"});}
-     catch(error){if(row.source_type!=="CLOUD_API"||error?.status===403||error?.status===401)throw error;
+     catch(error){if(row.source_type!=="CLOUD_API"||/\.(pdf|xml)$/i.test(name)||/application\/(pdf|xml)/.test(mime)||![404,422].includes(Number(error?.status)))throw error;
        blob=await apiFetch(`/file-hub/cloud/files/${encodeURIComponent(row.id)}/download`,{params:{mainCompanySlug:slug},responseType:"blob"});}
+     if(activeSlugRef.current!==slug)return;
      const url=URL.createObjectURL(blob);
      const previewType=/^(image\/(png|jpeg|webp|gif))/.test(mime)||/\.(png|jpe?g|webp|gif)$/i.test(name)?"image":mime==="application/pdf"||/\.pdf$/i.test(name)?"pdf":"text";
      setPreview(current=>{if(current?.url)URL.revokeObjectURL(current.url);return {url,type:previewType,name};});
    }catch(error){setError(error?.message||"Dosyanın önizlemesi henüz hazır değil. Bağlantı/senkron durumunu kontrol edin.");}
-   finally{setPreviewLoading(false);}
+   finally{if(activeSlugRef.current===slug)setPreviewLoading(false);}
  }
  async function downloadIndexedFile(row){
    setError("");try{const path=row.source_type==="CLOUD_API"?`/file-hub/cloud/files/${encodeURIComponent(row.id)}/download`:`/file-hub/files/${encodeURIComponent(row.id)}/preview`;await downloadFile(path,{mainCompanySlug:slug},row.file_name||"dosya");}
@@ -477,7 +478,7 @@ export default function AdminStorageCenter({activeMainCompany,activeTab,showTool
     <option value="">Tüm Durumlar</option><option value="AVAILABLE">Mevcut</option><option value="MISSING">Kaynakta Yok</option>
   </select></label>
   <label>Dosya servisi<select value={fileService} onChange={e=>{setFileService(e.target.value);setFileOffset(0)}}><option value="">Tüm servisler</option>{connections.map(row=><option key={row.id} value={row.id}>{row.name}</option>)}</select></label><label>ERP ilişkisi<select value={fileRelation} onChange={e=>{setFileRelation(e.target.value);setFileOffset(0)}}><option value="">Tümü</option><option value="LINKED">İlişkili</option><option value="UNLINKED">İlişki bekleyen</option></select></label>
-  <div className="storage-action-row storage-full"><button className="storage-primary" type="submit" disabled={loading}>Ara</button><button className="storage-secondary" type="button" disabled={loading} onClick={()=>{setSearch("");setSearchDraft("");setStatusFilter("");setFileService("");setFileRelation("");setFileOffset(0)}}>Filtreleri Temizle</button></div>
+  <label>Dosya türü<select value={fileExtension} onChange={e=>{setFileExtension(e.target.value);setFileOffset(0)}}><option value="">Tüm dosya türleri</option>{["PDF","XML","JPG","JPEG","PNG","WEBP","PSD","PSB","AI","TIF","TIFF","XLSX","DOCX"].map(ext=><option key={ext} value={ext}>{ext}</option>)}</select></label><div className="storage-action-row storage-full"><button className="storage-primary" type="submit" disabled={loading}>Ara</button><button className="storage-secondary" type="button" disabled={loading} onClick={()=>{setSearch("");setSearchDraft("");setStatusFilter("");setFileService("");setFileRelation("");setFileExtension("");setFileOffset(0)}}>Filtreleri Temizle</button></div>
  </form>
  <p className="storage-muted">Tek dosya kimliği ve ilgili ERP kaydı bütün cihazlarda aynıdır. Önizleme izinli HTTPS üzerinden açılır; PDF, JPG, PNG ve metin/XML desteklenir. Tarayıcı önizlemesi hazır olmayan dosyada erişim yetkisi varsa bulut kaynağı okunur.</p>
  <div className="storage-mobile-files">{files.map(row=><article key={row.id} className="storage-mobile-file"><div><strong>{row.file_name}</strong><small>{providerLabel(row.provider_type)} · {statusLabel(row.status)}</small><small>{row.relative_path||"Yol belirtilmedi"}</small><small>{formatBytes(row.size_bytes)} · {formatDate(row.last_seen_at)}</small></div><div className="storage-index-actions"><button type="button" className="storage-secondary" disabled={previewLoading} onClick={()=>openPreview(row)}>Önizle</button><button type="button" className="storage-secondary" onClick={()=>downloadIndexedFile(row)}>İndir</button></div></article>)}</div>
