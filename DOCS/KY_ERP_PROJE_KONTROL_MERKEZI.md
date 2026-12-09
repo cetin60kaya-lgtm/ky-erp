@@ -1,5 +1,50 @@
 # KY ERP — PROJE KONTROL MERKEZİ
 
+## 09.12.2026 — Fatura günlük kullanım önceliği (R01/R02)
+
+- Kullanıcı kararı: normal TRY SATIS e-Fatura ve e-İrsaliye günlük işlem akışına öncelik verilir; özel tevkifat/istisna, bedelsiz numune/sakat, henüz doğrulanmamış e-Arşiv gönderimi ve diğer desteklenmeyen senaryolar İşNet üzerinden yürütülür. Mevcut ortak File Hub/XML mutabakatı kullanılır; belirsiz veya gönderilmiş ERP taslağı için İşNet'te yeniden belge oluşturulmaz. Özel işlemler genel fatura kullanımını bekletmez.
+- #858 kaynaklı e-Arşiv ilişki motoru merge 1ab5920f0c2d852e28ac5406b172b0893fc54ef9; CI 48302135877, Worker 1570/1570. #859 özel vergi taslak incelemesi ve tevkifat ön hesabı merge 85c75f1cf170199896312affe1785ce9b554e40a; CI 48303395522, Worker 1573/1573, frontend başarılı, kod incelemesinde bulgu yok. Normal belge gönderim sözleşmesi ve tekil claim korunur. R02 resmî özel vergi XML desteği değildir.
+- Normal belge için mevcut CHECKED/ISNET → ofis GİB doğrulaması → belgeye özel açık yasal onay → tekil grant → sağlayıcı sonucu → doğrulanmış XML/PDF/Drive zinciri kullanılır. Ek global izin açma veya güvenlik bypass yapılmaz. Gerçek ilk belge saha kabulü, güncel ofis ajanı sağlığı ve canlı Worker/Pages doğrulaması ayrı gereklidir. Herhangi bir gerçek belge bu çalışma ile gönderilmedi.
+
+## 09.12.2026 — e-Arşiv ortak operatör hazırlığı ve gönderim altyapısı
+
+- #855 yayımlanan kaynak ac9ab9f5, Worker ca9d731f-8c4e-464b-8257-f83d9e4a4ea5; health true. Yeni paket mevcut e-Arşiv taslak menüsü, CHECKED/ISNET taslağından aynı özel D1/R2 hazırlık kuyruğu, DESEN earchive XSD/SCH mode, firma yetkisi/seri ve kesin VKN sorgusu. Boş başarılı liste `NO_ENTRY_UNCONFIRMED`, kayıtlı alıcı `EINVOICE_REGISTERED`; hata veya nil liste nonmember sayılmaz. Kağıt teslim kullanıcı teyidi ve internet satışı yok şartı. `ARCHIVE_VALIDATED_REVIEW_REQUIRED` durumunda dahi gönderim yok.
+- Ortak tekil send journal ve R2 iç e-Arşiv adaptörü, native SOAP request parity, ayrı `ArchiveInvoice` Status/ApprovalStatus/ReportSendingStatus/SendingStatus/IsCanceled/IsContested (DESEN canlı WSDL SHA pin eşleşti) ve GİB karekod kılavuzu 2.2 alanlarıyla XML/PDF/QR/Drive readback kodu. Canlı e-Arşiv handoff ve grant üç seviyede kapalı; sıradaki normal belgeler engellenmez. Sentetik testte yalnız yerel SQLite ve mock SOAP. Gerçek e-Arşiv alıcısının kayıtsızlığını ve kağıt teslim İşNet uygulamasını bağımsız doğrulamadan gönderim açılmaz; kaynaklı e-Arşiv ilişki kapanışı ayrıca açık. Bedelsiz/özel KDV ve gerçek saha kabulü ayrı işler. Yeni sistem, gerçek gönderim, manuel üretim verisi değişikliği yok. CI ve yayın kanıtı PR'da izlenir.
+
+
+## 09.12.2026 — e-Arşiv ayrı hazırlık sözleşmesi
+
+- #854 Worker yayın kanıtı: merge dc17c2a90f898ed141ff7550cb1dc75244b5ec70, version 21abacba-74bd-47bf-a77b-79de8c1f78e3, health true; kaynaklı gerçek gönderim saha kabulü ve Pages aktif sürüm kontrolü açık.
+- DESEN canlı pinli InvoiceService ve AddressBookService WSDL tekrar eşleşti. e-Arşiv `SendArchiveInvoiceXmlWithoutInvoiceNumber`, `ArchiveInvoiceContent`, `SendMailAutomatically`; `EArsivEkleyebilir` ve `EArsivSeri` ayrı. e-Fatura ReceiverTag kullanılmaz. İlk kabul ayrı; `Fatura_Olusturuldu`, `Onaylandi`, `Gib_Raporu_Kabul_Etti`, müşteri teslim/iptal/itiraz ayrı durumlar. e-Fatura 1300 kodu burada kullanılmaz.
+- İlk hazırlık kapsamı yurtiçi VKN kurumsal normal satış, TRY, KAGIT, internet satışı yok, otomatik e-posta yok. Mevcut miktar/iskonto hesapları; e-Arşiv profil/mod ayrımı; DESEN gerçek GİB paketli sentetik imzasız kontrol kopyası XSD/SCH 26 kural/0 hata, yanlış efatura modu reddedildi. EREPSENDT kağıt teslim referansının İşNet tarafından işlenmesi ayrıca doğrulanmalı. GetTaxPayer yanıtı Success/Failed ve TaxPayers listesi; başarısız/boş cevaptan kesin mükellef değil sonucu çıkarılmaz. Ayrı alıcı kayıt kontrolü ve gerçek sağlayıcı kanıtı, mevcut tekil kuyruk/native transport/rapor readback/UI entegrasyonu açık. Bu paket hiçbir e-Arşiv POST veya onay izni açmaz. Gerçek belge gönderilmedi.
+
+
+## 09.12.2026 — Kaynaklı resmî gönderim zinciri
+
+- #851–853 production Worker 3fcb2650-17a7-45ac-9ef2-3d5ba6ee5335; merge 846f1bff, sağlık başarılı. #853 gerçek DESEN GİB paketli sentetik kaynaklı sevk 13/0, fatura 26/0 kural/hata; XSD DocumentReference UUID kabul etmez, kaynak ETTN özel kanıtta korunur.
+- Yeni paket: onay ve grant sırasında kaynak özgün XML/tahsis yeniden okunur, aynı SQL rezervasyon/consume koruması ve özel R2 proof SHA; GİB 1300 ve özgün çıktı eşleşmesi sonrası mevcut canonical ilişki tablosuna tekil bağlantı, kalem ve firma doğrulaması. Gerçek resmî belge gönderilmedi. CI, yayın, gerçek kullanıcı saha kabulü ve eski belge ilişkilerinin miktar kanıtı ayrı kontrol edilmelidir.
+
+
+## 09.12.2026 — Resmî kaynak XML ve kalem tahsis ön kontrolü
+
+- #850 müşteri takip ekranı Worker yayını doğrulandı; Pages commit kaydı var, ayrı canlı kabul açık. #851 kaynak ön kontrolü: mevcut File Hub özgün UBL, iki taraf VKN/TCKN, ETTN/numara/tarih, XML satır ID, canonical satır sırası, açıklama/birim/miktar ve #849 rezervasyonu doğrulanır. Tek kaynak irsaliye, kısmi çıkış; kendi çıkışının faturasında bütün kaynak kalemleri ve miktarları tam olmalıdır. Çok kaynak ve karışık tahsis inceleme gerektirir.
+- Salt okunur yetkili ön kontrol API ve mevcut resmî belge modalında kaynak kanıtı gösterimi; henüz göndermeyi açmaz. Kaynaklı UBL referanslarının GİB doğrulaması, gönderim anı atomik rezervasyon kontrolü ve canonical ilişki yazımı açık. Gerçek belge gönderilmedi.
+
+
+## 09.12.2026 — Müşteri İrsaliye ve Faturalandırma Takibi
+
+- Yalnız müşteriden gelen iş irsaliyeleri: Açık İşler (Aktif), Faturalandırılacak (doğrulanmış sevk miktarının fatura bekleyen kısmı), Faturalandırılmış (Pasif). Açık İşler fatura bekleyenleri ve mutabakat gerekenleri de kapsar. Tedarikçi alış irsaliyeleri mevcut ayrı süreçte kalır. Firma adına göre hard-code yok; müşteri cari sınıflandırması esas. Cari kartı belirsizse otomatik kapanış yok.
+- Gelen, sevk, faturalanan, kalan ve fatura bekleyen miktarlar birim bazında gösterilir. Tam sevk tek başına pasifleştirmez; ancak tüm kaynak kalemleri doğrulanmış aynı cari resmî çıkış ve faturalarla tam miktar karşılandığında pasif olur. Birden çok kaynak/tek fatura tahsisi belirsizse, eksik XML, çelişki, iade/iptal veya miktar uyumsuzluğu varsa aktif inceleme; yalnız bağlantı varlığından kapanış yok.
+- Mevcut API üzerinde türetilen salt okunur iş durumu; D1 belge/cari aktiflik alanına yazmaz. #849 tek giden irsaliye/tek fatura rezervasyonu korunur. Kaynaklı PROD UBL, kesin tahsis kaydı ve gerçek saha kabulü ayrıca açık. CI/yayın PR üzerinden kanıtlanır.
+
+
+## 09.12.2026 — Gelen irsaliye kısmi sevk / giden irsaliye tek fatura kuralı
+
+- Kullanıcı kararı: müşteriden gelen kaynak irsaliye miktar bazında takip edilir. Örnek 5.000 adet → 4.000 çıkış irsaliyesi → o çıkışa tek fatura → gelen kaynakta 1.000 bakiye → ikinci çıkış ve ayrı tek fatura. Gelen kaynak, ilk sevk veya ilk faturada bütünüyle kapatılmaz. Adet elle düzenlenebilir; iç rezervasyon toplamı kaynak adedini aşamaz. Kaynak ve kalem kimlikleri korunur.
+- Kendi giden irsaliyesi için belge bazında tek aktif fatura taslağı ve tek resmî fatura; aynı taslak düzenlenebilir, gönderim rezervasyonundan önce iptal edilirse kapasite açılır. Faturalandırılmış kaynak ikinci kez kullanılamaz. Gelen irsaliye bakiyesi ise fatura kesilmesinden etkilenmez. Bilinen resmî çıkış tahsisi kilitli taslak + PROD kabul günlüğü ile tek kez sayılır; geçmiş ilişkisi olup kesin tahsis kanıtı olmayan belge inceleme gerektirir, otomatik sıfır veya tam açık sayılmaz.
+- Bu paket iç miktar rezervasyonu, kaynak görünümü, ikinci fatura engeli ve sentetik SQLite testlerini kapsar. Kaynaklı UBL üretimi, gerçek resmi kaynak XML çözümleme ve kalem tahsisi, canonical ilişki yazımı ve uçtan uca canlı kabul ayrıca açık. Gerçek belge gönderme onayı değildir. CI ve canlı yayın kanıtı PR üzerinden izlenir.
+
+
 ## 08.12.2026 — İK Aylık R08 güvenli kapanış paketi
 
 - R07 (#836) canlı Pages kimliği 3345e583d08965320a7a3981e544f8ad58d2c6ac. R08 (#837): ortak modal/alan/log bileşenleri ayrıldı; ödenmiş/kilitli bordronun alternatif giriş ve hareket işlemleri ön yüzde korunur. Worker dönem ve PAID guardları korunur. Yeni hareket kaydı audit kaynağına gerçek hareket kimliğini yazar; eski tekil kaynağı belirsiz log salt okunur kalır. Banka hazırlığı PAID ve banka tutarı sıfır satırları dışlar, boş seçim tüm personele genişlemez; PDF/Excel/fiş ödeme yapmaz. SGK ön izleme renkleri, ücret hesaplaması ve üretim verisi değişmedi.
@@ -2092,3 +2137,9 @@ Bu dosya bu kaynakları kaldırmaz; **devam noktası için tek güncel indeks/ko
 - Hazırlık dalı: `feat/isnet-official-full-lifecycle-20261124`. Güvenlik sözleşmesi + 10 sentetik birim testi kaynak commit `61f830cfe9818e76f7b50ba5970b66f613ac0a96`; izole Node test **10/10 PASS**, helper strict TypeScript **PASS**, iki kaynak blob SHA eşleşti. Tam Worker/CI ve gerçek sağlayıcı kabulü yapılmadı.
 - Kalan P0: İşNet test daveti ve güncel servis sözleşmesi; resmi transport/mapping, mevcut iki gönderim yolunu birleştirme, gerçek doğrulama ve atomik gönderim kilidi, TEST/PROD vault ayrımı, altı belge ailesinin resmi şemaları, tüm yetkili yönlerde liste/XML/PDF, File Hub ve gerçek test belge kabulü. Test gönderimi yalnız açık kullanıcı onayıyla.
 - Ayrıntılı kaynak/menü/kabul sırası: [KY_ISNET_RESMI_SERVIS_A_Z_KABUL_20261124.md](KY_ISNET_RESMI_SERVIS_A_Z_KABUL_20261124.md), commit `7a6be5810481035552de69e5c9e82da1a5503d29`. Mevcut üretim ve çalışan eklenti korunuyor; yeni ücret, canlı veri, migration, merge veya deploy yok.
+
+
+## 09.12.2026 — Muhasebe Fiyatlandırma R01–R10 / PR #848
+- Geliştirme dalı: `codex/muhasebe-fiyatlandirma-cekirdek-r01`. Tek takip: [KYERP_FIYATLANDIRMA_R01_R10_FINAL_TAKIP.md](KYERP_FIYATLANDIRMA_R01_R10_FINAL_TAKIP.md). Kaynak 83b81f6c506eee8b580bcc8e44ce9b50650bdabe; tam CI 48307452241 başarılı: Worker 1667/1667 unit, 46 izole LOCAL Worker/D1 HTTP kontrolü, Worker dry-run ve frontend lint/test/build. Gerçek firma/posta/fatura verisi kullanılmadı.
+- R04 mevcut onaylı Outlook ERP önbelleği için firma sahibi seçimiyle kronolojik otomatik kaynak inceleme indeksi ve cron; R05 inert HTML ve gerçek XLSX ek önizlemesi, exact mail hücresi–fiyat işi aday ilişkisi; R08 gerçek canonical fatura kaleminden tarihli manuel fiyat farkı kontrol kaydı ve yeniden açılış kabulü. Üretim fiyatı, mail gönderimi, okundu bilgisi, defter ve belge durumu değiştirilmez. 0065–0068 additive migration yalnız yerel kabulde uygulandı.
+- Geliştirme dalına canonical bfdaea415a8869232abd423f42046d4decd23772 dahil edilme işlemi: tam üç Git ağacı karşılaştırmasında ana dal 39 değişen dosya, feature 88; çelişkili leaf yok. Birleşik commit kendi CI kabulüne tabi. Production merge/deploy/migration yapılmadı. Kalan: gerçek Outlook hesap/kapsam ve tamlık kabulü; yazılı mail onayı/fiyatsız atama, Excel aday bağlantısı, canonical iş/variant/kalem ve toplu mutabakat/ödeme; kullanıcıyla sade teklif tablosu; canlı migration açık onay+backup/readiness ve canlı smoke. FINAL henüz kapalı değil.

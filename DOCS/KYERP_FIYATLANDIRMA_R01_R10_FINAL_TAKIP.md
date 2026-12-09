@@ -123,3 +123,6 @@
 
 ## R04/R08 genişletilmiş izole kabul — 09.12.2026
 - XLSX SHA d37ce4188284c8f0564cf1ac06284bf76330f422 CI 48305866247 başarı; otomatik önbellek SHA 68a881142af2830aaf47e2bdaca592c530883ffa CI 48306314008 başarı; kalıcı fatura kontrolü SHA 0239685b3743c0a963751f2cc63181c572fbf10e CI 48306892273 başarı. Yeni kabul paketine gerçek SQLite cache scope/folder/tenant, tekrar, değişen mail, durdurma ve is_read değişmezliği testi; pricing-runtime-smoke içinde 0067/0068, sentetik canonical fatura/kalem ve XML hash kaydı, yetkisiz onay reddi, stale fiyat, fark, idempotency, çakışma, foreign tenant, yeniden açılış kalıcılığı eklendi. Bu SHA kabul sonucu henüz doğrulanmadı. Otomatik kuyruk görünümü mükerrer klasör ve pasif senkron kaydını engeller. Canlı migration, gerçek hesap ve gerçek fatura test edilmedi.
+
+## Birleşik dal kabul hazırlığı — 09.12.2026
+- 83b81f6c506eee8b580bcc8e44ce9b50650bdabe CI 48307452241: Worker 1667/1667 unit, 46 gerçek yerel Worker/D1 HTTP kabul kontrolü; yeni cache SQLite testi, fatura farkı kalıcılığı, tenant ve yetki, idempotency. Frontend ve Worker dry-run başarılı. Ana dal bfdaea415a8869232abd423f42046d4decd23772 tam Git leaf karşılaştırmasıyla 39 ana dal / 88 feature değişikliği, 0 çelişki. Ana dal feature'a birleştirildi, iki ebeveyn korunur. Birleşik SHA CI henüz doğrulanmadı. Canlı migration/merge/deploy yok.

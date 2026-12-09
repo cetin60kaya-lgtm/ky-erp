@@ -21,4 +21,6 @@ test("Kesin faturalandırıldı yalnız ilişki, şirket/VKN ve uygun fatura yö
   assert.doesNotMatch(source,/app.post\("\/api\/muhasebe\/incoming-dispatches\/billing"/);
 });
 
-test("Müşteri kaynak irsaliyesi için giden sevk ve doğrudan/dolaylı fatura bağları aynı resmi tenant kayıtlarından okunur",()=>{assert.match(source,/customerDispatchLinkMissing/);assert.match(source,/DISPATCH_LINK_MISSING/);assert.match(source,/viaDispatch=dispatches\.flatMap/);assert.match(source,/!conflict&&Boolean\(sameCompany\|\|sameTax\)/);assert.match(source,/json_each\(\?\)/);assert.match(source,/mainCompanySlug:slug,rows:result/);assert.match(source,/Bağlı belge de tüm miktarın tamamlandığını göstermez/);});
+test("Müşteri kaynak irsaliyesi için giden sevk ve doğrudan/dolaylı fatura bağları aynı resmi tenant kayıtlarından okunur",()=>{assert.match(source,/customerDispatchLinkMissing/);assert.match(source,/DISPATCH_LINK_MISSING/);assert.match(source,/viaDispatch=dispatches\.flatMap/);assert.match(source,/!conflict&&Boolean\(sameCompany\|\|sameTax\)/);assert.match(source,/json_each\(\?\)/);assert.match(source,/mainCompanySlug:slug,rows:lifecycleRows/);assert.match(source,/Bağlı belge de tüm miktarın tamamlandığını göstermez/);});
+
+test("Müşteri yaşam döngüsü tedarikçi ilişkilerini değiştirmez",()=>{assert.match(source,/if\(row.companyType!=="CUSTOMER"\)return \{\.\.\.row,workLifecycle:null\}/);assert.match(source,/customerWorkLifecycle\(source,workDocs/);});

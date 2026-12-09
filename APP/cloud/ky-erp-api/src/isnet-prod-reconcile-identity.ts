@@ -4,11 +4,11 @@ import {parseSoapXml} from "./isnet-soap-read.ts";
 import {expectedOfficialQr} from "./isnet-official-qr.ts";
 const U="urn:oasis:names:specification:ubl:schema:xsd:",B=U+"CommonBasicComponents-2",A=U+"CommonAggregateComponents-2",E=U+"CommonExtensionComponents-2";
 type Node={uri:string;local:string;text:string;attrs:Record<string,string>;ns:Record<string,string>;children:Node[]};
-type Kind="E_FATURA"|"E_IRSALIYE";
+type Kind="E_FATURA"|"E_IRSALIYE"|"E_ARSIV";
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 function root(xml:string,kind:Kind):Node{
- const n:Node=parseSoapXml(xml),name=kind==="E_FATURA"?"Invoice":"DespatchAdvice";
- if(!["E_FATURA","E_IRSALIYE"].includes(kind)||n.uri!==U+name+"-2"||n.local!==name)throw Error("LIVE_READBACK_KIND");
+ const n:Node=parseSoapXml(xml),name=kind!=="E_IRSALIYE"?"Invoice":"DespatchAdvice";
+ if(!["E_FATURA","E_IRSALIYE","E_ARSIV"].includes(kind)||n.uri!==U+name+"-2"||n.local!==name)throw Error("LIVE_READBACK_KIND");
  return n;
 }
 function decimal(s:string){

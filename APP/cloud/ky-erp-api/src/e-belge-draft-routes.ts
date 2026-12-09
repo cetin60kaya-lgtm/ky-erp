@@ -12,11 +12,13 @@ import {parseDirectCommand,resolveDirectFields,storedWorkflowFields} from "./e-b
 import {checkCompanyAiAllowance,recordCompanyAiUsage} from "./company-billing-cloud";
 import {validateInterpretation} from "./e-belge-ai-intent";
 import {normalizeDraft,type DraftKind} from "./e-belge-draft-core";
-import {sourceBrowseSql,incomingSourceBrowseSql,sourceReservationGuard} from "./e-belge-source-reservation";
+import {sourceBrowseSql,incomingSourceBrowseSql,sourceReservationGuard,billedOutgoingSourceSql} from "./e-belge-source-reservation";
 import {prodDraftEditGuard} from "./isnet-prod-send-journal.ts";
 import {operatorLivePreparationView,createOperatorLivePreparation,approveOperatorLivePreparation} from "./isnet-prod-operator-preflight.ts";
 import {liveArchiveProofTarget} from "./isnet-prod-send-queue.ts";
 import {verifyLiveDrivePair} from "./isnet-prod-drive-proof.ts";
+import {resolveOfficialSourceAllocations,officialSourceAtomicGuard} from "./isnet-official-source-proof.ts";
+import {readFileHubAssetForMail} from "./file-hub-cloud-oauth.ts";
 type Env={Bindings:Cloudflare.Env;Variables:{requestId:string}};
 type Row=Record<string,any>;
 const clean=(v:unknown)=>String(v??"").trim();
@@ -103,6 +105,30 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
   // tenant and accounting permission checks. No client-provided SOAP, XML or proof.
   const liveError=(e:unknown)=>{const raw=String((e as Error)?.message||"");const code=/^(?:LIVE|UBL|PROFILE|CAPABILITY|APPROVAL|DRAFT)_[A-Z0-9_]{1,75}$/.test(raw)?raw:"LIVE_PREPARATION_REVIEW_REQUIRED";return err(code,"Resmî belge işlemi doğrulanamadı ("+code+"). Gönderim sonucunu kontrol etmeden tekrar göndermeyin.");};
   const liveBase="/api/e-belge/operator-drafts/:id/official";
+  // Read-only source readiness: same accounting permission and canonical draft.
+  // No legal approval or queue release is implied by this result.
+  app.get(liveBase+"/source-proof",async c=>{
+    c.header("Cache-Control","private, no-store");
+    const a=await operatorAccess(c,"GET"),id=clean(c.req.param("id"));
+    if(!a||!idOk(id))return c.json(err("FORBIDDEN","Firma/taslak erişimi gerekli."),403);
+    try{
+      const d=await c.env.DB.prepare("SELECT kind,party_company_id,payload,version FROM accounting_document_drafts WHERE main_company_slug=? AND id=? AND state='CHECKED' AND provider_key='ISNET'").bind(a.tenant,id).first<Row>();
+      const kind=kindOf(d?.kind);
+      if(!d||!kind)throw Error("LIVE_CHECKED_DRAFT_REQUIRED");
+      const sender=await c.env.DB.prepare("SELECT tax_number FROM main_companies WHERE slug=? AND is_active=1").bind(a.tenant).first<Row>();
+      const receiver=await c.env.DB.prepare("SELECT tax_no FROM companies WHERE main_company_slug=? AND id=? AND is_active=1 AND deleted_at IS NULL").bind(a.tenant,d.party_company_id).first<Row>();
+      const senderTax=clean(sender?.tax_number),receiverTax=clean(receiver?.tax_no);
+      if(!/^\d{10,11}$/.test(senderTax)||!/^\d{10,11}$/.test(receiverTax)||senderTax===receiverTax)throw Error("LIVE_SOURCE_PARTY");
+      const proof=await resolveOfficialSourceAllocations(c.env.DB,a.tenant,id,kind,d.payload,senderTax,receiverTax,async asset=>{
+        const original=await readFileHubAssetForMail(c,a.tenant,asset,8*1024*1024);
+        return original.bytes;
+      });
+      const gate=officialSourceAtomicGuard(a.tenant,id,kind,d.payload,proof);
+      const unchanged=await c.env.DB.prepare("SELECT 1 AS ok WHERE EXISTS (SELECT 1 FROM accounting_document_drafts WHERE main_company_slug=? AND id=? AND version=? AND payload=? AND state='CHECKED' AND provider_key='ISNET')"+gate.sql).bind(a.tenant,id,d.version,d.payload,...gate.args).first();
+      if(!unchanged)throw Error("LIVE_SOURCE_SNAPSHOT_CHANGED");
+      return c.json({ok:true,data:{mainCompanySlug:a.tenant,draftId:id,version:d.version,status:proof.length?"SOURCE_PROOF_READY":"NO_SOURCE_REQUIRED",sources:proof.map(({canonicalLines,sourceAssetId,...visible})=>visible),sendAllowed:false}});
+    }catch(e){return c.json(liveError(e),409)}
+  });
   app.get(liveBase,async c=>{
     c.header("Cache-Control","private, no-store");const a=await operatorAccess(c,"GET"),id=clean(c.req.param("id"));
     if(!a||!idOk(id))return c.json(err("FORBIDDEN","Firma/taslak erişimi gerekli."),403);
@@ -116,14 +142,14 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
     const body=await c.req.json<Row>().catch(()=>null);if(!body)return c.json(err("INVALID_BODY","Belge hazırlığı gerekli."),400);
     const a=await operatorAccess(c,"POST",body),id=clean(c.req.param("id"));if(!a||!idOk(id))return c.json(err("FORBIDDEN","Firma/taslak hazırlama yetkisi gerekli."),403);
     try{const enabled=await selections(c,a.tenant);if(enabled.selected.ISNET!==true||enabled.enabled.ISNET!==true)return c.json(err("ISNET_ADAPTER_INACTIVE","İşNet bu firma için etkin değil."),409);
-      return c.json({ok:true,data:{mainCompanySlug:a.tenant,...await createOperatorLivePreparation(c.env.DB,c.env.FILES,a.tenant,a.userId,id,body)}},202);
+      return c.json({ok:true,data:{mainCompanySlug:a.tenant,...await createOperatorLivePreparation(c.env.DB,c.env.FILES,a.tenant,a.userId,id,body,async asset=>(await readFileHubAssetForMail(c,a.tenant,asset,8*1024*1024)).bytes)}},202);
     }catch(e){return c.json(liveError(e),409)}
   });
   app.post(liveBase+"/send",async c=>{
     const body=await c.req.json<Row>().catch(()=>null);if(!body)return c.json(err("INVALID_BODY","Belgeye özel gönderim onayı gerekli."),400);
     const a=await operatorAccess(c,"POST",body),id=clean(c.req.param("id"));if(!a||!idOk(id))return c.json(err("FORBIDDEN","Resmî gönderim onay yetkisi gerekli."),403);
     try{const enabled=await selections(c,a.tenant);if(enabled.selected.ISNET!==true||enabled.enabled.ISNET!==true)return c.json(err("ISNET_ADAPTER_INACTIVE","İşNet bu firma için etkin değil."),409);
-      const data=await approveOperatorLivePreparation(c.env.DB,c.env.FILES,a.tenant,a.userId,id,body);return c.json({ok:true,data:{mainCompanySlug:a.tenant,...data}},202);
+      const data=await approveOperatorLivePreparation(c.env.DB,c.env.FILES,a.tenant,a.userId,id,body,async asset=>(await readFileHubAssetForMail(c,a.tenant,asset,8*1024*1024)).bytes);return c.json({ok:true,data:{mainCompanySlug:a.tenant,...data}},202);
     }catch(e){return c.json(liveError(e),409)}
   });
 
@@ -309,9 +335,14 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
     if(!customer||documentNo.length>100||documentId.length>100)return c.json(err("INVALID_SOURCE","Aktif cari ve geçerli kaynak gerekli."),400);
     const exact=Boolean(documentNo||documentId),page=exact?1:Math.min(10000,Math.max(1,Math.trunc(Number(c.req.query("page"))||1))),limit=exact?200:100;
     const rows=(await c.env.DB.prepare(targetKind==="DISPATCH"?incomingSourceBrowseSql:sourceBrowseSql).bind(a.tenant,partyId,documentNo,documentNo,documentId,documentId,limit+1,(page-1)*limit).all<Row>()).results||[];
+    if(exact&&targetKind==="INVOICE"){
+      const billed=(await c.env.DB.prepare(billedOutgoingSourceSql).bind(a.tenant,partyId,documentNo,documentNo,documentId,documentId).all<Row>()).results||[];
+      if(billed.length)return c.json(err("SOURCE_ALREADY_INVOICED","Bu irsaliyeye fatura kesilmiştir. Fatura: "+billed[0].invoiceNo+". İkinci fatura oluşturulamaz."),409);
+      if(rows.length&&rows.every(r=>Number(r.invoiceDraftReserved)===1))return c.json(err("SOURCE_INVOICE_RESERVED","Bu irsaliye için aktif fatura taslağı mevcut. Mevcut taslağı açın."),409);
+    }
     if(exact&&(rows.length>200||new Set(rows.map(r=>r.documentId)).size>1))return c.json(err("SOURCE_REVIEW_REQUIRED","Kaynak belge tekil değil veya kalem sınırı aşıldı."),409);
     c.header("Cache-Control","no-store");
-    return c.json({ok:true,data:{mainCompanySlug:a.tenant,partyId,documentNo,documentId,targetKind,party:{id:customer.id,name:customer.name,taxNo:customer.tax_no||""},page,hasMore:rows.length>limit,items:rows.slice(0,limit).map(r=>({documentId:r.documentId,documentNo:r.documentNo,issueDate:r.issueDate,lineId:r.lineId,description:r.description,unit:r.unit,quantity:r.quantity,internalRemaining:Math.max(0,Math.round(Number(r.quantity)*1000)-Number(r.reservedMilli))/1000})),officialRemainingVerified:false}});
+    return c.json({ok:true,data:{mainCompanySlug:a.tenant,partyId,documentNo,documentId,targetKind,party:{id:customer.id,name:customer.name,taxNo:customer.tax_no||""},page,hasMore:rows.length>limit,items:rows.slice(0,limit).map(r=>({documentId:r.documentId,documentNo:r.documentNo,issueDate:r.issueDate,lineId:r.lineId,description:r.description,unit:r.unit,quantity:r.quantity,reservedQuantity:Number(r.reservedMilli)/1000,sourceState:targetKind==="INVOICE"&&Number(r.invoiceDraftReserved)===1?"INVOICE_DRAFT_RESERVED":Number(r.reservedMilli)>=Math.round(Number(r.quantity)*1000)?"FULLY_ALLOCATED":Number(r.reservedMilli)>0?"PARTIAL":"OPEN",internalRemaining:targetKind==="INVOICE"&&Number(r.invoiceDraftReserved)===1?0:Math.max(0,Math.round(Number(r.quantity)*1000)-Number(r.reservedMilli))/1000})),officialRemainingVerified:false}});
   });
   const base="/api/e-belge/operator-drafts";
   app.get(base,async c=>{
