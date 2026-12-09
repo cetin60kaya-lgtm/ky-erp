@@ -5,6 +5,8 @@ import {directory} from "./company-contact-routes";
 import {managedCompanyContacts} from "./company-contact-management.ts";
 import {validateAuthorityInput,reviewVerbalAuthority} from "./company-contact-authority-core.ts";
 import {persistedPriceReferences} from "./pricing-persisted-reference.ts";
+import {loadModel360DocumentAudit} from "./model-360-identity";
+import {calculateInvoiceReview} from "./pricing-invoice-review.ts";
 type Env={Bindings:Cloudflare.Env;Variables:{requestId:string}};
 type Row=Record<string,unknown>;
 type Ctx=Context<Env>;
@@ -38,31 +40,75 @@ async function roleRows(c:Ctx,tenant:string,companyId:string,personId:string){
  const r=await c.env.DB.prepare("SELECT * FROM company_contact_authority_events WHERE main_company_slug=? AND company_id=? AND contact_id=? ORDER BY effective_at DESC,recorded_at DESC,id DESC LIMIT 501").bind(tenant,companyId,personId).all<Row>();
  return r.results.length>500?null:r.results;
 }
-export function registerCompanyContactAuthorityRoutes(app:Hono<Env>){
- app.get("/api/muhasebe/pricing/cases/:caseId/verbal-reviews",async c=>{
-  const a=await access(c);if(a.failure)return a.failure;
-  const caseId=c.req.param("caseId")??"",now=new Date().toISOString();
-  const job=await c.env.DB.prepare("SELECT * FROM pricing_cases WHERE main_company_slug=? AND id=?").bind(a.tenant,caseId).first<Row>();
-  if(!job)return c.json(err("PRICING_CASE_NOT_FOUND","Fiyat işi bulunamadı."),404);
-  const model=await c.env.DB.prepare("SELECT company_id,customer_id,deleted_at FROM model_records WHERE main_company_slug=? AND id=?").bind(a.tenant,job.model_id).first<Row>();
-  const company=await c.env.DB.prepare("SELECT id FROM companies WHERE main_company_slug=? AND id=? AND deleted_at IS NULL AND is_active=1").bind(a.tenant,job.customer_id).first<Row>();
+async function loadCaseReferences(c:Ctx,tenant:string,caseId:string,now:string){
+  const job=await c.env.DB.prepare("SELECT * FROM pricing_cases WHERE main_company_slug=? AND id=?").bind(tenant,caseId).first<Row>();
+  if(!job)return {error:"PRICING_CASE_NOT_FOUND" as const};
+  const model=await c.env.DB.prepare("SELECT company_id,customer_id,deleted_at FROM model_records WHERE main_company_slug=? AND id=?").bind(tenant,job.model_id).first<Row>();
+  const company=await c.env.DB.prepare("SELECT id FROM companies WHERE main_company_slug=? AND id=? AND deleted_at IS NULL AND is_active=1").bind(tenant,job.customer_id).first<Row>();
   const links=model?[model.company_id,model.customer_id].map(text).filter(Boolean):[];
   const canonical=Boolean(company&&model&&!model.deleted_at&&links.length&&links.every(x=>x===job.customer_id));
-  const r=await c.env.DB.prepare("SELECT e.*,p.customer_id,d.evidence_id,d.channel,d.outcome,d.our_person_id,d.customer_person_id,d.customer_department_id,d.giver_side,d.giver_person_id,d.authority_status,d.decider_person_id,d.decider_department_id,d.recorded_by,d.recorded_at,d.source_note,v.id review_id,v.authority_event_id,v.reviewer_id,v.reviewed_at FROM pricing_events e JOIN pricing_cases p ON p.main_company_slug=e.main_company_slug AND p.id=e.case_id LEFT JOIN pricing_decision_evidence d ON d.main_company_slug=e.main_company_slug AND d.event_id=e.id LEFT JOIN pricing_verbal_reviews v ON v.main_company_slug=e.main_company_slug AND v.event_id=e.id WHERE e.main_company_slug=? AND e.case_id=? ORDER BY e.occurred_at DESC,e.id DESC LIMIT 201").bind(a.tenant,caseId).all<Row>();
-  if(r.results.length>200)return c.json(err("PRICING_REVIEW_LIMIT","Fiyat olayları sınırı aşıldı; eksik teyit gösterilmez."),409);
+  const r=await c.env.DB.prepare("SELECT e.*,p.customer_id,d.evidence_id,d.channel,d.outcome,d.our_person_id,d.customer_person_id,d.customer_department_id,d.giver_side,d.giver_person_id,d.authority_status,d.decider_person_id,d.decider_department_id,d.recorded_by,d.recorded_at,d.source_note,v.id review_id,v.authority_event_id,v.reviewer_id,v.reviewed_at FROM pricing_events e JOIN pricing_cases p ON p.main_company_slug=e.main_company_slug AND p.id=e.case_id LEFT JOIN pricing_decision_evidence d ON d.main_company_slug=e.main_company_slug AND d.event_id=e.id LEFT JOIN pricing_verbal_reviews v ON v.main_company_slug=e.main_company_slug AND v.event_id=e.id WHERE e.main_company_slug=? AND e.case_id=? ORDER BY e.occurred_at DESC,e.id DESC LIMIT 201").bind(tenant,caseId).all<Row>();
+  if(r.results.length>200)return {error:"PRICING_REVIEW_LIMIT" as const};
   const cache=new Map<string,Row[]|null>(),items=[],confirmed=new Set<string>();
   for(const event of r.results.filter(e=>e.kind==="PHONE_DECLARATION")){
     let status="UNREVIEWED";
     if(event.review_id){
       const key=text(event.decider_person_id);
-      if(!cache.has(key))cache.set(key,await roleRows(c,a.tenant,text(event.customer_id),key));
+      if(!cache.has(key))cache.set(key,await roleRows(c,tenant,text(event.customer_id),key));
       const roles=cache.get(key);
       try{const d=roles?reviewVerbalAuthority(event,roles,now):null;status=d?.status==="CONFIRMED"&&d.evidenceId===event.authority_event_id?"ROLE_REVIEW_CONFIRMED":"ROLE_REVIEW_REQUIRED";}catch{status="ROLE_REVIEW_REQUIRED";}
     }
     if(status==="ROLE_REVIEW_CONFIRMED")confirmed.add(text(event.id));
     items.push({eventId:event.id,reviewId:event.review_id||null,reviewedAt:event.reviewed_at||null,reviewerId:event.reviewer_id||null,status});
   }
-  return c.json({ok:true,data:{items,...persistedPriceReferences(job,r.results,confirmed,now,canonical),source:"VERBAL_REVIEW_HISTORY"}});
+  return {job,model,canonical,data:{items,...persistedPriceReferences(job,r.results,confirmed,now,canonical),source:"VERBAL_REVIEW_HISTORY"}};
+}
+export function registerCompanyContactAuthorityRoutes(app:Hono<Env>){
+ app.get("/api/muhasebe/pricing/cases/:caseId/verbal-reviews",async c=>{
+  const a=await access(c);if(a.failure)return a.failure;
+  const caseId=c.req.param("caseId")??"",now=new Date().toISOString();
+  const loaded=await loadCaseReferences(c,a.tenant,caseId,now);
+  if(loaded.error)return c.json(err(loaded.error,"Fiyat geçmişi doğrulanamadı."),loaded.error==="PRICING_CASE_NOT_FOUND"?404:409);
+  return c.json({ok:true,data:loaded.data});
+ });
+
+ app.get("/api/muhasebe/pricing/cases/:caseId/invoice-reviews",async c=>{
+  const a=await access(c);if(a.failure)return a.failure;
+  const caseId=c.req.param("caseId")??"";
+  if(!await c.env.DB.prepare("SELECT id FROM pricing_cases WHERE main_company_slug=? AND id=?").bind(a.tenant,caseId).first())return c.json(err("PRICING_CASE_NOT_FOUND","Fiyat işi bulunamadı."),404);
+  if(!await c.env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='pricing_invoice_review_records'").first())return c.json(err("PRICING_INVOICE_SCHEMA_NOT_READY","Fatura kontrol şeması hazır değil."),503);
+  const r=await c.env.DB.prepare("SELECT id,document_id,line_id,quantity,currency,reference_scaled,actual_scaled,unit_delta_scaled,total_delta_scaled,reviewed_by,reviewed_at,source_note FROM pricing_invoice_review_records WHERE main_company_slug=? AND case_id=? ORDER BY reviewed_at DESC,id DESC LIMIT 201").bind(a.tenant,caseId).all<Row>();
+  return c.json({ok:true,data:{caseId,rows:r.results.slice(0,200),truncated:r.results.length>200,source:"HISTORICAL_MANUAL_REVIEW"}});
+ });
+ app.post("/api/muhasebe/pricing/cases/:caseId/invoice-reviews/approve",async c=>{
+  const a=await access(c);if(a.failure)return a.failure;
+  const caseId=c.req.param("caseId")??"",now=new Date().toISOString();
+  if(!await c.env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='pricing_invoice_review_records'").first())return c.json(err("PRICING_INVOICE_SCHEMA_NOT_READY","Fatura kontrol şeması hazır değil."),503);
+  let b:Row;
+  try{b=await body(c,a.tenant);const keys=["documentId","lineId","referenceEvidenceId","expectedReference","expectedActual","expectedQuantity","sourceNote"];if(Object.keys(b).length!==keys.length||keys.some(k=>!Object.prototype.hasOwnProperty.call(b,k))||keys.filter(k=>k!=="expectedQuantity").some(k=>typeof b[k]!=="string"||!text(b[k]))||text(b.sourceNote).length<10||text(b.sourceNote).length>4000||typeof b.expectedQuantity!=="number")throw Error();}
+  catch{return c.json(err("PRICING_INVOICE_REVIEW_INVALID","Fatura kalemi, fiyat referansı ve kapsam teyidi açıklaması gerekli."),422);}
+  const loaded=await loadCaseReferences(c,a.tenant,caseId,now);
+  if(loaded.error)return c.json(err(loaded.error,"Fiyat geçmişi doğrulanamadı."),loaded.error==="PRICING_CASE_NOT_FOUND"?404:409);
+  if(!loaded.canonical||!loaded.model)return c.json(err("PRICING_MODEL_REVIEW","Firma/model bağı doğrulanamadı."),409);
+  const refs=loaded.data.references.filter(r=>r.reference?.evidenceId===b.referenceEvidenceId);
+  if(refs.length!==1)return c.json(err("PRICING_REFERENCE_REVIEW","Güncel fiyat referansı bulunamadı."),409);
+  const d=await loadModel360DocumentAudit(c.env.DB,a.tenant,text(loaded.job.model_id),loaded.model);
+  const lines=d.invoicePricing.filter(r=>r.documentId===b.documentId&&r.lineId===b.lineId),sources=d.rows.filter(r=>r.document_id===b.documentId&&r.line_id===b.lineId);
+  if(lines.length!==1||sources.length!==1)return c.json(err("PRICING_LINE_REVIEW","Kesin model-fatura kalemi bulunamadı."),409);
+  let result;
+  try{result=calculateInvoiceReview(loaded.job,refs[0],lines[0]);}catch{return c.json(err("PRICING_LINE_REVIEW","Fiyat ve belge kalemi karşılaştırılabilir değil."),409);}
+  if(result.referenceScaled!==b.expectedReference||result.actualScaled!==b.expectedActual||result.quantity!==b.expectedQuantity)return c.json(err("PRICING_INVOICE_STALE","Kaynak fiyat veya miktar değişmiş; yeniden inceleyin."),409);
+  const source=sources[0],assetId=text(source.xml_file_asset_id);
+  const asset=await c.env.DB.prepare("SELECT id,sha256 FROM file_hub_assets WHERE main_company_slug=? AND id=? AND UPPER(status)='AVAILABLE'").bind(a.tenant,assetId).first<Row>();
+  const hash=text(asset?.sha256).toLowerCase();
+  if(!/^[0-9a-f]{64}$/.test(hash))return c.json(err("PRICING_XML_REVIEW","Mevcut XML arşivinin hash kaydı doğrulanamadı."),409);
+  const note=text(b.sourceNote),snapshot={source:"HISTORICAL_MANUAL_REVIEW",caseId,document:lines[0],reference:refs[0].reference,scope:result.scope,xmlAssetId:assetId,xmlSha256:hash,documentVersion:source.document_updated_at,lineVersion:source.line_updated_at,reviewedBy:a.actor,note};
+  const payload=JSON.stringify(snapshot),digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(payload))),x=>x.toString(16).padStart(2,"0")).join("");
+  const id=crypto.randomUUID();
+  await c.env.DB.prepare("INSERT INTO pricing_invoice_review_records(main_company_slug,id,case_id,document_id,line_id,reference_evidence_id,xml_asset_id,xml_sha256,scope_key,quantity,currency,reference_scaled,actual_scaled,unit_delta_scaled,total_delta_scaled,source_digest,snapshot_json,reviewed_by,reviewed_at,source_note) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM accounting_documents d JOIN accounting_document_lines l ON l.main_company_slug=d.main_company_slug AND l.document_id=d.id JOIN file_hub_assets f ON f.main_company_slug=d.main_company_slug AND f.id=d.xml_file_asset_id WHERE d.main_company_slug=? AND d.id=? AND l.id=? AND d.deleted_at IS NULL AND d.updated_at=? AND l.updated_at=? AND d.xml_file_asset_id=? AND LOWER(f.sha256)=? AND UPPER(f.status)='AVAILABLE') ON CONFLICT(main_company_slug,document_id,line_id) DO NOTHING").bind(a.tenant,id,caseId,b.documentId,b.lineId,result.referenceEvidenceId,assetId,hash,JSON.stringify(result.scope),result.quantity,result.currency,result.referenceScaled,result.actualScaled,result.unitDeltaScaled,result.totalDeltaScaled,digest,payload,a.actor,now,note,a.tenant,b.documentId,b.lineId,source.document_updated_at,source.line_updated_at,assetId,hash).run();
+  const stored=await c.env.DB.prepare("SELECT id,case_id,source_digest,quantity,currency,reference_scaled,actual_scaled,unit_delta_scaled,total_delta_scaled,reviewed_at FROM pricing_invoice_review_records WHERE main_company_slug=? AND document_id=? AND line_id=?").bind(a.tenant,b.documentId,b.lineId).first<Row>();
+  if(!stored||stored.case_id!==caseId||stored.source_digest!==digest)return c.json(err("PRICING_INVOICE_REVIEW_CONFLICT","Kalem değişmiş veya daha önce başka bir kontrol kaydına bağlanmış."),409);
+  return c.json({ok:true,data:{...stored,source:"HISTORICAL_MANUAL_REVIEW"}});
  });
 
  const route="/api/muhasebe/company-contacts/:companyId/:contactId/authority";
