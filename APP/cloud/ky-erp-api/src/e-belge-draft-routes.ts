@@ -1,3 +1,4 @@
+import {draftReviewPredicate,draftFamilyPredicate,safeDraftListRow} from "./e-belge-draft-review.ts";
 import {buildSourceInvoiceDraft,fullSourceInvoiceGuard} from "./e-belge-batch-draft.ts";
 import {readAutomationHealth} from "./e-belge-automation-health.ts";
 import {activeIsnetTemplate} from "./isnet-company-template";
@@ -415,17 +416,17 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
     const kind=kindOf(c.req.query("kind"));if(!kind)return c.json(err("INVALID_KIND","Belge türü seçin."),400);
     const page=Math.min(100000,Math.max(1,Math.trunc(Number(c.req.query("page"))||1)));
     const state=clean(c.req.query("state")).toUpperCase()||"ACTIVE";
-    if(!["ACTIVE","DRAFT","CHECKED","CANCELLED"].includes(state))return c.json(err("INVALID_STATE","Taslak durumu geçersiz."),400);
+    if(!["ACTIVE","DRAFT","CHECKED","CANCELLED","REVIEW_REQUIRED"].includes(state))return c.json(err("INVALID_STATE","Taslak durumu geçersiz."),400);
     const family=clean(c.req.query("family")).toUpperCase()||"ALL";
     if(!["ALL","EINVOICE","ARCHIVE"].includes(family)||(kind!=="INVOICE"&&family!=="ALL"))return c.json(err("INVALID_FAMILY","Taslak ailesi geçersiz."),400);
-    const clause=(state==="ACTIVE"?"state IN ('DRAFT','CHECKED')":"state=?")+(family==="ARCHIVE"?" AND json_extract(payload,'$.scenario')='EARSIVFATURA'":family==="EINVOICE"?" AND COALESCE(json_extract(payload,'$.scenario'),'')<>'EARSIVFATURA'":"");
-    const args=state==="ACTIVE"?[a.tenant,kind]:[a.tenant,kind,state];
+    const clause=(state==="ACTIVE"?"state IN ('DRAFT','CHECKED')":state==="REVIEW_REQUIRED"?draftReviewPredicate:"state=?")+draftFamilyPredicate(family);
+    const args=state==="ACTIVE"||state==="REVIEW_REQUIRED"?[a.tenant,kind]:[a.tenant,kind,state];
     const [result,count]=await Promise.all([
       c.env.DB.prepare("SELECT "+select+" FROM accounting_document_drafts WHERE main_company_slug=? AND kind=? AND "+clause+" ORDER BY updated_at DESC,id LIMIT 50 OFFSET ?").bind(...args,(page-1)*50).all<Row>(),
       c.env.DB.prepare("SELECT COUNT(*) n FROM accounting_document_drafts WHERE main_company_slug=? AND kind=? AND "+clause).bind(...args).first<Row>()
     ]);
     c.header("Cache-Control","no-store");
-    return c.json({ok:true,data:{mainCompanySlug:a.tenant,items:(result.results||[]).map(unpack),total:Number(count?.n||0),page,pageSize:50}});
+    return c.json({ok:true,data:{mainCompanySlug:a.tenant,items:(result.results||[]).map(safeDraftListRow),total:Number(count?.n||0),page,pageSize:50}});
   });
   app.post(base,async c=>{
     const body=await c.req.json<Row>().catch(()=>null);

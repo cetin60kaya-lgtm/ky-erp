@@ -1140,7 +1140,7 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
     {["INVOICE","DISPATCH"].includes(operationModal)&&<EBelgeDraftWorkspace key={mainCompanySlug+operationModal} activeMainCompany={activeMainCompany} kind={operationModal} family={operationModal==="INVOICE"?"EINVOICE":"ALL"} actionContext={draftRequest} onWorkspaceClose={()=>{setOperationModal("");void refreshCurrent()}}/>}
     </div></section></div>}
 
-    {view === "incoming-dispatches" && <IncomingDispatchBillingWorkspace key={mainCompanySlug} onConvertIncomingDispatch={row=>openModule?.("e-belge",{tabKey:"irsaliye-taslaklari",actionContext:{createDraft:true,dispatchSource:{partyId:row.companyId,documentId:row.id}}})} onConvertOutgoingDispatch={(row,candidate)=>openModule?.("e-belge",{tabKey:"fatura-taslaklari",actionContext:{createDraft:true,fromDispatch:true,dispatchSource:{partyId:row.companyId,documentId:candidate.documentId}}})}
+    {view === "incoming-dispatches" && <IncomingDispatchBillingWorkspace key={mainCompanySlug} onOpenReviewDrafts={()=>openModule?.("e-belge",{tabKey:"fatura-taslaklari",actionContext:{draftState:"REVIEW_REQUIRED"}})} onConvertIncomingDispatch={row=>openModule?.("e-belge",{tabKey:"irsaliye-taslaklari",actionContext:{createDraft:true,dispatchSource:{partyId:row.companyId,documentId:row.id}}})} onConvertOutgoingDispatch={(row,candidate)=>openModule?.("e-belge",{tabKey:"fatura-taslaklari",actionContext:{createDraft:true,fromDispatch:true,dispatchSource:{partyId:row.companyId,documentId:candidate.documentId}}})}
       activeMainCompany={activeMainCompany} actionContext={moduleActionContext}
       onOpenDocument={documentId => {setAutoPdfDocumentId(String(documentId));setSelectedId(String(documentId));}} />}
 

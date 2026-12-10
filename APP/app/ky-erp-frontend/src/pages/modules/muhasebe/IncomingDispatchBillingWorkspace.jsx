@@ -21,7 +21,7 @@ const roleName = role => ({
   UNCLASSIFIED: "Cari türü belirlenmemiş",
 }[role] || "Cari türü kontrolü");
 
-export default function IncomingDispatchBillingWorkspace({ activeMainCompany, onOpenDocument, actionContext, onConvertIncomingDispatch, onConvertOutgoingDispatch }) {
+export default function IncomingDispatchBillingWorkspace({ activeMainCompany, onOpenDocument, actionContext, onConvertIncomingDispatch, onConvertOutgoingDispatch, onOpenReviewDrafts }) {
   const [data, setData] = useState({ loading: true, error: "", rows: [], summary: {}, truncated: false });
   const [filter, setFilter] = useState("CUSTOMER_ACTIVE");
   const [search, setSearch] = useState("");
@@ -101,7 +101,7 @@ export default function IncomingDispatchBillingWorkspace({ activeMainCompany, on
     </label>
     {data.error && <div className="idb-error" role="alert"><AlertTriangle size={16}/> {data.error}</div>}
     {data.truncated && <div className="idb-warning">Son 2.000 gelen irsaliye kontrol edildi. Daha eski kayıtlar bu sayımda bulunmayabilir.</div>}
-    {batch&&<EBelgeBatchDraft key={slug} slug={slug} candidates={batch} onClose={()=>{setBatch(null);void refresh()}}/>}
+    {batch&&<EBelgeBatchDraft key={slug} slug={slug} candidates={batch} onOpenReviewDrafts={onOpenReviewDrafts} onClose={()=>{setBatch(null);void refresh()}}/>}
     {partial && <IsnetPartialWorkflow key={slug+":"+partial.id} row={partial} slug={slug} onClose={()=>setPartial(null)}/>}
     {data.loading ? <p className="idb-loading">Fatura bağları kontrol ediliyor…</p> :
       <div className="idb-scroll"><table>
