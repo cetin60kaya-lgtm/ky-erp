@@ -408,8 +408,22 @@ registerCanonicalDispatchControlRoutes(shell);
 shell.use("/api/auth/*", async (c, next) => {
   c.header("X-KYERP-Auth-Version", AUTH_VERSION);
   c.header("Cache-Control", "no-store, no-cache, must-revalidate");
+  const started = Date.now();
+  const path = c.req.path;
+  // Fixed route labels only: no raw paths containing challenge identifiers,
+  // query parameters, account identifiers, authorization headers or bodies.
+  const operation = path === "/api/auth/login" ? "login"
+    : path === "/api/auth/mfa/verify" ? "mfa"
+    : /^\/api\/auth\/phone-approval\/[^/]+\/(status|code|resend|fallback)$/.test(path) ? "phone_" + path.split("/").pop()
+    : /^\/api\/auth\/approval\/[^/]+\/status$/.test(path) ? "manager_status"
+    : path === "/api/auth/refresh" || path === "/api/auth/refresh/commit" ? "refresh"
+    : path.startsWith("/api/auth/browser-session/") ? "browser_session" : "";
   await next();
   await rewriteJsonResponse(c, sanitizeAuthPayload);
+  const elapsedMs = Date.now() - started;
+  if (operation && c.req.method !== "OPTIONS" && (c.res.status >= 400 || elapsedMs >= 1500 || operation === "login")) {
+    console.info(JSON.stringify({ event: "ky_auth_transport", operation, requestId: c.get("requestId"), status: c.res.status, elapsedMs }));
+  }
 });
 
 // Kullanıcı yetki ekranında owner olmayan hesaba ADMIN izni kalıcılaştırılmaz.

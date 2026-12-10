@@ -1,5 +1,32 @@
 # KY ERP — GÜNCEL DEVAM + YAPILAN İŞLER ANA KAYNAĞI
 
+## 10.12.2026 — KYERP PRO R05 / tek kullanıcı ve modül görünürlüğü
+
+- R04 canlı: kaynak 566b28ecabfe43ef73b416413e03cc9bae133436, run 48484481708 SUCCESS; API d2adaf71-8d7e-4f11-bf57-188ad3c8d848, Security host 16f7f312-1a66-4a9b-8c23-d91dbe7f5bfc. Bağımsız API health true ve PRO landing erişimi doğrulandı.
+- #869 merge d887d2750224aa599a877c9f701d18dd2340f4ff; son CI 48488225849 SUCCESS; frontend 333+6, Worker 1562+18 yerel entegrasyon, her iki dry-run başarılı. İlk 48488043670 Worker sözleşme testi eski konum nedeniyle FAIL, güncel ortak kaynağa bağlandı. AppV3 ve PRO ortak rol/sekme projeksiyonu, company admin/denetim kısıtları, Sentinel yetkisi ve oturum scope temizliği; iki hedefli giriş dock. Mevcut sunucu yetkileri, PWA kimliği, cihaz ve iş verileri değişmez.
+- Eşzamanlı #866 muhasebe PR merge 26109ea9e89174692d6bed30d2ba25c7b3487f76; CI 48487802274 SUCCESS. #869 sonrası sekiz dosyalık muhasebe kapsamı, çakışma yok. Mevcut Security host yayınında yeni canonical HEAD korunur; canlı kanıtı ayrı.
+- #857 platform health/MCP ayrı taslak ve birleştirme çakışmalı; bağımsız kapsam ve açık kabul kapıları korunur. Gerçek cihaz, tüm modül saha matrisi, native paketler, Cloudflare hesap yetkisi ve sunucu Passkey açık. Ücret/migration/üretim veri değişikliği yok.
+
+## 10.12.2026 — KYERP PRO R04 / onay merkezi seri ve hızlı yenileme
+
+- R03 canlı yayın kanıtı: kaynak 46d5785ca618214a6ed7878251257de6391981a8, run 48483787999 SUCCESS; API 8910710f-fdef-4d94-9b5e-83e5e0841b15, Security host fe4d5ae9-ac2b-4ae2-981c-a351ca284115. Canlı PC kurulum metni, workspace=1 ERP güvenli giriş ve API health true doğrulandı.
+- #868 merge 4d75991e3d6da72146f08a7d5b57ff2d48768a24; CI 48484213586 SUCCESS: frontend 330+6, Worker 1562+18 yerel entegrasyon; iki build/dry-run başarılı. R04 salt okunur güvenlik sorgularında single-flight/coalesced trailing read, onay kuyruğu önceliği, bağımsız ek sorgular paralel, firma seçimi için request sequence. Online/visibility/decision push wake. İmzalı karar ve güvenilir cihaz protokolü korunur. Mevcut Security Canonical Final Deploy bir kez tetiklenir; canlı R04 teyidi ayrı.
+- Fiziksel cihaz, gerçek yetkili firma ve modül işlemleri, native paket, merkezi MCP/WAF ayarları ve Passkey sunucu entegrasyonu hâlâ ayrı kabul/geliştirme. Yeni ücretli sistem, cihaz silme, migration veya işletme kaydı değişikliği yok.
+
+## 10.12.2026 — KYERP PRO R03 / güvenli giriş ve masaüstü kurulum
+
+- R02 özel Security host yayın kanıtı: run 48333430697 SUCCESS, API a430a8e0-bec7-46ce-8e53-fe5547a8445a, Security host b78cf81b-4b75-4451-9124-df0f6cbbd0b3. Canlı manifest orientation any, id/scope/start_url /guvenlik/ korunuyor.
+- #864 merge 16383a3ff0bd47fdbe10123b9478a2651e78d2a1, son CI 48481361600 SUCCESS, Worker ve Pages build SUCCESS. İlk 48334216550 eski sözleşme testi hatası giderildi. Telefon durumu/kod/resend/fallback sıralı, 5xx ayrımı, unmount guard; kullanılmış onay yeniden oynatılmaz.
+- #867 merge 0659b7bc2f4d28005ada2cd31f2614b51cc6c46c, CI 48481664265 SUCCESS, Pages SUCCESS. R03 Windows/macOS PWA kurulum düğmesi, normal ERP başlangıcı ve iPad ayrımı. Mevcut canonical uygulama kimliği ve telefon eşlemesi korunur. Özel Security host eski R02 ekranını sunduğu için mevcut release trigger kullanılır; canlı R03 kanıtı ayrı.
+- Fiziksel PC/Android/iPhone/iPad kurulum ve bildirim, KYGRAFİK/PDKS gerçek istemci kabulü, tüm modüllerin rol/firma/ekran matrisi, WAF/MCP hesap yetkisi ve Passkey ek geliştirme açık. Native EXE/APK/IPA üretilmedi; ücret, migration, hesap sıfırlama veya işletme verisi değişikliği yok.
+
+## 09.12.2026 — KYERP PRO R02 / ortak cihaz platformu ve giriş dayanıklılığı
+
+- Kullanıcı kararı: PC, Android/iOS telefon ve tablet, web sitesi, KYGRAFİK ve PC PDKS tek canonical kimlik/tenant/API/D1/File Hub üzerinden uyumlu çalışacak; mevcut PWA kimliği, cihaz eşleşmeleri ve imzalı güvenlik protokolü korunacak. Yeni ücretli hizmet, paralel veri kaynağı veya bağımsız güvenlik motoru açılmayacak.
+- #861 merge b5a5302fe5852b6da105fd1b0261c6bda1397fb4; CI 48329467425 başarılı (Worker 1562/1562, yerel auth integration 18/18), Pages ve Worker build checks SUCCESS. Push teslimi ve onay ayrı; eşzamanlı/iptal edilmiş cihaz koruması, tek uçuş ve gecikme ölçümü. Gerçek telefon/Windows kabulü ve kayıp tüketilmiş onay oturum teslimi için güvenli iki aşama açık. Cloudflare WAF/MCP hesap erişimi/Passkey ayrı kabul.
+- #863 merge b742913dbc80406c38ca8ef0a4d18a2ee9c621de; CI 48331515054 SUCCESS. R02 adaptive PRO, manifest orientation any; cihaz kimliği, start_url, scope ve güvenlik protokolü değişmedi. Ortalı modül modalı, görünür sekme ve rota, tablet/PC yerleşimi, güvenli alan/dock. #862 sonrasında canonical HEAD 8c87935f; #862 CI 48330701592 SUCCESS. Canlı read-only kontrol: API ok=true, web ve PRO erişilebilir; Security host hâlâ eski portrait-primary manifest sunuyordu. Mevcut özel Security Canonical Final Deploy tetikleyicisi yalnız bir kez kullanılır; ayrı host yayını, R02 manifest ve gerçek cihaz kabulü kanıtlanmadan tam canlı denmez.
+- Kalan kabul: her modülün 360/390/768/1024/1440 ekran ve rol/firma işlem matrisi; fiziksel Windows/Android/iPhone/iPad kurulum ve bildirim; native EXE/APK/iOS mağaza paketi üretilmedi. PDKS/KYGRAFİK aktif istemcileri ayrı doğrulanır. Bu çalışma gerçek iş kaydı, migration, resmî gönderim, kullanıcı/cihaz sıfırlama veya ücret değişikliği yapmaz.
+
 ## 09.12.2026 — Fatura günlük kullanım önceliği (R01/R02)
 
 - Kullanıcı kararı: normal TRY SATIS e-Fatura ve e-İrsaliye günlük işlem akışına öncelik verilir; özel tevkifat/istisna, bedelsiz numune/sakat, henüz doğrulanmamış e-Arşiv gönderimi ve diğer desteklenmeyen senaryolar İşNet üzerinden yürütülür. Mevcut ortak File Hub/XML mutabakatı kullanılır; belirsiz veya gönderilmiş ERP taslağı için İşNet'te yeniden belge oluşturulmaz. Özel işlemler genel fatura kullanımını bekletmez.

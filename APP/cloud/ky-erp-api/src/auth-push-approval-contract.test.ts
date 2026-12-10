@@ -267,7 +267,7 @@ test("Security PWA opens approvals first and foregrounds only newly arriving req
 test("phone approval polling never clears a partially typed KY Security code",()=>{
   assert.match(login,/function applyResponse\(response, options = \{\}\)/);
   assert.match(login,/if \(!options\.preserveCode\) setCode\(""\)/);
-  assert.match(login,/preserveCode: nextStage === "PHONE_APPROVAL_PENDING"/);
+  assert.match(login,/if \(nextStage === "PHONE_APPROVAL_PENDING"\) \{[\s\S]*?return;/);
   assert.match(login,/aria-label="KY Güvenlik 6 haneli giriş kodu"/);
 });
 
@@ -292,4 +292,47 @@ test("Security PWA continuously foreground-syncs pending approvals and repairs r
   assert.match(securityWorker,/broadcast\("KYERP_SECURITY_PUSH_WAKE"\).*showNotification/s);
   assert.match(securityWorker,/renotify:true/);
   assert.match(securityWorker,/silent:false/);
+});
+
+test("slow Web Push is detached only after the same phone challenge is persisted", () => {
+  const section = push.slice(push.indexOf("export async function startPhoneApprovalChallenge"), push.indexOf("export async function phoneApprovalFromRequest"));
+  assert.ok(section.indexOf("await storePut(c, PHONE_SCOPE") < section.indexOf("executionCtx.waitUntil"));
+  assert.match(section, /pushDeliveryPending: true/);
+  assert.match(section, /pushDelivered: sent > 0/);
+  assert.match(securityCore, /signal: AbortSignal\.timeout\(5000\)/);
+  assert.match(login, /flow\.pushDeliveryPending \? "Telefon onayı hazır"/);
+});
+test("phone status, code, resend and fallback share an exclusive approval action", () => {
+  const reliability = repoFile("APP/app/ky-erp-frontend/src/lib/authApprovalReliability.js");
+  assert.match(authContext, /runAuthOnce\(`PHONE-STATUS:\$\{phoneApprovalId\}`/);
+  assert.match(login, /state\.busy \|\| state\.settled \|\| state\.actionBusy/);
+  assert.match(login, /state\.pollDone = new Promise/);
+  assert.match(login, /state\.pollDone = null;\s*finishPoll\(\);/);
+  assert.match(reliability, /state\.actionBusy = true/);
+  assert.match(reliability, /if \(state\.pollDone\) await state\.pollDone/);
+  assert.match(reliability, /if \(isCurrent\(\)\) return true/);
+  for (const [start,end] of [["resendPhoneApprovalNotification","handleSecurityLoginCode"],["handleSecurityLoginCode","switchToAuthenticator"],["switchToAuthenticator","refreshApproval"]]) {
+    const action = login.slice(login.indexOf("async function "+start),login.indexOf("async function "+end));
+    assert.match(action,/await beginPhoneAction\(state, isCurrent\)/);
+    assert.match(action,/state\.actionBusy = false/);
+  }
+  assert.match(login, /await refreshPhoneApproval\(\);/);
+  assert.match(login, /if \(!isCurrent\(\) \|\| !response\) return;/);
+  assert.match(policy, /approval\.status === "APPROVED" && !approval\.consumedAt/);
+});
+
+test("late push delivery cannot restore an old device or overwrite a rotated endpoint", () => {
+  const outcome = securityCore.slice(securityCore.indexOf("async function recordSecurityPushOutcome"), securityCore.indexOf("export async function sendSecurityWake(c"));
+  assert.match(outcome, /trustedDeviceIsRetired\(current\) \|\| current\.isActive === false/);
+  assert.match(outcome, /text\(current\.deviceTokenHash\) !== text\(sentDevice\.deviceTokenHash\)/);
+  assert.match(outcome, /pushEndpointOf\(current\) !== pushEndpointOf\(sentDevice\)/);
+  assert.match(outcome, /WHERE id=\? AND scope=\? AND data=\?/);
+  assert.doesNotMatch(outcome, /saveSecurityDevice\(/);
+});
+test("phone push delivery changes advisory fields only, not the decision or factor expiry", () => {
+  const outcome = push.slice(push.indexOf("async function recordPhonePushDelivery"), push.indexOf("export async function startPhoneApprovalChallenge"));
+  assert.match(outcome, /json_set\(data,'\$\.pushDeliveryState',\?,'\$\.pushDeliveryUpdatedAt',\?\)/);
+  assert.match(outcome, /json_extract\(data,'\$\.status'\)='PENDING'/);
+  assert.match(policy, /const pushDeliveryPending = delivery === "PENDING"/);
+  assert.match(policy, /if \(!\(await cancelPhoneApproval\(c, approval\.id\)\)\)/);
 });

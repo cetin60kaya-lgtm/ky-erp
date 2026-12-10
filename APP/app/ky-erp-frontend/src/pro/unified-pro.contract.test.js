@@ -27,9 +27,9 @@ test("full canonical modules are compiled and served on the same Security Worker
  const registry=read("src/app/moduleRegistry.js");
  const app=read("src/AppV3.jsx");
  assert.match(main,/import\("\.\.\/AppV3\.jsx"\)/);
- assert.match(main,/MODULES,getModuleTabs/);
+ assert.match(main,/getModuleTabs/);
  assert.match(main,/module\.key,tab\[0\]/);
- assert.match(main,/hasModule\(m\.permissionKey/);
+ assert.match(main,/useCanonicalModuleNavigation/);
  assert.match(main,/AuthProvider/);
  assert.match(main,/LoginPage/);
  assert.match(registry,/export function getModuleTabs/);
@@ -55,8 +55,9 @@ test("build gets a second ENTRY, not a second installable APP",()=>{
 test("owner and restricted company roles use canonical module RBAC and no client-only elevation",()=>{
  const main=read("src/pro/main.jsx");
  assert.match(main,/OWNER_ROLES/);
- assert.match(main,/hasModule/);
- assert.match(main,/MODULES\.filter/);
+ assert.match(main,/navigation\.visibleModules/);
+ assert.match(main,/<AppV3 navigation=\{navigation\}/);
+ assert.match(read("src/app/roleModuleNavigation.js"),/hasModule\(item\.permissionKey\)/);
  assert.doesNotMatch(main,/localStorage\.setItem\("role"|ownerControlAuthorized\s*=\s*true/);
  assert.match(read("src/context/AuthContext.jsx"),/MODULE_KEYS/);
  assert.match(read("src/AppV3.jsx"),/visibleModules/);
