@@ -43,10 +43,12 @@ test("Model belge XML/PDF okuma yetkiye ve gerçek asset ilişkisine bağlıdır
  assert.match(source,/Cache-Control":"private, no-store"/);
  assert.match(source,/X-Content-Type-Options":"nosniff"/);
 });
-test("File Hub aktarımı gelen-giden fatura-irsaliye/model adlarına göre, eski dosyaları taşımadan düzenlenir",()=>{
+test("File Hub aktarımı sabit belge kimliğiyle tek klasör, eski dosyaları taşımadan düzenlenir",()=>{
  assert.match(archive,/buildEBelgeArchiveRelativePath/);
- assert.match(archive,/archiveModelNames/);
- assert.match(archive,/json_store/);
+ assert.doesNotMatch(archive,/archiveModelNames/);
+ assert.match(archive,/documentIdentity:/);
+ assert.match(archive,/ARCHIVE_SIBLING_AMBIGUOUS/);
+ assert.match(archive,/ARCHIVE_TARGET_CHANGED/);
  assert.match(archive,/d\.direction,d\.raw_metadata/);
  assert.match(archive,/noOverwrite:upper\(target\.provider_type\)==="GOOGLE_DRIVE"/);
  assert.match(archive,/await archiveRelative\(c,slug,job,target,ts\)/);
