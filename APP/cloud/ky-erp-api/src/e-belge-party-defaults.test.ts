@@ -26,3 +26,16 @@ test("new shared workflow profiles have required delivery method and bounded cap
  const full={version:"v1",profiles:Array.from({length:50},(_,i)=>({id:String(i),companyId:String(i),isDefault:true}))};
  assert.throws(()=>replacePartyDefault(full,"a","v1",defaults,"v2","new"),/INVALID/);
 });
+test("empty and whitespace profile delivery addresses use the verified customer fallback; stored override remains separate",()=>{
+ for(const companyId of ["a",""]){
+  for(const address of ["","  ",undefined]){
+   const raw={version:"v1",profiles:[{id:"profile",companyId,isDefault:true,deliveryAddress:address}]};
+   const view=partyDefaultsView(raw,"a",logistics);assert.equal(view.defaults.deliveryAddress,"Address");assert.equal(view.profileDeliveryAddress,"");
+  }
+ }
+ const next=replacePartyDefault({},"a","",{...partyDefaultsView({},"a",logistics).defaults,deliveryAddress:""},"v1","new");
+ assert.equal(next.profiles[0].deliveryAddress,"");assert.equal(partyDefaultsView(next,"a",logistics).defaults.deliveryAddress,"Address");
+ const override=replacePartyDefault(next,"a","v1",{...partyDefaultsView(next,"a",logistics).defaults,deliveryAddress:"Alternative"},"v2","new");
+ assert.equal(partyDefaultsView(override,"a",logistics).defaults.deliveryAddress,"Alternative");
+ assert.equal(partyDefaultsView(override,"a",logistics).profileDeliveryAddress,"Alternative");
+});
