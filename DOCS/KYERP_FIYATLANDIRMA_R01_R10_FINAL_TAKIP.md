@@ -134,3 +134,6 @@
 
 ## R05 Excel kaynak hücresi bağlantısı — 10.12.2026
 - Mevcut Microsoft XLSX byte okuyucu ortak helper. Kullanıcının seçtiği sheet/fiziksel satır/hücre tekrar Graph GET ile okunur; SHA-256, kesin müşteri/model/PLM/varyant/operasyon/adet, tenant/mailbox/LinkEntity ve Muhasebe yazma yetkileri. Mevcut mail_relations PRICING_CASE kaydına aday bağlantı; aynı ek/satır/hücre başka işe bağlanamaz, değişen hash inceleme. Provider dosyası/okundu/fiyat/onay değişmez. Bir sentetik workbook cell testi eklendi; gerçek Graph/HTTP pilotu açık. Yeni bağımlılık/migration yok.
+
+## R09 geçici sade teklif tablosu — 10.12.2026
+- Kullanıcıyla müşteri nihai tasarım kararı açık. Bu yüzden mevcut fiyat işlerinden aynı firma için seçilen taslakları (30 satır) server allowlist ile sade model/PLM, renk, teknik, adet/birim, fiyat/para, KDV tablosuna projekte eden salt okunur GET ve hızlı önizleme/kopyalama eklendi. Çift kapsam, farklı firma ve kaynağı değişmiş/geçersiz model reddedilir. İç hedef fiyat/kâr/kişi/not/geçmiş yok; kopyada formula injection engeli, resmî teklif/onay/gönderim yok. 2 Worker ve 1 frontend test eklendi; CI bekler. Nihai müşteri şablonu ve gönderim onayı ayrı kullanıcı kararı.

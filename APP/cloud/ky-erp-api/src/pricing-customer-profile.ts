@@ -3,7 +3,7 @@
 import {readPriceAmount} from "./pricing-domain.ts";
 export type CustomerQuoteLineInput = {
   model: string; plm?: string; variant?: string; specification: string;
-  quantity: number; unit: "PIECE"|"SET"|"JOB"|"PANEL";
+  quantity: number; unit: "PIECE"|"SET"|"POSITION"|"JOB"|"PANEL";
   amount: string; currency: string; tax: "INCLUDED"|"EXCLUDED";
   publicNote?: string;
 };
@@ -13,7 +13,7 @@ function requireText(value:string){
 }
 export function customerQuoteLine(line:CustomerQuoteLineInput){
   if(!Number.isSafeInteger(line.quantity)||line.quantity<=0||
-    !["PIECE","SET","JOB","PANEL"].includes(line.unit)||
+    !["PIECE","SET","POSITION","JOB","PANEL"].includes(line.unit)||
     !/^[A-Z]{3}$/.test(line.currency)||
     !["INCLUDED","EXCLUDED"].includes(line.tax))throw new Error("QUOTE_SCOPE_UNCONFIRMED");
   const price=readPriceAmount(line.amount);

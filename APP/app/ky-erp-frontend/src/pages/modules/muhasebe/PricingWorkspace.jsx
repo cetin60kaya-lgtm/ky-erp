@@ -8,6 +8,7 @@ import PricingVerbalReview from "./PricingVerbalReview.jsx";
 import PricingMailCandidateLink from "./PricingMailCandidateLink.jsx";
 import PricingCaseSources from "./PricingCaseSources.jsx";
 import PricingXlsxAttachments from "./PricingXlsxAttachments.jsx";
+import PricingQuotePreview from "./PricingQuotePreview.jsx";
 const base="/muhasebe/pricing";
 const unwrap=r=>r?.data?.data??r?.data??r;
 const arr=r=>Array.isArray(r)?r:[];
@@ -145,8 +146,8 @@ function PricingTenantWorkspace({tenant}){
   }
   const change=(key,value)=>setDraft(v=>({...v,[key]:value}));
   return <section className="prw">
-    <nav className="prw-actions" aria-label="Fiyatlandırma sekmeleri"><button type="button" aria-pressed={tab==="jobs"} onClick={()=>setTab("jobs")}>Fiyat İşleri ve Geçmiş</button><button type="button" aria-pressed={tab==="mail"} onClick={()=>setTab("mail")}>Mail Kaynakları</button></nav>
-    {tab==="mail"?<MailSources tenant={tenant}/>:<section className="prw-panel">
+    <nav className="prw-actions" aria-label="Fiyatlandırma sekmeleri"><button type="button" aria-pressed={tab==="jobs"} onClick={()=>setTab("jobs")}>Fiyat İşleri ve Geçmiş</button><button type="button" aria-pressed={tab==="mail"} onClick={()=>setTab("mail")}>Mail Kaynakları</button><button type="button" aria-pressed={tab==="quote"} onClick={()=>setTab("quote")}>Hızlı Teklif Tablosu</button></nav>
+    {tab==="mail"?<MailSources tenant={tenant}/>:tab==="quote"?<PricingQuotePreview tenant={tenant} jobs={rows}/>:<section className="prw-panel">
     <p>Ön çalışma: taslak fiyat ve geçmiş. Onay, atama, resmî belge ve otomatik mail işlemleri bu ekranda açık değildir.</p>
     {error?<p role="alert">{error}</p>:null}{notice?<p role="status">{notice}</p>:null}
     <div className="prw-actions"><input aria-label="Model, firma veya sipariş ara" value={query} onChange={e=>setQuery(e.target.value)} placeholder="Model / firma / sipariş"/><button type="button" disabled={busy||!tenant} onClick={()=>void refresh(query)}>Ara / Yenile</button><button type="button" disabled={busy||!tenant} onClick={openNew}>+ Fiyat işi</button></div>

@@ -9,6 +9,7 @@ import {appendVerbalDecision,type VerbalInput} from "./pricing-verbal-store.ts";
 import {resolveVerbalParties,type PartySelection} from "./pricing-verbal-parties.ts";
 import {directory} from "./company-contact-routes";
 import {projectCompanyContacts} from "./company-contact-directory.ts";
+import {draftCustomerQuote} from "./pricing-quote-preview.ts";
 type Env={Bindings:Cloudflare.Env;Variables:{requestId:string}};
 type Ctx=Context<Env>;
 const base="/api/muhasebe/pricing";
@@ -84,6 +85,17 @@ export function registerPricingRoutes(app:Hono<Env>){
         return c.json({ok:true,data});
       }catch(e){if(e instanceof Error&&/^(?:PRICE_EVIDENCE_INCOMPLETE|PRICE_AMOUNT_INVALID|PRICE_DECISION_EVIDENCE_INCOMPLETE|PRICE_DECIDER_MISSING|PRICE_GIVER_MISSING|PRICE_GIVER_SCOPE_MISMATCH|PRICE_DECIDER_SCOPE_MISMATCH|VERBAL_EVIDENCE_KIND_MISMATCH)$/.test(e.message))throw new PricingStoreError(e.message);throw e;}
     }catch(e){return handled(c,e);}
+  });
+
+  // Read-only customer quote projection: explicit event selection, no send or draft-provider call.
+  app.get(base+"/quote-preview",async c=>{
+    const a=await access(c);if(a.response)return a.response;
+    const ids=text(c.req.query("events")).split(",").filter(Boolean);
+    if(!ids.length||ids.length>30||new Set(ids).size!==ids.length||ids.some(id=>!/^[A-Za-z0-9_-]{1,200}$/.test(id)))return c.json(error("QUOTE_SELECTION_INVALID"),400);
+    const rows=await c.env.DB.prepare("SELECT e.*,p.id job_id,p.customer_id,p.model_id,p.variant_key,p.operation_key,m.model_name,m.model_code,co.name company_name FROM pricing_events e JOIN pricing_cases p ON p.main_company_slug=e.main_company_slug AND p.id=e.case_id JOIN model_records m ON m.main_company_slug=p.main_company_slug AND m.id=p.model_id AND m.deleted_at IS NULL JOIN companies co ON co.main_company_slug=p.main_company_slug AND co.id=p.customer_id AND co.deleted_at IS NULL AND co.is_active=1 WHERE e.main_company_slug=? AND e.id IN ("+ids.map(()=>"?").join(",")+") AND e.source_kind='USER' AND e.kind='DRAFT' AND COALESCE(NULLIF(TRIM(m.company_id),''),NULLIF(TRIM(m.customer_id),''))=p.customer_id AND (NULLIF(TRIM(m.company_id),'') IS NULL OR NULLIF(TRIM(m.customer_id),'') IS NULL OR m.company_id=m.customer_id)").bind(a.tenant,...ids).all<Record<string,unknown>>();
+    if(rows.results.length!==ids.length)return c.json(error("QUOTE_SELECTION_REVIEW"),409);
+    try{return c.json({ok:true,data:draftCustomerQuote(ids.map(id=>rows.results.find(r=>r.id===id)!))});}
+    catch{return c.json(error("QUOTE_SCOPE_REVIEW"),409);}
   });
 
   // Real canonical model identities only. No automatic new model or order creation.
