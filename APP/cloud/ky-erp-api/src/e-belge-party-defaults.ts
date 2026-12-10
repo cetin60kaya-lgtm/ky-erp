@@ -23,7 +23,8 @@ export function partyDefaultsView(raw:unknown,partyId:string,logistics:Row){
  const saved=(key:string,fallback:unknown,max:number)=>Object.prototype.hasOwnProperty.call(p,key)?stringField(p[key],max):stringField(fallback,max);
  const transportMode=p.transportMode==="OWN"||p.transportMode==="CARRIER"?p.transportMode:logistics.transportMode==="CARRIER"?"CARRIER":"OWN";
  const tax=saved("carrierTaxNo",logistics.carrierTaxNo,20);
- return {source,version:str(object(raw).version),defaults:{scenario,vatRate:vat,currency,invoiceNote:saved("invoiceNote","",2000),dispatchNote:saved("dispatchNote","",2000),transportMode,carrier:saved("carrierName",logistics.carrier,160),driver:saved("driver",logistics.driver,160),plate:saved("plate",logistics.plate,32),deliveryAddress:saved("deliveryAddress",logistics.deliveryAddress,500),carrierTaxNo:/^\d{10}$/.test(tax)?tax:""}};
+ const profileDeliveryAddress=stringField(p.deliveryAddress,500);
+ return {source,version:str(object(raw).version),profileDeliveryAddress,defaults:{scenario,vatRate:vat,currency,invoiceNote:saved("invoiceNote","",2000),dispatchNote:saved("dispatchNote","",2000),transportMode,carrier:saved("carrierName",logistics.carrier,160),driver:saved("driver",logistics.driver,160),plate:saved("plate",logistics.plate,32),deliveryAddress:profileDeliveryAddress||stringField(logistics.deliveryAddress,500),carrierTaxNo:/^\d{10}$/.test(tax)?tax:""}};
 }
 // Whitelist only editable defaults. Retain unrelated legacy profile fields and other caries.
 export function replacePartyDefault(raw:unknown,partyId:string,version:string,input:unknown,newVersion:string,newId:string){
