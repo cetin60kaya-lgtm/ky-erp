@@ -199,3 +199,24 @@ test("removed company tax stops the read with a durable review receipt",async()=
  await assert.rejects(()=>completedOfficeReadManifest(db,"firm-a",status.id,now),/READ_MANIFEST_REQUIRED/);
  assert.equal(await officeReadTick(db,lease,null,now+1),null);
 });
+
+
+test("direct scheduler operates on weekends, rotates incoming before outgoing and preserves source failure isolation",async()=>{
+ const {db,sql}=await fixture(),start=Date.parse("2026-12-12T09:00:00Z"),interval=OFFICE_AUTOMATION_POLICY.directIntervalMinutes*60000;
+ await saveOfficeAutomation(db,"firm-a",{enabled:true,autoArchive:true},start);
+ const sequence=["INVOICE_IN","DISPATCH_IN","INVOICE_OUT","INVOICE_IN","DISPATCH_IN","DISPATCH_OUT","INVOICE_IN","DISPATCH_IN","ARCHIVE_OUT","INVOICE_IN"];
+ for(let i=0;i<sequence.length;i++){
+  const now=start+i*interval;
+  const job=await maybeQueueOfficeScheduledRead(db,"firm-a",null,now,undefined,true);assert.ok(job);assert.equal(job.counts.length,1);assert.equal(job.counts[0]?.source,sequence[i]);assert.equal(job.autoArchive,true);
+  assert.equal(await maybeQueueOfficeScheduledRead(db,"firm-a",null,now,undefined,true),null);
+  sql.prepare("UPDATE json_store SET data=json_set(data,'$.state',?,'$.autoArchiveState','NOTHING','$.updatedAt',?) WHERE scope='ISNET_OFFICE_READ_V1'").run(i===2?"REVIEW_REQUIRED":"COMPLETE",now);
+  assert.equal(await maybeQueueOfficeScheduledRead(db,"firm-a",null,now+interval-1,undefined,true),null);
+ }
+});
+test("direct automatic inbound source completes and queues intake before any outgoing search",async()=>{
+ const {db,lease,now}=await fixture();await saveOfficeAutomation(db,"firm-a",{enabled:true,autoArchive:true},now);
+ const job=await maybeQueueOfficeScheduledRead(db,"firm-a",null,now,lease,true);assert.ok(job);assert.deepEqual(job.counts.map(c=>c.source),["INVOICE_IN"]);
+ const company=(await officeReadTick(db,lease,null,now))!,page=(await officeReadTick(db,lease,{...company,ok:true,companyVerified:true},now))!;
+ assert.equal(page.source,"INVOICE_IN");await officeReadTick(db,lease,{...page,ok:true,total:1,ids:[crypto.randomUUID()]},now);
+ await maybeQueueOfficeDirectIntake(db,lease,now);const intake=await getOfficeIntakeJob(db,"firm-a",now);assert.equal(intake?.total,1);assert.equal(intake?.queryId,job.id);assert.equal((await officeIntakeTick(db,lease,now)).task?.source,"INVOICE_IN");
+});

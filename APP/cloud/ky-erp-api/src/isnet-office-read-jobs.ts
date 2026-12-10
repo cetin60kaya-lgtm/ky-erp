@@ -10,7 +10,7 @@ type DB=Cloudflare.Env["DB"];
 type ReadDiagnostic={phase?:string;httpStatus?:number;providerResult?:string;providerCode?:string};
 type ReadRetry={source:Source|"COMPANY";page:number;attempts:number;nextAt:number;code:string;diagnostic?:ReadDiagnostic};
 type Counts={source:Source;total:number|null;seen:string[];missingIds?:string[];repairPdfIds?:string[];matched:number;withXml:number;withPdf:number;posted:number;complete:boolean;error?:string;diagnostic?:ReadDiagnostic;retryExhausted?:boolean};
-type Job={id:string;from:string;to:string;expiresAt:number;state:"QUEUED"|"RUNNING"|"COMPLETE"|"REVIEW_REQUIRED";taxHash:string;companyVerified:boolean;index:number;page:number;counts:Counts[];updatedAt:number;error?:string;autoArchive?:boolean;directIntake?:boolean;autoArchiveState?:"WAITING"|"QUEUED"|"NOTHING"|"REVIEW";autoArchiveError?:string;autoArchiveNextAt?:number;retry?:ReadRetry;inflight?:{id:string;source:Source|"COMPANY";page:number};resumedAt?:number;resumeRequiresFreshManifest?:boolean};
+type Job={id:string;from:string;to:string;expiresAt:number;state:"QUEUED"|"RUNNING"|"COMPLETE"|"REVIEW_REQUIRED";taxHash:string;companyVerified:boolean;index:number;page:number;counts:Counts[];updatedAt:number;error?:string;autoArchive?:boolean;directIntake?:boolean;autoArchiveState?:"WAITING"|"QUEUED"|"NOTHING"|"REVIEW";autoArchiveError?:string;autoArchiveNextAt?:number;retry?:ReadRetry;inflight?:{id:string;source:Source|"COMPANY";page:number};resumedAt?:number;resumeRequiresFreshManifest?:boolean;scheduledSlot?:number};
 type Task={jobId:string;source:Source|"COMPANY";page:number;from:string;to:string;taxCode:string;fence:string;attemptId:string};
 const key=(tenant:string)=>SCOPE+":"+tenant;
 const date=(v:unknown)=>{if(typeof v!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(v))throw Error("DATE_INVALID");const n=Date.parse(v+"T00:00:00Z");if(!Number.isFinite(n)||new Date(n).toISOString().slice(0,10)!==v)throw Error("DATE_INVALID");return n};
@@ -21,11 +21,11 @@ async function current(db:DB,tenant:string){const row=await db.prepare("SELECT d
 const active=(job:Job,now:number)=>["QUEUED","RUNNING"].includes(job.state)&&job.expiresAt>now;
 export function publicOfficeReadJob(job:Job|null,now=Date.now()){if(!job)return null;const handoffExpired=job.state==="COMPLETE"&&job.autoArchiveState==="WAITING"&&(now-job.updatedAt>TTL||now<job.updatedAt);return {id:job.id,from:job.from,to:job.to,companyVerified:job.companyVerified,state:["QUEUED","RUNNING"].includes(job.state)&&job.expiresAt<=now?"EXPIRED":job.state,updatedAt:job.updatedAt,error:job.error||null,autoArchive:job.autoArchive===true,directIntake:job.directIntake===true,autoArchiveState:handoffExpired?"REVIEW":job.autoArchiveState||null,autoArchiveError:handoffExpired?"READ_MANIFEST_REQUIRED":job.autoArchiveError||null,retry:job.retry||null,resumedAt:job.resumedAt||null,resumeRequiresFreshManifest:job.resumeRequiresFreshManifest===true,counts:job.counts.map(({seen,missingIds:_missingIds,repairPdfIds,...c})=>({...c,read:seen.length,missing:seen.length-c.matched,missingXml:c.matched-c.withXml,missingPdf:c.matched-c.withPdf,unposted:c.matched-c.posted,repairPdf:repairPdfIds?.length??0}))}}
 export async function getOfficeReadJob(db:DB,tenant:string,now=Date.now()){return publicOfficeReadJob((await current(db,tenant))?.job||null,now)}
-export async function queueOfficeReadJob(db:DB,tenant:string,input:{from:unknown;to:unknown;sources?:unknown;autoArchive?:boolean;directIntake?:boolean},now=Date.now()){
+export async function queueOfficeReadJob(db:DB,tenant:string,input:{from:unknown;to:unknown;sources?:unknown;autoArchive?:boolean;directIntake?:boolean;scheduledSlot?:number},now=Date.now()){
  const range=validateOfficeReadRange(input.from,input.to),sources=input.sources??READ_SOURCES;
  if(!Array.isArray(sources)||!sources.length||sources.length>READ_SOURCES.length||new Set(sources).size!==sources.length||sources.some(s=>!READ_SOURCES.includes(s)))throw Error("SOURCE_INVALID");
  const taxHash=await sha(await taxOf(db,tenant)),id=key(tenant),ts=new Date(now).toISOString();
- const job:Job={id:crypto.randomUUID(),...range,expiresAt:now+TTL,state:"QUEUED",taxHash,companyVerified:false,index:0,page:1,updatedAt:now,...(input.autoArchive===true?{autoArchive:true,directIntake:input.directIntake===true,autoArchiveState:"WAITING" as const}:{}),counts:sources.map(source=>({source,total:null,seen:[],missingIds:[],repairPdfIds:[],matched:0,withXml:0,withPdf:0,posted:0,complete:false}))};
+ const job:Job={id:crypto.randomUUID(),...range,expiresAt:now+TTL,state:"QUEUED",taxHash,companyVerified:false,index:0,page:1,updatedAt:now,...(Number.isInteger(input.scheduledSlot)?{scheduledSlot:input.scheduledSlot}:{}),...(input.autoArchive===true?{autoArchive:true,directIntake:input.directIntake===true,autoArchiveState:"WAITING" as const}:{}),counts:sources.map(source=>({source,total:null,seen:[],missingIds:[],repairPdfIds:[],matched:0,withXml:0,withPdf:0,posted:0,complete:false}))};
  const result=await db.prepare("INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) SELECT ?,?,?,?,?,?,? WHERE "+NO_ACTIVE_RECOVERY_SQL+" ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE scope=excluded.scope AND main_company_slug=excluded.main_company_slug AND (json_extract(data,'$.state') NOT IN ('QUEUED','RUNNING') OR json_extract(data,'$.expiresAt')<=?) AND NOT (COALESCE(json_extract(data,'$.state'),'')='COMPLETE' AND COALESCE(json_extract(data,'$.autoArchiveState'),'')='WAITING' AND CAST(COALESCE(json_extract(data,'$.updatedAt'),0) AS INTEGER)>=? AND CAST(COALESCE(json_extract(data,'$.updatedAt'),0) AS INTEGER)<=?)").bind(id,SCOPE,tenant,id,JSON.stringify(job),ts,ts,...noActiveRecoveryArgs(tenant,now),now,now-TTL,now).run();
  if(Number(result.meta.changes)!==1)throw Error("READ_JOB_ALREADY_RUNNING");return publicOfficeReadJob(job,now);
 }
@@ -172,7 +172,10 @@ export async function settleOfficeAutoArchive(db:DB,lease:OfficeFence,id:string,
 }
 
 const AUTO_SCOPE="ISNET_OFFICE_AUTOMATION_V1";
-export const OFFICE_AUTOMATION_POLICY={intervalMinutes:20,weekdaysOnly:true,lookbackDays:14,timeZone:"Europe/Istanbul"} as const;
+// Direct intake uses one source per job, so a failed outgoing service cannot invalidate a completed incoming manifest.
+const DIRECT_ROTATION=["INVOICE_IN","DISPATCH_IN","INVOICE_OUT","INVOICE_IN","DISPATCH_IN","DISPATCH_OUT","INVOICE_IN","DISPATCH_IN","ARCHIVE_OUT"] as const;
+export const OFFICE_AUTOMATION_POLICY={intervalMinutes:20,weekdaysOnly:true,lookbackDays:14,timeZone:"Europe/Istanbul",directIntervalMinutes:4,directWeekdaysOnly:false,directSources:DIRECT_ROTATION} as const;
+export function nextOfficeDirectSlot(previous:unknown){return typeof previous==="number"&&Number.isInteger(previous)&&previous>=0&&previous<DIRECT_ROTATION.length?(previous+1)%DIRECT_ROTATION.length:0;}
 const AUTO_INTERVAL=OFFICE_AUTOMATION_POLICY.intervalMinutes*60*1000;
 export function officeAutomationWeekday(now:number){
  const day=new Intl.DateTimeFormat("en-US",{timeZone:OFFICE_AUTOMATION_POLICY.timeZone,weekday:"short"}).format(new Date(now));
@@ -198,19 +201,21 @@ export function officeAutomationRange(now:number){
 // Called only by the existing authorized leader heartbeat. A manual or scheduled
 // live job and its archive handoff cannot be overwritten. No send or ledger write.
 export async function maybeQueueOfficeScheduledRead(db:DB,tenant:string,archive:{state?:string;error?:string|null}|null,now=Date.now(),lease?:OfficeFence,directIntake=false,intakePaused=false){
- const config=await getOfficeAutomation(db,tenant);if(!config.enabled||!officeAutomationWeekday(now))return null;
+ const config=await getOfficeAutomation(db,tenant);if(!config.enabled||(!directIntake&&!officeAutomationWeekday(now)))return null;
  if(archive&&["QUEUED","RUNNING"].includes(archive.state||""))return null;
  const prior=await current(db,tenant);
- if(prior?.job.state==="REVIEW_REQUIRED"&&prior.job.autoArchive!==true&&prior.job.counts.some(c=>c.complete)&&prior.job.counts.some(c=>!c.complete)){
+ if(prior?.job.state==="REVIEW_REQUIRED"&&prior.job.autoArchive!==true&&prior.job.scheduledSlot===undefined&&prior.job.counts.some(c=>c.complete)&&prior.job.counts.some(c=>!c.complete)){
   if(lease){const resumed=await resumePartialOfficeRead(db,lease,now);if(resumed)return resumed;}
   return null; // Preserve partial receipts until explicit new query.
  }
- if(prior&&(active(prior.job,now)||now-prior.job.updatedAt<AUTO_INTERVAL))return null;
+ const cadence=directIntake?OFFICE_AUTOMATION_POLICY.directIntervalMinutes*60000:AUTO_INTERVAL;
+ if(prior&&(active(prior.job,now)||now-prior.job.updatedAt<cadence))return null;
  // Match the atomic queue guard: the completed manifest owns the handoff
  // until its original TTL expires. Heartbeats must not repeatedly try to replace it.
  if(prior?.job.state==="COMPLETE"&&prior.job.autoArchiveState==="WAITING"&&now-prior.job.updatedAt<=TTL&&now>=prior.job.updatedAt)return null;
  const archiveBlocked=archive?.state==="REVIEW_REQUIRED"||archive?.state==="EXPIRED";
- try{return await queueOfficeReadJob(db,tenant,{...officeAutomationRange(now),autoArchive:config.autoArchive&&(directIntake||!archiveBlocked)&&!intakePaused,directIntake},now)}
+ const slot=nextOfficeDirectSlot(prior?.job.scheduledSlot);
+ try{return await queueOfficeReadJob(db,tenant,{...officeAutomationRange(now),...(directIntake?{sources:[DIRECT_ROTATION[slot]],scheduledSlot:slot}:{}),autoArchive:config.autoArchive&&(directIntake||!archiveBlocked)&&!intakePaused,directIntake},now)}
  catch(e){
   // A competing heartbeat/manual query or an active recovery won the atomic guard.
   // Preserve it; propagate genuine storage/identity errors for diagnosis.
