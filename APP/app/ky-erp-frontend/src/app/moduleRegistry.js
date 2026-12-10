@@ -219,12 +219,12 @@ function withOperationalGroups(module) {
     const groups=[
       {label:"Günlük İşlemler",tabs:[["genel-bakis","Genel Bakış","dashboard"],["belge-havuzu","İşlem Merkezi","file-check"],["olustur","e-Belge Oluştur","dosya"],["ai-center","Akıllı İşlem Merkezi","dashboard"]]},
       {label:"e-Fatura",tabs:[["gelen-faturalar","Gelen Faturalar","dosya"],["okunmamis-faturalar","Okunmamış Faturalar","dosya"],["giden-faturalar","Giden Faturalar","dosya"],["fatura-taslaklari","Fatura Taslakları","dosya"]]},
-      {label:"e-İrsaliye",tabs:[["gelen-irsaliyeler","Gelen İrsaliyeler","dosya"],["okunmamis-irsaliyeler","Okunmamış İrsaliyeler","dosya"],["giden-irsaliyeler","Giden İrsaliyeler","dosya"],["irsaliye-taslaklari","İrsaliye Taslakları","dosya"]]},
+      {label:"e-İrsaliye",tabs:[["gelen-irsaliyeler","Gelen İrsaliyeler","dosya"],["okunmamis-irsaliyeler","Okunmamış İrsaliyeler","dosya"],["giden-irsaliyeler","Giden İrsaliyeler","dosya"],["irsaliye-taslaklari","İrsaliye Taslakları","dosya"],["is-akislari","Sevk ve Faturalandırma","file-check"]]},
       {label:"e-Arşiv",tabs:[["earchive-out","Giden e-Arşiv","dosya"],["earchive-drafts","e-Arşiv Taslakları","dosya"]]},
       {label:"Belge Aktarımı",tabs:[["belgeleri-al","Belge Aktarımı","upload"],["dosya-kutusu","Dosya Kutusu","dosya"]]},
       {label:"Kontrol ve Onay",tabs:[["eslestirmeler","Belge Eşleştirme","file-check"],["onay-sorunlar","Belge Kontrol ve Onay","uyari"],["muhasebe-onayi","Muhasebe Onayı Bekleyenler","file-check"],["eksik-orijinaller","Eksik XML / PDF","uyari"]]},
       {label:"Arşiv ve Raporlar",tabs:[["arsiv-cikti","Belge Arşivi ve Çıktılar","dosya"],["reports","Raporlar","raporlar"]]},
-      {label:"Diğer İşlemler",tabs:[["is-akislari","Sevk ve Faturalandırma","file-check"],["entegrasyonlar","Entegrasyon Yönetimi","ayarlar"],["gorsel-sablonlar","Belge Şablonları","dosya"],["directory","Cari / Ürün / Adres","firma-kartlari"]]},
+      {label:"Tanımlar ve Bağlantılar",tabs:[["entegrasyonlar","Entegrasyon Yönetimi","ayarlar"],["gorsel-sablonlar","Belge Şablonları","dosya"],["directory","Cari / Ürün / Adres","firma-kartlari"]]},
       {label:"Servis Durumu ve Kabul",tabs:[["send-queue","Gönderim Takibi","dosya"],["responses","Belge Yanıtları","dosya"],["earchive-cancel","İptal ve İtirazlar","uyari"],["other-docs","Diğer e-Belgeler","dosya"]]},
     ];
     // All registered e-Belge routes have a visible entry. Service readiness and permissions

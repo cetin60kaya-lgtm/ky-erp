@@ -1,3 +1,4 @@
+import {readInvoiceDraftReservations} from "./e-belge-invoice-reservation-view.ts";
 import {searchRegisteredItems,resolveRegisteredItems} from "./isnet-registered-items.ts";
 import {testProductCatalog,resolveTestProductAction} from "./isnet-test-product-catalog.ts";
 import {fetchSource,remainingLines} from "./isnet-provider-source.ts";
@@ -211,12 +212,16 @@ export async function buildIncomingDispatchBilling(c:Context<AppEnv>){
       workDocs.set(text(d.id),{id:text(d.id),party:text(d.party_company_id),tax:normalizedTax(d.party_tax_no),kind,valid,verified:Boolean(d.xml_file_asset_id)&&metadata.ublVerified===true,lines:grouped.get(text(d.id))||[]});
     }
   }
+  const candidateDocumentIds=[...new Set(customers.flatMap(row=>row.outgoingDispatchIds))];
+  const reservations=await readInvoiceDraftReservations(c.env.DB,slug,candidateDocumentIds).catch(()=>null);
   const lifecycleRows=result.map(row=>{
     if(row.companyType!=="CUSTOMER")return {...row,workLifecycle:null};
     const source=workDocs.get(row.id)||{id:row.id,party:row.companyId,tax:"",kind:"INCOMING" as const,valid:false,verified:false,lines:[]};
     const local=new Set<WorkEdge>(),visit=new Set([row.id]);
     for(let level=0;level<3;level++)for(const id of [...visit])for(const e of edgeMap.get(id)||[]){local.add(e);visit.add(e.a);visit.add(e.b)}
-    return {...row,workLifecycle:customerWorkLifecycle(source,workDocs,[...local],complete&&row.companyCardRole==="CUSTOMER"&&!row.xmlPending)};
+    const workLifecycle=customerWorkLifecycle(source,workDocs,[...local],complete&&row.companyCardRole==="CUSTOMER"&&!row.xmlPending);
+    const invoiceCandidates=workLifecycle.invoiceCandidateIds.filter(id=>row.outgoingDispatchIds.includes(id)).map(id=>{const relation=(byDocument.get(row.id)||[]).find(r=>text(r.a_id)===id||text(r.b_id)===id);return {documentId:id,documentNo:relation?candidate(relation,row.id).no:"",reservationState:!reservations?"REVIEW_REQUIRED":reservations.get(id)??"REVIEW_REQUIRED"}});
+    return {...row,workLifecycle,invoiceCandidates};
   });
   const totals={customerDispatchLinkMissing:result.filter(x=>x.companyType==="CUSTOMER"&&x.dispatchLinkStatus==="DISPATCH_LINK_MISSING").length,customerLinkMissing:result.filter(x=>x.companyType==="CUSTOMER"&&x.status==="INVOICE_LINK_MISSING").length,
     customerLinked:result.filter(x=>x.companyType==="CUSTOMER"&&x.status==="INVOICE_LINKED").length,

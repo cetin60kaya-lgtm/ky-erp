@@ -1140,7 +1140,7 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
     {["INVOICE","DISPATCH"].includes(operationModal)&&<EBelgeDraftWorkspace key={mainCompanySlug+operationModal} activeMainCompany={activeMainCompany} kind={operationModal} family={operationModal==="INVOICE"?"EINVOICE":"ALL"} actionContext={draftRequest} onWorkspaceClose={()=>{setOperationModal("");void refreshCurrent()}}/>}
     </div></section></div>}
 
-    {view === "incoming-dispatches" && <IncomingDispatchBillingWorkspace key={mainCompanySlug} onConvertIncomingDispatch={row=>openModule?.("e-belge",{tabKey:"irsaliye-taslaklari",actionContext:{createDraft:true,dispatchSource:{partyId:row.companyId,documentId:row.id}}})}
+    {view === "incoming-dispatches" && <IncomingDispatchBillingWorkspace key={mainCompanySlug} onConvertIncomingDispatch={row=>openModule?.("e-belge",{tabKey:"irsaliye-taslaklari",actionContext:{createDraft:true,dispatchSource:{partyId:row.companyId,documentId:row.id}}})} onConvertOutgoingDispatch={(row,candidate)=>openModule?.("e-belge",{tabKey:"fatura-taslaklari",actionContext:{createDraft:true,fromDispatch:true,dispatchSource:{partyId:row.companyId,documentId:candidate.documentId}}})}
       activeMainCompany={activeMainCompany} actionContext={moduleActionContext}
       onOpenDocument={documentId => {setAutoPdfDocumentId(String(documentId));setSelectedId(String(documentId));}} />}
 
@@ -1238,7 +1238,7 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
 
     {view === "receive" && <EBelgeReceiveWorkspace key={mainCompanySlug} activeMainCompany={activeMainCompany} openModule={openModule} />}
     {["invoice-drafts", "dispatch-drafts", "archive-drafts"].includes(view) && <EBelgeDraftWorkspace key={mainCompanySlug+":"+view} activeMainCompany={activeMainCompany} kind={view==="dispatch-drafts"?"DISPATCH":"INVOICE"} family={view==="archive-drafts"?"ARCHIVE":view==="invoice-drafts"?"EINVOICE":"ALL"} actionContext={moduleActionContext} />}
-    {view === "workflow" && <InvoiceDispatchControlWorkspace activeMainCompany={activeMainCompany} onOpenDocument={(documentId) => { setAutoPdfDocumentId(String(documentId)); setSelectedId(String(documentId)); }} />}
+    {view === "workflow" && <InvoiceDispatchControlWorkspace key={mainCompanySlug} activeMainCompany={activeMainCompany} openModule={openModule} onOpenDocument={(documentId) => { setAutoPdfDocumentId(String(documentId)); setSelectedId(String(documentId)); }} />}
     {view === "visual-templates" && <VisualProfileStudio key={activeMainCompany?.slug||activeMainCompany?.id||"no-company"} mainCompanySlug={mainCompanySlug} standalone />}
 
     {view === "integrations" && <>

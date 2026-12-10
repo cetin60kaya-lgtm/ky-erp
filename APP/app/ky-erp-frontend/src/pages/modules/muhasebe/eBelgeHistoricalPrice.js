@@ -8,3 +8,11 @@ export function historicalPricePatch(item,{currency,issueDate,line,invoice=true}
  if(!/^\d{1,7}(?:\.\d{1,4})?$/.test(price)||Number(price)<=0||!/^\d{1,3}(?:\.\d{1,2})?$/.test(vatRate)||Number(vatRate)>100)return null;
  return {price,vatRate};
 }
+
+/** A selected historical price is only a reference, not a current price agreement.
+ * The linked source description, unit, quantity, identity and VAT stay unchanged. */
+export function sourceReferencePrice(item,context){
+ if(item?.origin!=="HISTORY"||!context?.line?.sourceLineId||!context.line.sourceDocumentId||!item.documentNo||!item.id?.startsWith("HISTORY:"))return null;
+ const patch=historicalPricePatch(item,context,true);
+ return patch?{price:patch.price}:null;
+}

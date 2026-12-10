@@ -4,6 +4,7 @@ import { apiGet } from "../../../utils/api";
 import {canonicalCompanySlug} from "../../../utils/companyIdentity";
 import "./incomingDispatchBillingWorkspace.css";
 import IsnetPartialWorkflow from "./IsnetPartialWorkflow";
+import {canPrepareDispatch,invoicePreparationCandidates} from "./eBelgeWorkQueue.js";
 
 const fmt = n => Number(n).toLocaleString("tr-TR",{maximumFractionDigits:3});
 const unwrap = value => value?.data?.data ?? value?.data ?? value ?? {};
@@ -19,7 +20,7 @@ const roleName = role => ({
   UNCLASSIFIED: "Cari türü belirlenmemiş",
 }[role] || "Cari türü kontrolü");
 
-export default function IncomingDispatchBillingWorkspace({ activeMainCompany, onOpenDocument, actionContext, onConvertIncomingDispatch }) {
+export default function IncomingDispatchBillingWorkspace({ activeMainCompany, onOpenDocument, actionContext, onConvertIncomingDispatch, onConvertOutgoingDispatch }) {
   const [data, setData] = useState({ loading: true, error: "", rows: [], summary: {}, truncated: false });
   const [filter, setFilter] = useState("CUSTOMER_ACTIVE");
   const [search, setSearch] = useState("");
@@ -45,11 +46,13 @@ export default function IncomingDispatchBillingWorkspace({ activeMainCompany, on
   }, [slug]);
   useEffect(() => { setPartial(null); void refresh(); }, [refresh]);
 
-  useEffect(()=>{if(actionContext?.targetModule!=="e-belge"||actionContext.targetTab!=="gelen-irsaliyeler")return;if(["CUSTOMER_MISSING","CUSTOMER_DISPATCH_MISSING","ROLE_REVIEW","XML_PENDING"].includes(actionContext.billingFilter)){setFilter(actionContext.billingFilter);setSearch("");setPeriod({from:actionContext.from||"",to:actionContext.to||""});setPartial(null)}},[actionContext?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(()=>{if(actionContext?.targetModule!=="e-belge"||actionContext.targetTab!=="gelen-irsaliyeler")return;if(["CUSTOMER_MISSING","CUSTOMER_DISPATCH_MISSING","ROLE_REVIEW","XML_PENDING","CUSTOMER_TO_INVOICE","CUSTOMER_READY_DISPATCH","CUSTOMER_READY_INVOICE","CUSTOMER_REVIEW"].includes(actionContext.billingFilter)){setFilter(actionContext.billingFilter);setSearch("");setPeriod({from:actionContext.from||"",to:actionContext.to||""});setPartial(null)}},[actionContext?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
   const dated=useMemo(()=>data.rows.filter(row=>{const d=String(row.issueDate||"").slice(0,10);return (!period.from||d>=period.from)&&(!period.to||d<=period.to)}),[data.rows,period]);
   const shown = useMemo(() => dated.filter(row => {
     const matches = filter === "ALL" ||
       (filter === "CUSTOMER_ACTIVE" && row.companyType === "CUSTOMER" && row.workLifecycle?.state !== "BILLED") ||
+      (filter === "CUSTOMER_READY_DISPATCH" && canPrepareDispatch(row)) ||
+      (filter === "CUSTOMER_READY_INVOICE" && invoicePreparationCandidates(row).length>0) ||
       (filter === "CUSTOMER_TO_INVOICE" && row.companyType === "CUSTOMER" && row.workLifecycle?.awaitingInvoice === true) ||
       (filter === "CUSTOMER_BILLED" && row.companyType === "CUSTOMER" && row.workLifecycle?.state === "BILLED") ||
       (filter === "CUSTOMER_DISPATCH_MISSING" && row.companyType === "CUSTOMER" && row.dispatchLinkStatus === "DISPATCH_LINK_MISSING") ||
@@ -63,8 +66,10 @@ export default function IncomingDispatchBillingWorkspace({ activeMainCompany, on
       .toLocaleLowerCase("tr-TR").includes(search.toLocaleLowerCase("tr-TR").trim());
   }), [dated, filter, search]);
 
-  const count=predicate=>data.loading||data.error?null:dated.filter(predicate).length;
+  const count=predicate=>data.loading||data.error||data.truncated?null:dated.filter(predicate).length;
   const filters = [
+    ["CUSTOMER_READY_DISPATCH", "Sevk taslağı adayı", count(canPrepareDispatch)],
+    ["CUSTOMER_READY_INVOICE", "Fatura taslağı adayı", count(x=>invoicePreparationCandidates(x).length>0)],
     ["CUSTOMER_ACTIVE", "Açık İşler · Aktif", count(x=>x.companyType==="CUSTOMER"&&x.workLifecycle?.state!=="BILLED")],
     ["CUSTOMER_TO_INVOICE", "Faturalandırılacak", count(x=>x.companyType==="CUSTOMER"&&x.workLifecycle?.awaitingInvoice===true)],
     ["CUSTOMER_BILLED", "Faturalandırılmış · Pasif", count(x=>x.companyType==="CUSTOMER"&&x.workLifecycle?.state==="BILLED")],
@@ -113,10 +118,10 @@ export default function IncomingDispatchBillingWorkspace({ activeMainCompany, on
             <td>{row.companyType==="CUSTOMER"?<><strong className={row.workLifecycle?.state==="BILLED"?"idb-linked":"idb-pending"}>{{BILLED:"Faturalandırılmış · Pasif",PARTIAL:"Kısmi faturalandırılmış",AWAITING_INVOICE:"Faturalandırılacak",OPEN:"Açık · sevk bekliyor",REVIEW_REQUIRED:"Aktif · mutabakat gerekli"}[row.workLifecycle?.state]||"Aktif · mutabakat gerekli"}</strong>{row.workLifecycle?.units?.map(u=><small key={u.unit}>{u.unit} · Gelen {fmt(u.incoming)} · Sevk {fmt(u.shipped)} · Faturalanan {fmt(u.billed)} · {row.workLifecycle.review?"Bakiye teyit bekliyor":"Kalan "+fmt(u.remaining)}{!row.workLifecycle.review&&u.awaitingInvoice>0?" · Fatura bekleyen "+fmt(u.awaitingInvoice):""}</small>)}</>:"—"}</td>
             <td><button type="button" onClick={() => onOpenDocument?.(row.id)}>
               <FileText size={14}/> İrsaliyeyi Aç
-            </button>{row.companyType==="CUSTOMER"&&row.companyCardRole==="CUSTOMER"&&<><button type="button" disabled={!row.companyId||!onConvertIncomingDispatch||row.workLifecycle?.state==="BILLED"||row.workLifecycle?.review===true||Boolean(row.workLifecycle?.units?.length&&!row.workLifecycle.units.some(u=>u.unshipped>0))} onClick={()=>onConvertIncomingDispatch?.(row)}>Giden İrsaliye Oluştur</button><button type="button" onClick={()=>setPartial(row)}>Sevk / fatura bakiye incele</button></>}{row.companyType==="CUSTOMER"&&row.companyCardRole!=="CUSTOMER"&&<span>İşlem öncesi cari doğrulaması gerekli</span>}</td>
+            </button>{row.companyType==="CUSTOMER"&&row.companyCardRole==="CUSTOMER"&&<><button type="button" disabled={!onConvertIncomingDispatch||!canPrepareDispatch(row)} onClick={()=>onConvertIncomingDispatch?.(row)}>Giden İrsaliye Oluştur</button>{Array.isArray(row.invoiceCandidates)&&row.invoiceCandidates.some(c=>c.reservationState==="RESERVED")&&<span>Aktif fatura taslağı mevcut · Fatura Taslakları ekranında açın.</span>}{Array.isArray(row.invoiceCandidates)&&row.invoiceCandidates.some(c=>c.reservationState==="REVIEW_REQUIRED")&&<span>Fatura taslak rezervasyonu doğrulanamadı.</span>}{invoicePreparationCandidates(row).map(candidate=><button key={candidate.documentId} type="button" disabled={!onConvertOutgoingDispatch} onClick={()=>onConvertOutgoingDispatch?.(row,candidate)}>Faturaya Çevir · {candidate.documentNo||"Doğrulanmış sevk"}</button>)}<button type="button" onClick={()=>setPartial(row)}>Sevk / fatura bakiye incele</button></>}{row.companyType==="CUSTOMER"&&row.companyCardRole!=="CUSTOMER"&&<span>İşlem öncesi cari doğrulaması gerekli</span>}</td>
           </tr>)}
         </tbody>
-      </table>{!shown.length && <p className="idb-empty">Bu filtrede kayıt yok.</p>}</div>}
+      </table>{!shown.length && <p className="idb-empty">{data.error?"Liste doğrulanamadı. Yeniden sorgulayın.":data.truncated?"Taranan bölümde kayıt yok; tüm geçmiş doğrulanmadı.":"Bu filtrede kayıt yok."}</p>}</div>}
     <p className="idb-caveat"><strong>Fatura kesimi:</strong> Bu kontrol sadece mevcut belgeleri okur.
       Sevk veya fatura bağı bulunmaması, sağlayıcıda belgenin hiç düzenlenmediğini kanıtlamaz. Pasif yalnız tüm kalemleri doğrulanmış fatura ile karşılanan müşteri işidir. Belirsiz ilişkiler aktif kalır. Açık İşler, Faturalandırılacak kayıtları da içerir; bu ikinci filtre sevk edilip faturası bekleyen doğrulanmış miktarı gösterir. Miktarlar birim bazında ayrıdır.
       Yeni fatura oluşturma/gönderme, yetkili İşNet fatura düzenleme akışı ayrıca doğrulanmadan otomatik başlatılmaz.</p>

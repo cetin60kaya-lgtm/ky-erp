@@ -1,3 +1,4 @@
+import {readAutomationHealth} from "./e-belge-automation-health.ts";
 import {activeIsnetTemplate} from "./isnet-company-template";
 import type {Context,Hono} from "hono";
 import {getAuthenticatedUser} from "./auth-cloud";
@@ -102,6 +103,11 @@ async function draftAiReview(c:Context<Env>,a:{tenant:string;userId:string},data
  }catch{return {ok:false,code:"AI_CONTROL_UNAVAILABLE",message:"AI kontrolü tamamlanamadı. Otomatik onay verilmedi."}}
 }
 export function registerEBelgeDraftRoutes(app:Hono<Env>){
+  app.get("/api/e-belge/operator-automation-health",async c=>{
+    const a=await operatorAccess(c,"GET");if(!a)return c.json(err("FORBIDDEN","Firma erişimi gerekli."),403);
+    c.header("Cache-Control","private, no-store");
+    try{return c.json({ok:true,data:{mainCompanySlug:a.tenant,...await readAutomationHealth(c.env.DB,a.tenant)}})}catch{console.error("EBELGE_AUTOMATION_HEALTH_UNAVAILABLE");return c.json(err("AUTOMATION_HEALTH_UNAVAILABLE","İşNet iş kuyruğu doğrulanamadı."),503)}
+  });
   // Production preparation and explicit approval use the same canonical draft,
   // tenant and accounting permission checks. No client-provided SOAP, XML or proof.
   const liveError=(e:unknown)=>{const raw=String((e as Error)?.message||"");const code=/^(?:LIVE|UBL|PROFILE|CAPABILITY|APPROVAL|DRAFT)_[A-Z0-9_]{1,75}$/.test(raw)?raw:"LIVE_PREPARATION_REVIEW_REQUIRED";return err(code,"Resmî belge işlemi doğrulanamadı ("+code+"). Gönderim sonucunu kontrol etmeden tekrar göndermeyin.");};
@@ -371,8 +377,10 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
       if(rows.length&&rows.every(r=>Number(r.invoiceDraftReserved)===1))return c.json(err("SOURCE_INVOICE_RESERVED","Bu irsaliye için aktif fatura taslağı mevcut. Mevcut taslağı açın."),409);
     }
     if(exact&&(rows.length>200||new Set(rows.map(r=>r.documentId)).size>1))return c.json(err("SOURCE_REVIEW_REQUIRED","Kaynak belge tekil değil veya kalem sınırı aşıldı."),409);
+    // Quantity SQL filters invalid lines; an exact conversion may never silently omit them.
+    if(exact&&rows.length&&rows.some(r=>Number(r.sourceLineCount)!==rows.length||!clean(r.lineId)||!clean(r.description)||!clean(r.unit)))return c.json(err("SOURCE_LINES_INCOMPLETE","Kaynağın tüm kalemleri okunamadı. Belgenin XML ve miktarlarını inceleyin."),409);
     c.header("Cache-Control","no-store");
-    return c.json({ok:true,data:{mainCompanySlug:a.tenant,partyId,documentNo,documentId,targetKind,party:{id:customer.id,name:customer.name,taxNo:customer.tax_no||""},page,hasMore:rows.length>limit,items:rows.slice(0,limit).map(r=>({documentId:r.documentId,documentNo:r.documentNo,issueDate:r.issueDate,lineId:r.lineId,description:r.description,unit:r.unit,quantity:r.quantity,reservedQuantity:Number(r.reservedMilli)/1000,sourceState:targetKind==="INVOICE"&&Number(r.invoiceDraftReserved)===1?"INVOICE_DRAFT_RESERVED":Number(r.reservedMilli)>=Math.round(Number(r.quantity)*1000)?"FULLY_ALLOCATED":Number(r.reservedMilli)>0?"PARTIAL":"OPEN",internalRemaining:targetKind==="INVOICE"&&Number(r.invoiceDraftReserved)===1?0:Math.max(0,Math.round(Number(r.quantity)*1000)-Number(r.reservedMilli))/1000})),officialRemainingVerified:false}});
+    return c.json({ok:true,data:{mainCompanySlug:a.tenant,partyId,documentNo,documentId,targetKind,party:{id:customer.id,name:customer.name,taxNo:customer.tax_no||""},page,hasMore:rows.length>limit,items:rows.slice(0,limit).map(r=>({documentId:r.documentId,documentNo:r.documentNo,issueDate:r.issueDate,lineId:r.lineId,description:r.description,unit:r.unit,quantity:r.quantity,reservedQuantity:Number(r.reservedMilli)/1000,sourceState:targetKind==="INVOICE"&&Number(r.invoiceDraftReserved)===1?"INVOICE_DRAFT_RESERVED":Number(r.reservedMilli)>=Math.round(Number(r.quantity)*1000)?"FULLY_ALLOCATED":Number(r.reservedMilli)>0?"PARTIAL":"OPEN",internalRemaining:targetKind==="INVOICE"&&Number(r.invoiceDraftReserved)===1?0:Math.max(0,Math.round(Number(r.quantity)*1000)-Number(r.reservedMilli))/1000})),sourceCoverage:exact&&rows.length>0?"ALL_CANONICAL_LINES":"NOT_VERIFIED",officialRemainingVerified:false}});
   });
   const base="/api/e-belge/operator-drafts";
   app.get(base,async c=>{

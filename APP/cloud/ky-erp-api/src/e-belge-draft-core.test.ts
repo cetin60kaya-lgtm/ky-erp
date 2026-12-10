@@ -40,3 +40,5 @@ test("special tax inputs and zero/full-discount review fail closed",()=>{
  for(const patch of [{price:"0"},{discountRate:"100"},{taxReviewNote:"Unverified"}])assert.ok(normalizeDraft({...base,lines:[{...line,...patch}]},"INVOICE").blockingWarnings.length);
  const plain=normalizeDraft(base,"INVOICE");assert.equal(plain.blockingWarnings.length,0);assert.equal("withholdingEstimate" in plain,false);
 });
+
+test("optional invoice due date is preserved, validated and never copied to dispatch",()=>{assert.equal(normalizeDraft({...base,dueDate:"2026-12-26"},"INVOICE").dueDate,"2026-12-26");assert.throws(()=>normalizeDraft({...base,dueDate:"2026-11-25"},"INVOICE"),/Vade tarihi/);assert.throws(()=>normalizeDraft({...base,dueDate:"2026-02-30"},"INVOICE"));assert.equal(normalizeDraft(base,"INVOICE").dueDate,undefined);});

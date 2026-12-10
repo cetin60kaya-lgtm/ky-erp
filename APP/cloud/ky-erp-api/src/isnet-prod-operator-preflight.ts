@@ -67,7 +67,7 @@ export async function operatorLivePreparationView(db:DB,bucket:Bucket,tenant:str
  if(!p||p.version!==s.draft.version||p.snapshotSha256!==s.snapshotSha256||p.partiesSha256!==s.partiesSha256)return {...base,status:"PREPARATION_REQUIRED"};
  if(p.expiresAt<=now)return {...base,status:"EXPIRED_REVIEW_REQUIRED"};
  if(archive&&p.kind==="E_ARSIV"&&p.status==="ARCHIVE_VALIDATED_REVIEW_REQUIRED"){const v=await readPayload(bucket,p);return {...base,status:p.status,canPrepare:false,canApprove:false,archiveValidation:{recipientState:p.evidence?.recipientState,companyPermissionVerified:p.evidence?.companyPermissionVerified,series:p.evidence?.series,validationMode:p.evidence?.validation?.mode,recipientNonMemberVerified:false,deliveryContractVerified:false},xml:v.xml,contentSha256:p.contentSha256,preparationId:p.id,expiresAt:p.expiresAt};}
- if(p.status==="READY_FOR_APPROVAL"&&!archive){const v=await readPayload(bucket,p);const linked=s.normalized.sourceReconciliationRequired;return {...base,status:linked&&!p.sourceProofSha256?"SOURCE_VALIDATED_REVIEW_REQUIRED":p.status,canPrepare:false,canApprove:!linked||!!p.sourceProofSha256,sourceValidated:linked&&!!p.sourceProofSha256,preparationId:p.id,contentSha256:p.contentSha256,expiresAt:p.expiresAt,series:p.evidence?.series,receiverTag:p.evidence?.receiverTag,xml:v.xml}}
+ if(p.status==="READY_FOR_APPROVAL"&&!archive){const v=await readPayload(bucket,p);const linked=s.normalized.sourceReconciliationRequired;return {...base,status:s.normalized.dueDate?"DUE_DATE_VALIDATED_REVIEW_REQUIRED":linked&&!p.sourceProofSha256?"SOURCE_VALIDATED_REVIEW_REQUIRED":p.status,canPrepare:false,canApprove:!s.normalized.dueDate&&(!linked||!!p.sourceProofSha256),sourceValidated:linked&&!!p.sourceProofSha256,preparationId:p.id,contentSha256:p.contentSha256,expiresAt:p.expiresAt,series:p.evidence?.series,receiverTag:p.evidence?.receiverTag,xml:v.xml}}
  return {...base,status:p.status,canPrepare:p.status==="REVIEW_REQUIRED",error:p.error??null};
 }
 export async function createOperatorLivePreparation(db:DB,bucket:Bucket,tenant:string,userId:string,draftId:string,input:Row,readOriginal?:SourceReader){
@@ -127,6 +127,8 @@ async function leader(db:DB,tenant:string):Promise<OfficeFence>{
 export async function approveOperatorLivePreparation(db:DB,bucket:Bucket,tenant:string,userId:string,draftId:string,input:Row,readOriginal?:SourceReader){
  const s=await snapshot(db,tenant,draftId),old=await getRow(db,tenant,draftId),p=old?.p,now=Date.now();
  assert(s.normalized.scenario!=="EARSIVFATURA"&&p?.kind!=="E_ARSIV","LIVE_ARCHIVE_SEND_REVIEW_REQUIRED");
+ // Keep the optional new vade field in draft/validation only until provider and archive readback acceptance is evidenced.
+ assert(!s.normalized.dueDate,"LIVE_DUE_DATE_CONTRACT_REVIEW_REQUIRED");
  assert(p&&p.status==="READY_FOR_APPROVAL"&&p.expiresAt>now&&p.id===input.preparationId&&p.contentSha256===input.contentSha256&&p.version===s.draft.version&&p.version===Number(input.version)&&p.snapshotSha256===s.snapshotSha256&&p.partiesSha256===s.partiesSha256&&input.explicit===true&&input.confirmLegalSend===true,"LIVE_APPROVAL_CHANGED");
  const e=p!.evidence!,data=await readPayload(bucket,p!);
  const linked=s.normalized.sourceReconciliationRequired;

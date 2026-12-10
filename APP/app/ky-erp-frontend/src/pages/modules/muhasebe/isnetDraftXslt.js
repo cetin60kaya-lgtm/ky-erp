@@ -108,6 +108,7 @@ export function prepareIsnetDraftVisual(raw,draft,source,refs=[],recipient=null)
  }
  // Only approved issuer payment destinations, never sample document bank accounts.
  if(inv)for(const bank of source.settings?.banks||[]){const means=a(o,"PaymentMeans");c(means,"PaymentMeansCode","30");const account=a(means,"PayeeFinancialAccount");c(account,"ID",bank.iban);c(account,"CurrencyCode",bank.currency);c(account,"PaymentNote",bank.name);}
+ if(inv&&p.dueDate)c(a(o,"PaymentTerms"),"PaymentDueDate",p.dueDate);
  const tax=(parent,rows)=>{const t=a(parent,"TaxTotal");m(t,"TaxAmount",cents(rows.reduce((n,row)=>n+row.vat,0n)));for(const row of rows){const x=a(t,"TaxSubtotal");m(x,"TaxableAmount",cents(row.net));m(x,"TaxAmount",cents(row.vat));c(x,"Percent",row.rate);const sc=a(a(x,"TaxCategory"),"TaxScheme");c(sc,"Name","KDV");c(sc,"TaxTypeCode","0015")}};
  const totals=inv?invoiceAmounts(p):null;
  if(inv){
