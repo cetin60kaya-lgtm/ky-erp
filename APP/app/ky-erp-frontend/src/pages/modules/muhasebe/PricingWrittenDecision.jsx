@@ -6,7 +6,7 @@ export default function PricingWrittenDecision({tenant,account,message,table,row
  const [data,setData]=useState(null),[outcome,setOutcome]=useState(""),[draft,setDraft]=useState(""),[our,setOur]=useState(""),[note,setNote]=useState(""),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
  const guard=useRef(false),path="/mail/messages/"+encodeURIComponent(message),params={mainCompanySlug:tenant,accountId:account,table,row,column,caseId};
  async function load(){
-  if(guard.current)return;guard.current=true;setBusy(true);setError("");setData(null);setConfirmed(false);
+  if(guard.current)return;guard.current=true;setBusy(true);setError("");setData(null);setConfirmed(false);setOutcome("");setDraft("");setOur("");setNote("");setNotice("");
   try{const d=unwrap(await apiGet(path+"/pricing-decision-options",params,{forceFresh:true}));if(d?.caseId!==caseId||d.digest!==digest||d.authoritative!==false)throw Error("Kaynak değişti; yeniden eşleştirin.");setData(d);}
   catch(e){setError(e?.message||"Yazılı karar kapsamı okunamadı.");}finally{guard.current=false;setBusy(false);}
  }
