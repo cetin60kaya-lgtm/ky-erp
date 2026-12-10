@@ -1,4 +1,8 @@
 // UI only: a saved profile supplies editable defaults, never legal approval.
+// Do not reinterpret a monetary amount in a different currency. Invalid/partial typed prices are also protected.
+export function hasCurrencyDependentPrices(form){
+ return Boolean(form?.lines?.some(l=>{const price=String(l.price??"").trim();return price!==""&&!/^0+(?:[.,]0+)?$/.test(price);}));
+}
 export function applyPartyDocumentDefaults(form,defaults,invoice,archive=false,baseline=null){
  if(!form||!defaults)return form;
  const patch={};
@@ -6,7 +10,7 @@ export function applyPartyDocumentDefaults(form,defaults,invoice,archive=false,b
  put("note",invoice?defaults.invoiceNote:defaults.dispatchNote);
  if(invoice){
   if(!archive&&form.scenario!=="EARSIVFATURA")put("scenario",defaults.scenario);
-  put("currency",defaults.currency);
+  if(!hasCurrencyDependentPrices(form))put("currency",defaults.currency);
   patch.lines=form.lines.map((line,i)=>{
    if(line.freeKind||line.withholdingTenths||line.taxReviewCode||line.taxReviewNote)return line;
    const original=baseline?.lines[i];
