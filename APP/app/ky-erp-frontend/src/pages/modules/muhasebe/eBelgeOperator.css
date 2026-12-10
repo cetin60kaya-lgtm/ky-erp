@@ -109,3 +109,19 @@
 
 /* Shared professional document entry: compact date shortcuts, full-width dispatch table, stable approval. */
 .ebo-date-shortcuts{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}.ebo-date-shortcuts button{font-size:11px;padding:3px 6px;min-height:26px}.ebo-draft-workspace .ebo-items-dispatch{max-width:none}.ebo-history-modal[data-preview="true"]:has(.ebo-dispatch-settings){width:min(960px,calc(100% - 32px))}.ebo-source-table td:last-child button{margin:2px}.ebo-draft-table td[data-label="Senaryo / tip"]{font-size:12px;white-space:nowrap}@media(max-width:760px){.ebo-date-shortcuts button{min-height:36px}}
+
+/* Batch dialog lives in document.body, not .eb-page or the application shell. */
+.ebo-batch-modal{width:min(760px,calc(100% - 32px))}
+.ebo-batch-modal .ebo-batch-list{display:grid;gap:4px;min-width:0}
+.ebo-batch-modal .ebo-batch-choice{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:12px;min-height:44px;padding:4px 8px;border:1px solid var(--border,#d6dce4);border-radius:6px;cursor:pointer;overflow-wrap:anywhere}
+.ebo-batch-modal .ebo-batch-choice input[type="checkbox"]{width:20px;height:20px;min-height:20px;margin:0;accent-color:#1762a5}
+.ebo-batch-modal .ebo-batch-footer{position:sticky;bottom:0;padding:8px 0 max(8px,env(safe-area-inset-bottom));background:var(--surface,#fff);z-index:2}
+.ebo-batch-modal .ebo-batch-footer button{width:100%}
+@media (max-width:900px),(pointer:coarse){
+ .ebo-batch-modal .ebo-workspace :is(button,select){min-height:44px}
+ .ebo-batch-modal .ebo-workspace :is(label,select){font-size:16px}
+ .ebo-batch-modal .ebo-workspace select{scroll-margin-block:72px 100px}
+ .ebo-batch-modal .ebo-batch-choice{min-height:44px}
+ .ebo-batch-modal .ebo-batch-footer button{min-height:44px;font-size:16px;white-space:normal}
+}
+@media(max-width:760px){.ebo-batch-modal{width:calc(100% - 16px);max-width:calc(100% - 16px);max-height:calc(100dvh - 16px)}.ebo-batch-modal .ebo-history-shell{padding:10px}.ebo-batch-modal .ebo-heading>button{width:100%}}
