@@ -1,8 +1,8 @@
-deploy: kyerp-pro-r03-desktop-and-auth-20261210
-pr: 864, 867
-merge: 0659b7bc2f4d28005ada2cd31f2614b51cc6c46c
-ci: 48481361600 SUCCESS; 48481664265 SUCCESS
-scope: existing Security host and canonical API release; R03 desktop PWA and auth reliability
+deploy: kyerp-pro-r04-security-refresh-20261210
+pr: 868
+merge: 4d75991e3d6da72146f08a7d5b57ff2d48768a24
+ci: 48484213586 SUCCESS
+scope: existing Security host and canonical API release; R04 security center and refresh queue
 release: Existing KY Security Canonical Final Deploy
 migration: NONE
 production_data_mutation: NONE

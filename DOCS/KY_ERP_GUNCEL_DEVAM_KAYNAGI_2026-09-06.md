@@ -1,5 +1,11 @@
 # KY ERP — GÜNCEL DEVAM + YAPILAN İŞLER ANA KAYNAĞI
 
+## 10.12.2026 — KYERP PRO R04 / onay merkezi seri ve hızlı yenileme
+
+- R03 canlı yayın kanıtı: kaynak 46d5785ca618214a6ed7878251257de6391981a8, run 48483787999 SUCCESS; API 8910710f-fdef-4d94-9b5e-83e5e0841b15, Security host fe4d5ae9-ac2b-4ae2-981c-a351ca284115. Canlı PC kurulum metni, workspace=1 ERP güvenli giriş ve API health true doğrulandı.
+- #868 merge 4d75991e3d6da72146f08a7d5b57ff2d48768a24; CI 48484213586 SUCCESS: frontend 330+6, Worker 1562+18 yerel entegrasyon; iki build/dry-run başarılı. R04 salt okunur güvenlik sorgularında single-flight/coalesced trailing read, onay kuyruğu önceliği, bağımsız ek sorgular paralel, firma seçimi için request sequence. Online/visibility/decision push wake. İmzalı karar ve güvenilir cihaz protokolü korunur. Mevcut Security Canonical Final Deploy bir kez tetiklenir; canlı R04 teyidi ayrı.
+- Fiziksel cihaz, gerçek yetkili firma ve modül işlemleri, native paket, merkezi MCP/WAF ayarları ve Passkey sunucu entegrasyonu hâlâ ayrı kabul/geliştirme. Yeni ücretli sistem, cihaz silme, migration veya işletme kaydı değişikliği yok.
+
 ## 10.12.2026 — KYERP PRO R03 / güvenli giriş ve masaüstü kurulum
 
 - R02 özel Security host yayın kanıtı: run 48333430697 SUCCESS, API a430a8e0-bec7-46ce-8e53-fe5547a8445a, Security host b78cf81b-4b75-4451-9124-df0f6cbbd0b3. Canlı manifest orientation any, id/scope/start_url /guvenlik/ korunuyor.
