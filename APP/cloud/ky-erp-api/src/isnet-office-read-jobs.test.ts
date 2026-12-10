@@ -220,3 +220,21 @@ test("direct automatic inbound source completes and queues intake before any out
  assert.equal(page.source,"INVOICE_IN");await officeReadTick(db,lease,{...page,ok:true,total:1,ids:[crypto.randomUUID()]},now);
  await maybeQueueOfficeDirectIntake(db,lease,now);const intake=await getOfficeIntakeJob(db,"firm-a",now);assert.equal(intake?.total,1);assert.equal(intake?.queryId,job.id);assert.equal((await officeIntakeTick(db,lease,now)).task?.source,"INVOICE_IN");
 });
+
+test("explicit incoming canary limits fresh manifest to one document, preserves other candidates and never changes automation",async()=>{
+ const {db,lease,now}=await fixture(),ids=[crypto.randomUUID(),crypto.randomUUID(),crypto.randomUUID()];
+ await saveOfficeAutomation(db,"firm-a",{enabled:true,autoArchive:false},now);
+ await assert.rejects(()=>queueOfficeReadJob(db,"firm-a",{from:"2026-12-01",to:"2026-12-10",sources:["INVOICE_OUT"],autoArchive:true,directIntake:true,intakeCanary:true},now),/INTAKE_CANARY_INVALID/);
+ await queueOfficeReadJob(db,"firm-a",{from:"2026-12-01",to:"2026-12-10",sources:["INVOICE_IN"],autoArchive:true,directIntake:true,intakeCanary:true},now);
+ const company=(await officeReadTick(db,lease,null,now))!,page=(await officeReadTick(db,lease,{...company,ok:true,companyVerified:true},now))!;
+ await officeReadTick(db,lease,{...page,ok:true,total:3,ids},now);
+ await maybeQueueOfficeDirectIntake(db,lease,now);
+ const j=(await getOfficeIntakeJob(db,"firm-a",now))!;assert.equal(j.canary,true);assert.equal(j.total,1);assert.equal(j.manifestTotal,3);
+ const task=(await officeIntakeTick(db,lease,now)).task!;assert.equal(task.ettn,ids[0]);
+ const form=new FormData();for(const k of ["jobId","source","ettn","fence"] as const)form.set(k,task[k]);form.set("result","FAILED");form.set("errorCode","WSDL_FIELD_ORDER_CHANGED");
+ const done=await acceptOfficeIntakeDocument(db,lease,form,async()=>{throw Error("unexpected write")},now);
+ assert.equal(done?.processed,1);assert.equal(done?.autoPaused,true);assert.equal(done?.haltReason,"WSDL_FIELD_ORDER_CHANGED");assert.equal((await officeIntakeTick(db,lease,now)).task,null);
+ assert.equal((await completedOfficeReadManifest(db,"firm-a",j.queryId,now)).entries.length,3);
+ assert.deepEqual(await getOfficeAutomation(db,"firm-a"),{enabled:true,autoArchive:false});
+ assert.equal(await getOfficeIntakeJob(db,"firm-b",now),null);
+});
