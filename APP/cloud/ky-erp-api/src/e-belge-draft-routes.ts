@@ -1,3 +1,4 @@
+import {readAutomationHealth} from "./e-belge-automation-health.ts";
 import {activeIsnetTemplate} from "./isnet-company-template";
 import type {Context,Hono} from "hono";
 import {getAuthenticatedUser} from "./auth-cloud";
@@ -102,6 +103,11 @@ async function draftAiReview(c:Context<Env>,a:{tenant:string;userId:string},data
  }catch{return {ok:false,code:"AI_CONTROL_UNAVAILABLE",message:"AI kontrolü tamamlanamadı. Otomatik onay verilmedi."}}
 }
 export function registerEBelgeDraftRoutes(app:Hono<Env>){
+  app.get("/api/e-belge/operator-automation-health",async c=>{
+    const a=await operatorAccess(c,"GET");if(!a)return c.json(err("FORBIDDEN","Firma erişimi gerekli."),403);
+    c.header("Cache-Control","private, no-store");
+    try{return c.json({ok:true,data:{mainCompanySlug:a.tenant,...await readAutomationHealth(c.env.DB,a.tenant)}})}catch{console.error("EBELGE_AUTOMATION_HEALTH_UNAVAILABLE");return c.json(err("AUTOMATION_HEALTH_UNAVAILABLE","İşNet iş kuyruğu doğrulanamadı."),503)}
+  });
   // Production preparation and explicit approval use the same canonical draft,
   // tenant and accounting permission checks. No client-provided SOAP, XML or proof.
   const liveError=(e:unknown)=>{const raw=String((e as Error)?.message||"");const code=/^(?:LIVE|UBL|PROFILE|CAPABILITY|APPROVAL|DRAFT)_[A-Z0-9_]{1,75}$/.test(raw)?raw:"LIVE_PREPARATION_REVIEW_REQUIRED";return err(code,"Resmî belge işlemi doğrulanamadı ("+code+"). Gönderim sonucunu kontrol etmeden tekrar göndermeyin.");};

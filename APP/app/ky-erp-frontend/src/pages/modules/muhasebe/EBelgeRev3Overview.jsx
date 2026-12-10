@@ -2,6 +2,7 @@ import {useEffect,useState} from "react";
 import {apiGet} from "../../../utils/api";
 import {canonicalCompanySlug} from "../../../utils/companyIdentity";
 import {canPrepareDispatch,invoicePreparationCandidates} from "./eBelgeWorkQueue.js";
+import EBelgeAutomationHealth from "./EBelgeAutomationHealth.jsx";
 const fmt=v=>v==null?"—":Number(v).toLocaleString("tr-TR");
 const verified=v=>typeof v==="number"&&Number.isFinite(v)&&v>=0;
 export default function EBelgeRev3Overview({dashboard,openModule}){
@@ -55,6 +56,7 @@ export default function EBelgeRev3Overview({dashboard,openModule}){
    })}
    {!groups.some(g=>g.items.some(x=>verified(x.value)))&&<p className="eb-rev3-wide" role="status">Belge sayaçları henüz doğrulanamadı. Kayıtlara ilgili menüden erişebilirsiniz.</p>}
   </div>
+  <EBelgeAutomationHealth key={slug} slug={slug} onOpenQueue={()=>nav("send-queue",{})}/>
   <details className="eb-rev3-panel eb-rev3-period-details"><summary>Dönem karşılaştırması</summary><div className="eb-rev3-period"><span>Bu ay · {fmt(summary.monthTotal)} belge</span><span>Gelen tutar · {fmt(summary.monthIncomingAmount)}</span><span>Giden tutar · {fmt(summary.monthOutgoingAmount)}</span><span>Geçen ay · {fmt(summary.previousMonthTotal)} belge</span><span>Bugün alınan · {fmt(summary.todayTotal)}</span></div></details>
  </section>
 }
