@@ -4,12 +4,27 @@ type Row={documentId:string;owners:number};
 const MAX_IDS=10000;
 export const invalidActiveInvoiceSql=`SELECT 1 AS bad FROM accounting_document_drafts
  WHERE main_company_slug=? AND kind='INVOICE' AND state IN ('DRAFT','CHECKED')
- AND CASE WHEN json_valid(payload) THEN COALESCE(json_type(payload,'$.lines'),'')<>'array' ELSE 1 END LIMIT 1`;
-export const invoiceReservationViewSql=`SELECT json_extract(j.value,'$.sourceDocumentId') documentId,COUNT(DISTINCT a.id) owners
+ AND CASE WHEN NOT json_valid(payload) THEN 1
+ WHEN COALESCE(json_type(payload,'$.lines'),'')<>'array' THEN 1
+ WHEN json_array_length(payload,'$.lines')=0 THEN 1
+ ELSE EXISTS (
+  SELECT 1 FROM json_each(payload,'$.lines') j
+  WHERE CASE WHEN j.type<>'object' THEN 1
+   WHEN COALESCE(json_type(j.value,'$.sourceDocumentId'),'text')<>'text'
+     OR COALESCE(json_type(j.value,'$.sourceLineId'),'text')<>'text' THEN 1
+   WHEN (TRIM(COALESCE(json_extract(j.value,'$.sourceDocumentId'),''))='') <>
+        (TRIM(COALESCE(json_extract(j.value,'$.sourceLineId'),''))='') THEN 1
+   WHEN LENGTH(COALESCE(json_extract(j.value,'$.sourceDocumentId'),''))>100
+     OR LENGTH(COALESCE(json_extract(j.value,'$.sourceLineId'),''))>100 THEN 1
+   WHEN COALESCE(json_extract(j.value,'$.sourceDocumentId'),'')<>TRIM(COALESCE(json_extract(j.value,'$.sourceDocumentId'),''))
+     OR COALESCE(json_extract(j.value,'$.sourceLineId'),'')<>TRIM(COALESCE(json_extract(j.value,'$.sourceLineId'),'')) THEN 1
+   ELSE 0 END
+ ) END LIMIT 1`;
+export const invoiceReservationViewSql=`SELECT CASE WHEN j.type='object' THEN json_extract(j.value,'$.sourceDocumentId') END documentId,COUNT(DISTINCT a.id) owners
  FROM accounting_document_drafts a
  JOIN json_each(CASE WHEN json_valid(a.payload) THEN a.payload ELSE '{}' END,'$.lines') j
  WHERE a.main_company_slug=? AND a.kind='INVOICE' AND a.state IN ('DRAFT','CHECKED')
- AND json_extract(j.value,'$.sourceDocumentId') IN (SELECT value FROM json_each(?))
+ AND CASE WHEN j.type='object' THEN json_extract(j.value,'$.sourceDocumentId') END IN (SELECT value FROM json_each(?))
  GROUP BY 1 LIMIT 10001`;
 export function projectInvoiceReservations(ids:readonly string[],rows:readonly Row[]):Map<string,State>{
  if(ids.length>MAX_IDS||rows.length>MAX_IDS)throw Error("RESERVATION_LIMIT");

@@ -33,8 +33,8 @@ const scalar=(n,l,u)=>{const a=one(n,l,u);if(a.children.length)fail("SOAP_SCALAR
 const descendants=(n,l,u)=>[...nodes(n,l,u),...n.children.flatMap(c=>descendants(c,l,u))];
 function boundedDate(s){if(typeof s!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(s)||new Date(s+"T00:00:00Z").toISOString().slice(0,10)!==s)fail("DATE_INVALID");return Date.parse(s+"T00:00:00Z")}
 async function responseText(response,limit){if(response.status!==200||!response.body)fail(response.status===429?"NETWORK_RATE_LIMIT":response.status>=500?"NETWORK_HTTP_5XX":"NETWORK_HTTP_ERROR",{httpStatus:response.status,phase:"SOAP_HTTP"});const reader=response.body.getReader();const parts=[];let size=0;try{while(true){const r=await reader.read();if(r.done)break;size+=r.value.byteLength;if(size>limit){await reader.cancel();fail("SIZE_LIMIT")}parts.push(Buffer.from(r.value))}}finally{reader.releaseLock()}return new TextDecoder("utf-8",{fatal:true}).decode(Buffer.concat(parts))}
-let cached=null,cachedAt=0;
-async function contract(fetcher){if(cached&&Date.now()-cachedAt<600000)return cached;const xml=await responseText(await fetcher(LIVE_ENDPOINTS.InvoiceService+"?singleWsdl",{method:"GET",redirect:"error",signal:AbortSignal.timeout(15000)}),4000000);const root=parseSoapXml(xml);if(root.local!=="definitions"||root.uri!==W)fail("WSDL_INVALID");cached=root;cachedAt=Date.now();return root}
+let cached=null,cachedAt=0,cachedFetcher=null;
+async function contract(fetcher){if(cached&&cachedFetcher===fetcher&&Date.now()-cachedAt<600000)return cached;const xml=await responseText(await fetcher(LIVE_ENDPOINTS.InvoiceService+"?singleWsdl",{method:"GET",redirect:"error",signal:AbortSignal.timeout(15000)}),4000000);const root=parseSoapXml(xml);if(root.local!=="definitions"||root.uri!==W)fail("WSDL_INVALID");cached=root;cachedAt=Date.now();cachedFetcher=fetcher;return root}
 export function verifyOperation(root,op,fields){
  const actions=descendants(root,"operation",W).filter(n=>n.attrs.name===op).flatMap(n=>nodes(n,"operation",B)).map(n=>n.attrs.soapAction);
  if(!actions.length||actions.some(a=>a!==T+"IInvoiceService/"+op))fail("WSDL_ACTION_CHANGED");
@@ -103,7 +103,10 @@ export function officeReadFailure(e,phase="READ"){
  if(typeof e?.providerCode==="string"&&/^\d{1,6}$/.test(e.providerCode))diagnostic.providerCode=e.providerCode;
  return {error:code,diagnostic};
 }
-export async function readOfficeTask(task,fetcher=fetch){
+export async function readOfficeTask(task,fetcher=fetch){return readOfficePage(task,fetcher,null)}
+// Creation-time mode is intentionally private to the bounded read-only QA probe.
+// Existing worker tasks keep their issue-date contract until end-to-end acceptance.
+async function readOfficePage(task,fetcher,creationWindow){
  const {jobId,source,page,from,to,taxCode,fence,attemptId}=task||{};
  const out={jobId,source,page,fence,...(typeof attemptId==="string"&&UUID.test(attemptId)?{attemptId}:{}),ok:false};let phase="IDENTITY";
  try{
@@ -116,9 +119,9 @@ export async function readOfficeTask(task,fetcher=fetch){
    return {...out,ok:true,companyVerified:true};
   }
   const d=defs[source];if(!d)fail("SOURCE_INVALID");
-  const [op,base,direction,listName,dateName]=d,dir=base+"Direction",max="Max"+base+"Date",min="Min"+base+"Date";
+  const [op,base,direction,listName,dateName]=d,dir=base+"Direction",filter=creationWindow?"CreationDate":"Date",max="Max"+base+filter,min="Min"+base+filter;
   const order=verifyOperation(wsdl,op,["CompanyTaxCode",...(direction?[dir]:[]),max,min,"PagingRequest","ResultSet"]);
-  const values={CompanyTaxCode:el("CompanyTaxCode",taxCode),[dir]:direction?el(dir,direction):"",[max]:el(max,to+"T23:59:59.999+03:00"),[min]:el(min,from+"T00:00:00+03:00"),PagingRequest:"<a:PagingRequest>"+el("PageNumber",page)+el("RecordsPerPage",20)+"</a:PagingRequest>",ResultSet:"<a:ResultSet>"+el("IsPDFIncluded","false")+el("IsXMLIncluded","false")+"</a:ResultSet>"};
+  const values={CompanyTaxCode:el("CompanyTaxCode",taxCode),[dir]:direction?el(dir,direction):"",[max]:el(max,creationWindow?creationWindow.toUtc:to+"T23:59:59.999+03:00"),[min]:el(min,creationWindow?creationWindow.fromUtc:from+"T00:00:00+03:00"),PagingRequest:"<a:PagingRequest>"+el("PageNumber",page)+el("RecordsPerPage",20)+"</a:PagingRequest>",ResultSet:"<a:ResultSet>"+el("IsPDFIncluded","false")+el("IsXMLIncluded","false")+"</a:ResultSet>"};
   const body=order.map(k=>values[k]).join("");
   phase="SOAP_RESULT";const r=await soap(fetcher,op,body);phase="PAGING";
   // Some archive contracts use Invoices rather than ArchiveInvoices; no other fallback.
@@ -130,10 +133,43 @@ export async function readOfficeTask(task,fetcher=fetch){
   const p=pg[0],readNum=k=>{const v=scalar(p,k,M);if(!/^\d+$/.test(v))fail("PAGING_INVALID");return Number(v)};
   const total=readNum("TotalNumberOfRecords"),pages=readNum("TotalNumberOfPages");
   if(readNum("PageNumber")!==page||readNum("RecordsPerPage")!==20||total>5000||pages!==Math.ceil(total/20)||rows.length!==Math.min(20,Math.max(0,total-(page-1)*20)))fail("PAGING_INCONSISTENT");
-  const ids=rows.map(n=>{const id=scalar(n,"ETTN",M).toLowerCase(),date=scalar(n,dateName,M).slice(0,10);if(!UUID.test(id)||date<from||date>to)fail("DOCUMENT_IDENTITY_INVALID");return id;});
+  const issueDates=[];
+  const ids=rows.map(n=>{const id=scalar(n,"ETTN",M).toLowerCase(),date=scalar(n,dateName,M).slice(0,10);if(!UUID.test(id))fail("DOCUMENT_IDENTITY_INVALID");
+   if(creationWindow){boundedDate(date);const created=explicitCreationTime(scalar(n,base+"CreationDate",M));if(created<creationWindow.start||created>creationWindow.end)fail("DATE_CREATION_OUTSIDE_WINDOW");issueDates.push(date);}
+   else if(date<from||date>to)fail("DOCUMENT_IDENTITY_INVALID");return id;});
   if(new Set(ids).size!==ids.length)fail("PAGING_DUPLICATE");
-  return {...out,ok:true,total,ids};
+  return {...out,ok:true,total,ids,...(creationWindow?{issueDates}:{})};
  }catch(e){return {...out,...officeReadFailure(e,phase)}}
+}
+
+function explicitCreationTime(value){
+ // An offset-free WCF date is not assumed to be UTC or Istanbul time.
+ if(typeof value!=="string"||!/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,7})?(?:Z|[+-](?:0\d|1[0-4]):[0-5]\d)$/.test(value))fail("DATE_CREATION_TIMEZONE_REQUIRED");
+ boundedDate(value.slice(0,10));const ms=Date.parse(value);if(!Number.isFinite(ms))fail("DATE_INVALID");return ms;
+}
+/** Bounded, read-only live-contract QA. No uploads, cursor advancement,
+ * ERP writes, or document IDs in the returned receipt. */
+export async function probeOfficeCreationWindow(input,fetcher=fetch){
+ const {taxCode,source,fromUtc,toUtc}=input||{};
+ try{
+  if(!["INVOICE_IN","DISPATCH_IN"].includes(source)||!/^\d{10,11}$/.test(taxCode||""))fail("SOURCE_INVALID");
+  const start=explicitCreationTime(fromUtc),end=explicitCreationTime(toUtc);
+  if(new Date(start).toISOString()!==fromUtc||new Date(end).toISOString()!==toUtc||end<=start||end-start>86400000||end>Date.now())fail("DATE_CREATION_WINDOW_INVALID");
+  const task={jobId:crypto.randomUUID(),fence:crypto.randomUUID(),taxCode,source,page:1,from:fromUtc.slice(0,10),to:toUtc.slice(0,10)};
+  const company=await readOfficeTask({...task,source:"COMPANY"},fetcher);
+  if(!company.ok)return {ok:false,source,error:company.error,diagnostic:company.diagnostic};
+  const window={fromUtc,toUtc,start,end},seen=new Set();let total=null,olderIssueDates=0,pages=0;
+  for(let page=1;page<=5;page++){
+   const result=await readOfficePage({...task,page},fetcher,window);
+   if(!result.ok)return {ok:false,source,error:result.error,diagnostic:result.diagnostic};
+   if(total!==null&&total!==result.total)fail("PAGING_INCONSISTENT");
+   total=result.total;if(total>100)fail("PAGING_PROBE_LIMIT");
+   for(let i=0;i<result.ids.length;i++){const id=result.ids[i];if(seen.has(id))fail("PAGING_DUPLICATE");seen.add(id);if(result.issueDates[i]<task.from)olderIssueDates++;}
+   pages=page;
+   if(seen.size===total)return {ok:true,source,total,pages,olderIssueDates,fromUtc,toUtc,companyVerified:true};
+  }
+  fail("PAGING_PROBE_LIMIT");
+ }catch(e){return {ok:false,source:["INVOICE_IN","DISPATCH_IN"].includes(source)?source:null,...officeReadFailure(e,"READ")}}
 }
 
 function decodeFile(value){if(typeof value!=="string"||!value.length)return null;const s=value.replace(/\s/g,"");if(s.length>11000000||!(/^[A-Za-z0-9+/]*={0,2}$/.test(s))||s.length%4!==0)fail("DOCUMENT_ENCODING_INVALID");const b=Buffer.from(s,"base64");if(b.toString("base64")!==s)fail("DOCUMENT_ENCODING_INVALID");return b}
