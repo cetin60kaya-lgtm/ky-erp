@@ -2,13 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 const read=p=>readFileSync(new URL(p,import.meta.url),"utf8");
-test("R02 preserves the existing installed app and supports tablet orientation",()=>{
+test("Adaptive PRO preserves the existing installed app and supports tablet orientation",()=>{
  const manifest=JSON.parse(read("../../public/guvenlik/manifest.webmanifest"));
  assert.equal(manifest.id,"/guvenlik/");
  assert.equal(manifest.scope,"/guvenlik/");
  assert.equal(manifest.start_url,"/guvenlik/");
  assert.equal(manifest.orientation,"any");
- assert.match(read("./revision.js"),/PRO_REVISION = "R\\d{2,}"/);
+ assert.match(read("./revision.js"),/PRO_REVISION = "R\d{2,}"/);
 });
 test("adaptive layout keeps dock in flow, centered dialogs and wide device grids",()=>{
  const css=read("./pro-adaptive.css");

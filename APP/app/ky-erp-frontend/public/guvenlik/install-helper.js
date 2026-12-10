@@ -164,7 +164,7 @@
     finally{installRequestInFlight=false;}
   }
 
-  window.KYSecurityInstaller={revision:"fresh-v3-20260923-install-handoff",isBrowserInstall:()=>ANDROID&&!standalone(),requestInstall,prepareInstall,openFullChrome};
+  window.KYSecurityInstaller={revision:"fresh-v3-20260923-install-handoff",isBrowserInstall:()=>(ANDROID||DESKTOP)&&!standalone(),requestInstall,prepareInstall,openFullChrome};
   capturePendingEnrollment();
   if(standalone()){
     try{const url=new URL(location.href);for(const key of ["install","platform","browser","chrome"])url.searchParams.delete(key);history.replaceState({},"",url.pathname+url.search+url.hash)}catch{}
