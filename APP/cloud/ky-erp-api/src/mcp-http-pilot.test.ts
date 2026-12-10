@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {MCP_RESOURCE,MCP_METADATA,readMcpOAuthConfig,projectIntrospectedGrant,introspectMcpRequest,type McpOAuthConfig} from './mcp-external-oauth.ts';
+import {MCP_RESOURCE,MCP_METADATA,MCP_SCOPES,readMcpOAuthConfig,projectIntrospectedGrant,introspectMcpRequest,type McpOAuthConfig} from './mcp-external-oauth.ts';
 import {handleMcpHttp} from './mcp-http-pilot.ts';
 import {readMcpJson} from './mcp-bounded-json.ts';
 import type {PilotResult} from './mcp-pilot-service.ts';
@@ -33,3 +33,55 @@ test('T09 unauthorized tool and invalid args never reflected',async()=>{const r=
 test('T10 batch, oversized body, GET and incompatible content rejected',async()=>{assert.equal((await send([rpc('ping')])).status,400);assert.equal((await send(rpc('ping',{blob:'x'.repeat(17000)}))).status,413);assert.equal((await handleMcpHttp(new Request(MCP_RESOURCE),cfg,makeService(),async()=>true)).status,405);assert.equal((await send(rpc('ping'),{'Content-Type':'text/plain'})).status,415);});
 test('T11 legacy notification auth and empty response',async()=>{const r=await send({jsonrpc:'2.0',method:'notifications/initialized'});assert.equal(r.status,202);assert.equal(await r.text(),'');});
 test('T12 tool outage and rate failure are not success',async()=>{for(const [code,status] of [['TIMEOUT',503],['RATE_LIMITED',429],['FORBIDDEN',403]] as const){const r=await send(rpc('tools/call',{name:'filehub_health'}),{},makeService(undefined,async()=>denied(code)));assert.equal(r.status,status);}});
+
+const browserOrigin='https://client.invalid';
+const browserConfig={...cfg,allowedOrigin:browserOrigin};
+const browserRequest=(url:string,method:string,extra:Record<string,string>={})=>new Request(url,{method,headers:{Origin:browserOrigin,...extra}});
+test('T13 exact-origin browser preflight only negotiates canonical methods and headers',async()=>{
+  let invoked=0;
+  const svc=makeService(async()=>{invoked++;return ok([]);});
+  const gate=async()=>{invoked++;return true;};
+  const r=await handleMcpHttp(browserRequest(MCP_RESOURCE,'OPTIONS',{'Access-Control-Request-Method':'POST','Access-Control-Request-Headers':'authorization, content-type, mcp-protocol-version, Mcp-Method, Mcp-Name'}),browserConfig,svc,gate);
+  assert.equal(r.status,204);
+  assert.equal(r.headers.get('Access-Control-Allow-Origin'),browserOrigin);
+  assert.equal(r.headers.get('Access-Control-Allow-Methods'),'POST');
+  assert.equal(r.headers.get('Access-Control-Allow-Credentials'),null);
+  assert.match(r.headers.get('Vary')||'',/Origin/);
+  assert.equal(await r.text(),'');
+  assert.equal(invoked,0);
+  for(const bad of [
+    {'Origin':'https://evil.invalid','Access-Control-Request-Method':'POST'},
+    {'Origin':'null','Access-Control-Request-Method':'POST'},
+    {'Access-Control-Request-Method':'DELETE'},
+    {'Access-Control-Request-Method':'POST','Access-Control-Request-Headers':'x-kyerp-tenant-slug'},
+  ]){
+    const denied=await handleMcpHttp(browserRequest(MCP_RESOURCE,'OPTIONS',bad),browserConfig,svc,gate);
+    assert.equal(denied.status,403);
+    if(bad.Origin)assert.equal(denied.headers.get('Access-Control-Allow-Origin'),null);
+  }
+  assert.equal(invoked,0);
+});
+test('T14 allowed browser still needs bearer, receives readable challenge and exact metadata scopes',async()=>{
+  let invoked=0;
+  const svc=makeService(async()=>{invoked++;return ok([]);});
+  const response=await handleMcpHttp(browserRequest(MCP_RESOURCE,'POST'),browserConfig,svc,async()=>true);
+  assert.equal(response.status,401);
+  assert.equal(response.headers.get('Access-Control-Allow-Origin'),browserOrigin);
+  assert.match(response.headers.get('Access-Control-Expose-Headers')||'',/WWW-Authenticate/);
+  assert.equal(response.headers.get('Access-Control-Allow-Credentials'),null);
+  assert.equal(invoked,0);
+  const metadata=await handleMcpHttp(browserRequest(MCP_METADATA,'GET'),browserConfig,svc,async()=>true);
+  assert.deepEqual((await metadata.json()).scopes_supported,[...MCP_SCOPES]);
+  assert.equal(metadata.headers.get('Access-Control-Allow-Origin'),browserOrigin);
+  const forbidden=await handleMcpHttp(browserRequest(MCP_METADATA,'OPTIONS',{'Access-Control-Request-Method':'POST'}),browserConfig,svc,async()=>true);
+  assert.equal(forbidden.status,403);
+});
+test('T15 real browser request obeys limiter and unexpected adapter error is sanitized',async()=>{
+  const req=()=>new Request(MCP_RESOURCE,{method:'POST',headers:{...headers,Origin:browserOrigin},body:JSON.stringify(rpc('tools/list'))});
+  const limited=await handleMcpHttp(req(),browserConfig,makeService(),async()=>false);
+  assert.equal(limited.status,429);
+  assert.equal(limited.headers.get('Access-Control-Allow-Origin'),browserOrigin);
+  const failed=await handleMcpHttp(req(),browserConfig,makeService(async()=>{throw Error('synthetic private detail');}),async()=>true);
+  assert.equal(failed.status,503);
+  assert.doesNotMatch(await failed.text(),/synthetic private detail/);
+});

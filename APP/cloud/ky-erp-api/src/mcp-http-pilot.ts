@@ -29,15 +29,53 @@ function decodeName(value:string|null):string|null{
   if(!value.startsWith('=?base64?')||!value.endsWith('?='))return value;
   try{return new TextDecoder('utf-8',{fatal:true}).decode(Uint8Array.from(atob(value.slice(9,-2)),c=>c.charCodeAt(0)));}catch{return null;}
 }
-/** Narrow JSON-response Streamable HTTP pilot; no sessions, writes, SSE subscriptions or dynamic tools. */
+const corsRequestHeaders=['accept','authorization','content-type','mcp-protocol-version','mcp-method','mcp-name'];
+const corsExposeHeaders='WWW-Authenticate, Retry-After, Allow';
+
+function withMcpCors(response:Response,origin:string|null):Response{
+  const h=new Headers(response.headers);
+  h.append('Vary','Origin');
+  if(origin!==null){
+    h.set('Access-Control-Allow-Origin',origin);
+    h.set('Access-Control-Expose-Headers',corsExposeHeaders);
+  }
+  return new Response(response.body,{status:response.status,statusText:response.statusText,headers:h});
+}
+
+/** Narrow JSON-response Streamable HTTP pilot; no sessions, writes, SSE subscriptions or dynamic tools.
+ * Browser admission never authenticates: preflight only negotiates the exact configured origin,
+ * canonical paths, methods and headers. Every real RPC still passes the bearer and limiter gates.
+ */
 export async function handleMcpHttp(request:Request,config:McpOAuthConfig,service:Service,allowIngress:()=>Promise<boolean>):Promise<Response>{
   const url=new URL(request.url);
   if(url.origin!==new URL(MCP_RESOURCE).origin||url.search||url.hash)return json({error:'not_found'},404);
   const origin=request.headers.get('Origin');
-  if(origin!==null&&origin!==url.origin&&origin!==config.allowedOrigin)return json({error:'origin_forbidden'},403);
+  if(origin!==null&&origin!==url.origin&&origin!==config.allowedOrigin)return withMcpCors(json({error:'origin_forbidden'},403),null);
+  const metadata=url.pathname===new URL(MCP_METADATA).pathname;
+  if(!metadata&&url.pathname!==new URL(MCP_RESOURCE).pathname)return withMcpCors(json({error:'not_found'},404),origin);
+  if(request.method==='OPTIONS'){
+    const requestedMethod=request.headers.get('Access-Control-Request-Method');
+    const allowedMethod=metadata?'GET':'POST';
+    const requestedHeaders=(request.headers.get('Access-Control-Request-Headers')||'').split(',').map(h=>h.trim().toLowerCase()).filter(Boolean);
+    if(origin===null||requestedMethod!==allowedMethod||requestedHeaders.some(h=>!corsRequestHeaders.includes(h))){
+      return withMcpCors(json({error:'preflight_forbidden'},403),origin);
+    }
+    return withMcpCors(new Response(null,{status:204,headers:{...headers,
+      'Access-Control-Allow-Methods':allowedMethod,
+      'Access-Control-Allow-Headers':corsRequestHeaders.join(', '),
+      'Access-Control-Max-Age':'300',
+      'Vary':'Access-Control-Request-Method, Access-Control-Request-Headers',
+    }}),origin);
+  }
+  try{return withMcpCors(await handleMcpRpc(request,config,service,allowIngress),origin);}
+  catch{return withMcpCors(json({error:'temporarily_unavailable'},503),origin);}
+}
+
+async function handleMcpRpc(request:Request,config:McpOAuthConfig,service:Service,allowIngress:()=>Promise<boolean>):Promise<Response>{
+  const url=new URL(request.url);
   if(url.pathname===new URL(MCP_METADATA).pathname){
     if(request.method!=='GET')return json({error:'method_not_allowed'},405,{Allow:'GET'});
-    return json({resource:MCP_RESOURCE,authorization_servers:[config.issuer],scopes_supported:['erp:system:read'],bearer_methods_supported:['header']});
+    return json({resource:MCP_RESOURCE,authorization_servers:[config.issuer],scopes_supported:[...MCP_SCOPES],bearer_methods_supported:['header']});
   }
   if(url.pathname!==new URL(MCP_RESOURCE).pathname)return json({error:'not_found'},404);
   if(request.method!=='POST')return json({error:'method_not_allowed'},405,{Allow:'POST'});
