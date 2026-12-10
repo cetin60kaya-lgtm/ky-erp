@@ -165,3 +165,37 @@ test("legacy all-failure receipt is paused and no invented success",async()=>{
  sql.prepare("INSERT INTO json_store VALUES(?,?,?,?,?,?,?)").run("ISNET_OFFICE_INTAKE_V1:firm-a","ISNET_OFFICE_INTAKE_V1","firm-a","old",JSON.stringify({state:"REVIEW_REQUIRED",entries:[{}, {}, {}],cursor:3,registered:0,existing:0,failed:3,pdf:0,pdfPending:0,failureCodes:{DOCUMENT_READ_FAILED:3},updatedAt:now}),"old","old");
  const result=(await getOfficeIntakeJob(db,"firm-a",now))!;assert.equal(result.autoPaused,true);assert.equal(result.preflightVerified,false);assert.equal(result.remaining,0);
 });
+
+test("scheduler preserves completed manifest through handoff TTL, then allows fresh read",async()=>{
+ const {db,sql}=await fixture();
+ const now=Date.parse("2026-12-10T08:00:00Z");
+ await saveOfficeAutomation(db,"firm-a",{enabled:true,autoArchive:true},now);
+ const first=await maybeQueueOfficeScheduledRead(db,"firm-a",null,now);assert.ok(first);
+ sql.prepare("UPDATE json_store SET data=json_set(data,'$.state','COMPLETE','$.autoArchiveState','WAITING','$.updatedAt',?) WHERE scope='ISNET_OFFICE_READ_V1'").run(now);
+ const snapshot=sql.prepare("SELECT data FROM json_store WHERE scope='ISNET_OFFICE_READ_V1'").get()!.data;
+ for(const offset of [20*60000,25*60000,30*60000]){
+  assert.equal(await maybeQueueOfficeScheduledRead(db,"firm-a",null,now+offset),null);
+  assert.equal(sql.prepare("SELECT data FROM json_store WHERE scope='ISNET_OFFICE_READ_V1'").get()!.data,snapshot);
+ }
+ const fresh=await maybeQueueOfficeScheduledRead(db,"firm-a",null,now+30*60000+1);
+ assert.ok(fresh);assert.notEqual(fresh.id,first.id);assert.equal(fresh.state,"QUEUED");
+});
+test("concurrent automatic ticks preserve the single winning job without throwing",async()=>{
+ const {db}=await fixture(),now=Date.parse("2026-12-10T08:00:00Z");
+ await saveOfficeAutomation(db,"firm-a",{enabled:true,autoArchive:true},now);
+ const results=await Promise.all([maybeQueueOfficeScheduledRead(db,"firm-a",null,now),maybeQueueOfficeScheduledRead(db,"firm-a",null,now)]);
+ const winner=results.filter(x=>x!==null);assert.equal(winner.length,1);
+ assert.equal((await getOfficeReadJob(db,"firm-a",now))?.id,winner[0]?.id);
+});
+test("removed company tax stops the read with a durable review receipt",async()=>{
+ const {db,sql,lease,now}=await fixture();
+ await queueOfficeReadJob(db,"firm-a",{from:"2026-12-01",to:"2026-12-10",sources:["INVOICE_IN"]},now);
+ const task=(await officeReadTick(db,lease,null,now))!;assert.ok(task);
+ sql.prepare("UPDATE main_companies SET tax_number=NULL WHERE slug='firm-a'").run();
+ assert.equal(await officeReadTick(db,lease,{...task,ok:true,companyVerified:true},now),null);
+ const status=(await getOfficeReadJob(db,"firm-a",now))!;
+ assert.equal(status.state,"REVIEW_REQUIRED");assert.equal(status.error,"COMPANY_TAX_REQUIRED");
+ assert.equal(status.companyVerified,false);
+ await assert.rejects(()=>completedOfficeReadManifest(db,"firm-a",status.id,now),/READ_MANIFEST_REQUIRED/);
+ assert.equal(await officeReadTick(db,lease,null,now+1),null);
+});
