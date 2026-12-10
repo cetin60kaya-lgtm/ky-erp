@@ -6,6 +6,7 @@ import {verifiedDesignImageSignature} from "./desen-source-health-core.ts";
 import {reconcileExistingScopeXml,selectScopeXmlCandidate,readScopeXmlDriveEvidence,finishScopeXmlEvidence} from "./isnet-scope-xml-link.ts";
 import {originalChecks,type ArchiveOriginalChecks} from "./isnet-archive-original-proof.ts";
 import {readBoundedGoogleOriginal,verifyPreservedOfficePdf} from "./isnet-archive-pdf-readback.ts";
+import {verifyAccountingDriveOriginal} from "./accounting-drive-original-proof.ts";
 import { VIEWER_MAX_BYTES, viewerSizeAllowed } from "./desen-viewer-core.ts";
 import type { Context, Hono } from "hono";
 import { readIkPersonnelBinding } from "./ik-monthly-file-hub.ts";
@@ -705,11 +706,35 @@ export async function readIkPrivateDocument(c:Context<AppEnv>,slug:string,employ
  if(await ikArchiveSha256(encrypted)!==ref.sha256)throw Error("IK_ARCHIVE_READBACK_MISMATCH");
  return openIkArchive(encrypted,text(c.env.FILE_HUB_OAUTH_KEY),slug,employeeId,documentId);
 }
-export async function archiveFileToCloudConnection(c:Context<AppEnv>,slug:string,connectionId:string,input:{relativePath:string;fileName:string;mimeType?:string;bytes:ArrayBuffer;noOverwrite?:boolean}){
+export async function archiveFileToCloudConnection(c:Context<AppEnv>,slug:string,connectionId:string,input:{relativePath:string;fileName:string;mimeType?:string;bytes:ArrayBuffer;noOverwrite?:boolean;verifiedAccountingOriginal?:{boundRoot:string;assetId:string}}){
   const {link,accessToken}=await connectionAccount(c,slug,connectionId);
   if(Number(link.is_active)===0)throw Object.assign(new Error("Bulut depolama servisi pasif."),{code:"CONNECTION_DISABLED"});
   if(upper(link.sync_mode)!=="CLOUD_API")throw Object.assign(new Error("Seçilen hedef doğrudan bulut API bağlantısı değil."),{code:"NOT_CLOUD_API"});
   const provider=upper(link.provider_type),driveId=text(link.provider_drive_id),rootId=text(link.remote_root_id)||"root",parts=archiveParts(input.relativePath,input.fileName);
+  if(input.verifiedAccountingOriginal){
+    const {boundRoot,assetId}=input.verifiedAccountingOriginal;
+    if(provider!=="GOOGLE_DRIVE"||!assetId)throw Error("DRIVE_CONNECTION_INVALID");
+    const binding=(await c.env.DB.prepare("SELECT root_path FROM file_hub_bindings WHERE main_company_slug=? AND storage_connection_id=? AND module_code IN ('E_BELGE','EBELGE') AND purpose_code='E_DOCUMENT' AND read_enabled=1 AND write_enabled=1 AND sync_enabled=1 LIMIT 2").bind(slug,connectionId).all<Row>()).results;
+    const normalizeRoot=(p:unknown)=>text(p).replace(/\\/g,"/").replace(/^\/+|\/+$/g,"");
+    if(binding.length!==1||!normalizeRoot(boundRoot)||normalizeRoot(binding[0]?.root_path)!==normalizeRoot(boundRoot))throw Error("DRIVE_BINDING_CHANGED");
+    const result=await verifyAccountingDriveOriginal({
+      rootId,boundRoot,relativePath:input.relativePath,mimeType:text(input.mimeType),bytes:input.bytes,
+      lookup:async(parent,name)=>{
+        const q="'"+googleQueryValue(parent)+"' in parents and name='"+googleQueryValue(name)+"' and trashed=false";
+        const raw=await providerJson("https://www.googleapis.com/drive/v3/files?"+new URLSearchParams({q,fields:"nextPageToken,files(id,name,mimeType,size,sha256Checksum,modifiedTime,headRevisionId,webViewLink)",pageSize:"100",spaces:"drive",supportsAllDrives:"true",includeItemsFromAllDrives:"true"}),accessToken);
+        if(!Array.isArray(raw.files))throw Error("ARCHIVE_LOOKUP_UNVERIFIED");
+        return {items:raw.files,more:Boolean(raw.nextPageToken)};
+      },
+      createFolder:(parent,name)=>providerJson("https://www.googleapis.com/drive/v3/files?fields=id,name&supportsAllDrives=true",accessToken,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name,mimeType:"application/vnd.google-apps.folder",parents:[parent]})}),
+      createFile:(parent,name,mime,bytes)=>googleUpload(accessToken,parent,name,mime,bytes,true),
+      readBytes:(id,size)=>readBoundedGoogleOriginal(id,accessToken,size),
+      assertIndex:async(id)=>{
+        const rows=(await c.env.DB.prepare("SELECT file_asset_id,provider_file_id,relative_path FROM file_hub_locations WHERE main_company_slug=? AND storage_connection_id=? AND is_available=1 AND (relative_path=? OR (?<>'' AND provider_file_id=?)) LIMIT 3").bind(slug,connectionId,input.relativePath,id||"",id||"").all<Row>()).results;
+        if(rows.length>1||rows.some(r=>text(r.file_asset_id)!==assetId||text(r.relative_path)!==input.relativePath||(id&&text(r.provider_file_id)!==id)))throw Error("ARCHIVE_INDEX_CONFLICT");
+      }
+    });
+    return {...result,provider:provider,providerType:provider,relativePath:input.relativePath};
+  }
   if(input.noOverwrite&&provider!=="GOOGLE_DRIVE")throw Object.assign(new Error("Üzerine yazmama koruması bu işlemde yalnız Google Drive için doğrulanmıştır."),{code:"CREATE_ONLY_PROVIDER_UNSUPPORTED",status:422});
   if(provider==="GOOGLE_DRIVE"){
     const parentId=await ensureGooglePath(accessToken,rootId,parts.folders);

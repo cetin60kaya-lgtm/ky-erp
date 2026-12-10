@@ -25,10 +25,11 @@ export async function verifyAccountingDriveOriginal(v:Input){
  await v.assertIndex(item.id);
  if(item.mimeType!==v.mimeType||Number(item.size)!==v.bytes.byteLength)throw Error("ARCHIVE_ORIGINAL_METADATA_MISMATCH");
  if(item.sha256Checksum&&String(item.sha256Checksum).toLowerCase()!==expected)throw Error("ARCHIVE_ORIGINAL_SHA256_MISMATCH");
+ const snapshot={...item};
  const actual=await v.readBytes(item.id,v.bytes.byteLength);
  if(actual.byteLength!==v.bytes.byteLength||await sha(actual)!==expected)throw Error("ARCHIVE_ORIGINAL_SHA256_MISMATCH");
  const after=await unique(parent,name,false);
- if(!after||after.id!==item.id||after.mimeType!==item.mimeType||Number(after.size)!==v.bytes.byteLength||after.modifiedTime!==item.modifiedTime||after.headRevisionId!==item.headRevisionId||after.sha256Checksum!==item.sha256Checksum)throw Error("ARCHIVE_ORIGINAL_CHANGED");
+ if(!after||after.id!==item.id||after.mimeType!==item.mimeType||Number(after.size)!==v.bytes.byteLength||after.modifiedTime!==snapshot.modifiedTime||after.headRevisionId!==snapshot.headRevisionId||after.sha256Checksum!==snapshot.sha256Checksum)throw Error("ARCHIVE_ORIGINAL_CHANGED");
  await v.assertIndex(item.id);
  return {id:item.id,name,parentId:parent,webUrl:item.webViewLink||"",size:v.bytes.byteLength,sha256:expected,verifiedOriginal:true};
 }
