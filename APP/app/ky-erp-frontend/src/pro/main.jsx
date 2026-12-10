@@ -4,7 +4,8 @@ import{House,ShieldCheck,LayoutGrid,ChartNoAxesCombined,UserRound,Search,X,Chevr
 import{AuthProvider,useAuth}from"../context/AuthContext";
 import{installPersistedAuthBootstrap}from"../context/authBootstrap";
 import{installAndroidRuntimeBridge}from"../utils/installAndroidRuntimeBridge";
-import{MODULES,getModuleTabs}from"../app/moduleRegistry";
+import{getModuleTabs}from"../app/moduleRegistry";
+import{useCanonicalModuleNavigation}from"../hooks/useCanonicalModuleNavigation";
 import{getVisibleModuleTabs}from"../app/moduleRegistry";
 import{ActiveCompanyProvider,useActiveCompany}from"../context/ActiveCompanyContext";
 import LoginPage from"../pages/LoginPage";
@@ -36,7 +37,7 @@ const LazyWorkspace=React.lazy(async()=>{
   installAuthenticatedAssetBridge();
   installMuhasebeDocumentSanitizer();
   installCanonicalDialogSizing();
-  return{default:function FullErpWorkspace(){return <AppV3/>}};
+  return{default:function FullErpWorkspace({navigation}){return <AppV3 navigation={navigation}/>}};
 });
 
 function goModule(module,tab){
@@ -76,12 +77,11 @@ function ModuleChooser({opened,onClose,allowed}){
  </dialog>;
 }
 
-function ProHome({onSecurity,onCompanies}){
- const {user,hasModule}=useAuth();
+function ProHome({onSecurity,onCompanies,allowed}){
+ const {user}=useAuth();
  const {companies,activeCompany,activeCompanySlug,setActiveCompanySlug}=useActiveCompany();
  const [search,setSearch]=useState("");
  const owner=OWNER_ROLES.has(String(user?.role||"").toUpperCase());
- const allowed=MODULES.filter(m=>owner||Boolean(hasModule(m.permissionKey||m.key.toUpperCase())));
  const visible=allowed.filter(m=>String(m.label||"").toLocaleLowerCase("tr-TR").includes(search.toLocaleLowerCase("tr-TR")));
  const fullCount=allowed.reduce((sum,m)=>sum+getVisibleModuleTabs(m).length,0);
  const preferredKeys=["muhasebe","e-belge","gunluk-operasyon","ik","uretim","desen","boyahane","pdks"];
@@ -118,12 +118,9 @@ function ProHome({onSecurity,onCompanies}){
 }
 
 
-function ProWorkspaceToolbar(){
- const {user,hasModule}=useAuth();
+function ProWorkspaceToolbar({allowed}){
  const [currentPath,setCurrentPath]=useState(location.pathname);
  const selectRef=useRef(null);
- const isOwner=OWNER_ROLES.has(String(user?.role||"").toUpperCase());
- const allowed=useMemo(()=>MODULES.filter(m=>isOwner||Boolean(hasModule(m.permissionKey||m.key.toUpperCase()))),[hasModule,isOwner]);
  useEffect(()=>{
    const sync=()=>{setCurrentPath(location.pathname);if(selectRef.current)selectRef.current.open=false};
    window.addEventListener("popstate",sync);
@@ -149,12 +146,11 @@ function ProWorkspaceToolbar(){
  </nav>;
 }
 
-function ProDock({onSecurity,securityActive,securityPending,onCompanies,companiesActive,onHomeSelected}){
- const {user,hasModule}=useAuth();
+function ProDock({onSecurity,securityActive,securityPending,onCompanies,companiesActive,onHomeSelected,allowed}){
+ const {user}=useAuth();
  const [menuOpen,setMenuOpen]=useState(false);
  const [currentPath,setCurrentPath]=useState(location.pathname);
  const owner=OWNER_ROLES.has(String(user?.role||"").toUpperCase());
- const allowed=useMemo(()=>MODULES.filter(m=>owner||Boolean(hasModule(m.permissionKey||m.key.toUpperCase()))),[hasModule,owner]);
  useEffect(()=>{
    const sync=()=>setCurrentPath(location.pathname);
    window.addEventListener("popstate",sync);
@@ -191,6 +187,8 @@ function ProDock({onSecurity,securityActive,securityPending,onCompanies,companie
 function ProApplication(){return <ActiveCompanyProvider><ProApplicationContent/></ActiveCompanyProvider>}
 function ProApplicationContent(){
  const {user,isAuthenticated,loading}=useAuth();
+ const navigation=useCanonicalModuleNavigation();
+ const allowed=navigation.visibleModules;
  const [home,setHome]=useState(()=>location.pathname===PRO_PREFIX||location.pathname===PRO_PREFIX+"/");
  const [securityOpen,setSecurityOpen]=useState(()=>new URLSearchParams(location.search).get("security")==="1");
  const [companyOpen,setCompanyOpen]=useState(false);
@@ -236,10 +234,10 @@ function ProApplicationContent(){
  return <div className="ky-pro-app" data-role={String(user?.role||"")}>
   <div className="ky-pro-content" hidden={!securityOpen}>{securityOpen?<SecurityCenter/>:null}</div>
   <div className="ky-pro-content" hidden={!companyOpen}>{companyOpen&&owner?<ProCompanyCenter onOpenModule={openCompanyModule} onClose={()=>setCompanyOpen(false)}/>:null}</div>
-  <div className="ky-pro-content" hidden={securityOpen||companyOpen||!home}><ProHome onSecurity={openSecurity} onCompanies={openCompanies}/></div>
-  {workspaceMounted?<div className="ky-pro-workspace-toolbar" hidden={securityOpen||companyOpen||home}><ProWorkspaceToolbar/></div>:null}
-  {workspaceMounted?<div className="ky-pro-workspace-content" hidden={securityOpen||companyOpen||home}><Suspense fallback={<div className="ky-pro-loading"><strong>ERP modülleri yükleniyor...</strong></div>}><LazyWorkspace/></Suspense></div>:null}
-  <ProDock onSecurity={openSecurity} securityActive={securityOpen} securityPending={securityWakePending} onCompanies={openCompanies} companiesActive={companyOpen} onHomeSelected={()=>{setSecurityOpen(false);setCompanyOpen(false)}}/>
+  <div className="ky-pro-content" hidden={securityOpen||companyOpen||!home}><ProHome allowed={allowed} onSecurity={openSecurity} onCompanies={openCompanies}/></div>
+  {workspaceMounted?<div className="ky-pro-workspace-toolbar" hidden={securityOpen||companyOpen||home}><ProWorkspaceToolbar allowed={allowed}/></div>:null}
+  {workspaceMounted?<div className="ky-pro-workspace-content" hidden={securityOpen||companyOpen||home}><Suspense fallback={<div className="ky-pro-loading"><strong>ERP modülleri yükleniyor...</strong></div>}><LazyWorkspace navigation={navigation}/></Suspense></div>:null}
+  <ProDock allowed={allowed} onSecurity={openSecurity} securityActive={securityOpen} securityPending={securityWakePending} onCompanies={openCompanies} companiesActive={companyOpen} onHomeSelected={()=>{setSecurityOpen(false);setCompanyOpen(false)}}/>
  </div>;
 }
 installAndroidRuntimeBridge();

@@ -6,11 +6,10 @@ import HomeDashboard from "./pages/HomeDashboard";
 import "./styles/secure-launch.css";
 import MuhasebePage from "./pages/modules/MuhasebePage";
 import { isDynamicImportError, lazyWithRetry, openFreshFrontendVersion, tryRecoverStaleChunk } from "./utils/lazyWithRetry";
-import { MODULES, findModule, findTab, getInitialRoute, getModuleTabs } from "./app/moduleRegistry";
+import { findModule, findTab, getInitialRoute, getModuleTabs } from "./app/moduleRegistry";
 import { useWorkspaceTabs } from "./hooks/useWorkspaceTabs";
-import { roleModules } from "./app/roleModuleNavigation";
+import { useCanonicalModuleNavigation } from "./hooks/useCanonicalModuleNavigation";
 import { useDisplayPreferences } from "./hooks/useDisplayPreferences";
-import { getSystemSentinelAccess } from "./services/systemSentinelApi";
 import AppShellV3 from "./layouts/AppShellV3";
 import CanonicalTaskNavigator from "./components/erp/CanonicalTaskNavigator";
 import Model360Host from "./components/shared/Model360Host";
@@ -48,17 +47,6 @@ const MODULE_LOADERS = {
   compliance: () => import("./pages/modules/compliance/ComplianceCenterPage"),
   "sistem-merkezi": () => import("./pages/modules/SystemSentinelPage"),
 };
-
-const IK_AUDIT_TABS = [["personel-kartlari", "Personel Kartları", "users"]];
-const PDKS_AUDIT_TABS = [
-  ["ana-ekran", "Ana Ekran", "dashboard"],
-  ["giris-cikislar", "Giriş / Çıkışlar", "takvim"],
-  ["puantaj", "Puantaj", "takvim"],
-  ["puantaj-sonuclari", "Puantaj Sonuçları", "raporlar"],
-  ["calisma-tarihi", "Çalışma Tarihi", "takvim"],
-  ["raporlar", "Raporlar", "raporlar"],
-  ["denetim-yillik-temp", "Yıllık TEMP / Denetim", "file-check"],
-];
 
 function preloadModule(moduleKey) {
   MODULE_LOADERS[moduleKey]?.().catch(() => {});
@@ -144,47 +132,15 @@ class ModuleErrorBoundary extends React.Component {
   }
 }
 
-export default function AppV3() {
-  const { user, loading: authLoading, isAuthenticated, hasModule, logout } = useAuth();
+export default function AppV3({ navigation } = {}) {
+  const { user, loading: authLoading, isAuthenticated, logout } = useAuth();
   const { companies, activeCompany, activeCompanySlug, setActiveCompanySlug } = useActiveCompany();
   const displayPreferences = useDisplayPreferences();
   const keepModuleMenuExpanded = displayPreferences.effectiveMode === "pc";
   const [moduleMenuOpen, setModuleMenuOpen] = useState(() => keepModuleMenuExpanded);
   const [moduleActionContext, setModuleActionContext] = useState({});
-  const [sentinelAccess, setSentinelAccess] = useState(null);
-
-  const isAuditAccount = useMemo(() => {
-    const username = String(user?.username || "").trim().toLocaleLowerCase("tr-TR");
-    const role = String(user?.role || "").trim().toUpperCase();
-    return role === "DENETIM" || username === "denetim" || String(user?.hrScope || "").toUpperCase() === "AUDIT";
-  }, [user]);
-
-  const sentinelOwner = String(user?.role || "").trim().toUpperCase().replace(/İ/g, "I") === "SUPER_ADMIN";
-
-  useEffect(() => {
-    if (!isAuthenticated) { setSentinelAccess(null); return undefined; }
-    let active = true;
-    getSystemSentinelAccess()
-      .then((data) => { if (active) setSentinelAccess(data || { hasAccess: false }); })
-      .catch(() => { if (active) setSentinelAccess({ hasAccess: false }); });
-    return () => { active = false; };
-  }, [isAuthenticated, user?.id]);
-
-  const visibleModules = useMemo(() => {
-    let allowed = MODULES.filter((item) => item.key === "ana-sayfa" ? false : item.key === "sistem-merkezi"
-      ? Boolean(sentinelOwner || sentinelAccess?.hasAccess)
-      : hasModule(item.permissionKey));
-    // Ana sayfa yalnız en az bir gerçek modül yetkisi olan kullanıcıya gösterilir.
-    if (allowed.length) allowed = [MODULES.find((item) => item.key === "ana-sayfa"), ...allowed].filter(Boolean);
-    allowed = roleModules(allowed, user?.role);
-    if (!isAuditAccount) return allowed;
-    allowed = allowed.filter((item) => !["admin", "asistan"].includes(item.key));
-    return allowed.map((item) => {
-      if (item.key === "ik") return { ...item, groups: [{ label: "Personel", tabs: IK_AUDIT_TABS }], tabs: undefined, hiddenTabs: [] };
-      if (item.key === "pdks") return { ...item, groups: [{ label: "PDKS Denetim", tabs: PDKS_AUDIT_TABS }], tabs: undefined, hiddenTabs: [] };
-      return item;
-    });
-  }, [hasModule, isAuditAccount, sentinelAccess?.hasAccess, sentinelOwner, user?.role]);
+  const ownNavigation = useCanonicalModuleNavigation({ enabled: !navigation });
+  const { visibleModules, isAuditAccount } = navigation || ownNavigation;
 
   const initialRoute = useMemo(() => {
     const requested = getInitialRoute(pathForCanonicalModule(window.location.pathname));

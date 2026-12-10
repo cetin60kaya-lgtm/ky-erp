@@ -40,3 +40,6 @@
  .ky-pro-header{min-height:44px;padding-block:5px}
  .ky-pro-mark{width:32px;height:32px}
 }
+
+/* Two actual login/approval destinations, not five empty mobile dock slots. */
+.ky-pro-app.ky-pro-device-mode>.ky-pro-dock{grid-template-columns:repeat(2,minmax(0,1fr))}
