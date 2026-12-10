@@ -26,3 +26,8 @@ test("Müşteri kaynak irsaliyesi için giden sevk ve doğrudan/dolaylı fatura 
 test("Müşteri yaşam döngüsü tedarikçi ilişkilerini değiştirmez",()=>{assert.match(source,/if\(row.companyType!=="CUSTOMER"\)return \{\.\.\.row,workLifecycle:null\}/);assert.match(source,/customerWorkLifecycle\(source,workDocs/);});
 
 test("invoice candidate IDs are restricted to verified lifecycle and explicit linked outgoing sources",()=>{assert.match(source,/workLifecycle\.invoiceCandidateIds\.filter\(id=>row\.outgoingDispatchIds\.includes\(id\)\)/);assert.match(source,/return \{\.\.\.row,workLifecycle,invoiceCandidates\}/);});
+
+test("invoice candidate reservation uses existing tenant-scoped ledger, no new draft or send",()=>{
+ assert.match(source,/readInvoiceDraftReservations\(c.env.DB,slug,candidateDocumentIds\)/);
+ assert.match(source,/reservationState:!reservations\?"REVIEW_REQUIRED"/);
+});

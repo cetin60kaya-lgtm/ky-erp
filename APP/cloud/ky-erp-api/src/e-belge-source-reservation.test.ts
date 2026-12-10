@@ -123,3 +123,16 @@ test("official source snapshot rejects changed source XML pointer, document iden
   assert.throws(()=>officialSourceAtomicGuard("a","one","INVOICE",stored,[{...proof[0]!,allocations:[{...proof[0]!.allocations[0]!,quantity:"9.000"}]}]),/PROOF_CHANGED/);
  }finally{db.close()}
 });
+
+test("exact source browse exposes missing invalid canonical lines rather than implying full transfer",()=>{
+ const db=fixture();try{
+  db.exec("ALTER TABLE accounting_documents ADD COLUMN issue_date TEXT");
+  const q=db.prepare(sourceBrowseSql);
+  assert.equal(q.get("a","p","","","d1","d1",201,0)?.sourceLineCount,1);
+  db.exec("INSERT INTO accounting_document_lines VALUES('invalid','a','d1',2,'Print','C62',0)");
+  const lines=q.all("a","p","","","d1","d1",201,0);
+  assert.equal(lines.length,1);assert.equal(lines[0]?.sourceLineCount,2);
+  db.exec("INSERT INTO accounting_document_lines VALUES('foreign-extra','b','d1',2,'Print','C62',2)");
+  assert.equal(q.get("a","p","","","d1","d1",201,0)?.sourceLineCount,2);
+ }finally{db.close()}
+});

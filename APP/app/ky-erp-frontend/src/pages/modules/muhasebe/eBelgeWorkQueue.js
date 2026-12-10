@@ -10,7 +10,7 @@ export function invoicePreparationCandidates(row){
  if(!verifiedWork(row)||row.workLifecycle.awaitingInvoice!==true||!Array.isArray(row.invoiceCandidates)||!Array.isArray(row.workLifecycle.invoiceCandidateIds)||!Array.isArray(row.outgoingDispatchIds))return [];
  const known=new Set(row.workLifecycle.invoiceCandidateIds.filter(text)),linked=new Set(row.outgoingDispatchIds.filter(text)),seen=new Set();
  return row.invoiceCandidates.filter(c=>{
-  if(!c||!text(c.documentId)||!known.has(c.documentId)||!linked.has(c.documentId)||seen.has(c.documentId))return false;
+  if(!c||c.reservationState!=="AVAILABLE"||!text(c.documentId)||!known.has(c.documentId)||!linked.has(c.documentId)||seen.has(c.documentId))return false;
   seen.add(c.documentId);return true;
  });
 }

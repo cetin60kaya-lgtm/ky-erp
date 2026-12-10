@@ -63,7 +63,7 @@ export const sourceLookupSql = `SELECT d.id AS documentId,d.document_no AS docum
  ORDER BY d.id,l.line_no LIMIT 201`;
 // Browse the selected customer's verified sources; the exact-ID path is for one-click conversion.
 export const sourceBrowseSql=sourceLookupSql
- .replace("d.document_no AS documentNo,","d.document_no AS documentNo,substr(d.issue_date,1,10) AS issueDate,")
+ .replace("d.document_no AS documentNo,","d.document_no AS documentNo,substr(d.issue_date,1,10) AS issueDate,(SELECT COUNT(*) FROM accounting_document_lines all_lines WHERE all_lines.main_company_slug=d.main_company_slug AND all_lines.document_id=d.id) AS sourceLineCount,")
  .replace("d.document_no=?","(?='' OR d.document_no=?) AND (?='' OR d.id=?)")
  .replace("ORDER BY d.id,l.line_no LIMIT 201","ORDER BY date(d.issue_date) DESC,d.id,l.line_no,l.id LIMIT ? OFFSET ?");
 export const incomingSourceBrowseSql=sourceBrowseSql.replace(sourceEligible,incomingSourceEligible).replace("CASE WHEN "+invoiceDraftOwner(false)+" THEN 1 ELSE 0 END AS invoiceDraftReserved","0 AS invoiceDraftReserved").replace("a.kind='INVOICE'","a.kind='DISPATCH'");

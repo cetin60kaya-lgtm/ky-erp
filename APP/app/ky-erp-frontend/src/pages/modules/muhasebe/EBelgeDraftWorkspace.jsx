@@ -127,7 +127,7 @@ export default function EBelgeDraftWorkspace({activeMainCompany,kind,family="ALL
   try{
    const r=unwrap(await apiGet("/e-belge/operator-dispatch-sources",{mainCompanySlug:tenant,partyId,documentId,targetKind:"INVOICE"},{forceFresh:true,timeoutMs:OPERATOR_READ_TIMEOUT_MS}));
    if(scopeRef.current!==tenant)return;
-   if(!validScope(r)||r.partyId!==partyId||r.documentId!==documentId||r.targetKind!=="INVOICE"||r.hasMore||!fullInvoiceSource(r.items,documentId))throw Error("İrsaliyenin tüm kaynak kalemleri uygun değil. Sevk ve Faturalandırma ekranında inceleyin.");
+   if(!validScope(r)||r.partyId!==partyId||r.documentId!==documentId||r.targetKind!=="INVOICE"||r.sourceCoverage!=="ALL_CANONICAL_LINES"||r.hasMore||!fullInvoiceSource(r.items,documentId))throw Error("İrsaliyenin tüm kaynak kalemleri uygun değil. Sevk ve Faturalandırma ekranında inceleyin.");
    setForm(f=>f?.partyId===partyId?{...f,lines:r.items.map(sourceLine)}:f);
    setDirty(true);setPreview(false);setSourceOpen(false);setNotice("İrsaliyenin tüm kalemleri aktarıldı. Birim fiyat ve KDV'yi tamamlayın; resmî kaynak doğrulaması ayrıca yapılır.");
   }catch(e){if(scopeRef.current===tenant)setSourceError(e.message||"İrsaliye aktarımı başarısız.");}finally{lock.current=false;setBusy(false)}
@@ -136,7 +136,7 @@ export default function EBelgeDraftWorkspace({activeMainCompany,kind,family="ALL
   if(lock.current||!slug)return;const tenant=slug;lock.current=true;setBusy(true);
   try{const r=unwrap(await apiGet("/e-belge/operator-dispatch-sources",{mainCompanySlug:tenant,partyId:s.partyId,documentId:s.documentId,targetKind:kind},{forceFresh:true,timeoutMs:OPERATOR_READ_TIMEOUT_MS}));
    if(scopeRef.current!==tenant)return;
-   if(!validScope(r)||r.partyId!==s.partyId||r.documentId!==s.documentId||r.targetKind!==kind||r.party?.id!==s.partyId||r.hasMore||!Array.isArray(r.items)||r.items.some(x=>x.documentId!==s.documentId))throw Error("Kaynak irsaliye doğrulanamadı.");
+   if(!validScope(r)||r.partyId!==s.partyId||r.documentId!==s.documentId||r.targetKind!==kind||r.party?.id!==s.partyId||r.sourceCoverage!=="ALL_CANONICAL_LINES"||r.hasMore||!Array.isArray(r.items)||r.items.some(x=>x.documentId!==s.documentId))throw Error("Kaynak irsaliye doğrulanamadı.");
    const usable=r.items.filter(sourceUsable);if(invoice&&!fullInvoiceSource(r.items,s.documentId))throw Error("İrsaliyenin tüm kalemleri ve miktarları uygun değil. Sevk ve Faturalandırma ekranında inceleyin.");if(!usable.length)throw Error("Aktarılabilir kaynak kalemi yok. Mevcut sevk/fatura bağlantısı, XML veya taslak rezervasyonu kontrol edilmeli.");
    setForm(f=>({...f,partyId:r.party.id,partyName:r.party.name,partyTaxNo:r.party.taxNo||"",lines:usable.map(sourceLine)}));setDirty(true);setSourceOpen(false);setNotice(invoice?"İrsaliye ve cari aktarıldı. Fiyat, KDV ve kalan miktarı kontrol edin.":"Gelen irsaliyenin kullanılabilir kalan miktarı ve cari aktarıldı. Sevk adedini elle azaltabilirsiniz; üst sınır kaynak bakiyesidir. Kaydetme iç rezervasyondur, resmî sevk ayrı doğrulanır.");
   }catch(e){if(scopeRef.current===tenant){setForm(null);setSaved(null);setDirty(false);setError(e.message||"İrsaliye aktarılamadı.")}}finally{lock.current=false;setBusy(false)}
