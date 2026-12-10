@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { approvalFailureKind, approvalRetryDelay } from "./authApprovalReliability.js";
+import { approvalFailureKind, approvalRetryDelay, beginPhoneAction } from "./authApprovalReliability.js";
 
 test("temporary transport and gateway failures preserve the same approval", () => {
   for (const code of ["NETWORK_ERROR", "REQUEST_TIMEOUT"]) assert.equal(approvalFailureKind({ code, status: 0 }), "TEMPORARY");
@@ -16,4 +16,29 @@ test("consumed, denied, expired and invalid factors are not retried as transport
 
 test("poll backoff is bounded and does not extend the challenge lifetime", () => {
   assert.deepEqual([1, 2, 3, 4, 99].map(approvalRetryDelay), [2200, 4400, 8800, 15000, 15000]);
+});
+
+test("server internal errors are transient only when HTTP confirms a server failure", () => {
+  assert.equal(approvalFailureKind({code:"INTERNAL_ERROR",status:500}),"TEMPORARY");
+  assert.equal(approvalFailureKind({code:"INTERNAL_ERROR",status:403}),"TERMINAL");
+});
+
+test("explicit phone action waits for in-flight poll and blocks a duplicate action", async () => {
+  let finish;
+  const state={actionBusy:false,pollDone:new Promise(resolve=>{finish=resolve})};
+  const first=beginPhoneAction(state,()=>true);
+  assert.equal(state.actionBusy,true);
+  assert.equal(await beginPhoneAction(state,()=>true),false);
+  finish();
+  assert.equal(await first,true);
+});
+
+test("successful or canceled poll prevents a queued explicit action", async () => {
+  let finish;
+  const state={actionBusy:false,settled:false,pollDone:new Promise(resolve=>{finish=resolve})};
+  const action=beginPhoneAction(state,()=>!state.settled);
+  state.settled=true;
+  finish();
+  assert.equal(await action,false);
+  assert.equal(state.actionBusy,false);
 });

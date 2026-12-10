@@ -302,9 +302,20 @@ test("slow Web Push is detached only after the same phone challenge is persisted
   assert.match(securityCore, /signal: AbortSignal\.timeout\(5000\)/);
   assert.match(login, /flow\.pushDeliveryPending \? "Telefon onayı hazır"/);
 });
-test("phone polling and code verification share a single status request", () => {
+test("phone status, code, resend and fallback share an exclusive approval action", () => {
+  const reliability = repoFile("APP/app/ky-erp-frontend/src/lib/authApprovalReliability.js");
   assert.match(authContext, /runAuthOnce\(`PHONE-STATUS:\$\{phoneApprovalId\}`/);
-  assert.match(login, /state\.codeBusy = true/);
+  assert.match(login, /state\.busy \|\| state\.settled \|\| state\.actionBusy/);
+  assert.match(login, /state\.pollDone = new Promise/);
+  assert.match(login, /state\.pollDone = null;\s*finishPoll\(\);/);
+  assert.match(reliability, /state\.actionBusy = true/);
+  assert.match(reliability, /if \(state\.pollDone\) await state\.pollDone/);
+  assert.match(reliability, /if \(isCurrent\(\)\) return true/);
+  for (const [start,end] of [["resendPhoneApprovalNotification","handleSecurityLoginCode"],["handleSecurityLoginCode","switchToAuthenticator"],["switchToAuthenticator","refreshApproval"]]) {
+    const action = login.slice(login.indexOf("async function "+start),login.indexOf("async function "+end));
+    assert.match(action,/await beginPhoneAction\(state, isCurrent\)/);
+    assert.match(action,/state\.actionBusy = false/);
+  }
   assert.match(login, /await refreshPhoneApproval\(\);/);
   assert.match(login, /if \(!isCurrent\(\) \|\| !response\) return;/);
   assert.match(policy, /approval\.status === "APPROVED" && !approval\.consumedAt/);
