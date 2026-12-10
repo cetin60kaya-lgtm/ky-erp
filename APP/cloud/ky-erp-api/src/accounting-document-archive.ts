@@ -67,23 +67,32 @@ async function archiveRelative(c:Context<AppEnv>,slug:string,job:Row,target:Row,
    documentIdentity:/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(text(job.uuid))?text(job.uuid):text(job.document_id),originalFileName:job.file_name,
  });
 }
-async function completeCloudLocation(c:Context<AppEnv>,slug:string,job:Row,target:Row,result:Row,relative:string,ts:string){
+async function completeCloudLocation(c:Context<AppEnv>,slug:string,job:Row,target:Row,result:Row,relative:string,ts:string,claimAt:string){
   const connectionId=text(target.storage_connection_id),providerFileId=text(result.id);
-  const existing=await c.env.DB.prepare(`SELECT id FROM file_hub_locations WHERE main_company_slug=? AND file_asset_id=? AND storage_connection_id=? AND relative_path=? LIMIT 1`).bind(slug,job.file_asset_id,connectionId,relative).first<Row>();
+  if(!providerFileId)throw Error("ARCHIVE_ORIGINAL_ID_MISSING");
+  const locations=(await c.env.DB.prepare(`SELECT id,file_asset_id,provider_file_id,relative_path FROM file_hub_locations WHERE main_company_slug=? AND storage_connection_id=? AND (lower(relative_path)=lower(?) OR provider_file_id=?) LIMIT 2`).bind(slug,connectionId,relative,providerFileId).all<Row>()).results||[];
+  if(locations.length>1||locations.some(l=>l.file_asset_id!==job.file_asset_id||l.relative_path!==relative||(text(l.provider_file_id)&&text(l.provider_file_id)!==providerFileId)))throw Error("ARCHIVE_INDEX_IDENTITY_CONFLICT");
+  const existing=locations[0];
+  // All index/asset/receipt changes commit together and only for this claim.
+  const guard="EXISTS(SELECT 1 FROM accounting_document_archive_jobs j WHERE j.id=? AND j.main_company_slug=? AND j.status='CLAIMED' AND j.claimed_by='CLOUD_API' AND j.claimed_at=? AND j.storage_connection_id=? AND j.relative_path=?)";
+  const claim=[job.id,slug,claimAt,connectionId,relative];
+  let loc;
   if(existing?.id){
-    await c.env.DB.prepare(`UPDATE file_hub_locations SET provider_file_id=?,is_available=1,provider_modified_at=?,last_seen_at=?,updated_at=? WHERE id=?`).bind(providerFileId||null,ts,ts,ts,existing.id).run();
+   loc=c.env.DB.prepare(`UPDATE file_hub_locations SET provider_file_id=?,is_available=1,provider_modified_at=?,last_seen_at=?,updated_at=? WHERE id=? AND main_company_slug=? AND ${guard}`).bind(providerFileId,ts,ts,ts,existing.id,slug,...claim);
   }else{
-    const primary=await c.env.DB.prepare(`SELECT COUNT(*) n FROM file_hub_locations WHERE main_company_slug=? AND file_asset_id=? AND is_available=1 AND location_role='PRIMARY'`).bind(slug,job.file_asset_id).first<Row>();
-    await c.env.DB.prepare(`INSERT INTO file_hub_locations(id,main_company_slug,file_asset_id,storage_connection_id,provider_file_id,relative_path,location_role,is_available,provider_modified_at,last_seen_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,1,?,?,?,?)`).bind(crypto.randomUUID(),slug,job.file_asset_id,connectionId,providerFileId||null,relative,Number(primary?.n||0)?"MIRROR":"PRIMARY",ts,ts,ts,ts).run();
+   const primary=await c.env.DB.prepare(`SELECT COUNT(*) n FROM file_hub_locations WHERE main_company_slug=? AND file_asset_id=? AND is_available=1 AND location_role='PRIMARY'`).bind(slug,job.file_asset_id).first<Row>();
+   loc=c.env.DB.prepare(`INSERT INTO file_hub_locations(id,main_company_slug,file_asset_id,storage_connection_id,provider_file_id,relative_path,location_role,is_available,provider_modified_at,last_seen_at,created_at,updated_at) SELECT ?,?,?,?,?,?,?,1,?,?,?,? WHERE ${guard}`).bind(crypto.randomUUID(),slug,job.file_asset_id,connectionId,providerFileId,relative,Number(primary?.n||0)?"MIRROR":"PRIMARY",ts,ts,ts,ts,...claim);
   }
   let meta:Row={};try{meta=JSON.parse(text(job.metadata)||"{}")}catch{}
   const keepPreview=previewRetainable(job.mime_type,job.size_bytes),stagingKey=text(job.preview_storage_key),provider=upper(target.provider_type);
-  await c.env.DB.prepare(`UPDATE file_hub_assets SET source_type=?,status='AVAILABLE',preview_status=?,preview_storage_key=?,metadata=?,last_seen_at=?,updated_at=? WHERE id=? AND main_company_slug=?`).bind(provider,keepPreview&&stagingKey?"READY":"NONE",keepPreview&&stagingKey?stagingKey:null,JSON.stringify({...meta,temporary:false,requiresCanonicalArchive:false,archivedAt:ts,r2Role:keepPreview&&stagingKey?"PREVIEW_CACHE":"NONE",cloudDirect:true,providerFileId:providerFileId||null,webUrl:text(result.webUrl)||null}),ts,ts,job.file_asset_id,slug).run();
-  await c.env.DB.prepare(`UPDATE accounting_document_archive_jobs SET status='COMPLETED',storage_connection_id=?,relative_path=?,completed_at=?,last_error=NULL,updated_at=? WHERE id=? AND main_company_slug=?`).bind(connectionId,relative,ts,ts,job.id,slug).run();
+  const asset=c.env.DB.prepare(`UPDATE file_hub_assets SET source_type=?,status='AVAILABLE',preview_status=?,preview_storage_key=?,metadata=?,last_seen_at=?,updated_at=? WHERE id=? AND main_company_slug=? AND ${guard}`).bind(provider,keepPreview&&stagingKey?"READY":"NONE",keepPreview&&stagingKey?stagingKey:null,JSON.stringify({...meta,temporary:false,requiresCanonicalArchive:false,archivedAt:ts,r2Role:keepPreview&&stagingKey?"PREVIEW_CACHE":"NONE",cloudDirect:true,providerFileId,providerSha256:text(result.sha256)||null,webUrl:text(result.webUrl)||null}),ts,ts,job.file_asset_id,slug,...claim);
+  const receipt=c.env.DB.prepare(`UPDATE accounting_document_archive_jobs SET status='COMPLETED',completed_at=?,last_error=NULL,updated_at=? WHERE id=? AND main_company_slug=? AND status='CLAIMED' AND claimed_by='CLOUD_API' AND claimed_at=? AND storage_connection_id=? AND relative_path=?`).bind(ts,ts,...claim);
+  const committed=await c.env.DB.batch([loc,asset,receipt]);
+  if(committed.length!==3||committed.some(r=>Number(r.meta?.changes||0)!==1))throw Error("ARCHIVE_CLAIM_CHANGED");
   await c.env.DB.prepare(`UPDATE accounting_document_issues SET is_resolved=1,resolved_by='FILE_HUB_CLOUD',resolved_at=? WHERE main_company_slug=? AND document_id=? AND issue_code='CANONICAL_ARCHIVE_PENDING' AND is_resolved=0 AND NOT EXISTS(SELECT 1 FROM accounting_document_archive_jobs j WHERE j.main_company_slug=? AND j.document_id=? AND j.status<>'COMPLETED')`).bind(ts,slug,job.document_id,slug,job.document_id).run().catch(()=>{});
   if(!keepPreview&&stagingKey)await c.env.FILES.delete(stagingKey).catch(()=>{});
-  await event(c,slug,"CANONICAL_CLOUD_ARCHIVED",{storageConnectionId:connectionId,fileAssetId:job.file_asset_id,details:{documentId:job.document_id,relativePath:relative,providerType:provider,providerFileId:providerFileId||null,r2PreviewRetained:keepPreview&&Boolean(stagingKey)}});
-  return{jobId:job.id,status:"COMPLETED",providerType:provider,providerFileId:providerFileId||null,relativePath:relative};
+  await event(c,slug,"CANONICAL_CLOUD_ARCHIVED",{storageConnectionId:connectionId,fileAssetId:job.file_asset_id,details:{documentId:job.document_id,relativePath:relative,providerType:provider,providerFileId,r2PreviewRetained:keepPreview&&Boolean(stagingKey)}}).catch(()=>{});
+  return{jobId:job.id,status:"COMPLETED",providerType:provider,providerFileId,relativePath:relative};
 }
 
 export async function processCloudArchiveJobs(c:Context<AppEnv>,slug:string,options:{documentId?:string;limit?:number}={}){
@@ -107,10 +116,10 @@ export async function processCloudArchiveJobs(c:Context<AppEnv>,slug:string,opti
       const object=await c.env.FILES.get(key);if(!object)throw Object.assign(new Error("Geçici belge R2 kaydı bulunamadı."),{code:"STAGING_MISSING"});
       const bytes=await object.arrayBuffer();
       const uploaded=await archiveFileToCloudConnection(c,slug,text(target.storage_connection_id),{relativePath:relative,fileName:text(job.file_name)||"belge",mimeType:text(job.mime_type)||object.httpMetadata?.contentType||"application/octet-stream",bytes,noOverwrite:upper(target.provider_type)==="GOOGLE_DRIVE",verifyOriginal:upper(target.provider_type)==="GOOGLE_DRIVE"});
-      results.push(await completeCloudLocation(c,slug,job,target,uploaded,relative,now()));
+      results.push(await completeCloudLocation(c,slug,job,target,uploaded,relative,now(),ts));
     }catch(error:any){
       const attempts=Number(job.attempts||0)+1,status=attempts>=8?"FAILED":"RETRY",message=text(error?.message)||"Bulut arşivleme başarısız.";
-      await c.env.DB.prepare(`UPDATE accounting_document_archive_jobs SET status=?,last_error=?,updated_at=? WHERE id=? AND main_company_slug=?`).bind(status,message.slice(0,1200),now(),job.id,slug).run();
+      await c.env.DB.prepare(`UPDATE accounting_document_archive_jobs SET status=?,last_error=?,updated_at=? WHERE id=? AND main_company_slug=? AND status='CLAIMED' AND claimed_by='CLOUD_API' AND claimed_at=?`).bind(status,message.slice(0,1200),now(),job.id,slug,ts).run();
       results.push({jobId:job.id,status,errorCode:text(error?.code)||"CLOUD_ARCHIVE_FAILED",message});
     }
   }

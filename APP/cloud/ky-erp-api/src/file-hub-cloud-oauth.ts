@@ -727,14 +727,14 @@ async function verifiedGoogleAccountingOriginal(token:string,rootId:string,parts
  if(!found?.id)throw Error("ARCHIVE_ORIGINAL_ID_MISSING");
  const sha=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),n=>n.toString(16).padStart(2,"0")).join("");
  const checks=originalChecks(found,mime,bytes.byteLength,sha);
- if(checks.size!=="MATCH"||checks.mime!=="MATCH"||checks.sha256!=="MATCH")throw Error("ARCHIVE_ORIGINAL_CONFLICT");
+ if(checks.size!=="MATCH"||checks.mime!=="MATCH"||checks.sha256==="MISMATCH")throw Error("ARCHIVE_ORIGINAL_CONFLICT");
  // Provider SHA-256 is independently re-read after upload; also read back
  // ordinary XML/PDF bytes using the bounded Google-only media reader.
  if(bytes.byteLength>=20&&bytes.byteLength<=8*1024*1024){
   const actual=await readBoundedGoogleOriginal(text(found.id),token,bytes.byteLength);
   const actualSha=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",actual)),n=>n.toString(16).padStart(2,"0")).join("");
   if(actualSha!==sha)throw Error("ARCHIVE_ORIGINAL_SHA256_MISMATCH");
- }
+ }else if(checks.sha256!=="MATCH")throw Error("ARCHIVE_ORIGINAL_SHA256_UNAVAILABLE");
  return {id:text(found.id),name:text(found.name),webUrl:text(found.webViewLink),sha256:sha,size:bytes.byteLength,parentId:parent};
 }
 export async function archiveFileToCloudConnection(c:Context<AppEnv>,slug:string,connectionId:string,input:{relativePath:string;fileName:string;mimeType?:string;bytes:ArrayBuffer;noOverwrite?:boolean;verifyOriginal?:boolean}){
