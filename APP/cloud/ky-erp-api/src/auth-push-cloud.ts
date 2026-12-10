@@ -593,6 +593,17 @@ async function approvalObserverDevices(c: any, user: AnyRow, companySlug: string
   return devices;
 }
 
+// Delivery state is advisory and must never change the challenge's factor, decision or lifetime.
+async function recordPhonePushDelivery(c: any, id: string, delivered: boolean, initialOnly: boolean) {
+  await c.env.DB.prepare(
+    `UPDATE json_store
+        SET data=json_set(data,'$.pushDeliveryState',?,'$.pushDeliveryUpdatedAt',?),updated_at=?
+      WHERE scope=? AND file_name=? AND json_extract(data,'$.status')='PENDING'
+        AND COALESCE(json_extract(data,'$.consumedAt'),'')=''
+        AND (?=0 OR json_extract(data,'$.pushDeliveryState')='PENDING')`,
+  ).bind(delivered ? "DELIVERED" : "DEFERRED", nowIso(), nowIso(), PHONE_SCOPE, id, initialOnly ? 1 : 0).run();
+}
+
 export async function startPhoneApprovalChallenge(c: any, user: AnyRow, source: AnyRow = {}) {
   const selfDevices = await activeDevicesForUser(c, text(user.id), "SELF");
   if (!selfDevices.length) return null;
@@ -622,6 +633,7 @@ export async function startPhoneApprovalChallenge(c: any, user: AnyRow, source: 
     mainCompanySlug: companySlug,
     challengeTokenHash: await sha256(token),
     status: "PENDING",
+    pushDeliveryState: "PENDING",
     selfOnly,
     matchNumber,
     deviceLabel: text(source.deviceLabel || source.device_label),
@@ -634,31 +646,58 @@ export async function startPhoneApprovalChallenge(c: any, user: AnyRow, source: 
     consumedAt: "",
   });
 
-  const selfSent = await sendWakeMany(c, selfDevices);
-  const observerSent = await sendWakeMany(c, observerDevices);
-  const sent = selfSent + observerSent;
-  await audit(
-    c,
-    sent ? "PHONE_LOGIN_APPROVAL_REQUESTED" : "PHONE_LOGIN_APPROVAL_PUSH_DEFERRED",
-    user.id,
-    user.id,
-    companySlug,
-    {
-      challengeId: id,
-      notifiedDevices: sent,
-      selfDevices: selfDevices.length,
-      selfNotifiedDevices: selfSent,
-      observerDevices: observerDevices.length,
-      observerNotifiedDevices: observerSent,
-    },
-  );
-  return {
+  // The persisted challenge is the authority; Web Push is only a wake-up signal.
+  // A slow provider must not hold the password request open or create a new challenge.
+  const dispatch = async () => {
+    const started = Date.now();
+    const selfSent = await sendWakeMany(c, selfDevices);
+    const observerSent = await sendWakeMany(c, observerDevices);
+    const sent = selfSent + observerSent;
+    await recordPhonePushDelivery(c, id, sent > 0, true).catch(() => {});
+    await audit(
+      c,
+      sent ? "PHONE_LOGIN_APPROVAL_REQUESTED" : "PHONE_LOGIN_APPROVAL_PUSH_DEFERRED",
+      user.id,
+      user.id,
+      companySlug,
+      {
+        challengeId: id,
+        notifiedDevices: sent,
+        selfDevices: selfDevices.length,
+        selfNotifiedDevices: selfSent,
+        observerDevices: observerDevices.length,
+        observerNotifiedDevices: observerSent,
+      },
+    );
+    console.info(JSON.stringify({ event: "auth_phone_push_dispatch", durationMs: Date.now() - started, delivered: sent > 0 }));
+    return { sent, selfSent, observerSent };
+  };
+  const pendingResponse = {
     ok: true,
     stage: "PHONE_APPROVAL_PENDING",
     phoneApprovalId: id,
     phoneApprovalToken: token,
     phoneApprovalExpiresAt: expiresAt,
     matchNumber,
+  };
+  let executionCtx;
+  try { executionCtx = c.executionCtx; } catch { /* non-Worker test runtime */ }
+  if (typeof executionCtx?.waitUntil === "function") {
+    executionCtx.waitUntil(dispatch().catch(async () => {
+      // Do not log endpoints, secrets, user identifiers or raw provider errors.
+      await recordPhonePushDelivery(c, id, false, true).catch(() => {});
+      console.warn(JSON.stringify({ event: "auth_phone_push_dispatch_failed" }));
+    }));
+    return {
+      ...pendingResponse,
+      pushDeliveryPending: true,
+      message: "Telefon onayı hazır. Bildirim gönderiliyor; KY ERP Güvenlik uygulamasındaki Onaylar bölümünü de açabilirsiniz.",
+    };
+  }
+
+  const { sent, selfSent, observerSent } = await dispatch();
+  return {
+    ...pendingResponse,
     notifiedDevices: sent,
     selfNotifiedDevices: selfSent,
     observerNotifiedDevices: observerSent,
@@ -699,6 +738,7 @@ export async function resendPhoneApprovalChallenge(c: any, idValue: unknown, tok
   const selfSent = await sendWakeMany(c, selfDevices);
   const observerSent = await sendWakeMany(c, observerDevices);
   const sent = selfSent + observerSent;
+  await recordPhonePushDelivery(c, approval.id, sent > 0, false).catch(() => {});
   await audit(c, "PHONE_LOGIN_APPROVAL_RESENT", approval.userId, approval.userId, text(approval.mainCompanySlug), {
     challengeId: approval.id,
     notifiedDevices: sent,
@@ -822,15 +862,16 @@ export async function verifySecurityLoginCode(c: any, idValue: unknown, tokenVal
 
 export async function consumePhoneApproval(c: any, idValue: unknown) {
   const row = await storeGet(c, PHONE_SCOPE, text(idValue));
-  if (!row || upper(row.status) !== "APPROVED" || text(row.consumedAt)) return false;
+  if (!row || upper(row.status) !== "APPROVED" || text(row.consumedAt) || !(Date.parse(text(row.expiresAt)) > Date.now())) return false;
   const update = await atomicPhoneUpdate(c, row, "APPROVED", { consumedAt: nowIso() });
   return update.changed;
 }
 
 export async function cancelPhoneApproval(c: any, idValue: unknown) {
   const row = await storeGet(c, PHONE_SCOPE, text(idValue));
-  if (!row || upper(row.status) !== "PENDING" || text(row.consumedAt)) return;
-  await atomicPhoneUpdate(c, row, "PENDING", { status: "FALLBACK", consumedAt: nowIso() });
+  if (!row || upper(row.status) !== "PENDING" || text(row.consumedAt) || !(Date.parse(text(row.expiresAt)) > Date.now())) return false;
+  const update = await atomicPhoneUpdate(c, row, "PENDING", { status: "FALLBACK", consumedAt: nowIso() });
+  return update.changed;
 }
 
 export async function notifyManagerApproval(c: any, approvalId: string, companySlug: string) {

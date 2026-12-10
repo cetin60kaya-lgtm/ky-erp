@@ -1,5 +1,7 @@
 (()=>{
   const ANDROID=/Android/i.test(String(navigator.userAgent||""));
+  const IOS=/iPhone|iPad|iPod/i.test(String(navigator.userAgent||""))||(String(navigator.platform||"")==="MacIntel"&&Number(navigator.maxTouchPoints||0)>1);
+  const DESKTOP=!ANDROID&&!IOS;
   const ORIGIN="https://security.kyerp.net";
   const PATH="/guvenlik/";
   const PENDING_KEY="kyerp-security-fresh-enrollment-v3";
@@ -162,10 +164,38 @@
     finally{installRequestInFlight=false;}
   }
 
-  window.KYSecurityInstaller={revision:"fresh-v3-20260923-install-handoff",isBrowserInstall:()=>ANDROID&&!standalone(),requestInstall,prepareInstall,openFullChrome};
+  window.KYSecurityInstaller={revision:"fresh-v3-20260923-install-handoff",isBrowserInstall:()=>(ANDROID||DESKTOP)&&!standalone(),requestInstall,prepareInstall,openFullChrome};
   capturePendingEnrollment();
   if(standalone()){
     try{const url=new URL(location.href);for(const key of ["install","platform","browser","chrome"])url.searchParams.delete(key);history.replaceState({},"",url.pathname+url.search+url.hash)}catch{}
+    return;
+  }
+  if(DESKTOP){
+    // The PC is an ERP client, not a new trusted phone. Keep the same app ID and scope.
+    let desktopPrompt=null;
+    const desktopUi=()=>{
+      const title=qs("#installTitle"),copy=qs("#installCopy"),state=qs("#installStateText"),button=qs("#installButton");
+      qs("#installPanel")?.classList.remove("hidden");
+      qs("#desktopInstallNote")?.classList.remove("hidden");
+      qs("#androidInstallNote")?.classList.add("hidden");
+      if(title)title.textContent="KYERP PRO — Bilgisayara Kur";
+      if(copy)copy.textContent="Mevcut hesabınızla güvenli ERP girişi. Telefon eşleştirmesi değiştirilmez.";
+      if(state)state.textContent=desktopPrompt?"Uygulama kuruluma hazır.":"Chrome veya Edge menüsünden uygulamayı yükleyebilir, ya da web çalışma alanını açabilirsiniz.";
+      if(button){button.classList.toggle("hidden",!desktopPrompt);button.disabled=false;button.textContent="KYERP PRO Kur";}
+    };
+    window.addEventListener("beforeinstallprompt",event=>{event.preventDefault();desktopPrompt=event;desktopUi()});
+    window.addEventListener("appinstalled",()=>{desktopPrompt=null;desktopUi();const state=qs("#installStateText");if(state)state.textContent="Kurulum tamamlandı. KYERP PRO simgesinden açın."});
+    const attachDesktop=()=>{
+      desktopUi();
+      qs("#installButton")?.addEventListener("click",async event=>{
+        event.preventDefault();event.stopImmediatePropagation();
+        const prompt=desktopPrompt;desktopPrompt=null;if(!prompt)return;
+        try{await prompt.prompt();const choice=await prompt.userChoice;desktopUi();const state=qs("#installStateText");if(state&&choice?.outcome==="accepted")state.textContent="Kurulum onaylandı. Tarayıcının tamamlamasını bekleyin.";}catch{desktopUi()}
+      },{capture:true});
+      // Do not unregister any existing workers or enroll a device on PC.
+      if("serviceWorker" in navigator)navigator.serviceWorker.register("/guvenlik/sw.js",{scope:PATH,updateViaCache:"none"}).catch(()=>{});
+    };
+    if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",attachDesktop,{once:true});else attachDesktop();
     return;
   }
   if(!ANDROID)return;

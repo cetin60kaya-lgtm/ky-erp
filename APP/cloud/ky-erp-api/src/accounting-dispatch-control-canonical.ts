@@ -295,8 +295,9 @@ async function saveWorkflowDefaults(c:Context<AppEnv>,slug:string){
     if(sampleProductId&&!await c.env.DB.prepare("SELECT id FROM products WHERE id=? AND main_company_slug=?").bind(sampleProductId,slug).first())throw Object.assign(new Error("Numune ürünü mevcut firma ürün kartında bulunamadı."),{status:400,code:"DEFAULTS_PRODUCT_INVALID"});
     const sampleQuantity=text(p.sampleQuantity);
     if(sampleQuantity&&(!Number.isFinite(Number(sampleQuantity))||Number(sampleQuantity)<=0))throw Object.assign(new Error("Varsayılan numune miktarı pozitif olmalıdır."),{status:400,code:"DEFAULTS_QUANTITY_INVALID"});
-    const fields=Object.fromEntries(["driver","driverId","carrierTaxNo","plate","carrierName","trailerPlate","deliveryAddress","dispatchNote","invoiceNote","sampleReason","sampleCode"].map(k=>[k,text(p[k]).slice(0,1000)]));
-    profiles.push({id,name,companyId,isDefault:p.isDefault===true,vat,scenario:p.scenario,deliveryMethod:p.deliveryMethod,sampleProductId,sampleQuantity,...fields});
+    const fields=Object.fromEntries(["driver","driverId","carrierTaxNo","plate","carrierName","trailerPlate","deliveryAddress","dispatchNote","invoiceNote","sampleReason","sampleCode"].map(k=>[k,text(p[k]).slice(0,["dispatchNote","invoiceNote"].includes(k)?2000:1000)]));
+    if(p.currency!==undefined&&!["TRY","USD","EUR","GBP"].includes(p.currency)||p.transportMode!==undefined&&!["OWN","CARRIER"].includes(p.transportMode))throw Object.assign(new Error("Para birimi veya taşıma türü geçersiz."),{status:400,code:"DEFAULTS_INVALID"});
+    profiles.push({id,name,companyId,isDefault:p.isDefault===true,vat,scenario:p.scenario,deliveryMethod:p.deliveryMethod,sampleProductId,sampleQuantity,...fields,...(p.currency!==undefined?{currency:p.currency}:{}),...(p.transportMode!==undefined?{transportMode:p.transportMode}:{})});
   }
   const current=await readWorkflowDefaults(c,slug);
   if(current.version!==body.version)throw Object.assign(new Error("Ayarlar başka bir oturumda değişti; yenileyin."),{status:409,code:"DEFAULTS_CONFLICT"});

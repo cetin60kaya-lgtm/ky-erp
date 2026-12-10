@@ -137,3 +137,8 @@
 
 ## R09 geçici sade teklif tablosu — 10.12.2026
 - Kullanıcıyla müşteri nihai tasarım kararı açık. Bu yüzden mevcut fiyat işlerinden aynı firma için seçilen taslakları (30 satır) server allowlist ile sade model/PLM, renk, teknik, adet/birim, fiyat/para, KDV tablosuna projekte eden salt okunur GET ve hızlı önizleme/kopyalama eklendi. Çift kapsam, farklı firma ve kaynağı değişmiş/geçersiz model reddedilir. İç hedef fiyat/kâr/kişi/not/geçmiş yok; kopyada formula injection engeli, resmî teklif/onay/gönderim yok. 2 Worker ve 1 frontend test eklendi; CI bekler. Nihai müşteri şablonu ve gönderim onayı ayrı kullanıcı kararı.
+
+
+## 10.12.2026 — Muhasebe Fiyatlandırma R01–R10 / PR #848
+- Kaynak 471ed7225816c944140c0cc4c3698d9d162aa727; CI 48546601478 Worker 1687/1687 birim, 57/57 izole Worker/D1 HTTP kontrolü ve frontend lint/test/build başarılı. Yazılı fiyat onayı/red, fiyatlı ve fiyatsız atama, Outlook XLSX kaynak hücre ilişkisi, aynı müşteri seçili taslaktan sade teklif önizlemesi ve kopyalama. 0069 dahil yerel test; gerçek veri/harici gönderim yok.
+- Canonical fcc84478e5ef80eea1811a6e32923fbe636d8289 geliştirme dalına dahil edilme hazırlığı. Ana Worker girişinde mevcut auth telemetry korunup üç fiyat/rehber route'u eklendi; ortak iki belge ana dal metni korunarak fiyatlandırma geçmişi eklenir. Birleşik CI açık. Tam sipariş/kalem tahsis ve ödeme mutabakatı, canlı Outlook ve D1 kabulü açık. Canlı migration/merge/deploy yok. Takip: KYERP_FIYATLANDIRMA_R01_R10_FINAL_TAKIP.md.

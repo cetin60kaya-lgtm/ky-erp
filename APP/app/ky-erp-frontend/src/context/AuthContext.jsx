@@ -745,7 +745,7 @@ export function AuthProvider({ children }) {
       deviceLabel: String(deviceLabel || "").trim() || stableBrowserDeviceLabel(),
       turnstileToken: String(turnstileToken || "").trim(),
     };
-    return finalizeResponse(await directAuthRequest("/auth/login", { body }));
+    return finalizeResponse(await directAuthRequest("/auth/login", { body, timeoutMs: 35000 }));
   }), [finalizeResponse, runAuthOnce]);
 
   const verifyMfa = useCallback(({ challengeId, challengeToken, code = "", provider = "", resetProvider = "", setupProvider = "" }) =>
@@ -768,23 +768,29 @@ export function AuthProvider({ children }) {
       body: { recoveryId, recoveryToken, otp, answers },
     })), [runAuthOnce]);
 
-  const checkApproval = useCallback(async ({ approvalId, approvalToken }) => {
-    const response = await directAuthRequest(`/auth/approval/${approvalId}/status`, { body: { approvalToken } });
-    return finalizeResponse(response);
-  }, [finalizeResponse]);
+  const checkApproval = useCallback(({ approvalId, approvalToken, isCurrent }) =>
+    runAuthOnce(`APPROVAL-STATUS:${approvalId}`, async () => {
+      const response = await directAuthRequest(`/auth/approval/${approvalId}/status`, { body: { approvalToken }, timeoutMs: 25000 });
+      if (isCurrent && !isCurrent()) return null;
+      return finalizeResponse(response);
+    }), [finalizeResponse, runAuthOnce]);
 
-  const checkPhoneApproval = useCallback(async ({ phoneApprovalId, phoneApprovalToken }) => {
-    const response = await directAuthRequest(`/auth/phone-approval/${phoneApprovalId}/status`, {
-      body: { phoneApprovalToken },
-      timeoutMs: 12000,
-    });
-    return finalizeResponse(response);
-  }, [finalizeResponse]);
+  // Status can consume an approved challenge. Share one in-flight request and never
+  // automatically replay it at transport level, even when the HTTP response is lost.
+  const checkPhoneApproval = useCallback(({ phoneApprovalId, phoneApprovalToken, isCurrent }) =>
+    runAuthOnce(`PHONE-STATUS:${phoneApprovalId}`, async () => {
+      const response = await directAuthRequest(`/auth/phone-approval/${phoneApprovalId}/status`, {
+        body: { phoneApprovalToken },
+        timeoutMs: 25000,
+      });
+      if (isCurrent && !isCurrent()) return null;
+      return finalizeResponse(response);
+    }), [finalizeResponse, runAuthOnce]);
 
   const verifyPhoneApprovalCode = useCallback(async ({ phoneApprovalId, phoneApprovalToken, code }) =>
     runAuthOnce(`PHONE-CODE:${phoneApprovalId}`, () => directAuthRequest(`/auth/phone-approval/${phoneApprovalId}/code`, {
       body: { phoneApprovalToken, code },
-      timeoutMs: 12000,
+      timeoutMs: 25000,
     })), [runAuthOnce]);
 
   const resendPhoneApproval = useCallback(async ({ phoneApprovalId, phoneApprovalToken }) =>

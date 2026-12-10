@@ -4,7 +4,8 @@ import{House,ShieldCheck,LayoutGrid,ChartNoAxesCombined,UserRound,Search,X,Chevr
 import{AuthProvider,useAuth}from"../context/AuthContext";
 import{installPersistedAuthBootstrap}from"../context/authBootstrap";
 import{installAndroidRuntimeBridge}from"../utils/installAndroidRuntimeBridge";
-import{MODULES,getModuleTabs}from"../app/moduleRegistry";
+import{getModuleTabs}from"../app/moduleRegistry";
+import{useCanonicalModuleNavigation}from"../hooks/useCanonicalModuleNavigation";
 import{getVisibleModuleTabs}from"../app/moduleRegistry";
 import{ActiveCompanyProvider,useActiveCompany}from"../context/ActiveCompanyContext";
 import LoginPage from"../pages/LoginPage";
@@ -17,9 +18,11 @@ import "../styles/module-action-popups.css";
 import "../styles/canonical-dialog-resize.css";
 import "./pro.css";
 import "./pro-mobile-workspace.css";
+import "./pro-adaptive.css";
 
 const PRO_PREFIX="/guvenlik/pro";
 const OWNER_ROLES=new Set(["SUPER_ADMIN","ADMIN"]);
+function decodeRoutePart(value){try{return decodeURIComponent(value||"")}catch{return ""}}
 const LazyWorkspace=React.lazy(async()=>{
   await Promise.all([
     import("../app/pdksModuleRegistryPatch"),
@@ -34,12 +37,13 @@ const LazyWorkspace=React.lazy(async()=>{
   installAuthenticatedAssetBridge();
   installMuhasebeDocumentSanitizer();
   installCanonicalDialogSizing();
-  return{default:function FullErpWorkspace(){return <AppV3/>}};
+  return{default:function FullErpWorkspace({navigation}){return <AppV3 navigation={navigation}/>}};
 });
 
 function goModule(module,tab){
   const url=`${PRO_PREFIX}/${encodeURIComponent(module)}/${encodeURIComponent(tab)}`;
-  if(location.pathname!==url){history.pushState({},"",url);window.dispatchEvent(new PopStateEvent("popstate"));}
+  if(location.pathname!==url)history.pushState({},"",url);
+  window.dispatchEvent(new PopStateEvent("popstate"));
 }
 
 function ModuleChooser({opened,onClose,allowed}){
@@ -73,22 +77,21 @@ function ModuleChooser({opened,onClose,allowed}){
  </dialog>;
 }
 
-function ProHome({onSecurity,onCompanies}){
- const {user,hasModule}=useAuth();
+function ProHome({onSecurity,onCompanies,allowed}){
+ const {user}=useAuth();
  const {companies,activeCompany,activeCompanySlug,setActiveCompanySlug}=useActiveCompany();
  const [search,setSearch]=useState("");
  const owner=OWNER_ROLES.has(String(user?.role||"").toUpperCase());
- const allowed=MODULES.filter(m=>owner||Boolean(hasModule(m.permissionKey||m.key.toUpperCase())));
  const visible=allowed.filter(m=>String(m.label||"").toLocaleLowerCase("tr-TR").includes(search.toLocaleLowerCase("tr-TR")));
  const fullCount=allowed.reduce((sum,m)=>sum+getVisibleModuleTabs(m).length,0);
- const preferredKeys=["muhasebe","e-belge","gunluk-operasyon","ik","imalat","desen","boyahane","pdks"];
+ const preferredKeys=["muhasebe","e-belge","gunluk-operasyon","ik","uretim","desen","boyahane","pdks"];
  const quickModules=preferredKeys.map(key=>allowed.find(m=>m.key===key)).filter(Boolean);
  return <main className="ky-pro-home" aria-label="KY ERP PRO ana sayfa">
    <section className="ky-pro-home-hero">
     <div className="ky-pro-home-top"><span>KYERP PRO · {PRO_REVISION}</span><ShieldCheck size={21}/></div>
     <h1>İşletmeniz elinizde.</h1>
     <p>{owner?"Bütün firmaların yetkili yönetim ve operasyon ekranları.":"Hesabınıza tanımlı ERP modülleri ve günlük işlemler."}</p>
-    <div className="ky-pro-home-stats"><strong>{allowed.length} modül</strong><span>·</span><strong>{fullCount} işlem</strong><span>·</span><span>Tek telefon uygulaması</span></div>
+    <div className="ky-pro-home-stats"><strong>{allowed.length} modül</strong><span>·</span><strong>{fullCount} işlem</strong><span>·</span><span>PC · Tablet · Telefon</span></div>
    </section>
    <section className="ky-pro-active-company" aria-label="Aktif firma seçimi">
      <label htmlFor="ky-pro-company-select">Aktif Firma</label>
@@ -100,7 +103,7 @@ function ProHome({onSecurity,onCompanies}){
    <div className="ky-pro-home-tools">
     <button type="button" onClick={onSecurity}><ShieldCheck size={22}/><span><b>Güvenlik Onayları</b><small>Giriş, cihaz, oturum ve kod</small></span><ChevronRight size={17}/></button>
     {owner?<button type="button" onClick={onCompanies}><Building2 size={22}/><span><b>Firmalarım</b><small>Firma sahibi, kullanıcı ve yetkiler</small></span><ChevronRight size={17}/></button>:null}
-    {quickModules.map(m=>{const first=getVisibleModuleTabs(m)[0];return first?<button key={m.key} type="button" onClick={()=>goModule(m.key,first[0])}><LayoutGrid size={22}/><span><b>{m.label}</b><small>Yetkili mobil çalışma alanı</small></span><ChevronRight size={17}/></button>:null})}
+    {quickModules.map(m=>{const first=getVisibleModuleTabs(m)[0];return first?<button key={m.key} type="button" onClick={()=>goModule(m.key,first[0])}><LayoutGrid size={22}/><span><b>{m.label}</b><small>Yetkili çalışma alanı</small></span><ChevronRight size={17}/></button>:null})}
    </div>
    <div className="ky-pro-home-title"><div><span>TÜM ERİŞİLEBİLİR MODÜLLER</span><h2>Çalışma Alanları</h2></div><LayoutGrid size={20}/></div>
    <label className="ky-pro-search ky-pro-home-search"><Search size={18}/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Modül ara..." aria-label="Modüllerde ara"/></label>
@@ -115,12 +118,9 @@ function ProHome({onSecurity,onCompanies}){
 }
 
 
-function ProWorkspaceToolbar(){
- const {user,hasModule}=useAuth();
+function ProWorkspaceToolbar({allowed}){
  const [currentPath,setCurrentPath]=useState(location.pathname);
  const selectRef=useRef(null);
- const isOwner=OWNER_ROLES.has(String(user?.role||"").toUpperCase());
- const allowed=useMemo(()=>MODULES.filter(m=>isOwner||Boolean(hasModule(m.permissionKey||m.key.toUpperCase()))),[hasModule,isOwner]);
  useEffect(()=>{
    const sync=()=>{setCurrentPath(location.pathname);if(selectRef.current)selectRef.current.open=false};
    window.addEventListener("popstate",sync);
@@ -129,10 +129,10 @@ function ProWorkspaceToolbar(){
  },[]);
  const relativePath=currentPath.startsWith(PRO_PREFIX+"/")?currentPath.slice(PRO_PREFIX.length+1):"";
  const [rawModule,rawTab]=relativePath.split("/");
- const moduleKey=rawModule?decodeURIComponent(rawModule):"";
- const tabKey=rawTab?decodeURIComponent(rawTab):"";
+ const moduleKey=decodeRoutePart(rawModule);
+ const tabKey=decodeRoutePart(rawTab);
  const module=allowed.find(item=>item.key===moduleKey);
- const tabs=module?getVisibleModuleTabs(module).filter(tab=>Array.isArray(tab)&&tab[0]):[];
+ const tabs=module?getModuleTabs(module).filter(tab=>Array.isArray(tab)&&tab[0]&&getVisibleModuleTabs(module).some(visible=>visible[0]===tab[0])):[];
  const currentTab=tabs.find(tab=>tab[0]===tabKey)||tabs[0];
  if(!module||!currentTab)return null;
  return <nav className="ky-pro-module-context" data-module={module.key} aria-label="Mobil modül sekmeleri">
@@ -146,12 +146,11 @@ function ProWorkspaceToolbar(){
  </nav>;
 }
 
-function ProDock({onSecurity,securityActive,securityPending,onCompanies,companiesActive,onHomeSelected}){
- const {user,hasModule}=useAuth();
+function ProDock({onSecurity,securityActive,securityPending,onCompanies,companiesActive,onHomeSelected,allowed}){
+ const {user}=useAuth();
  const [menuOpen,setMenuOpen]=useState(false);
  const [currentPath,setCurrentPath]=useState(location.pathname);
  const owner=OWNER_ROLES.has(String(user?.role||"").toUpperCase());
- const allowed=useMemo(()=>MODULES.filter(m=>owner||Boolean(hasModule(m.permissionKey||m.key.toUpperCase()))),[hasModule,owner]);
  useEffect(()=>{
    const sync=()=>setCurrentPath(location.pathname);
    window.addEventListener("popstate",sync);
@@ -160,11 +159,12 @@ function ProDock({onSecurity,securityActive,securityPending,onCompanies,companie
  },[]);
  const onHome=useCallback(()=>{
    onHomeSelected?.();
-   if(location.pathname!==PRO_PREFIX+"/"){history.pushState({},"",PRO_PREFIX+"/");window.dispatchEvent(new PopStateEvent("popstate"));}
+   if(location.pathname!==PRO_PREFIX+"/")history.pushState({},"",PRO_PREFIX+"/");
+   window.dispatchEvent(new PopStateEvent("popstate"));
  },[onHomeSelected]);
  const onAnalysis=useCallback(()=>{
    const module=allowed.find(m=>m.key==="muhasebe")||allowed[0];
-   const first=module&&getModuleTabs(module).find(tab=>/ozet|analiz|rapor|dashboard/i.test(tab[0]))||module&&getModuleTabs(module)[0];
+   const first=module&&getVisibleModuleTabs(module).find(tab=>/ozet|analiz|rapor|dashboard/i.test(tab[0]))||module&&getVisibleModuleTabs(module)[0];
    if(module&&first)goModule(module.key,first[0]);
  },[allowed]);
  const security=onSecurity;
@@ -172,7 +172,7 @@ function ProDock({onSecurity,securityActive,securityPending,onCompanies,companie
  return <>
    <header className="ky-pro-header"><div className="ky-pro-brand"><span className="ky-pro-mark">KY</span><div><strong>KY ERP <em>PRO</em></strong><small>{owner?"Sistem Sahibi · Tam Yönetim":String(user?.role||"").toUpperCase()==="COMPANY_ADMIN"?"Firma Sahibi · Kendi Firması":"Yetkili ERP Kullanıcısı"} · {PRO_REVISION}</small></div></div>
     <button type="button" className="ky-pro-header-action" onClick={security}><ShieldCheck size={18}/>Güvenlik</button></header>
-   <nav className="ky-pro-dock" aria-label="KY ERP PRO telefon gezinmesi">
+   <nav className="ky-pro-dock" aria-label="KY ERP PRO ana gezinmesi">
      <button type="button" onClick={onHome}><House size={23}/><span>Ana Sayfa</span></button>
      <button type="button" className={securityActive?"is-active":""} onClick={security}><ShieldCheck size={23}/><span>Güvenlik</span>{securityPending?<i className="ky-pro-security-wake" aria-label="Yeni güvenlik bildirimi">Yeni</i>:null}</button>
      <button type="button" className="ky-pro-dock-main" onClick={()=>setMenuOpen(true)} aria-haspopup="dialog"><LayoutGrid size={24}/><span>Modüller</span></button>
@@ -187,6 +187,8 @@ function ProDock({onSecurity,securityActive,securityPending,onCompanies,companie
 function ProApplication(){return <ActiveCompanyProvider><ProApplicationContent/></ActiveCompanyProvider>}
 function ProApplicationContent(){
  const {user,isAuthenticated,loading}=useAuth();
+ const navigation=useCanonicalModuleNavigation();
+ const allowed=navigation.visibleModules;
  const [home,setHome]=useState(()=>location.pathname===PRO_PREFIX||location.pathname===PRO_PREFIX+"/");
  const [securityOpen,setSecurityOpen]=useState(()=>new URLSearchParams(location.search).get("security")==="1");
  const [companyOpen,setCompanyOpen]=useState(false);
@@ -195,8 +197,8 @@ function ProApplicationContent(){
  const openSecurity=useCallback(()=>{setSecurityWakePending(false);setCompanyOpen(false);setSecurityOpen(true)},[]);
  const openCompanies=useCallback(()=>{setSecurityOpen(false);setCompanyOpen(true)},[]);
  const openCompanyModule=useCallback((module,tab)=>{goModule(module,tab);setCompanyOpen(false);setSecurityOpen(false)},[]);
- const [loginRequested,setLoginRequested]=useState(false);
- const [loginEverOpened,setLoginEverOpened]=useState(false);
+ const [loginRequested,setLoginRequested]=useState(()=>new URLSearchParams(location.search).get("workspace")==="1");
+ const [loginEverOpened,setLoginEverOpened]=useState(loginRequested);
  const wasAuthenticated=useRef(isAuthenticated);
  useEffect(()=>{
    if(isAuthenticated&&!wasAuthenticated.current){
@@ -212,18 +214,19 @@ function ProApplicationContent(){
  useEffect(()=>{
    const onPush=(event)=>{if(event.data?.type==="KYERP_SECURITY_PUSH_WAKE")setSecurityWakePending(true);if(event.data?.type==="KYERP_SECURITY_OPEN_APPROVAL"){setLoginRequested(false);openSecurity()}};
    navigator.serviceWorker?.addEventListener?.("message",onPush);
-   if(location.search.includes("security=1"))history.replaceState(history.state,"",location.pathname);
+   const params=new URLSearchParams(location.search);
+   if(params.has("security")||params.has("workspace")){params.delete("security");params.delete("workspace");const search=params.toString();history.replaceState(history.state,"",location.pathname+(search?"?"+search:"")+location.hash)}
    return()=>navigator.serviceWorker?.removeEventListener?.("message",onPush);
  },[openSecurity]);
  if(loading)return <div className="ky-pro-loading"><span className="ky-pro-loading-icon">KY</span><strong>KY ERP PRO</strong><p>Güvenli oturum ve yetkiler kontrol ediliyor...</p></div>;
  if(!isAuthenticated)return <div className="ky-pro-app ky-pro-device-mode">
-   <header className="ky-pro-header"><div className="ky-pro-brand"><span className="ky-pro-mark">KY</span><div><strong>KY ERP <em>PRO</em></strong><small>Tek Telefon · {PRO_REVISION}</small></div></div>
+   <header className="ky-pro-header"><div className="ky-pro-brand"><span className="ky-pro-mark">KY</span><div><strong>KY ERP <em>PRO</em></strong><small>PC · Tablet · Telefon · {PRO_REVISION}</small></div></div>
     <button className="ky-pro-header-action" type="button" onClick={()=>setLoginRequested(v=>!v)}>{loginRequested?"Onaylara Dön":"ERP Girişi"}</button></header>
    <div className="ky-pro-content" hidden={loginRequested}><SecurityCenter/></div>
    {loginEverOpened?<div className="ky-pro-content ky-pro-login" hidden={!loginRequested}>
       <LoginPage onClose={()=>setLoginRequested(false)}/>
     </div>:null}
-   <nav className="ky-pro-dock" aria-label="KY ERP PRO tek telefon gezinmesi">
+   <nav className="ky-pro-dock" aria-label="KY ERP PRO güvenli giriş gezinmesi">
     <button type="button" className={!loginRequested?"is-active":""} onClick={()=>setLoginRequested(false)}><ShieldCheck size={24}/><span>Onaylar</span></button>
     <button type="button" className={loginRequested?"is-active":""} onClick={()=>setLoginRequested(true)}><House size={24}/><span>ERP'ye Giriş</span></button>
    </nav>
@@ -231,10 +234,10 @@ function ProApplicationContent(){
  return <div className="ky-pro-app" data-role={String(user?.role||"")}>
   <div className="ky-pro-content" hidden={!securityOpen}>{securityOpen?<SecurityCenter/>:null}</div>
   <div className="ky-pro-content" hidden={!companyOpen}>{companyOpen&&owner?<ProCompanyCenter onOpenModule={openCompanyModule} onClose={()=>setCompanyOpen(false)}/>:null}</div>
-  <div className="ky-pro-content" hidden={securityOpen||companyOpen||!home}><ProHome onSecurity={openSecurity} onCompanies={openCompanies}/></div>
-  {workspaceMounted?<div className="ky-pro-workspace-toolbar" hidden={securityOpen||companyOpen||home}><ProWorkspaceToolbar/></div>:null}
-  {workspaceMounted?<div className="ky-pro-workspace-content" hidden={securityOpen||companyOpen||home}><Suspense fallback={<div className="ky-pro-loading"><strong>ERP modülleri yükleniyor...</strong></div>}><LazyWorkspace/></Suspense></div>:null}
-  <ProDock onSecurity={openSecurity} securityActive={securityOpen} securityPending={securityWakePending} onCompanies={openCompanies} companiesActive={companyOpen} onHomeSelected={()=>{setSecurityOpen(false);setCompanyOpen(false)}}/>
+  <div className="ky-pro-content" hidden={securityOpen||companyOpen||!home}><ProHome allowed={allowed} onSecurity={openSecurity} onCompanies={openCompanies}/></div>
+  {workspaceMounted?<div className="ky-pro-workspace-toolbar" hidden={securityOpen||companyOpen||home}><ProWorkspaceToolbar allowed={allowed}/></div>:null}
+  {workspaceMounted?<div className="ky-pro-workspace-content" hidden={securityOpen||companyOpen||home}><Suspense fallback={<div className="ky-pro-loading"><strong>ERP modülleri yükleniyor...</strong></div>}><LazyWorkspace navigation={navigation}/></Suspense></div>:null}
+  <ProDock allowed={allowed} onSecurity={openSecurity} securityActive={securityOpen} securityPending={securityWakePending} onCompanies={openCompanies} companiesActive={companyOpen} onHomeSelected={()=>{setSecurityOpen(false);setCompanyOpen(false)}}/>
  </div>;
 }
 installAndroidRuntimeBridge();

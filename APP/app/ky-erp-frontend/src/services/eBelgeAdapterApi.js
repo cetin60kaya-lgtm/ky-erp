@@ -5,8 +5,8 @@ const tenantParams=(company)=>{
  return {mainCompanySlug};
 };
 const unwrap=(payload)=>payload?.ok===true&&Object.prototype.hasOwnProperty.call(payload,"data")?payload.data:payload;
-export const getCompanyEBelgeAdapters=(company)=>
- apiGet("/e-belge/adapters",tenantParams(company),{timeoutMs:30000,forceFresh:true}).then(unwrap);
+export const getCompanyEBelgeAdapters=(company,{timeoutMs=30000}={})=>
+ apiGet("/e-belge/adapters",tenantParams(company),{timeoutMs,forceFresh:true}).then(unwrap);
 export const setCompanyEBelgeAdapter=(company,key,selected,enabled=true)=>
  apiPut("/e-belge/adapters/"+encodeURIComponent(key),{...tenantParams(company),selected,enabled},{timeoutMs:30000}).then(unwrap);
 
