@@ -72,8 +72,10 @@ async function matchedPage(db:DB,tenant:string,source:Source,ids:string[]){
  */
 export async function officeReadTick(db:DB,lease:OfficeFence,report:unknown,now=Date.now()):Promise<Task|null>{
  const tenant=lease.tenant,stored=await current(db,tenant);if(!stored||!active(stored.job,now))return null;
- const job=stored.job,tax=await taxOf(db,tenant),guard=officeFenceCondition(lease,tenant,now);let validatedPage:{source:Source|"COMPANY";page:number;total:number;received:number;read:number}|undefined;
- if(await sha(tax)!==job.taxHash){job.state="REVIEW_REQUIRED";job.error="COMPANY_IDENTITY_CHANGED";}
+ const job=stored.job,guard=officeFenceCondition(lease,tenant,now);let tax:string|null=null;
+ try{tax=await taxOf(db,tenant)}catch(e){if(!(e instanceof Error)||e.message!=="COMPANY_TAX_REQUIRED")throw e}
+ let validatedPage:{source:Source|"COMPANY";page:number;total:number;received:number;read:number}|undefined;
+ if(tax===null||await sha(tax)!==job.taxHash){job.state="REVIEW_REQUIRED";job.error=tax===null?"COMPANY_TAX_REQUIRED":"COMPANY_IDENTITY_CHANGED";}
  else {
   // Backoff is durable. A replayed failure cannot consume another retry while
   // the page is waiting. At dispatch, ignore the old report entirely.
@@ -119,7 +121,7 @@ export async function officeReadTick(db:DB,lease:OfficeFence,report:unknown,now=
  const changed=await db.prepare("UPDATE json_store SET data=?,updated_at=? WHERE id=? AND scope=? AND main_company_slug=? AND data=?"+guard.sql).bind(JSON.stringify(job),new Date(now).toISOString(),key(tenant),SCOPE,tenant,stored.raw,...guard.args).run();
  if(Number(changed.meta.changes)!==1)return null;
  if(validatedPage)logRead(job,"PAGE_COMMITTED",validatedPage.source,validatedPage.page,{total:validatedPage.total,received:validatedPage.received,read:validatedPage.read});
- if(!sendTask||!source||!job.inflight)return null;
+ if(!sendTask||!source||!job.inflight||tax===null)return null;
  return{jobId:job.id,source,page:job.page,from:job.from,to:job.to,taxCode:tax,fence:lease.fence,attemptId:job.inflight.id};
 }
 
@@ -204,6 +206,15 @@ export async function maybeQueueOfficeScheduledRead(db:DB,tenant:string,archive:
   return null; // Preserve partial receipts until explicit new query.
  }
  if(prior&&(active(prior.job,now)||now-prior.job.updatedAt<AUTO_INTERVAL))return null;
+ // Match the atomic queue guard: the completed manifest owns the handoff
+ // until its original TTL expires. Heartbeats must not repeatedly try to replace it.
+ if(prior?.job.state==="COMPLETE"&&prior.job.autoArchiveState==="WAITING"&&now-prior.job.updatedAt<=TTL&&now>=prior.job.updatedAt)return null;
  const archiveBlocked=archive?.state==="REVIEW_REQUIRED"||archive?.state==="EXPIRED";
- return await queueOfficeReadJob(db,tenant,{...officeAutomationRange(now),autoArchive:config.autoArchive&&(directIntake||!archiveBlocked)&&!intakePaused,directIntake},now);
+ try{return await queueOfficeReadJob(db,tenant,{...officeAutomationRange(now),autoArchive:config.autoArchive&&(directIntake||!archiveBlocked)&&!intakePaused,directIntake},now)}
+ catch(e){
+  // A competing heartbeat/manual query or an active recovery won the atomic guard.
+  // Preserve it; propagate genuine storage/identity errors for diagnosis.
+  if(e instanceof Error&&e.message==="READ_JOB_ALREADY_RUNNING")return null;
+  throw e;
+ }
 }
