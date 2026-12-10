@@ -17,6 +17,8 @@ export function normalizeDraft(value:unknown,kind:DraftKind) {
   if(!partyId)throw new Error("Kayıtlı cari seçin.");
   if(!["TRY","USD","EUR","GBP"].includes(currency))throw new Error("Desteklenmeyen para birimi.");
   const invoice=kind==="INVOICE";
+  const dueDate=invoice&&x.dueDate?date(x.dueDate):"";
+  if(dueDate&&dueDate<issueDate)throw Error("Vade tarihi belge tarihinden önce olamaz.");
   const scenario=clean(x.scenario,30);
   if(!(invoice?["TEMELFATURA","TICARIFATURA","EARSIVFATURA"]:["TEMELIRSALIYE"]).includes(scenario))throw new Error("Belge senaryosu geçersiz.");
   if(!Array.isArray(x.lines)||!x.lines.length||x.lines.length>200)throw new Error("1–200 belge kalemi gerekir.");
@@ -78,5 +80,5 @@ export function normalizeDraft(value:unknown,kind:DraftKind) {
   // capacity and identity are checked atomically in the draft write guard.
   const blockingWarnings=[...warnings],sourceReconciliationRequired=sources.size>0;
   if(sourceReconciliationRequired)warnings.push(invoice?"Kaynak irsaliyelerin resmî fatura mutabakatı doğrulanmadan gönderim yapılamaz.":"Gelen kaynak irsaliyenin resmî sevk mutabakatı doğrulanmadan gönderim yapılamaz.");
-  return {blockingWarnings,sourceReconciliationRequired,issueDate,partyId,currency,scenario,note:clean(x.note,2000),lines,deliveryAddress,driver,plate,carrier,transportMode,carrierTaxNo,dispatchDate,dispatchTime,net:decimal(net,2),vat:decimal(vat,2),total:decimal(net+vat,2),...(invoice&&lines.some(l=>l.withholdingTenths)?{withholdingEstimate:decimal(withholding,2),estimatedPayable:decimal(net+vat-withholding,2)}:{}),warnings};
+  return {blockingWarnings,sourceReconciliationRequired,issueDate,...(dueDate?{dueDate}:{}),partyId,currency,scenario,note:clean(x.note,2000),lines,deliveryAddress,driver,plate,carrier,transportMode,carrierTaxNo,dispatchDate,dispatchTime,net:decimal(net,2),vat:decimal(vat,2),total:decimal(net+vat,2),...(invoice&&lines.some(l=>l.withholdingTenths)?{withholdingEstimate:decimal(withholding,2),estimatedPayable:decimal(net+vat-withholding,2)}:{}),warnings};
 }

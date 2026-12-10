@@ -14,3 +14,12 @@ test("VAT dropdown includes common and historical rates and preserves an existin
  assert.equal(OPERATOR_READ_TIMEOUT_MS,12000);
  assert.ok(SPECIAL_INVOICE_SCENARIOS.some(([v])=>v==="IHRACAT"));assert.ok(SPECIAL_INVOICE_TYPES.some(([v])=>v==="TEVKIFAT"));
 });
+
+test("date shortcuts use calendar days and full-source transfer requires all available lines",async()=>{
+ const {dateOffset,fullInvoiceSource,preparationFieldsReady}=await import("./eBelgeEntryOptions.js");
+ assert.equal(dateOffset("2026-12-10",30),"2027-01-09");assert.equal(dateOffset("2026-02-30",7),"");
+ const item={documentId:"d",lineId:"l",sourceState:"OPEN",quantity:5,internalRemaining:5,description:"test",unit:"C62"};
+ assert.equal(fullInvoiceSource([item],"d"),true);assert.equal(fullInvoiceSource([{...item,internalRemaining:4}],"d"),false);assert.equal(fullInvoiceSource([item,item],"d"),false);assert.equal(fullInvoiceSource([{...item,sourceState:"INVOICE_DRAFT_RESERVED"}],"d"),false);
+ const p={confirmedAddress:true,address:{street:"Test",buildingNumber:"1",district:"Test",city:"Test",postalCode:"34000"}};
+ assert.equal(preparationFieldsReady(p,"1234567890"),true);assert.equal(preparationFieldsReady(p,"12345678901"),false);assert.equal(preparationFieldsReady({...p,firstName:"Test",familyName:"Test"},"12345678901"),true);
+});

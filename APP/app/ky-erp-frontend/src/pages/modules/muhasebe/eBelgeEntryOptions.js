@@ -12,7 +12,21 @@ export const SPECIAL_INVOICE_SCENARIOS=[
  ["IHRACAT","İhracat"],["KAMU","Kamu"],["YOLCUBERABERFATURA","Yolcu beraber eşya"],["HKS","Hal kayıt sistemi"],["ENERJI","Enerji"],["ILAC_TIBBICIHAZ","İlaç / tıbbi cihaz"],["YATIRIMTESVIK","Yatırım teşvik"],["IDIS","İDİS"]
 ];
 export const SPECIAL_INVOICE_TYPES=[
- ["IADE","İade"],["TEVKIFAT","Tevkifat"],["ISTISNA","İstisna"],["OZELMATRAH","Özel matrah"],["IHRACKAYITLI","İhraç kayıtlı"],["TEVKIFATIADE","Tevkifatlı iade"]
+ ["IADE","İade"],["TEVKIFAT","Tevkifat"],["ISTISNA","İstisna"],["OZELMATRAH","Özel matrah"],["IHRACKAYITLI","İhraç kayıtlı"],["TEVKIFATIADE","Tevkifatlı iade"],["KONAKLAMAVERGISI","Konaklama vergisi"]
 ];
 export function carrierVknInput(v){return String(v??"").replace(/\D/g,"").slice(0,10)}
 export function carrierVknError(v){return v&&!/^\d{10}$/.test(v)?"Taşıyıcı firma VKN 10 rakam olmalıdır. 11 haneli TCKN taşıyıcı firma VKN alanında desteklenmez.":""}
+
+export const SPECIAL_DISPATCH_SCENARIOS=[["HKSIRSALIYE","Hal kayıt sistemi"],["IDISIRSALIYE","İDİS"]];
+export function dateOffset(value,days){
+ if(!/^\d{4}-\d{2}-\d{2}$/.test(value)||!Number.isSafeInteger(days))return "";
+ const d=new Date(value+"T00:00:00Z");
+ if(!Number.isFinite(d.getTime())||d.toISOString().slice(0,10)!==value)return "";
+ d.setUTCDate(d.getUTCDate()+days);return d.toISOString().slice(0,10);
+}
+export function fullInvoiceSource(items,documentId){
+ return Array.isArray(items)&&items.length>0&&items.length<=200&&items.every(s=>s.documentId===documentId&&s.sourceState==="OPEN"&&Number(s.quantity)>0&&Number(s.internalRemaining)===Number(s.quantity)&&s.description&&s.unit)&&new Set(items.map(s=>s.lineId)).size===items.length&&items.every(s=>Boolean(s.lineId));
+}
+export function preparationFieldsReady(p,taxNo){
+ const a=p?.address;return Boolean(p?.confirmedAddress&&a&&["street","buildingNumber","district","city"].every(k=>String(a[k]||"").trim())&&/^\d{5}$/.test(a.postalCode||"")&&(/^\d{10}$/.test(taxNo)||/^\d{11}$/.test(taxNo)&&String(p.firstName||"").trim()&&String(p.familyName||"").trim()));
+}

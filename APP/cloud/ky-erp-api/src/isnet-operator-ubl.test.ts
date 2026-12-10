@@ -121,3 +121,5 @@ test("unverified special tax review never silently becomes standard sales UBL",(
   assert.throws(()=>buildTestUblFromOperatorDraft({...invoice,exemptions:[],draft}),/UBL_SPECIAL_TAX_REVIEW_REQUIRED/);
  }
 });
+
+test("selected due date is bound in unsigned invoice XML before tax totals",()=>{const r=buildTestUblFromOperatorDraft({...invoice,draft:{...invoice.draft,dueDate:"2026-12-26"}});assert.match(r.xml,/<cac:PaymentTerms><cbc:PaymentDueDate>2026-12-26<\/cbc:PaymentDueDate><\/cac:PaymentTerms>/);assert.ok(r.xml.indexOf("<cac:PaymentTerms>")<r.xml.indexOf("<cac:TaxTotal>"));assert.equal(r.total,"1200.00");assert.equal(r.sendAllowed,false);});

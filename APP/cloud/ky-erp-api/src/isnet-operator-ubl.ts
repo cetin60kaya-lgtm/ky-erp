@@ -144,6 +144,7 @@ function buildUnsignedOperatorUbl(x:Omit<Input,"environment">&{environment:"TEST
  }
  body+=signature(x.sender)+a(inv?"AccountingSupplierParty":"DespatchSupplierParty",a("Party",sender))+a(inv?"AccountingCustomerParty":"DeliveryCustomerParty",a("Party",receiver));
  if(inv){
+  if(d.dueDate)body+=a("PaymentTerms",c("PaymentDueDate",d.dueDate));
   body+=tax([...grouped.values()])+a("LegalMonetaryTotal",money("LineExtensionAmount",fmt(grossTotal))+money("TaxExclusiveAmount",d.net)+money("TaxInclusiveAmount",d.total)+(discountTotal>0n?money("AllowanceTotalAmount",fmt(discountTotal)):"")+money("PayableAmount",d.total));
  }else{
   const sh=x.shipment;
