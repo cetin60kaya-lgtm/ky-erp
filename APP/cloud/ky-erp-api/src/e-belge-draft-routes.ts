@@ -294,7 +294,7 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
       const saved=await workflowRow(c,a.tenant);if(saved?.data!==data)return c.json(err("DEFAULTS_CONFLICT","Kayıt yeniden doğrulanamadı. Yeniden okuyun."),409);
       const settings=await readSettings(c,a.tenant);
       c.header("Cache-Control","private, no-store");return c.json({ok:true,data:{mainCompanySlug:a.tenant,partyId,...partyDefaultsView(JSON.parse(saved.data),partyId,dispatchDefaultsFromRecords(settings.carrier,company.address,true)),canManage:true}});
-    }catch(e){const conflict=(e as Error).message==="DEFAULTS_CONFLICT";return c.json(err(conflict?"DEFAULTS_CONFLICT":"DEFAULTS_INVALID",conflict?"Profil değişti veya çakışıyor. Yeniden okuyun.":"Varsayılan ayarlar doğrulanamadı."),conflict?409:400)}
+    }catch(e){const code=(e as Error).message;if(code==="DEFAULTS_CARRIER_VKN")return c.json(err(code,"Taşıyıcı firma VKN 10 rakam olmalıdır."),400);const conflict=code==="DEFAULTS_CONFLICT";return c.json(err(conflict?"DEFAULTS_CONFLICT":"DEFAULTS_INVALID",conflict?"Profil değişti veya çakışıyor. Yeniden okuyun.":"Varsayılan ayarlar doğrulanamadı."),conflict?409:400)}
   });
   app.get("/api/e-belge/operator-companies",async c=>{
     const a=await operatorAccess(c,"GET");if(!a)return c.json(err("FORBIDDEN","Firma yetkisi doğrulanamadı."),403);

@@ -35,7 +35,7 @@ test("REV3 mobile shares existing routes, draft actions and protected output",()
  const manifest=JSON.parse(read("../../../../public/manifest.webmanifest")),pro=read("../../../pro/main.jsx"),css=read("./eBelgeOperator.css"),centerCss=read("./eBelgeCenter.css"),draft=read("./EBelgeDraftWorkspace.jsx");
  assert.equal(manifest.id,"/");assert.ok(manifest.shortcuts.some(x=>x.url==="/e-belge/genel-bakis"));assert.match(pro,/preferredKeys=\["muhasebe","e-belge"/);
  assert.match(css,/min-height:44px/);assert.match(css,/font-size:16px/);assert.match(css,/ebo-draft-table/);
- assert.match(centerCss,/span\[data-label\]::before/);assert.match(draft,/Taslak PDF İndir/);assert.match(draft,/action:"CANCEL"/);assert.match(draft,/Çoğalt/);
+ assert.match(centerCss,/span\[data-label\]::before/);assert.match(draft,/PDF İndir \/ Yazdır/);assert.match(draft,/action:"CANCEL"/);assert.match(draft,/Çoğalt/);
 });
 
 test("REV3 AI is explicit proposal only, not an automatic provider send",()=>{const smart=read("./EBelgeSmartWorkspace.jsx");assert.match(smart,/operator-policy/);assert.match(smart,/operator-command\/interpret/);assert.match(smart,/allowAi:true/);assert.match(smart,/requiresReview!==true/);assert.match(smart,/change\(aiSuggestion.command\)/);});
@@ -74,7 +74,7 @@ test("Document items stay in one table row; history only opens explicitly in a c
 
 test("Fast document entry puts compact quantity and unit before product name",()=>{const d=read("./EBelgeDraftWorkspace.jsx"),css=read("./eBelgeOperator.css");assert.match(d,/<th scope="col">Miktar<\/th><th scope="col">Birim<\/th><th scope="col">Ürün \/ Model Adı<\/th>/);assert.match(d,/lineField\("Miktar",l,i,"quantity"\)[^\n]*lineField\("Ürün \/ Model Adı",l,i,"description"\)/);assert.match(css,/\.ebo-col-quantity\{width:68px\}/);assert.match(css,/\.ebo-col-description\{width:auto\}/);});
 
-test("A4 preview opens in the shared centered modal with PDF action, not inline",()=>{const d=read("./EBelgeDraftWorkspace.jsx"),css=read("./eBelgeOperator.css");assert.match(d,/preview&&saved&&!dirty&&<LineHistoryModal previewMode/);assert.match(d,/onClose=\{\(\)=>setPreview\(false\)\}/);assert.match(d,/actions=\{isIsnetDraft\?null:<button type="button" disabled=\{busy\} onClick=\{\(\)=>void exportPdf\(\)\}>PDF İndir/);assert.match(d,/isIsnetDraft\?<EBelgeDraftVisualSource/);assert.match(d,/formatDraftQuantity\(l.quantity\)/);assert.match(d,/draftUnitLabel\(l.unit\)/);assert.match(css,/\.ebo-history-modal\[data-preview="true"\]/);assert.doesNotMatch(d,/preview&&saved&&!dirty&&<article/);});
+test("A4 preview opens in the shared centered modal with PDF action, not inline",()=>{const d=read("./EBelgeDraftWorkspace.jsx"),css=read("./eBelgeOperator.css");assert.match(d,/preview&&saved&&!dirty&&<LineHistoryModal previewMode/);assert.match(d,/onClose=\{closeApproval\}/);assert.match(d,/actions=\{officialOpen\?/);assert.match(d,/disabled=\{!canInternalApprove\} onClick=\{\(\)=>void act\("CHECK"\)\}/);assert.match(d,/disabled=\{!canOpenSend\} onClick=\{\(\)=>setOfficialOpen\(true\)\}/);assert.match(d,/isIsnetDraft\?<EBelgeDraftVisualSource/);assert.match(d,/formatDraftQuantity\(l.quantity\)/);assert.match(d,/draftUnitLabel\(l.unit\)/);assert.match(css,/\.ebo-history-modal\[data-preview="true"\]/);assert.doesNotMatch(d,/preview&&saved&&!dirty&&<article/);});
 
 test("Dispatch defaults use canonical tenant and party lookup; only new drafts autofill",()=>{const d=read("./EBelgeDraftWorkspace.jsx");assert.match(d,/apiGet\("\/e-belge\/operator-dispatch-defaults",\{mainCompanySlug:slug,partyId\}/);assert.match(d,/r.partyId!==partyId/);assert.match(d,/if\(!saved\)setForm/);assert.match(d,/applyDispatchDefaults\(f,dispatchDefaults,true\)/);assert.match(d,/istanbulDispatchClock\(\).time/);assert.match(d,/Varsayılanları Getir/);});
 
@@ -96,7 +96,7 @@ test("New invoice and dispatch do not depend on an old draft list response",()=>
  const action=d.split("\n").find(l=>l.includes("const nonce=actionContext?.nonce"));
  assert.ok(action);assert.doesNotMatch(action,/rows===null/);
  assert.match(d,/if\(!slug\|\|form\)return;setRows\(null\);setTotal\(null\);setListError\(""\);apiGet\(base/);
- assert.match(d,/forceFresh:true,timeoutMs:4000/);
+ assert.match(d,/forceFresh:true,timeoutMs:OPERATOR_READ_TIMEOUT_MS/);
  assert.match(d,/Yeni belgeyi beklemeden açabilirsiniz/);
  assert.match(d,/listError&&<p role="alert"/);
 });
@@ -122,3 +122,6 @@ test("Cari defaults are read from scoped profile, with shared invoice and dispat
 
 test("Duplicate draft loads profile without applying it automatically",()=>{const d=read("./EBelgeDraftWorkspace.jsx");assert.match(d,/copiedDraftId=useRef\(""\)/);assert.match(d,/const copyId=crypto.randomUUID\(\);copiedDraftId.current=copyId;setDraftId\(copyId\)/);assert.match(d,/if\(!saved&&copiedDraftId.current!==draftId&&!attempt.applied\)/);assert.match(d,/const start=\(fromDispatch=false,directSource=null\)=>\{copiedDraftId.current=""/);});
 test("Party profile retries keep the original draft baseline and apply automatically only once",()=>{const d=read("./EBelgeDraftWorkspace.jsx");assert.match(d,/key=JSON.stringify\(\[tenant,draftId,partyId\]\)/);assert.match(d,/if\(profileAttempt.current\?\.key!==key\)profileAttempt.current=\{key,baseline:form,applied:false\}/);assert.match(d,/const attempt=profileAttempt.current/);assert.match(d,/!attempt.applied\)\{attempt.applied=true;setForm/);assert.match(d,/applyPartyDocumentDefaults\(f,r.defaults,invoice,family==="ARCHIVE",attempt.baseline\)/);});
+
+test("Final approval stays inside the preview and never directly performs legal send",()=>{const d=read("./EBelgeDraftWorkspace.jsx"),send=read("./EBelgeOfficialSend.jsx");assert.match(d,/const canOpenSend=Boolean\(saved&&!dirty&&saved.state==="CHECKED"&&saved.provider_key==="ISNET"&&!specialTaxReview&&!busy\)/);assert.match(d,/officialOpen\?<EBelgeOfficialSend/);assert.doesNotMatch(d,/officialOpen&&saved&&!dirty&&<LineHistoryModal/);assert.match(send,/confirmLegalSend:true/);assert.match(send,/disabled=\{!confirm\|\|busy\}/);assert.match(d,/Onayla ve Gönder: ayrı resmî doğrulama/);});
+test("Final entry controls constrain carrier VKN, use dropdowns and expose unsupported cases without enabling them",()=>{const d=read("./EBelgeDraftWorkspace.jsx");assert.match(d,/maxLength=\{key==="carrierTaxNo"\?10:undefined\}/);assert.match(d,/carrierVknError\(profileEditor.carrierTaxNo\)/);assert.match(d,/<VatSelect label="Varsayılan KDV %"/);assert.match(d,/<VatSelect label=\{"Kalem "\+\(i\+1\)\+" KDV %"\}/);assert.match(d,/SPECIAL_INVOICE_SCENARIOS.map\(\(\[code,label\]\)=><option key=\{code\} value=\{code\} disabled/);assert.match(d,/SPECIAL_INVOICE_TYPES.map\(\(\[code,label\]\)=><option key=\{code\} value=\{code\} disabled/);});
