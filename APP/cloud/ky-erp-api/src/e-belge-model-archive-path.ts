@@ -3,7 +3,7 @@
  * used only for NEW accounting archive jobs. Provider root comes from File Hub binding.
  * XML and PDF of one document keep the same stem but remain separate files.
  */
-import { archiveDirectionFolder, isCorporateArchiveRoot } from "./e-belge-archive-folders.ts";
+import { archiveDirectionFolder, type ArchiveDirection } from "./e-belge-archive-folders.ts";
 const val=(v:unknown)=>String(v??"").trim();
 export function safeArchiveSegment(v:unknown,empty="BELIRTILMEDI",max=80){
  const s=val(v).normalize("NFC").replace(/[\\/:*?"<>|\u0000-\u001f]/g,"-")
@@ -25,12 +25,23 @@ export function modelArchiveFileStem(documentNo:unknown,modelNames:unknown[]){
  // Keep Windows paths short; full model links are always in ERP, not the filename.
  return (number+(suffix?" "+suffix+rest:"")).slice(0,188).replace(/[. ]+$/g,"");
 }
+// Same immutable file stem for direct intake, manual XML/PDF, and office archive.
+export function flatArchiveFileStem(documentNo:unknown,identity:unknown){
+ const id=val(identity).toLowerCase();
+ if(!/^[a-z0-9_-]{8,90}$/.test(id))throw Error("ARCHIVE_DOCUMENT_ID_REQUIRED");
+ return safeArchiveSegment(documentNo,"BELGE",90)+"_"+id;
+}
+export function flatArchiveOriginalPath(root:unknown,source:ArchiveDirection,documentNo:unknown,identity:unknown,extension:unknown){
+ const bound=val(root).replace(/\\/g,"/").replace(/^\/+|\/+$/g,"");
+ if(bound.split("/").filter(Boolean).some(p=>p==="."||p===".."||/[\x00-\x1f]/.test(p)))throw Error("ARCHIVE_PATH_INVALID");
+ const ext=val(extension).toLowerCase();
+ if(!/^(xml|pdf|png|jpg|jpeg|webp|tif|tiff|bin)$/.test(ext))throw Error("ARCHIVE_PATH_INVALID");
+ return [bound,archiveDirectionFolder(bound,source),flatArchiveFileStem(documentNo,identity)+"."+ext].filter(Boolean).join("/");
+}
 export function buildEBelgeArchiveRelativePath(input:{
  root:string;date:unknown;party:unknown;direction:unknown;documentType:unknown;
- documentNo:unknown;modelNames?:unknown[];originalFileName:unknown;
+ documentNo:unknown;documentIdentity:unknown;modelNames?:unknown[];originalFileName:unknown;
 }){
- const date=val(input.date);
- const year=/^20\d{2}/.test(date)?date.slice(0,4):new Date().getUTCFullYear().toString();
  const direction=/OUTGOING|GIDEN/i.test(val(input.direction))?"GIDEN":"GELEN";
  const docType=val(input.documentType).normalize("NFKD").replace(/[\u0300-\u036f]/g,"").replace(/ı/g,"i").toUpperCase();
  const kind=/IRSALIYE|DESPATCH|DISPATCH/.test(docType)?"IRSALIYE":"FATURA";
@@ -38,8 +49,5 @@ export function buildEBelgeArchiveRelativePath(input:{
  const extension=/^(xml|pdf|png|jpg|jpeg|webp|tif|tiff)$/i.test(ext||"")?ext:"bin";
  const root=val(input.root).replace(/\\/g,"/").replace(/^\/+|\/+$/g,"");
  const source=kind==="IRSALIYE"?(direction==="GIDEN"?"DISPATCH_OUT":"DISPATCH_IN"):(direction==="GIDEN"?(/E.?ARSIV|ARCHIVE/.test(docType)?"ARCHIVE_OUT":"INVOICE_OUT"):"INVOICE_IN");
- const filename=modelArchiveFileStem(input.documentNo,input.modelNames||[])+"."+extension;
- const party=safeArchiveSegment(input.party,"ESLESMEYEN-FIRMA");
- const parts=isCorporateArchiveRoot(root)?[root,archiveDirectionFolder(root,source),year,party,filename]:[root,year,party,direction,kind,filename];
- return parts.filter(Boolean).join("/");
+ return flatArchiveOriginalPath(root,source,input.documentNo,input.documentIdentity,extension);
 }

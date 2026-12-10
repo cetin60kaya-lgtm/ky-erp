@@ -1,46 +1,36 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {buildEBelgeArchiveRelativePath,modelArchiveFileStem,safeArchiveSegment} from "./e-belge-model-archive-path.ts";
-const base={root:"Hakan Emp/e-Belge",date:"2026-11-15",party:"Taha Giyim",direction:"INCOMING",
- documentType:"GELEN_IRSALIYE",documentNo:"THA2026000123",modelNames:["SEK-2","SEK-3","WILD-19"]};
-test("Tek irsaliye 3 model, bir XML ve bir PDF ayrı dosyalarda aynı isimle arşivlenir",()=>{
+import {buildEBelgeArchiveRelativePath,flatArchiveOriginalPath,modelArchiveFileStem,safeArchiveSegment} from "./e-belge-model-archive-path.ts";
+const identity="b4b4b4b4-1234-4321-9876-123456789012";
+const base={root:"MUHASEBE/e-Belgeler",date:"2026-11-15",party:"SENTETIK FIRMA",direction:"INCOMING",
+ documentType:"GELEN_IRSALIYE",documentNo:"THA2026000123",documentIdentity:identity,modelNames:["MODEL-A","MODEL-B"]};
+test("XML and PDF share one immutable stem, directly in the existing document folder",()=>{
  const xml=buildEBelgeArchiveRelativePath({...base,originalFileName:"reference.xml"});
  const pdf=buildEBelgeArchiveRelativePath({...base,originalFileName:"reference.pdf"});
- assert.equal(xml,"Hakan Emp/e-Belge/2026/Taha Giyim/GELEN/IRSALIYE/THA2026000123 SEK-2 - SEK-3 - WILD-19.xml");
+ assert.equal(xml,"MUHASEBE/e-Belgeler/Gelen e-İrsaliye/THA2026000123_"+identity+".xml");
  assert.equal(pdf,xml.replace(/\.xml$/,".pdf"));
- assert.notEqual(xml,pdf);
+ assert.equal(xml,flatArchiveOriginalPath(base.root,"DISPATCH_IN",base.documentNo,identity,"xml"));
 });
-test("Gelen-giden ve fatura-irsaliye belgeleri ayrı klasörlerde arşivlenir",()=>{
- for(const direction of ["INCOMING","OUTGOING"]){
-  for(const documentType of ["GELEN_FATURA","GELEN_IRSALIYE"]){
-   const output=buildEBelgeArchiveRelativePath({...base,direction,documentType,modelNames:["SEK-2"],
-    originalFileName:"fatura.PDF"});
-   assert.ok(output.includes(direction==="INCOMING"?"/GELEN/":"/GIDEN/"));
-   assert.ok(output.includes(documentType.includes("IRSALIYE")?"/IRSALIYE/":"/FATURA/"));
-   assert.ok(output.endsWith("THA2026000123 SEK-2.pdf"));
-  }
+test("five existing folders, no year/month/day/company/model/document subfolder",()=>{
+ for(const [direction,documentType,folder,source] of [
+ ["INCOMING","GELEN_FATURA","Gelen e-Fatura","INVOICE_IN"],["OUTGOING","GIDEN_FATURA","Giden e-Fatura","INVOICE_OUT"],
+ ["INCOMING","GELEN_İRSALİYE","Gelen e-İrsaliye","DISPATCH_IN"],["OUTGOING","DESPATCH","Giden e-İrsaliye","DISPATCH_OUT"],["OUTGOING","E-ARŞİV","Giden e-Arşiv","ARCHIVE_OUT"]] as const){
+ const output=buildEBelgeArchiveRelativePath({...base,direction,documentType,originalFileName:"test.xml"});
+ assert.equal(output,base.root+"/"+folder+"/THA2026000123_"+identity+".xml");
+ assert.equal(output,flatArchiveOriginalPath(base.root,source,base.documentNo,identity,"xml"));
+ assert.equal(output,buildEBelgeArchiveRelativePath({...base,direction,documentType,date:"2027-01-01",party:"OTHER",modelNames:["CHANGED"],originalFileName:"new.xml"}));
  }
 });
-test("Model adı kesin değilse belge numarası saklanır, uydurma model adı eklenmez",()=>{
- const path=buildEBelgeArchiveRelativePath({...base,modelNames:[],originalFileName:"d.XML"});
- assert.ok(path.endsWith("/THA2026000123.xml"));
+test("legacy root uses its existing direction catalog and no extra folders",()=>{
+ assert.equal(buildEBelgeArchiveRelativePath({...base,root:"Hakan Emp/e-Belge",originalFileName:"x.xml"}),"Hakan Emp/e-Belge/GELEN-IRSALIYE/THA2026000123_"+identity+".xml");
 });
-test("Windows için geçersiz karakterler/tekrarlı modeller temizlenir, fazlalar ERP'de kalır",()=>{
+test("same document number with different ETTN never collides; invalid identity fails closed",()=>{
+ const a=buildEBelgeArchiveRelativePath({...base,originalFileName:"x.xml"});
+ const b=buildEBelgeArchiveRelativePath({...base,documentIdentity:"a4b4b4b4-1234-4321-9876-123456789012",originalFileName:"x.xml"});
+ assert.notEqual(a,b);assert.throws(()=>buildEBelgeArchiveRelativePath({...base,documentIdentity:"../x",originalFileName:"x.xml"}),/ARCHIVE_DOCUMENT_ID_REQUIRED/);
+});
+test("legacy model label helper stays available; Windows-safe name",()=>{
  assert.equal(safeArchiveSegment("A/B\\C:*?\"<>|"),"A-B-C-------");
- assert.equal(modelArchiveFileStem("THA 1",["SEK-2","SEK-2","SEK-3","WILD-19","EXTRA"]),
-  "THA 1 SEK-2 - SEK-3 - WILD-19 - +1 MODEL");
- assert.ok(modelArchiveFileStem("DOC",Array.from({length:30},(_,i)=>"LONGMODEL"+i)).length<=188);
+ assert.equal(modelArchiveFileStem("DOC",["M1","M1","M2"]),"DOC M1 - M2");
  assert.equal(safeArchiveSegment("CON"),"BELIRTILMEDI");
-});
-
-test("accepted e-Belgeler root uses the same five corporate direction folders as office archive",()=>{
- const root="MUHASEBE/e-Belgeler";
- for(const [direction,documentType,folder] of [
-  ["INCOMING","GELEN_FATURA","Gelen e-Fatura"],["OUTGOING","GIDEN_FATURA","Giden e-Fatura"],
-  ["INCOMING","GELEN_İRSALİYE","Gelen e-İrsaliye"],["OUTGOING","DESPATCH","Giden e-İrsaliye"],
-  ["OUTGOING","E-ARŞİV","Giden e-Arşiv"]
- ]){
-  const result=buildEBelgeArchiveRelativePath({...base,root,direction,documentType,originalFileName:"test.xml"});
-  assert.ok(result.startsWith(root+"/"+folder+"/2026/"),result);
- }
 });

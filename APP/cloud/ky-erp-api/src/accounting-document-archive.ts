@@ -61,11 +61,30 @@ async function archiveModelNames(c:Context<AppEnv>,slug:string,job:Row){
   return models.map(m=>text(m.model_name)).filter(Boolean);
 }
 async function archiveRelative(c:Context<AppEnv>,slug:string,job:Row,target:Row,ts:string){
+ // A previously claimed path may already contain an uploaded original.
+ // Never change its destination on retry or silently switch storage providers.
+ const root=text(target.root_path).replace(/\\/g,"/").replace(/^\/+|\/+$/g,""),connectionId=text(target.storage_connection_id);
+ const within=(p:string)=>!!p&&(!root||p.startsWith(root+"/"))&&!p.split("/").some(x=>x==="."||x==="..");
+ const pinned=text(job.relative_path).replace(/\\/g,"/");
+ if(pinned){if(text(job.storage_connection_id)!==connectionId||!within(pinned))throw Error("ARCHIVE_TARGET_CHANGED");return pinned}
+ const ext=text(job.file_name).split(".").pop()?.toLowerCase();
+ if(ext==="xml"||ext==="pdf"){
+  const siblingExt=ext==="xml"?"pdf":"xml";
+  // Use the unique already pinned or indexed sibling, including a legacy path.
+  const siblings=(await c.env.DB.prepare(`SELECT DISTINCT relative_path FROM (
+   SELECT l.relative_path FROM file_hub_locations l JOIN file_hub_relations r ON r.main_company_slug=l.main_company_slug AND r.file_asset_id=l.file_asset_id
+   WHERE l.main_company_slug=? AND l.storage_connection_id=? AND l.is_available=1 AND r.entity_type='DOCUMENT' AND r.entity_id=? AND UPPER(r.relation_type)=?
+   UNION SELECT j.relative_path FROM accounting_document_archive_jobs j JOIN file_hub_assets a ON a.id=j.file_asset_id AND a.main_company_slug=j.main_company_slug
+   WHERE j.main_company_slug=? AND j.document_id=? AND j.storage_connection_id=? AND j.relative_path IS NOT NULL AND UPPER(a.extension)=?
+   ) LIMIT 2`).bind(slug,connectionId,job.document_id,siblingExt.toUpperCase(),slug,job.document_id,connectionId,siblingExt.toUpperCase()).all<Row>()).results||[];
+  if(siblings.length>1)throw Error("ARCHIVE_SIBLING_AMBIGUOUS");
+  if(siblings.length){const p=text(siblings[0].relative_path);if(!within(p)||!p.toLowerCase().endsWith("."+siblingExt))throw Error("ARCHIVE_SIBLING_INVALID");return p.slice(0,-3)+ext}
+ }
  const date=text(job.issue_date)||text(job.document_created_at).slice(0,10)||ts.slice(0,10);
  return buildEBelgeArchiveRelativePath({
    root:text(target.root_path),date,party:job.party_name,direction:job.direction,
    documentType:job.document_type,documentNo:job.document_no||text(job.document_id).slice(0,8),
-   modelNames:await archiveModelNames(c,slug,job),originalFileName:job.file_name,
+   documentIdentity:/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(text(job.uuid))?text(job.uuid):text(job.document_id),originalFileName:job.file_name,
  });
 }
 async function completeCloudLocation(c:Context<AppEnv>,slug:string,job:Row,target:Row,result:Row,relative:string,ts:string){
@@ -90,7 +109,7 @@ async function completeCloudLocation(c:Context<AppEnv>,slug:string,job:Row,targe
 export async function processCloudArchiveJobs(c:Context<AppEnv>,slug:string,options:{documentId?:string;limit?:number}={}){
   const limit=Math.min(20,Math.max(1,Number(options.limit||5))),documentId=text(options.documentId),where=["j.main_company_slug=?","(j.status IN ('PENDING','RETRY') OR (j.status='CLAIMED' AND j.claimed_at<?))","j.attempts<8"],args:any[]=[slug,new Date(Date.now()-CLAIM_LEASE_MS).toISOString()];
   if(documentId){where.push("j.document_id=?");args.push(documentId)}
-  const rows=await c.env.DB.prepare(`SELECT j.*,d.document_no,d.document_type,d.direction,d.raw_metadata,d.party_name,d.issue_date,d.created_at document_created_at,a.file_name,a.mime_type,a.size_bytes,a.preview_storage_key,a.metadata
+  const rows=await c.env.DB.prepare(`SELECT j.*,d.document_no,d.uuid,d.document_type,d.direction,d.raw_metadata,d.party_name,d.issue_date,d.created_at document_created_at,a.file_name,a.mime_type,a.size_bytes,a.preview_storage_key,a.metadata
       FROM accounting_document_archive_jobs j
       JOIN accounting_documents d ON d.id=j.document_id AND d.main_company_slug=j.main_company_slug
       JOIN file_hub_assets a ON a.id=j.file_asset_id AND a.main_company_slug=j.main_company_slug
@@ -100,7 +119,7 @@ export async function processCloudArchiveJobs(c:Context<AppEnv>,slug:string,opti
   for(const job of rows.results||[]){
     const target=await chooseCloudTarget(c,slug,text(job.purpose_code));
     if(!target){results.push({jobId:job.id,status:"NO_CLOUD_TARGET"});continue}
-    const ts=now(),relative=await archiveRelative(c,slug,job,target,ts);
+    const ts=now();let relative:string;try{relative=await archiveRelative(c,slug,job,target,ts)}catch(e){results.push({jobId:job.id,status:"REVIEW_REQUIRED",errorCode:text(e?.message)||"ARCHIVE_PATH_REVIEW"});continue}
     const changed=await c.env.DB.prepare(`UPDATE accounting_document_archive_jobs SET status='CLAIMED',storage_connection_id=?,relative_path=?,claimed_by='CLOUD_API',claimed_at=?,attempts=attempts+1,updated_at=? WHERE id=? AND main_company_slug=? AND (status IN ('PENDING','RETRY') OR (status='CLAIMED' AND claimed_at<?))`).bind(target.storage_connection_id,relative,ts,ts,job.id,slug,new Date(Date.now()-CLAIM_LEASE_MS).toISOString()).run();
     if(Number(changed.meta?.changes||0)===0){results.push({jobId:job.id,status:"SKIPPED_ALREADY_CLAIMED"});continue}
     try{
@@ -153,11 +172,11 @@ export function registerAccountingDocumentArchiveRoutes(app: Hono<AppEnv>) {
   app.post("/api/auth/file-hub-agent/accounting-archive/claim", async c => {
     if(!agentAllowed(c)) return c.json(err("AGENT_UNAUTHORIZED","Agent anahtarı geçersiz."),401);
     const b=await bodyOf(c), slug=slugOf(c,b), device=text(b.deviceName)||"windows", ts=now(), leaseCutoff=new Date(Date.now()-CLAIM_LEASE_MS).toISOString();
-    const candidates=await c.env.DB.prepare(`SELECT j.*,d.document_no,d.document_type,d.direction,d.raw_metadata,d.party_name,d.issue_date,d.created_at document_created_at,a.file_name,a.mime_type,a.size_bytes,a.preview_storage_key FROM accounting_document_archive_jobs j JOIN accounting_documents d ON d.id=j.document_id AND d.main_company_slug=j.main_company_slug JOIN file_hub_assets a ON a.id=j.file_asset_id AND a.main_company_slug=j.main_company_slug WHERE j.main_company_slug=? AND (j.status IN ('PENDING','RETRY') OR (j.status='CLAIMED' AND j.claimed_at<?)) AND j.attempts<8 ORDER BY j.created_at ASC LIMIT 20`).bind(slug,leaseCutoff).all<Row>();
+    const candidates=await c.env.DB.prepare(`SELECT j.*,d.document_no,d.uuid,d.document_type,d.direction,d.raw_metadata,d.party_name,d.issue_date,d.created_at document_created_at,a.file_name,a.mime_type,a.size_bytes,a.preview_storage_key FROM accounting_document_archive_jobs j JOIN accounting_documents d ON d.id=j.document_id AND d.main_company_slug=j.main_company_slug JOIN file_hub_assets a ON a.id=j.file_asset_id AND a.main_company_slug=j.main_company_slug WHERE j.main_company_slug=? AND (j.status IN ('PENDING','RETRY') OR (j.status='CLAIMED' AND j.claimed_at<?)) AND j.attempts<8 ORDER BY j.created_at ASC LIMIT 20`).bind(slug,leaseCutoff).all<Row>();
     for(const job of candidates.results||[]){
       const target=await chooseTarget(c,slug,text(job.purpose_code));
       if(!target) continue;
-      const relative=await archiveRelative(c,slug,job,target,ts);
+      let relative:string;try{relative=await archiveRelative(c,slug,job,target,ts)}catch{continue}
       const changed=await c.env.DB.prepare(`UPDATE accounting_document_archive_jobs SET status='CLAIMED',storage_connection_id=?,relative_path=?,claimed_by=?,claimed_at=?,attempts=attempts+1,updated_at=? WHERE id=? AND main_company_slug=? AND (status IN ('PENDING','RETRY') OR (status='CLAIMED' AND claimed_at<?))`).bind(target.storage_connection_id,relative,device,ts,ts,job.id,slug,leaseCutoff).run();
       if(Number(changed.meta?.changes||0)===0) continue;
       return c.json({ok:true,data:{jobId:job.id,documentId:job.document_id,fileAssetId:job.file_asset_id,fileName:job.file_name,mimeType:job.mime_type,sizeBytes:Number(job.size_bytes||0),storageConnectionId:target.storage_connection_id,providerType:target.provider_type,relativePath:relative,downloadUrl:`/api/auth/file-hub-agent/accounting-archive/${encodeURIComponent(job.id)}/download`}});
