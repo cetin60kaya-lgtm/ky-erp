@@ -1,5 +1,12 @@
 # KY ERP — GÜNCEL DEVAM + YAPILAN İŞLER ANA KAYNAĞI
 
+## 10.12.2026 — KYERP PRO R03 / güvenli giriş ve masaüstü kurulum
+
+- R02 özel Security host yayın kanıtı: run 48333430697 SUCCESS, API a430a8e0-bec7-46ce-8e53-fe5547a8445a, Security host b78cf81b-4b75-4451-9124-df0f6cbbd0b3. Canlı manifest orientation any, id/scope/start_url /guvenlik/ korunuyor.
+- #864 merge 16383a3ff0bd47fdbe10123b9478a2651e78d2a1, son CI 48481361600 SUCCESS, Worker ve Pages build SUCCESS. İlk 48334216550 eski sözleşme testi hatası giderildi. Telefon durumu/kod/resend/fallback sıralı, 5xx ayrımı, unmount guard; kullanılmış onay yeniden oynatılmaz.
+- #867 merge 0659b7bc2f4d28005ada2cd31f2614b51cc6c46c, CI 48481664265 SUCCESS, Pages SUCCESS. R03 Windows/macOS PWA kurulum düğmesi, normal ERP başlangıcı ve iPad ayrımı. Mevcut canonical uygulama kimliği ve telefon eşlemesi korunur. Özel Security host eski R02 ekranını sunduğu için mevcut release trigger kullanılır; canlı R03 kanıtı ayrı.
+- Fiziksel PC/Android/iPhone/iPad kurulum ve bildirim, KYGRAFİK/PDKS gerçek istemci kabulü, tüm modüllerin rol/firma/ekran matrisi, WAF/MCP hesap yetkisi ve Passkey ek geliştirme açık. Native EXE/APK/IPA üretilmedi; ücret, migration, hesap sıfırlama veya işletme verisi değişikliği yok.
+
 ## 09.12.2026 — KYERP PRO R02 / ortak cihaz platformu ve giriş dayanıklılığı
 
 - Kullanıcı kararı: PC, Android/iOS telefon ve tablet, web sitesi, KYGRAFİK ve PC PDKS tek canonical kimlik/tenant/API/D1/File Hub üzerinden uyumlu çalışacak; mevcut PWA kimliği, cihaz eşleşmeleri ve imzalı güvenlik protokolü korunacak. Yeni ücretli hizmet, paralel veri kaynağı veya bağımsız güvenlik motoru açılmayacak.
