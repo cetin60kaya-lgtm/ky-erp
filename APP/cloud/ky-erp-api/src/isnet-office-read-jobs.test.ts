@@ -238,3 +238,18 @@ test("explicit incoming canary limits fresh manifest to one document, preserves 
  assert.deepEqual(await getOfficeAutomation(db,"firm-a"),{enabled:true,autoArchive:false});
  assert.equal(await getOfficeIntakeJob(db,"firm-b",now),null);
 });
+
+test("single-document canary completes only with verified XML and PDF; missing PDF keeps auto paused",async()=>{
+ for(const hasPdf of [true,false]){
+  const {db,lease,now}=await fixture(),id=crypto.randomUUID(),second=crypto.randomUUID();
+  await queueOfficeReadJob(db,"firm-a",{from:"2026-12-01",to:"2026-12-10",sources:["INVOICE_IN"],autoArchive:true,directIntake:true,intakeCanary:true},now);
+  const company=(await officeReadTick(db,lease,null,now))!,page=(await officeReadTick(db,lease,{...company,ok:true,companyVerified:true},now))!;
+  await officeReadTick(db,lease,{...page,ok:true,total:2,ids:[id,second]},now);await maybeQueueOfficeDirectIntake(db,lease,now);
+  const task=(await officeIntakeTick(db,lease,now)).task!,form=new FormData();
+  for(const k of ["jobId","source","ettn","fence"] as const)form.set(k,task[k]);form.set("result","OK");
+  const xml='<Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2" xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2" xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"><cbc:ID>ABC2026000000001</cbc:ID><cbc:UUID>'+id+'</cbc:UUID><cbc:IssueDate>2026-12-01</cbc:IssueDate><cac:AccountingCustomerParty><cac:Party><cac:PartyIdentification><cbc:ID schemeID="VKN">1234567890</cbc:ID></cac:PartyIdentification></cac:Party></cac:AccountingCustomerParty></Invoice>';
+  form.set("xml",new Blob([xml],{type:"application/xml"}),"original.xml");
+  let calls=0;const done=await acceptOfficeIntakeDocument(db,lease,form,async()=>{calls++;return {existing:false,pdf:hasPdf}},now);
+  assert.equal(calls,1);assert.equal(done?.state,hasPdf?"COMPLETE":"REVIEW_REQUIRED");assert.equal(done?.autoPaused,!hasPdf);assert.equal(done?.registered,1);assert.equal(done?.processed,1);assert.equal(done?.manifestTotal,2);assert.equal((await officeIntakeTick(db,lease,Date.now())).task,null);
+ }
+});
