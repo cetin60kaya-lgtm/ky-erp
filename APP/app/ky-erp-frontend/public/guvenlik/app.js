@@ -39,6 +39,7 @@ renderVersion();
 
 function isIos(){const ua=String(navigator.userAgent||"");return /iPhone|iPad|iPod/i.test(ua)||(String(navigator.platform||"")==="MacIntel"&&Number(navigator.maxTouchPoints||0)>1)}
 function isStandalone(){return Boolean(window.matchMedia?.("(display-mode: standalone)")?.matches||navigator.standalone===true)}
+function isDesktop(){return !isIos()&&!/Android/i.test(String(navigator.userAgent||""))}
 function defaultDeviceLabel(){const ua=String(navigator.userAgent||"");const width=Math.min(Number(screen?.width||innerWidth||0),Number(screen?.height||innerHeight||0));if(/Android/i.test(ua))return /Mobile/i.test(ua)||width<=600?"Android Telefon · KY Güvenlik":"Android Tablet · KY Güvenlik";if(/iPhone|iPod/i.test(ua))return "iPhone · KY Güvenlik";if(/iPad/i.test(ua)||(String(navigator.platform||"")==="MacIntel"&&Number(navigator.maxTouchPoints||0)>1))return "iPad · KY Güvenlik";return "KY ERP Güvenlik Cihazı"}
 function toast(message){els.toast.textContent=message;els.toast.classList.remove("hidden");clearTimeout(toast.timer);toast.timer=setTimeout(()=>els.toast.classList.add("hidden"),3600)}
 function setBadge(text,kind=""){els.connectionBadge.textContent=text;els.connectionBadge.className=`security-badge ${kind}`.trim()}
@@ -182,6 +183,15 @@ function renderInstall(){
     els.installCopy.textContent="iOS kurulumunu Safari'nin Ana Ekrana Ekle sistemi tamamlar.";
     els.installStateText.textContent="iOS kurulumu için Safari adımı gerekli";
     els.iosInstallNote.classList.remove("hidden");
+    return;
+  }
+
+  if(isDesktop()&&!android){
+    els.installPanel.classList.remove("hidden");
+    els.installTitle.textContent="KYERP PRO — Bilgisayara Kur";
+    els.installCopy.textContent="Güvenli ERP hesabınızla giriş yapın. Telefon bağlantınız korunur.";
+    els.installStateText.textContent="Chrome / Edge uygulama yükleme menüsünü kullanabilir veya ERP çalışma alanını açabilirsiniz.";
+    document.querySelector("#desktopInstallNote")?.classList.remove("hidden");
     return;
   }
 
@@ -576,6 +586,7 @@ window.dispatchEvent(new CustomEvent("kysecurity:runtime-ready"));
     if(!isStandalone()){
       renderInstall();setBadge("Kurulum");return;
     }
+    if(isDesktop()){location.replace("/guvenlik/pro/?workspace=1");return;}
     const url=new URL(location.href);const direct={id:String(url.searchParams.get("enrollmentId")||""),token:String(url.searchParams.get("enrollmentToken")||"")};
     if(direct.id&&direct.token){persistEnrollmentLink(direct);enrollmentQuery=direct}else enrollmentQuery=restoreEnrollmentLink();
     const localDevice=await readDevice().catch(()=>null);
