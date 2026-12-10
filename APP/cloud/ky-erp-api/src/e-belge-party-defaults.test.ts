@@ -55,3 +55,8 @@ test("legacy blank logistics inherit all verified company values without storing
  assert.equal(partyDefaultsView(updated,"a",company).defaults.driver,"Specific");
  assert.equal(partyDefaultsView(updated,"a",company).defaults.plate,"TEST");
 });
+
+test("invalid carrier VKN has a specific validation code",()=>{
+ const defaults=partyDefaultsView({},"a",logistics).defaults;
+ for(const carrierTaxNo of ["123","12345678901","abcdefghij"])assert.throws(()=>replacePartyDefault({},"a","",{...defaults,carrierTaxNo},"v1","new"),/DEFAULTS_CARRIER_VKN/);
+});
