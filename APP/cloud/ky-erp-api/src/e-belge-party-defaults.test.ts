@@ -39,3 +39,19 @@ test("empty and whitespace profile delivery addresses use the verified customer 
  assert.equal(partyDefaultsView(override,"a",logistics).defaults.deliveryAddress,"Alternative");
  assert.equal(partyDefaultsView(override,"a",logistics).profileDeliveryAddress,"Alternative");
 });
+
+test("legacy blank logistics inherit all verified company values without storing those values",()=>{
+ const company={...logistics,carrierTaxNo:"1234567890"};
+ for(const companyId of ["a",""]){
+  const raw={version:"v1",profiles:[{id:"profile",companyId,isDefault:true,carrierName:" ",driver:"",plate:" ",carrierTaxNo:"",deliveryAddress:""}]};
+  const view=partyDefaultsView(raw,"a",company);
+  for(const key of ["carrier","driver","plate","deliveryAddress","carrierTaxNo"] as const){assert.equal(view.defaults[key],company[key]);assert.equal(view.profileLogistics[key],"");}
+ }
+ const blank={carrier:"",driver:"",plate:"",deliveryAddress:"",carrierTaxNo:""};
+ const stored=replacePartyDefault({},"a","",{...partyDefaultsView({},"a",company).defaults,...blank},"v1","new");
+ assert.deepEqual(partyDefaultsView(stored,"a",company).profileLogistics,blank);
+ assert.equal(partyDefaultsView(stored,"a",{...company,driver:"Updated"}).defaults.driver,"Updated");
+ const updated=replacePartyDefault(stored,"a","v1",{...partyDefaultsView(stored,"a",company).defaults,...blank,driver:"Specific"},"v2","new");
+ assert.equal(partyDefaultsView(updated,"a",company).defaults.driver,"Specific");
+ assert.equal(partyDefaultsView(updated,"a",company).defaults.plate,"TEST");
+});
