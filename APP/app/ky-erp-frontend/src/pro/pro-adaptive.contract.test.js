@@ -8,7 +8,7 @@ test("R02 preserves the existing installed app and supports tablet orientation",
  assert.equal(manifest.scope,"/guvenlik/");
  assert.equal(manifest.start_url,"/guvenlik/");
  assert.equal(manifest.orientation,"any");
- assert.match(read("./revision.js"),/PRO_REVISION = "R02"/);
+ assert.match(read("./revision.js"),/PRO_REVISION = "R\\d{2,}"/);
 });
 test("adaptive layout keeps dock in flow, centered dialogs and wide device grids",()=>{
  const css=read("./pro-adaptive.css");

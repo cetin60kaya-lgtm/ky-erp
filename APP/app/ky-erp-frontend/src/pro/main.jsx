@@ -199,8 +199,8 @@ function ProApplicationContent(){
  const openSecurity=useCallback(()=>{setSecurityWakePending(false);setCompanyOpen(false);setSecurityOpen(true)},[]);
  const openCompanies=useCallback(()=>{setSecurityOpen(false);setCompanyOpen(true)},[]);
  const openCompanyModule=useCallback((module,tab)=>{goModule(module,tab);setCompanyOpen(false);setSecurityOpen(false)},[]);
- const [loginRequested,setLoginRequested]=useState(false);
- const [loginEverOpened,setLoginEverOpened]=useState(false);
+ const [loginRequested,setLoginRequested]=useState(()=>new URLSearchParams(location.search).get("workspace")==="1");
+ const [loginEverOpened,setLoginEverOpened]=useState(loginRequested);
  const wasAuthenticated=useRef(isAuthenticated);
  useEffect(()=>{
    if(isAuthenticated&&!wasAuthenticated.current){
@@ -216,7 +216,8 @@ function ProApplicationContent(){
  useEffect(()=>{
    const onPush=(event)=>{if(event.data?.type==="KYERP_SECURITY_PUSH_WAKE")setSecurityWakePending(true);if(event.data?.type==="KYERP_SECURITY_OPEN_APPROVAL"){setLoginRequested(false);openSecurity()}};
    navigator.serviceWorker?.addEventListener?.("message",onPush);
-   if(location.search.includes("security=1"))history.replaceState(history.state,"",location.pathname);
+   const params=new URLSearchParams(location.search);
+   if(params.has("security")||params.has("workspace")){params.delete("security");params.delete("workspace");const search=params.toString();history.replaceState(history.state,"",location.pathname+(search?"?"+search:"")+location.hash)}
    return()=>navigator.serviceWorker?.removeEventListener?.("message",onPush);
  },[openSecurity]);
  if(loading)return <div className="ky-pro-loading"><span className="ky-pro-loading-icon">KY</span><strong>KY ERP PRO</strong><p>Güvenli oturum ve yetkiler kontrol ediliyor...</p></div>;
