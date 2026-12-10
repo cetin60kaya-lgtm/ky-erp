@@ -87,6 +87,7 @@ try{
  expect(await request(invoiceUrl,approver,{...invoiceReview,sourceNote:"Different synthetic review note"}),409,"existing invoice review conflict");
  expect(await request(url(path+"/invoice-reviews",other),foreign),404,"foreign invoice review history denied");
  const beforeRestart=expect(await request(url(path+"/invoice-reviews"),readOnly),200,"invoice review history").data;assert.equal(beforeRestart.rows.length,1);
+ const summary=expect(await request(url(path+"/invoice-reconciliation"),readOnly),200,"invoice review aggregate").data;assert.equal(summary.summaries[0].reviewedQuantity,100);assert.equal(summary.summaries[0].netDeltaScaled,"-500000");assert.equal(summary.complete,false);assert.equal(summary.allocationVerified,false);assert.deepEqual(summary.paymentPlans,[]);
  const assignRole={...role,role:"ASSIGNER",requestId:"role-assign-fixture"};
  expect(await request(roleUrl,approver,assignRole),200,"dated assignment role");
  const sourceParams={mainCompanySlug:t,accountId:"mail1",table:1,row:1,column:4,caseId:first.id};

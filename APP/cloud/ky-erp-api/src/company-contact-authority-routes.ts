@@ -7,6 +7,7 @@ import {validateAuthorityInput,reviewVerbalAuthority} from "./company-contact-au
 import {persistedPriceReferences} from "./pricing-persisted-reference.ts";
 import {loadModel360DocumentAudit} from "./model-360-identity";
 import {calculateInvoiceReview} from "./pricing-invoice-review.ts";
+import {summarizeInvoiceReviews,documentPaymentPlans} from "./pricing-invoice-reconciliation.ts";
 import {writtenAuthority} from "./pricing-written-decision.ts";
 type Env={Bindings:Cloudflare.Env;Variables:{requestId:string}};
 type Row=Record<string,unknown>;
@@ -95,6 +96,19 @@ export function registerCompanyContactAuthorityRoutes(app:Hono<Env>){
   if(!await c.env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='pricing_invoice_review_records'").first())return c.json(err("PRICING_INVOICE_SCHEMA_NOT_READY","Fatura kontrol şeması hazır değil."),503);
   const r=await c.env.DB.prepare("SELECT id,document_id,line_id,quantity,currency,reference_scaled,actual_scaled,unit_delta_scaled,total_delta_scaled,reviewed_by,reviewed_at,source_note FROM pricing_invoice_review_records WHERE main_company_slug=? AND case_id=? ORDER BY reviewed_at DESC,id DESC LIMIT 201").bind(a.tenant,caseId).all<Row>();
   return c.json({ok:true,data:{caseId,rows:r.results.slice(0,200),truncated:r.results.length>200,source:"HISTORICAL_MANUAL_REVIEW"}});
+ });
+ app.get("/api/muhasebe/pricing/cases/:caseId/invoice-reconciliation",async c=>{
+  const a=await access(c);if(a.failure)return a.failure;
+  const caseId=c.req.param("caseId")??"";
+  if(!await c.env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='pricing_invoice_review_records'").first())return c.json(err("PRICING_INVOICE_SCHEMA_NOT_READY","Fatura kontrol şeması hazır değil."),503);
+  const loaded=await loadCaseReferences(c,a.tenant,caseId,new Date().toISOString());
+  if(loaded.error)return c.json(err(loaded.error,"Fiyat geçmişi doğrulanamadı."),loaded.error==="PRICING_CASE_NOT_FOUND"?404:409);
+  if(!loaded.canonical||!loaded.model)return c.json(err("PRICING_MODEL_REVIEW","Firma/model bağı doğrulanamadı."),409);
+  const d=await loadModel360DocumentAudit(c.env.DB,a.tenant,text(loaded.job.model_id),loaded.model);
+  const r=await c.env.DB.prepare("SELECT r.*,d.updated_at live_document_version,l.updated_at live_line_version,d.xml_file_asset_id live_asset_id,f.sha256 live_xml_sha256,UPPER(f.status) live_asset_status FROM pricing_invoice_review_records r LEFT JOIN accounting_documents d ON d.main_company_slug=r.main_company_slug AND d.id=r.document_id AND d.deleted_at IS NULL LEFT JOIN accounting_document_lines l ON l.main_company_slug=r.main_company_slug AND l.document_id=d.id AND l.id=r.line_id LEFT JOIN file_hub_assets f ON f.main_company_slug=r.main_company_slug AND f.id=d.xml_file_asset_id WHERE r.main_company_slug=? AND r.case_id=? ORDER BY r.reviewed_at DESC,r.id DESC LIMIT 201").bind(a.tenant,caseId).all<Row>();
+  const summary=summarizeInvoiceReviews(loaded.job,r.results.slice(0,200),loaded.data.references,d.invoicePricing,r.results.length>200);
+  const plans=await c.env.DB.prepare("SELECT p.id,p.source_document_id,p.counterparty_type,p.counterparty_id,p.amount,p.paid_amount,p.currency,p.status,p.due_date FROM accounting_payment_plans p WHERE p.main_company_slug=? AND EXISTS(SELECT 1 FROM pricing_invoice_review_records r WHERE r.main_company_slug=p.main_company_slug AND r.case_id=? AND r.document_id=p.source_document_id) ORDER BY p.due_date,p.id LIMIT 201").bind(a.tenant,caseId).all<Row>();
+  return c.json({ok:true,data:{caseId,...summary,paymentPlans:documentPaymentPlans(plans.results.slice(0,200),text(loaded.job.customer_id)),paymentPlansTruncated:plans.results.length>200}});
  });
  app.post("/api/muhasebe/pricing/cases/:caseId/invoice-reviews/approve",async c=>{
   const a=await access(c);if(a.failure)return a.failure;

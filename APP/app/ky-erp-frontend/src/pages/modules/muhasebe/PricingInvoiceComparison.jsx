@@ -2,6 +2,7 @@ import {useState,useRef} from "react";
 import {apiGet,apiPost} from "../../../utils/api";
 import {displayPrice} from "./pricingWorkspaceCore.js";
 import {compareInvoicePricePreview,displaySignedPrice} from "./pricingInvoiceComparisonCore.js";
+import PricingReconciliationSummary from "./PricingReconciliationSummary.jsx";
 const unwrap=r=>r?.data?.data??r?.data??r;
 export default function PricingInvoiceComparison({tenant,job,references}){
  const [data,setData]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(""),[refKey,setRefKey]=useState(""),[lineKey,setLineKey]=useState(""),[confirmed,setConfirmed]=useState(false);
@@ -48,5 +49,6 @@ export default function PricingInvoiceComparison({tenant,job,references}){
   {ref&&line?<label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> {job.work_key} siparişi, {job.variant_key} varyantı, {ref.scope.specification} kapsamı ve faturadaki aynı işi kontrol ettim.</label>:null}
   </div>:null}
   {comparison?.ok?<div className="prw-scroll"><table><thead><tr><th>Referans</th><th>Faturalanan</th><th>Adet</th><th>Birim farkı</th><th>Toplam fark</th></tr></thead><tbody><tr><td>{displayPrice(ref.reference.amount)}</td><td>{displayPrice(line.unitPriceScaled)}</td><td>{comparison.quantity}</td><td>{displaySignedPrice(comparison.unitDelta)} {comparison.currency}</td><td>{displaySignedPrice(comparison.totalDelta)} {comparison.currency}</td></tr></tbody></table><p>Faturalanan − teyitli fiyat; yalnız seçilen kalem miktarı, KDV hariç. Manuel kontrol sonucu.</p><label>Kaynak ve sipariş/teknik kapsam teyit açıklaması<textarea rows={3} maxLength={4000} disabled={busy} value={note} onChange={e=>setNote(e.target.value)}/></label><button type="button" disabled={busy||note.trim().length<10} onClick={()=>void saveReview()}>Kontrol Kaydını Onayla</button></div>:comparison?<p role="status">{comparison.reason}</p>:null}
+ <PricingReconciliationSummary key={job.id+":"+notice} tenant={tenant} caseId={job.id}/>
  </section>;
 }
