@@ -55,7 +55,12 @@ test("DENETIM is route-locked to owner-granted read-only PDKS", () => {
   assert.match(audit, /UPPER\(TRIM\(COALESCE\(e\.sgk_status,''\)\)\) = 'VAR'/);
   assert.match(audit, /TRIM\(COALESCE\(s\.card_no,''\)\) <> ''/);
   assert.doesNotMatch(audit, /salary:/);
-  assert.match(app, /const IK_AUDIT_TABS/);
+  const navigation = frontend("app/roleModuleNavigation.js");
+  assert.match(navigation, /const IK_AUDIT_TABS/);
+  assert.match(navigation, /const PDKS_AUDIT_TABS/);
+  assert.match(navigation, /hiddenTabs:\s*\[\]/);
+  assert.match(app, /useCanonicalModuleNavigation/);
+  assert.match(frontend("pro/main.jsx"), /useCanonicalModuleNavigation/);
   assert.match(seed, /'denetim'/);
   assert.match(deploy, /Assert-Denetime-System-User/);
 });

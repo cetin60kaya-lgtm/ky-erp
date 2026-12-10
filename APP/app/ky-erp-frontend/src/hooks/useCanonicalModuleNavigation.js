@@ -9,7 +9,7 @@ export function useCanonicalModuleNavigation({enabled=true}={}) {
   const [access,setAccess]=useState(null);
   const scope=isAuthenticated&&user?.id?String(user.id)+"|"+String(user.role||""):"";
   useEffect(()=>{
-    if(!enabled||!scope)return undefined;
+    if(!enabled||!scope){setAccess(null);return undefined;}
     let active=true;
     getSystemSentinelAccess()
       .then(data=>{if(active)setAccess({scope,hasAccess:data?.hasAccess===true})})
