@@ -35,7 +35,7 @@ export default function EBelgeDraftWorkspace({activeMainCompany,kind,family="ALL
  // Resolve an automatic choice only from current-tenant verified adapters; preserve explicit choices.
  const provider=saved?(saved.provider_key||""):(providerChoice??(adapters.length===1?adapters[0].key:""));
  const providerReady=Boolean(saved)||(!adapterLoading&&!adapterError);
- const lock=useRef(false),copiedDraftId=useRef("");
+ const lock=useRef(false),copiedDraftId=useRef(""),profileAttempt=useRef(null);
  const [officialOpen,setOfficialOpen]=useState(false);
  const [quickParties,setQuickParties]=useState([]);
  const [partyProfile,setPartyProfile]=useState(null),[profileError,setProfileError]=useState(""),[profileRefresh,setProfileRefresh]=useState(0),[profileEditor,setProfileEditor]=useState(null),[profileSaveError,setProfileSaveError]=useState("");
@@ -64,11 +64,14 @@ export default function EBelgeDraftWorkspace({activeMainCompany,kind,family="ALL
  const partyLocked=Boolean(form?.lines.some(l=>l.sourceLineId));
  const chooseParty=c=>{if(busy||!form||partyLocked||(!c?.id&&!form.partyId))return;const nextId=c?.id||"",changed=Boolean(form.partyId&&form.partyId!==nextId),resetLines=changed&&(hasEnteredLines(form.lines,defaultVat)||Boolean(form.note));if(resetLines&&!window.confirm("Cari değişince mevcut belge kalemleri ve eski müşterinin fiyatları temizlenecek. Devam edilsin mi?"))return;resetSources();resetCatalog();setHistoryIndex(-1);if((form.partyId||"")!==nextId){setDispatchDefaults(null);copiedDraftId.current="";}setForm(f=>({...f,partyId:c?.id||"",partyName:c?.name||"",partyTaxNo:c?.tax_no||"",...(changed?{note:"",...(invoice?{scenario:family==="ARCHIVE"?"EARSIVFATURA":"TICARIFATURA",currency:"TRY"}:{deliveryAddress:"",carrier:"",driver:"",plate:"",carrierTaxNo:"",transportMode:""}),lines:[blankLine(kind)]}:{})}));setDirty(true);setPreview(false);setPartyQuery(null);setCompanies([]);setPartyError("");setPartyLoading(false);setNotice(nextId?"":"Cari seçimi kaldırıldı. Yeni cari seçebilirsiniz.")};
  const clearParty=()=>chooseParty(null);
- useEffect(()=>{let live=true;setPartyProfile(null);setProfileError("");if(!slug||!form?.partyId||!draftId)return;
-  const tenant=slug,partyId=form.partyId,baseline=form;
+ useEffect(()=>{let live=true;setPartyProfile(null);setProfileError("");if(!slug||!form?.partyId||!draftId){profileAttempt.current=null;return;}
+  const tenant=slug,partyId=form.partyId,key=JSON.stringify([tenant,draftId,partyId]);
+  // Keep the first snapshot across retries; a later retry cannot redefine manual edits as defaults.
+  if(profileAttempt.current?.key!==key)profileAttempt.current={key,baseline:form,applied:false};
+  const attempt=profileAttempt.current;
   apiGet("/e-belge/operator-party-defaults",{mainCompanySlug:tenant,partyId},{forceFresh:true,timeoutMs:4000}).then(unwrap).then(r=>{
    if(!live)return;if(!validScope(r)||r.partyId!==partyId||!r.defaults)throw Error("Cari varsayılanı doğrulanamadı.");
-   setPartyProfile(r);if(!saved&&copiedDraftId.current!==draftId)setForm(f=>f?.partyId===partyId?applyPartyDocumentDefaults(f,r.defaults,invoice,family==="ARCHIVE",baseline):f);
+   setPartyProfile(r);if(!saved&&copiedDraftId.current!==draftId&&!attempt.applied){attempt.applied=true;setForm(f=>f?.partyId===partyId?applyPartyDocumentDefaults(f,r.defaults,invoice,family==="ARCHIVE",attempt.baseline):f);}
   }).catch(e=>{if(live)setProfileError(e.message||"Cari varsayılanı okunamadı.")});return()=>{live=false};
  },[slug,form?.partyId,draftId,profileRefresh]); // eslint-disable-line react-hooks/exhaustive-deps
  const applyProfile=()=>{if(!currentPartyProfile||busy)return;setForm(f=>applyPartyDocumentDefaults(f,currentPartyProfile.defaults,invoice,family==="ARCHIVE"));setDirty(true);setPreview(false);setNotice("Cari varsayılanları uygulandı. Fiili belge bilgilerini kontrol edin.");};
