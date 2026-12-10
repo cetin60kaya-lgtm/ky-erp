@@ -125,3 +125,17 @@ test("Party profile retries keep the original draft baseline and apply automatic
 
 test("Final approval stays inside the preview and never directly performs legal send",()=>{const d=read("./EBelgeDraftWorkspace.jsx"),send=read("./EBelgeOfficialSend.jsx");assert.match(d,/const canOpenSend=Boolean\(saved&&!dirty&&saved.state==="CHECKED"&&saved.provider_key==="ISNET"&&!specialTaxReview&&!busy\)/);assert.match(d,/officialOpen\?<EBelgeOfficialSend/);assert.doesNotMatch(d,/officialOpen&&saved&&!dirty&&<LineHistoryModal/);assert.match(send,/confirmLegalSend:true/);assert.match(send,/disabled=\{!confirm\|\|busy\}/);assert.match(d,/Onayla ve Gönder: ayrı resmî doğrulama/);});
 test("Final entry controls constrain carrier VKN, use dropdowns and expose unsupported cases without enabling them",()=>{const d=read("./EBelgeDraftWorkspace.jsx");assert.match(d,/maxLength=\{key==="carrierTaxNo"\?10:undefined\}/);assert.match(d,/carrierVknError\(profileEditor.carrierTaxNo\)/);assert.match(d,/<VatSelect label="Varsayılan KDV %"/);assert.match(d,/<VatSelect label=\{"Kalem "\+\(i\+1\)\+" KDV %"\}/);assert.match(d,/SPECIAL_INVOICE_SCENARIOS.map\(\(\[code,label\]\)=><option key=\{code\} value=\{code\} disabled/);assert.match(d,/SPECIAL_INVOICE_TYPES.map\(\(\[code,label\]\)=><option key=\{code\} value=\{code\} disabled/);});
+
+test("portaled batch draft has its own mobile touch and form sizing, bounded internal creation",()=>{
+ const ui=read("./EBelgeBatchDraft.jsx"),css=read("./eBelgeOperator.css");
+ assert.match(ui,/className="ebo-history-modal ebo-batch-modal"/);
+ assert.match(ui,/document\.body/);
+ assert.match(ui,/className="ebo-batch-choice"/);
+ assert.match(ui,/className="ebo-batch-footer"/);
+ assert.match(css,/\.ebo-batch-modal \.ebo-workspace :is\(button,select\)\{min-height:44px\}/);
+ assert.match(css,/\.ebo-batch-modal \.ebo-workspace :is\(label,select\)\{font-size:16px\}/);
+ assert.match(css,/\.ebo-batch-modal \.ebo-batch-choice\{min-height:44px\}/);
+ assert.match(css,/\.ebo-batch-modal\{width:calc\(100% - 16px\);max-width:calc\(100% - 16px\);max-height:calc\(100dvh - 16px\)\}/);
+ assert.match(ui,/confirmInternalDraft:true/);assert.match(ui,/const MAX=10/);
+ assert.doesNotMatch(ui,/confirmLegalSend|operator-live|\/send["']/);
+});

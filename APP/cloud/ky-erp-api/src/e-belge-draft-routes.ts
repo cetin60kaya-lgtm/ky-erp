@@ -1,3 +1,4 @@
+import {buildSourceInvoiceDraft,fullSourceInvoiceGuard} from "./e-belge-batch-draft.ts";
 import {readAutomationHealth} from "./e-belge-automation-health.ts";
 import {activeIsnetTemplate} from "./isnet-company-template";
 import type {Context,Hono} from "hono";
@@ -64,10 +65,10 @@ async function verifiedDraft(c:Context<Env>,tenant:string,value:unknown,kind:Dra
   }
   return data;
 }
-async function persistNewDraft(c:Context<Env>,a:{tenant:string;userId:string},id:string,kind:DraftKind,provider:string,data:Row,company:Row,context:Row={}){
+async function persistNewDraft(c:Context<Env>,a:{tenant:string;userId:string},id:string,kind:DraftKind,provider:string,data:Row,company:Row,context:Row={},extra:{sql:string;args:unknown[]}={sql:"",args:[]}){
  const payload=JSON.stringify({...data,partyName:company.name,partyTaxNo:company.tax_no||""}),now=new Date().toISOString(),audit=JSON.stringify(context);
  const guard=data.lines.some((l:Row)=>l.sourceLineId)?sourceReservationGuard(a.tenant,id,data.partyId,payload,kind):{sql:"",args:[]};
- const result=await c.env.DB.prepare("INSERT INTO accounting_document_drafts(id,main_company_slug,kind,provider_key,party_company_id,payload,version,state,created_by,updated_by,created_at,updated_at,creation_context) SELECT ?,?,?,?,?,?,1,'DRAFT',?,?,?,?,? WHERE 1=1"+guard.sql+" ON CONFLICT(main_company_slug,id) DO NOTHING").bind(id,a.tenant,kind,provider||null,data.partyId,payload,a.userId,a.userId,now,now,audit,...guard.args).run();
+ const result=await c.env.DB.prepare("INSERT INTO accounting_document_drafts(id,main_company_slug,kind,provider_key,party_company_id,payload,version,state,created_by,updated_by,created_at,updated_at,creation_context) SELECT ?,?,?,?,?,?,1,'DRAFT',?,?,?,?,? WHERE 1=1"+guard.sql+extra.sql+" ON CONFLICT(main_company_slug,id) DO NOTHING").bind(id,a.tenant,kind,provider||null,data.partyId,payload,a.userId,a.userId,now,now,audit,...guard.args,...extra.args).run();
  const saved=await read(c,a.tenant,id);
  if(!saved||(!result.meta.changes&&(saved.kind!==kind||saved.provider_key!==(provider||null)||JSON.stringify(saved.payload)!==payload||JSON.stringify(saved.creation_context)!==audit||saved.version!==1)))return null;
  return saved;
@@ -381,6 +382,31 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
     if(exact&&rows.length&&rows.some(r=>Number(r.sourceLineCount)!==rows.length||!clean(r.lineId)||!clean(r.description)||!clean(r.unit)))return c.json(err("SOURCE_LINES_INCOMPLETE","Kaynağın tüm kalemleri okunamadı. Belgenin XML ve miktarlarını inceleyin."),409);
     c.header("Cache-Control","no-store");
     return c.json({ok:true,data:{mainCompanySlug:a.tenant,partyId,documentNo,documentId,targetKind,party:{id:customer.id,name:customer.name,taxNo:customer.tax_no||""},page,hasMore:rows.length>limit,items:rows.slice(0,limit).map(r=>({documentId:r.documentId,documentNo:r.documentNo,issueDate:r.issueDate,lineId:r.lineId,description:r.description,unit:r.unit,quantity:r.quantity,reservedQuantity:Number(r.reservedMilli)/1000,sourceState:targetKind==="INVOICE"&&Number(r.invoiceDraftReserved)===1?"INVOICE_DRAFT_RESERVED":Number(r.reservedMilli)>=Math.round(Number(r.quantity)*1000)?"FULLY_ALLOCATED":Number(r.reservedMilli)>0?"PARTIAL":"OPEN",internalRemaining:targetKind==="INVOICE"&&Number(r.invoiceDraftReserved)===1?0:Math.max(0,Math.round(Number(r.quantity)*1000)-Number(r.reservedMilli))/1000})),sourceCoverage:exact&&rows.length>0?"ALL_CANONICAL_LINES":"NOT_VERIFIED",officialRemainingVerified:false}});
+  });
+  // One source per atomic draft; UI can batch a bounded number of explicit selections.
+  app.post("/api/e-belge/operator-source-invoice-draft",async c=>{
+    const body=await c.req.json<Row>().catch(()=>null);
+    if(!body||body.confirmInternalDraft!==true||!idOk(body.id)||typeof body.partyId!=="string"||typeof body.documentId!=="string"||!body.partyId.trim()||!body.documentId.trim()||body.partyId.length>100||body.documentId.length>100||body.partyId!==body.partyId.trim()||body.documentId!==body.documentId.trim()||!["TICARIFATURA","TEMELFATURA"].includes(body.scenario)||body.currency!=="TRY")return c.json(err("SOURCE_DRAFT_INPUT","Cari, kaynak, normal fatura senaryosu ve açık iç taslak onayı gerekli."),400);
+    const a=await operatorAccess(c,"POST",body);if(!a)return c.json(err("FORBIDDEN","Taslak oluşturma yetkisi gerekli."),403);
+    if(!await readiness(c))return c.json(err("DRAFT_SCHEMA_REQUIRED","Taslak şeması hazır değil."),503);
+    const company=await c.env.DB.prepare("SELECT id,name,tax_no FROM companies WHERE main_company_slug=? AND id=? AND deleted_at IS NULL AND is_active=1 AND UPPER(COALESCE(NULLIF(company_type,''),type,''))='CUSTOMER'").bind(a.tenant,body.partyId).first<Row>();
+    if(!company)return c.json(err("INVALID_PARTY","Aktif müşteri doğrulanamadı."),409);
+    const enabled=await selections(c,a.tenant);if(!enabled.selected.ISNET||!enabled.enabled.ISNET)return c.json(err("INVALID_PROVIDER","İşNet bu firma için etkin ve seçili değil."),409);
+    const id=clean(body.id),context={source:"BATCH_SOURCE_INVOICE",documentId:body.documentId,priceState:"REVIEW_REQUIRED",taxState:"REVIEW_REQUIRED",sendAllowed:false};
+    try{
+      const prior=await read(c,a.tenant,id);
+      if(prior){
+        if(prior.kind!=="INVOICE"||prior.provider_key!=="ISNET"||prior.party_company_id!==body.partyId||prior.creation_context?.source!==context.source||prior.creation_context?.documentId!==body.documentId||prior.payload?.scenario!==body.scenario||prior.payload?.currency!==body.currency||prior.state==="CANCELLED")return c.json(err("DRAFT_CONFLICT","İşlem kimliği başka kayda ait veya iptal edilmiş."),409);
+        return c.json({ok:true,data:{mainCompanySlug:a.tenant,draftId:id,state:prior.state,existing:true,sendAllowed:false}});
+      }
+      const rows=await c.env.DB.prepare(sourceBrowseSql).bind(a.tenant,body.partyId,"","",body.documentId,body.documentId,201,0).all<Row>();
+      if(!rows.success||!Array.isArray(rows.results))throw Error("SOURCE_READ_FAILED");
+      const today=new Date().toLocaleDateString("sv-SE",{timeZone:"Europe/Istanbul"});
+      const data=buildSourceInvoiceDraft(rows.results,body.documentId,body.partyId,body.scenario,today);
+      const saved=await persistNewDraft(c,a,id,"INVOICE","ISNET",data,company,context,fullSourceInvoiceGuard(a.tenant,body.partyId,body.documentId,data));
+      if(!saved||saved.state!=="DRAFT"||saved.version!==1)return c.json(err("DRAFT_CONFLICT","Kaynak veya rezervasyon değişti. Taslak listesini yenileyin."),409);
+      return c.json({ok:true,data:{mainCompanySlug:a.tenant,draftId:saved.id,state:saved.state,existing:false,sendAllowed:false}},201);
+    }catch(e){if((e as Error).message==="SOURCE_NOT_COMPLETE")return c.json(err("SOURCE_NOT_COMPLETE","Kaynağın bütün kalemleri veya rezervasyonu doğrulanamadı."),409);console.error("EBELGE_SOURCE_DRAFT_UNVERIFIED");return c.json(err("SOURCE_DRAFT_UNVERIFIED","Sonuç doğrulanamadı; yeniden denemeden önce taslakları kontrol edin."),503)}
   });
   const base="/api/e-belge/operator-drafts";
   app.get(base,async c=>{

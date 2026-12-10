@@ -14,3 +14,14 @@ export function invoicePreparationCandidates(row){
   seen.add(c.documentId);return true;
  });
 }
+
+export function batchInvoiceCandidates(rows){
+ if(!Array.isArray(rows))return [];
+ const found=new Map(),conflicts=new Set();
+ for(const row of rows)for(const c of invoicePreparationCandidates(row)){
+  const old=found.get(c.documentId);
+  if(old&&old.partyId!==row.companyId){conflicts.add(c.documentId);continue}
+  if(!old)found.set(c.documentId,{documentId:c.documentId,documentNo:c.documentNo||"",partyId:row.companyId,partyName:row.companyName||""});
+ }
+ return [...found.values()].filter(c=>!conflicts.has(c.documentId));
+}

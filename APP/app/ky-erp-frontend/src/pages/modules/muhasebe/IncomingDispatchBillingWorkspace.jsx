@@ -4,7 +4,8 @@ import { apiGet } from "../../../utils/api";
 import {canonicalCompanySlug} from "../../../utils/companyIdentity";
 import "./incomingDispatchBillingWorkspace.css";
 import IsnetPartialWorkflow from "./IsnetPartialWorkflow";
-import {canPrepareDispatch,invoicePreparationCandidates} from "./eBelgeWorkQueue.js";
+import {canPrepareDispatch,invoicePreparationCandidates,batchInvoiceCandidates} from "./eBelgeWorkQueue.js";
+import EBelgeBatchDraft from "./EBelgeBatchDraft.jsx";
 
 const fmt = n => Number(n).toLocaleString("tr-TR",{maximumFractionDigits:3});
 const unwrap = value => value?.data?.data ?? value?.data ?? value ?? {};
@@ -25,7 +26,7 @@ export default function IncomingDispatchBillingWorkspace({ activeMainCompany, on
   const [filter, setFilter] = useState("CUSTOMER_ACTIVE");
   const [search, setSearch] = useState("");
   const [period,setPeriod]=useState({from:"",to:""});
-  const [partial, setPartial] = useState(null);
+  const [partial, setPartial] = useState(null),[batch,setBatch]=useState(null);
   const slug = canonicalCompanySlug(activeMainCompany);
   const refresh = useCallback(async () => {
     if (!slug) {
@@ -44,7 +45,7 @@ export default function IncomingDispatchBillingWorkspace({ activeMainCompany, on
       setData({loading:false,rows:[],summary:{},truncated:false,error:error?.message||"Gelen irsaliye bağlantıları alınamadı."});
     }
   }, [slug]);
-  useEffect(() => { setPartial(null); void refresh(); }, [refresh]);
+  useEffect(() => { setPartial(null); setBatch(null); void refresh(); }, [refresh]);
 
   useEffect(()=>{if(actionContext?.targetModule!=="e-belge"||actionContext.targetTab!=="gelen-irsaliyeler")return;if(["CUSTOMER_MISSING","CUSTOMER_DISPATCH_MISSING","ROLE_REVIEW","XML_PENDING","CUSTOMER_TO_INVOICE","CUSTOMER_READY_DISPATCH","CUSTOMER_READY_INVOICE","CUSTOMER_REVIEW"].includes(actionContext.billingFilter)){setFilter(actionContext.billingFilter);setSearch("");setPeriod({from:actionContext.from||"",to:actionContext.to||""});setPartial(null)}},[actionContext?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
   const dated=useMemo(()=>data.rows.filter(row=>{const d=String(row.issueDate||"").slice(0,10);return (!period.from||d>=period.from)&&(!period.to||d<=period.to)}),[data.rows,period]);
@@ -66,6 +67,7 @@ export default function IncomingDispatchBillingWorkspace({ activeMainCompany, on
       .toLocaleLowerCase("tr-TR").includes(search.toLocaleLowerCase("tr-TR").trim());
   }), [dated, filter, search]);
 
+  const batchCandidates=useMemo(()=>batchInvoiceCandidates(shown),[shown]);
   const count=predicate=>data.loading||data.error||data.truncated?null:dated.filter(predicate).length;
   const filters = [
     ["CUSTOMER_READY_DISPATCH", "Sevk taslağı adayı", count(canPrepareDispatch)],
@@ -85,7 +87,7 @@ export default function IncomingDispatchBillingWorkspace({ activeMainCompany, on
       <div><h3>Müşteri İrsaliye ve Faturalandırma Takibi</h3>
         <p>Müşteri işlerinde kapanış kalem bazında tam faturalandırmaya bağlıdır. Tedarikçi takibi ayrıdır.</p>
       </div>
-      <button type="button" onClick={() => void refresh()} disabled={data.loading}><RefreshCw size={15}/> Yenile</button>
+      <div><button type="button" disabled={data.loading||Boolean(data.error)||data.truncated||!batchCandidates.length} onClick={()=>setBatch(batchCandidates)}>Toplu Fatura Taslağı Hazırla</button> <button type="button" onClick={() => void refresh()} disabled={data.loading}><RefreshCw size={15}/> Yenile</button></div>
     </header>
     <div className="idb-filters" role="group" aria-label="Gelen irsaliye ayrımı">
       {filters.map(([key, label, count]) => <button type="button" key={key}
@@ -99,6 +101,7 @@ export default function IncomingDispatchBillingWorkspace({ activeMainCompany, on
     </label>
     {data.error && <div className="idb-error" role="alert"><AlertTriangle size={16}/> {data.error}</div>}
     {data.truncated && <div className="idb-warning">Son 2.000 gelen irsaliye kontrol edildi. Daha eski kayıtlar bu sayımda bulunmayabilir.</div>}
+    {batch&&<EBelgeBatchDraft key={slug} slug={slug} candidates={batch} onClose={()=>{setBatch(null);void refresh()}}/>}
     {partial && <IsnetPartialWorkflow key={slug+":"+partial.id} row={partial} slug={slug} onClose={()=>setPartial(null)}/>}
     {data.loading ? <p className="idb-loading">Fatura bağları kontrol ediliyor…</p> :
       <div className="idb-scroll"><table>
