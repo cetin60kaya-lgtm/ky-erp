@@ -5,6 +5,7 @@ import { extractPricingMailTables } from "./pricing-mail-tables.ts";
 import { stagePricingTable } from "./pricing-table-intake.ts";
 import {selectPricingMailCell,matchPricingMailCases,pricingMailCandidateDigest} from "./pricing-mail-candidate.ts";
 import {directory} from "./company-contact-routes";
+import {writtenDecisionScope,writtenAuthority,writtenSourceHash} from "./pricing-written-decision.ts";
 import {projectCompanyContacts} from "./company-contact-directory.ts";
 import {pricingMailWindow,pricingMailFolderAllowed,pricingMailCursor,pricingMailReviewKind} from "./pricing-mail-worklist.ts";
 import {PRICING_CACHE_SCOPE,PRICING_CACHE_CURSOR} from "./pricing-mail-cache-review.ts";
@@ -629,7 +630,7 @@ export function registerMailCommunicationRoutes(app:any){
     if(!candidates.length||candidates.some(x=>x!==tenant)||["DENETIM","PERSONNEL"].includes(upper(current?.role))||!hasMailPermission(current)||!accountingAccess(current,c.req.method,c.req.path)||!accountingTenantReadAllowed(current,tenant))return fail("PRICING_MAIL_FORBIDDEN","Mail ve muhasebe yetkisi gerekli.",403);
     const accountId=text(writing?b.accountId:c.req.query("accountId")),messageId=text(c.req.param("id"));
     if(!accountId||!messageId||!await canAccessAccount(c,current,tenant,accountId,"can_view")||writing&&(!hasMailPermission(current,"canUpdate")||!await canAccessAccount(c,current,tenant,accountId,"can_link_entity")))return fail("PRICING_MAIL_FORBIDDEN","Posta kutusu bağlantı yetkisi gerekli.",403);
-    const m=await c.env.DB.prepare("SELECT m.id,m.body_html,m.sender_email,m.direction,m.internet_message_id,m.updated_at,f.folder_type,f.name folder_name FROM mail_messages m JOIN mail_accounts a ON a.main_company_slug=m.main_company_slug AND a.id=m.account_id JOIN mail_folders f ON f.main_company_slug=m.main_company_slug AND f.account_id=m.account_id AND f.id=m.folder_id WHERE m.main_company_slug=? AND m.account_id=? AND m.id=? AND a.provider_type='MICROSOFT_365' AND a.account_type='PERSONAL' AND a.status='ACTIVE' AND a.approval_status='APPROVED' AND a.provider_connected=1").bind(tenant,accountId,messageId).first();
+    const m=await c.env.DB.prepare("SELECT m.id,m.body_html,m.sender_email,m.direction,m.internet_message_id,m.sent_at,m.received_at,m.updated_at,f.folder_type,f.name folder_name FROM mail_messages m JOIN mail_accounts a ON a.main_company_slug=m.main_company_slug AND a.id=m.account_id JOIN mail_folders f ON f.main_company_slug=m.main_company_slug AND f.account_id=m.account_id AND f.id=m.folder_id WHERE m.main_company_slug=? AND m.account_id=? AND m.id=? AND a.provider_type='MICROSOFT_365' AND a.account_type='PERSONAL' AND a.status='ACTIVE' AND a.approval_status='APPROVED' AND a.provider_connected=1").bind(tenant,accountId,messageId).first();
     if(!m||!pricingMailFolderAllowed(m.folder_type,m.folder_name))return fail("PRICING_MAIL_SCOPE_INVALID","Kaynak izinli klasörde bulunamadı.",404);
     const integer=(v:unknown)=>typeof v==="number"?v:typeof v==="string"&&/^\d{1,4}$/.test(v)?Number(v):NaN;
     let candidate;
@@ -642,7 +643,7 @@ export function registerMailCommunicationRoutes(app:any){
     const result=await c.env.DB.prepare("SELECT p.id,p.customer_id,p.model_id,p.variant_key,p.work_key,p.operation_key,m.model_name,m.model_code FROM pricing_cases p JOIN model_records m ON m.main_company_slug=p.main_company_slug AND m.id=p.model_id AND m.deleted_at IS NULL JOIN companies co ON co.main_company_slug=p.main_company_slug AND co.id=p.customer_id AND co.deleted_at IS NULL AND co.is_active=1 WHERE p.main_company_slug=? AND COALESCE(NULLIF(TRIM(m.company_id),''),NULLIF(TRIM(m.customer_id),''))=p.customer_id AND (NULLIF(TRIM(m.company_id),'') IS NULL OR NULLIF(TRIM(m.customer_id),'') IS NULL OR m.company_id=m.customer_id) AND (m.model_name=? COLLATE NOCASE OR (?<>'' AND m.model_code=? COLLATE NOCASE)) LIMIT 201").bind(tenant,candidate.model,candidate.plm||"",candidate.plm||"").all();
     if(result.results.length>200)return fail("PRICING_MAIL_SCOPE_UNRESOLVED","Model eşleşme sınırı aşıldı.",409);
     const jobs=matchPricingMailCases(candidate,result.results,customerIds),digest=await pricingMailCandidateDigest(tenant,accountId,messageId,candidate);
-    return {b,current,tenant,accountId,messageId,m,candidate,jobs,digest};
+    return {b,current,tenant,accountId,messageId,m,candidate,jobs,digest,contacts};
   }
   app.get("/api/mail/messages/:id/pricing-candidate",async(c:any)=>{
     const a=await pricingLinkContext(c,false);if(a.failure)return a.failure;
@@ -661,6 +662,58 @@ export function registerMailCommunicationRoutes(app:any){
     if(existing.results.length!==1||e.entity_id!==caseId||saved?.sourceDigest!==a.digest)return c.json(jsonError("PRICING_MAIL_LINK_CONFLICT","Kaynak daha önce bağlanmış veya değişmiş."),409);
     return c.json({ok:true,data:{id:e.id,caseId,messageId:a.messageId,authoritative:false}});
   });
+  app.get("/api/mail/messages/:id/pricing-decision-options",async(c:any)=>{
+    const a=await pricingLinkContext(c,false);if(a.failure)return a.failure;
+    const caseId=text(c.req.query("caseId")),job=a.jobs.find(j=>j.id===caseId);
+    if(!job||a.m.direction!=="INCOMING")return c.json(jsonError("WRITTEN_SOURCE_REVIEW","Gelen mail ve kesin fiyat işi gerekli."),409);
+    const senders=a.contacts.filter(p=>p.email===text(a.m.sender_email).toLowerCase());
+    if(senders.length!==1||senders[0].companyId!==job.customer_id)return c.json(jsonError("WRITTEN_SENDER_REVIEW","Gönderen kişi kesinleşmedi."),409);
+    const drafts=await c.env.DB.prepare("SELECT * FROM pricing_events WHERE main_company_slug=? AND case_id=? AND source_kind='USER' AND kind='DRAFT' ORDER BY occurred_at DESC,id DESC LIMIT 201").bind(a.tenant,caseId).all();
+    if(drafts.results.length>200)return c.json(jsonError("WRITTEN_SCOPE_REVIEW","Taslak kapsamı sınırı aşıldı."),409);
+    const options=drafts.results.flatMap(d=>{try{const p=writtenDecisionScope({...job,main_company_slug:a.tenant},a.candidate,d,"PRICE_APPROVED");return [{id:d.id,scope:p.scope,round:p.round,amount:p.amount}];}catch{return [];}});
+    const internal=await c.env.DB.prepare("SELECT u.id,u.full_name name FROM auth_users u JOIN auth_user_security s ON s.user_id=u.id WHERE s.main_company_slug=? AND u.is_active=1 AND TRIM(COALESCE(u.full_name,''))<>'' ORDER BY u.full_name,u.id LIMIT 1001").bind(a.tenant).all();
+    if(internal.results.length>1000)return c.json(jsonError("WRITTEN_SCOPE_REVIEW","İç kişi rehberi inceleme gerekli."),409);
+    return c.json({ok:true,data:{caseId,digest:a.digest,sender:{id:senders[0].id,name:senders[0].firstName+" "+senders[0].lastName,department:senders[0].departmentCode},internal:internal.results,drafts:options,unpriced:!a.candidate.cell.raw.trim()&&a.candidate.cell.amount===null,canApprove:accountingAccess(a.current,"POST","/approve")&&hasMailPermission(a.current,"canUpdate"),authoritative:false}});
+  });
+  app.post("/api/mail/messages/:id/pricing-decision/approve",async(c:any)=>{
+    const a=await pricingLinkContext(c,true);if(a.failure)return a.failure;
+    const b=a.b,caseId=text(b.caseId),job=a.jobs.find(j=>j.id===caseId),outcome=text(b.outcome),note=text(b.sourceNote);
+    const allowed=["mainCompanySlug","accountId","table","row","column","caseId","expectedDigest","outcome","draftId","ourPersonId","sourceNote","confirmed"];
+    if(!job||Object.keys(b).some(k=>!allowed.includes(k))||b.expectedDigest!==a.digest||b.confirmed!==true||note.length<10||note.length>4000||a.m.direction!=="INCOMING"||!text(a.m.internet_message_id))return c.json(jsonError("WRITTEN_SOURCE_REVIEW","Kaynak, karar ve açık teyit gerekli."),409);
+    if(!await tableExists(c,"pricing_mail_decision_sources"))return c.json(jsonError("WRITTEN_SCHEMA_NOT_READY","Yazılı karar şeması hazır değil."),503);
+    const sender=a.contacts.filter(p=>p.email===text(a.m.sender_email).toLowerCase());
+    if(sender.length!==1||sender[0].companyId!==job.customer_id)return c.json(jsonError("WRITTEN_SENDER_REVIEW","Gönderen kişi kesinleşmedi."),409);
+    const p=sender[0],actor=text(a.current.id),our=text(b.ourPersonId),now=nowIso();
+    if(!await c.env.DB.prepare("SELECT u.id FROM auth_users u JOIN auth_user_security s ON s.user_id=u.id WHERE s.main_company_slug=? AND u.id=? AND u.is_active=1").bind(a.tenant,our).first())return c.json(jsonError("WRITTEN_PARTY_REVIEW","Bizden muhatap olan kişiyi seçin."),422);
+    const date=Date.parse(text(a.m.sent_at||a.m.received_at));
+    if(!Number.isFinite(date)||date>Date.now())return c.json(jsonError("WRITTEN_DATE_REVIEW","Mail tarihi doğrulanamadı."),422);
+    const occurredAt=new Date(date).toISOString(),draftId=text(b.draftId);
+    const draft=draftId?await c.env.DB.prepare("SELECT * FROM pricing_events WHERE main_company_slug=? AND case_id=? AND id=?").bind(a.tenant,caseId,draftId).first():null;
+    let commercial;
+    try{commercial=writtenDecisionScope({...job,main_company_slug:a.tenant},a.candidate,draft,outcome);}catch{return c.json(jsonError("WRITTEN_SCOPE_REVIEW","Fiyat, tur, adet ve seçilen kapsam uyuşmuyor."),422);}
+    const roles=await c.env.DB.prepare("SELECT * FROM company_contact_authority_events WHERE main_company_slug=? AND company_id=? AND contact_id=? LIMIT 501").bind(a.tenant,job.customer_id,p.id).all();
+    let authority=null;
+    try{if(roles.results.length<=500)authority=writtenAuthority({main_company_slug:a.tenant,customer_id:job.customer_id,customer_person_id:p.id,department_code:p.departmentCode,sender_email:p.email,outcome,occurred_at:occurredAt},roles.results,now);}catch{}
+    if(!authority)return c.json(jsonError("WRITTEN_AUTHORITY_REVIEW","Mail tarihinde gönderenin ilgili karar yetkisi teyit edilmedi."),409);
+    const rowKey=[a.candidate.table,a.candidate.row,a.candidate.column].join(":"),sourceKey=await writtenSourceHash(text(a.m.internet_message_id));
+    const id="pm_"+await writtenSourceHash([a.tenant,a.accountId,sourceKey,rowKey]);
+    const snapshot={candidate:a.candidate,mailDigest:a.digest,caseId,outcome,draftId: draftId||null,scope:commercial.scope,sender:p.id,department:p.departmentCode,authority,our,actor,note,occurredAt};
+    const digest=await writtenSourceHash(snapshot),scopeKey=commercial.scopeKey,amount=commercial.amount,kind=commercial.kind;
+    const relation="PRICING_CELL:"+rowKey;
+    const receipt=c.env.DB.prepare("INSERT INTO pricing_mail_decision_sources(main_company_slug,id,case_id,account_id,message_id,source_key,source_digest,source_row_key,outcome,amount_scaled,scope_key,round_number,quantity,customer_person_id,department_code,sender_email,authority_event_id,our_person_id,occurred_at,recorded_at,recorded_by,source_note,snapshot_json) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM mail_messages m JOIN mail_accounts a ON a.main_company_slug=m.main_company_slug AND a.id=m.account_id WHERE m.main_company_slug=? AND m.account_id=? AND m.id=? AND m.updated_at=? AND m.body_html=? AND m.sender_email=? AND m.direction='INCOMING' AND a.status='ACTIVE' AND a.approval_status='APPROVED' AND a.provider_connected=1) AND NOT EXISTS(SELECT 1 FROM mail_relations WHERE main_company_slug=? AND message_id=? AND entity_type='PRICING_CASE' AND relation_type=? AND entity_id<>?) ON CONFLICT(main_company_slug,id) DO NOTHING").bind(a.tenant,id,caseId,a.accountId,a.messageId,sourceKey,digest,rowKey,outcome,amount,scopeKey,commercial.round,a.candidate.quantity,p.id,p.departmentCode,p.email,authority,our,occurredAt,now,actor,note,JSON.stringify(snapshot),a.tenant,a.accountId,a.messageId,a.m.updated_at,a.m.body_html,a.m.sender_email,a.tenant,a.messageId,relation,caseId);
+    const statements=[receipt];
+    if(kind&&commercial.scope){
+      const s=commercial.scope;
+      statements.push(c.env.DB.prepare("INSERT INTO pricing_events(main_company_slug,id,case_id,kind,round_number,amount_scaled,currency,unit,tax,min_qty,max_qty,scope_key,source_kind,source_account_key,source_id,source_row_key,evidence_digest,actor_id,occurred_at) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,'MAIL',?,?,?,?,?,? FROM pricing_mail_decision_sources WHERE main_company_slug=? AND id=? AND source_digest=? ON CONFLICT(main_company_slug,id) DO NOTHING").bind(a.tenant,id,caseId,kind,commercial.round,amount,s.currency,s.unit,s.tax,s.minQty,s.maxQty,scopeKey,a.accountId,sourceKey,rowKey,digest,actor,occurredAt,a.tenant,id,digest));
+      statements.push(c.env.DB.prepare("INSERT INTO pricing_decision_evidence(main_company_slug,event_id,evidence_id,channel,outcome,our_person_id,customer_person_id,customer_department_id,giver_side,giver_person_id,decider_person_id,decider_department_id,authority_status,authority_evidence_id,recorded_by,recorded_at,source_note) SELECT ?,?,?,'MAIL',?,?,?,?,NULL,NULL,?,?,'CONFIRMED',?,?,?,? FROM pricing_events WHERE main_company_slug=? AND id=? AND evidence_digest=? ON CONFLICT(main_company_slug,event_id) DO NOTHING").bind(a.tenant,id,id+"_evidence",outcome,our,p.id,p.departmentCode,p.id,p.departmentCode,authority,actor,now,note,a.tenant,id,digest));
+    }
+    try{await c.env.DB.batch(statements);}catch{return c.json(jsonError("WRITTEN_SOURCE_CONFLICT","Kaynak veya karar kaydı çakıştı."),409);}
+    const stored=await c.env.DB.prepare("SELECT id,case_id,outcome,amount_scaled,source_digest FROM pricing_mail_decision_sources WHERE main_company_slug=? AND id=?").bind(a.tenant,id).first();
+    if(!stored||stored.case_id!==caseId||stored.source_digest!==digest)return c.json(jsonError("WRITTEN_SOURCE_CONFLICT","Bu kaynak başka karar veya işe kaydedilmiş ya da değişmiş."),409);
+    if(kind&&!await c.env.DB.prepare("SELECT e.id FROM pricing_events e JOIN pricing_decision_evidence d ON d.main_company_slug=e.main_company_slug AND d.event_id=e.id WHERE e.main_company_slug=? AND e.id=? AND e.evidence_digest=?").bind(a.tenant,id,digest).first())return c.json(jsonError("WRITTEN_SOURCE_CONFLICT","Fiyat olayı doğrulanamadı."),409);
+    return c.json({ok:true,data:{id,caseId,outcome,amount,source:"REVIEWED_WRITTEN_MAIL"}});
+  });
+
   app.get("/api/mail/pricing-case-sources",async(c:any)=>{
     const a=await currentAndTenant(c);if(a.error)return a.error;const {current,tenant}=a;
     c.header("Cache-Control","private, no-store");

@@ -7,6 +7,7 @@ import {validateAuthorityInput,reviewVerbalAuthority} from "./company-contact-au
 import {persistedPriceReferences} from "./pricing-persisted-reference.ts";
 import {loadModel360DocumentAudit} from "./model-360-identity";
 import {calculateInvoiceReview} from "./pricing-invoice-review.ts";
+import {writtenAuthority} from "./pricing-written-decision.ts";
 type Env={Bindings:Cloudflare.Env;Variables:{requestId:string}};
 type Row=Record<string,unknown>;
 type Ctx=Context<Env>;
@@ -61,7 +62,22 @@ async function loadCaseReferences(c:Ctx,tenant:string,caseId:string,now:string){
     if(status==="ROLE_REVIEW_CONFIRMED")confirmed.add(text(event.id));
     items.push({eventId:event.id,reviewId:event.review_id||null,reviewedAt:event.reviewed_at||null,reviewerId:event.reviewer_id||null,status});
   }
-  return {job,model,canonical,data:{items,...persistedPriceReferences(job,r.results,confirmed,now,canonical),source:"VERBAL_REVIEW_HISTORY"}};
+  const written=[];
+  const hasWritten=await c.env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='pricing_mail_decision_sources'").first();
+  if(hasWritten){
+    const receipts=await c.env.DB.prepare("SELECT * FROM pricing_mail_decision_sources WHERE main_company_slug=? AND case_id=? ORDER BY occurred_at DESC,id DESC LIMIT 201").bind(tenant,caseId).all<Row>();
+    if(receipts.results.length>200)return {error:"PRICING_REVIEW_LIMIT" as const};
+    for(const receipt of receipts.results){
+      const key=text(receipt.customer_person_id);
+      if(!cache.has(key))cache.set(key,await roleRows(c,tenant,text(job.customer_id),key));
+      const roles=cache.get(key);
+      let ok=false;try{ok=Boolean(canonical&&roles&&writtenAuthority({...receipt,customer_id:job.customer_id},roles,now)===receipt.authority_event_id);}catch{}
+      const event=r.results.find(e=>e.id===receipt.id&&e.source_kind==="MAIL"&&e.evidence_digest===receipt.source_digest);
+      if(ok&&event&&event.authority_status==="CONFIRMED"&&event.outcome===receipt.outcome&&event.amount_scaled===receipt.amount_scaled)confirmed.add(text(receipt.id));
+      written.push({id:receipt.id,outcome:receipt.outcome,amount:receipt.amount_scaled,quantity:receipt.quantity,occurredAt:receipt.occurred_at,personId:receipt.customer_person_id,department:receipt.department_code,status:ok&&(receipt.outcome==="ASSIGNED_UNPRICED"||confirmed.has(text(receipt.id)))?"ROLE_REVIEW_CONFIRMED":"ROLE_REVIEW_REQUIRED"});
+    }
+  }
+  return {job,model,canonical,data:{items,written,...persistedPriceReferences(job,r.results,confirmed,now,canonical),source:"VERBAL_REVIEW_HISTORY"}};
 }
 export function registerCompanyContactAuthorityRoutes(app:Hono<Env>){
  app.get("/api/muhasebe/pricing/cases/:caseId/verbal-reviews",async c=>{
