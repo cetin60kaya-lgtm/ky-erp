@@ -324,12 +324,13 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
    const enabled=await selections(c,tenant);if(enabled.selected.ISNET!==true||enabled.enabled.ISNET!==true)return c.json(error("ISNET_ADAPTER_INACTIVE"),409);
    const status=await officeStatus(c.env.DB,tenant,officeRegistry(c.env.ISNET_OFFICE_REGISTRY_JSON));
    if(!status.configured||!status.devices.some(d=>d.online&&d.role==="LEADER"&&d.readProtocol===1))return c.json({ok:false,error:{code:"OFFICE_NOT_READY",message:"Yeni belge protokolünü destekleyen yetkili ofis cihazı bağlı değil; sorgu başlatılmadı."}},409);
-   const autoArchive=body?.autoArchive===true;
+   const autoArchive=body?.autoArchive===true,intakeCanary=body?.intakeCanary===true;
+   if(intakeCanary&&(!autoArchive||!Array.isArray(body?.sources)||body.sources.length!==1||!["INVOICE_IN","DISPATCH_IN"].includes(body.sources[0])))return c.json(error("INTAKE_CANARY_INVALID"),400);
    if(autoArchive&&!accountingAccess(user,"POST","/api/isnet/office/archive-job"))return c.json(error("FORBIDDEN"),403);
    const intake=await getOfficeIntakeJob(c.env.DB,tenant);if(intake&&["QUEUED","RUNNING"].includes(intake.state))return c.json(error("INTAKE_JOB_ALREADY_RUNNING"),409);
    const previous=await getOfficeArchiveJob(c.env.DB,tenant);if(previous&&["QUEUED","RUNNING"].includes(previous.state))return c.json(error("ARCHIVE_JOB_ALREADY_RUNNING"),409);
    const current=await getOfficeReadJob(c.env.DB,tenant);if(current?.state==="COMPLETE"&&current.autoArchiveState==="WAITING"&&Date.now()-current.updatedAt<30*60*1000)return c.json(error("ARCHIVE_JOB_ALREADY_RUNNING"),409);
-   const job=await queueOfficeReadJob(c.env.DB,tenant,{from:body?.from,to:body?.to,sources:body?.sources,autoArchive,directIntake:autoArchive});return c.json({ok:true,data:{mainCompanySlug:tenant,job}},202);
+   const job=await queueOfficeReadJob(c.env.DB,tenant,{from:body?.from,to:body?.to,sources:body?.sources,autoArchive,directIntake:autoArchive,intakeCanary});return c.json({ok:true,data:{mainCompanySlug:tenant,job}},202);
   }catch(e){const code=(e as Error).message;const messages:Record<string,string>={DATE_INVALID:"Tarih geçersiz.",DATE_RANGE_MAX_31_DAYS:"En fazla 31 gün seçin.",SOURCE_INVALID:"Belge türü geçersiz.",COMPANY_TAX_REQUIRED:"Ana firma vergi kimliği eksik.",READ_JOB_ALREADY_RUNNING:"Bu firma için devam eden bir sorgu var."};return c.json({ok:false,error:{code:messages[code]?code:"OFFICE_READ_UNAVAILABLE",message:messages[code]||"Sorgu başlatılamadı."}},messages[code]?409:503)}
  });
  app.get("/api/isnet/office/status",async c=>{
