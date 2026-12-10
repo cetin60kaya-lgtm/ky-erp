@@ -216,7 +216,9 @@ export async function buildIncomingDispatchBilling(c:Context<AppEnv>){
     const source=workDocs.get(row.id)||{id:row.id,party:row.companyId,tax:"",kind:"INCOMING" as const,valid:false,verified:false,lines:[]};
     const local=new Set<WorkEdge>(),visit=new Set([row.id]);
     for(let level=0;level<3;level++)for(const id of [...visit])for(const e of edgeMap.get(id)||[]){local.add(e);visit.add(e.a);visit.add(e.b)}
-    return {...row,workLifecycle:customerWorkLifecycle(source,workDocs,[...local],complete&&row.companyCardRole==="CUSTOMER"&&!row.xmlPending)};
+    const workLifecycle=customerWorkLifecycle(source,workDocs,[...local],complete&&row.companyCardRole==="CUSTOMER"&&!row.xmlPending);
+    const invoiceCandidates=workLifecycle.invoiceCandidateIds.filter(id=>row.outgoingDispatchIds.includes(id)).map(id=>({documentId:id,documentNo:candidate((byDocument.get(row.id)||[]).find(r=>text(r.a_id)===id||text(r.b_id)===id)!,row.id).no}));
+    return {...row,workLifecycle,invoiceCandidates};
   });
   const totals={customerDispatchLinkMissing:result.filter(x=>x.companyType==="CUSTOMER"&&x.dispatchLinkStatus==="DISPATCH_LINK_MISSING").length,customerLinkMissing:result.filter(x=>x.companyType==="CUSTOMER"&&x.status==="INVOICE_LINK_MISSING").length,
     customerLinked:result.filter(x=>x.companyType==="CUSTOMER"&&x.status==="INVOICE_LINKED").length,

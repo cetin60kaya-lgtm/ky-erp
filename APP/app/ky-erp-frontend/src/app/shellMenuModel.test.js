@@ -63,8 +63,8 @@ test("e-Belge tek işlem merkezi; gelen, giden ve taslaklar kendi belge türü a
  const module=MODULES.find(m=>m.key==="e-belge");
  const sections=buildShellMenuSections(module,getModuleGroups(module));
  assert.deepEqual(sections[0].tabs.map(t=>t[0]),["genel-bakis","belge-havuzu","olustur","ai-center"]);
- assert.deepEqual(sections.map(s=>s.label),["Günlük İşlemler","e-Fatura","e-İrsaliye","e-Arşiv","Belge Aktarımı","Kontrol ve Onay","Arşiv ve Raporlar","Diğer İşlemler","Servis Durumu ve Kabul"]);
- for(const [label,keys] of [["e-Fatura",["gelen-faturalar","okunmamis-faturalar","giden-faturalar","fatura-taslaklari"]],["e-İrsaliye",["gelen-irsaliyeler","okunmamis-irsaliyeler","giden-irsaliyeler","irsaliye-taslaklari"]],["e-Arşiv",["earchive-out","earchive-drafts"]]]){
+ assert.deepEqual(sections.map(s=>s.label),["Günlük İşlemler","e-Fatura","e-İrsaliye","e-Arşiv","Belge Aktarımı","Kontrol ve Onay","Arşiv ve Raporlar","Tanımlar ve Bağlantılar","Servis Durumu ve Kabul"]);
+ for(const [label,keys] of [["e-Fatura",["gelen-faturalar","okunmamis-faturalar","giden-faturalar","fatura-taslaklari"]],["e-İrsaliye",["gelen-irsaliyeler","okunmamis-irsaliyeler","giden-irsaliyeler","irsaliye-taslaklari","is-akislari"]],["e-Arşiv",["earchive-out","earchive-drafts"]]]){
   const section=sections.find(s=>s.label===label);
   assert.deepEqual(section.tabs.map(t=>t[0]),keys);
   assert.equal(section.direct,false);
@@ -80,6 +80,6 @@ test("e-Belge tek işlem merkezi; gelen, giden ve taslaklar kendi belge türü a
  assert.deepEqual(visible,registered);
  assert.equal(visible.length,30);
  assert.deepEqual(module.hiddenTabs,[]);
- assert.ok(sections.find(s=>s.label==="Diğer İşlemler").tabs.some(t=>t[0]==="gorsel-sablonlar"));
+ assert.ok(sections.find(s=>s.label==="Tanımlar ve Bağlantılar").tabs.some(t=>t[0]==="gorsel-sablonlar"));
  assert.deepEqual(sections.find(s=>s.label==="Servis Durumu ve Kabul").tabs.map(t=>t[0]),["send-queue","responses","earchive-cancel","other-docs"]);
 });

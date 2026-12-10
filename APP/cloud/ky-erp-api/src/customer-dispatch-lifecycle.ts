@@ -17,7 +17,7 @@ export function customerWorkLifecycle(source:WorkDocument,docs:Map<string,WorkDo
  const sevkTypes=["DISPATCH_OF","DESPATCH_OF"],invoiceTypes=["INVOICE_OF","DISPATCH_OF","DESPATCH_OF"];
  if(!initial||!source.verified||!source.valid||source.kind!=="INCOMING"||!source.party||!complete)issues.add("SOURCE_REVIEW");
  const dispatches=peers(source.id).map(id=>docs.get(id)).filter((d):d is WorkDocument=>d?.kind==="DISPATCH");
- const matchedInvoices=new Set<string>();
+ const matchedInvoices=new Set<string>(),invoiceCandidates=new Set<string>();
  if(initial&&source.verified&&source.valid&&complete)for(const d of dispatches){
   const sources=peers(d.id).filter(id=>docs.get(id)?.kind==="INCOMING");
   const q=quantities(d);
@@ -25,7 +25,7 @@ export function customerWorkLifecycle(source:WorkDocument,docs:Map<string,WorkDo
   for(const [k,v] of q)shipped.set(k,(shipped.get(k)||0)+v.qty);
   if(peers(d.id).some(id=>!docs.has(id)))issues.add("UNRESOLVED_RELATION");
   const invoices=peers(d.id).map(id=>docs.get(id)).filter((p):p is WorkDocument=>p?.kind==="INVOICE");
-  if(!invoices.length)continue;
+  if(!invoices.length){invoiceCandidates.add(d.id);continue;}
   if(invoices.length!==1){issues.add("MULTIPLE_INVOICES_REVIEW");continue}
   const i=invoices[0]!,parents=peers(i.id).filter(id=>docs.get(id)?.kind==="DISPATCH"),otherSources=peers(i.id).filter(id=>docs.get(id)?.kind==="INCOMING"&&id!==source.id),iq=quantities(i);
   if(peers(i.id).some(id=>!docs.has(id))||!sameParty(source,i)||!i.verified||!i.valid||parents.length!==1||parents[0]!==d.id||otherSources.length||!linked(d.id,i.id,invoiceTypes)||matchedInvoices.has(i.id)||!iq||iq.size!==q.size||[...q].some(([k,v])=>iq.get(k)?.qty!==v.qty)){issues.add("INVOICE_ALLOCATION_REVIEW");continue}
@@ -42,5 +42,5 @@ export function customerWorkLifecycle(source:WorkDocument,docs:Map<string,WorkDo
  const values=[...units.values()],review=issues.size>0;
  const closed=!review&&values.length>0&&values.every(u=>u.remaining===0&&u.incoming===u.shipped);
  const state=review?"REVIEW_REQUIRED":closed?"BILLED":values.some(u=>u.billed>0)?"PARTIAL":values.some(u=>u.awaitingInvoice>0)?"AWAITING_INVOICE":"OPEN";
- return {state,active:!closed,awaitingInvoice:!review&&!closed&&values.some(u=>u.awaitingInvoice>0),review,issues:[...issues],units:values.map(u=>({...u,incoming:u.incoming/1000,shipped:u.shipped/1000,billed:u.billed/1000,remaining:u.remaining/1000,unshipped:u.unshipped/1000,awaitingInvoice:u.awaitingInvoice/1000}))};
+ return {state,active:!closed,awaitingInvoice:!review&&!closed&&values.some(u=>u.awaitingInvoice>0),review,invoiceCandidateIds:review||closed?[]:[...invoiceCandidates].sort(),issues:[...issues],units:values.map(u=>({...u,incoming:u.incoming/1000,shipped:u.shipped/1000,billed:u.billed/1000,remaining:u.remaining/1000,unshipped:u.unshipped/1000,awaitingInvoice:u.awaitingInvoice/1000}))};
 }

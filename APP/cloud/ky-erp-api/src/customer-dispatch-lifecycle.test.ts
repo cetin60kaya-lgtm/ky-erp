@@ -30,3 +30,15 @@ test("over allocation, duplicate line identities and mixed units never falsely c
  const result=run(mixed,[],[]);assert.equal(result.state,"OPEN");assert.equal(result.units.length,2);
  assert.equal(run({...s,lines:[...s.lines,...s.lines]},[],[]).state,"REVIEW_REQUIRED");
 });
+
+test("invoice preparation candidates require exact verified outgoing relations and remaining capacity",()=>{
+ const source=d("s","INCOMING",5000),one=d("d1","DISPATCH",4000),two=d("d2","DISPATCH",1000),i=d("i","INVOICE",4000);
+ const edges=[edge("s","d1"),edge("s","d2"),edge("d1","i","INVOICE_OF")];
+ assert.deepEqual(run(source,[one,two,i],edges).invoiceCandidateIds,["d2"]);
+ assert.deepEqual(run(source,[one,two,i],edges,false).invoiceCandidateIds,[]);
+ assert.deepEqual(run(source,[one,{...two,verified:false},i],edges).invoiceCandidateIds,[]);
+ assert.deepEqual(run(source,[one,two,i],[...edges,edge("d2","unknown")]).invoiceCandidateIds,[]);
+ assert.deepEqual(run(source,[one,d("d2","DISPATCH",2000),i],edges).invoiceCandidateIds,[]);
+ assert.deepEqual(run(source,[one,two,i,d("i2","INVOICE",1000)],[...edges,edge("d2","i2","INVOICE_OF")]).invoiceCandidateIds,[]);
+ assert.deepEqual(run(source,[two],[]).invoiceCandidateIds,[]);
+});

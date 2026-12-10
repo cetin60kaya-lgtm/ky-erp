@@ -22,7 +22,7 @@ const listOf = (payload) => {
   return [];
 };
 const numberText = (value) =>
-  Number(value || 0).toLocaleString("tr-TR", { maximumFractionDigits: 3 });
+  value==null||value===""||!Number.isFinite(Number(value))?"—":Number(value).toLocaleString("tr-TR", { maximumFractionDigits: 3 });
 const normalize = (value) => String(value || "").trim().toLocaleUpperCase("tr-TR");
 
 const STATUS_LABELS = {
@@ -138,6 +138,7 @@ export default function InvoiceDispatchControlWorkspace({ activeMainCompany, ope
   }, [query, state.rows, status]);
 
   const summary = state.summary || {};
+  const summaryCount=key=>state.loading||state.error?"—":numberText(summary[key]);
   const openLinkedDocument = (documentId, tabKey) => {
     if (!documentId) return;
     if (onOpenDocument) {
@@ -165,20 +166,23 @@ export default function InvoiceDispatchControlWorkspace({ activeMainCompany, ope
           <option value="INVOICE_WAITING">Fatura bekleyen</option>
           <option value="PARTIAL">Kısmi faturalı</option>
           <option value="OVER_INVOICED">Fazla faturalı</option>
-          <option value="COMPLETED">Tamamlanan</option>
+          <option value="COMPLETED">Eşleşme adayı tamamlanan</option>
+          <option value="REVIEW_REQUIRED">Mutabakat gereken</option>
         </select>
-        <button type="button" onClick={load}><RefreshCcw size={16} /> Yenile</button>
+        <button type="button" disabled={state.loading} onClick={load}><RefreshCcw size={16} /> Yenile</button>
+        <button type="button" onClick={()=>openModule?.("e-belge",{tabKey:"gelen-irsaliyeler",actionContext:{billingFilter:"CUSTOMER_READY_INVOICE"}})}>Doğrulanmış fatura hazırlık adayları</button>
         <button type="button" onClick={() => exportCsv(visibleRows)} disabled={!visibleRows.length}>
           <Download size={16} /> Excel / CSV
         </button>
       </header>
 
+      <p role="note">Bu karşılaştırma model/sipariş ve kalem eşleşmelerini de içerir; resmî fatura veya miktar tahsis kanıtı değildir. Belge hazırlığı için doğrulanmış kaynak adaylarını kullanın.</p>
       <section className="idc-summary">
-        <div><span>Faturasız irsaliye</span><strong>{Number(summary.dispatchWithoutInvoice || 0)}</strong></div>
-        <div><span>İrsaliyesiz fatura</span><strong>{Number(summary.invoiceWithoutDispatch || 0)}</strong></div>
-        <div><span>Adet farkı</span><strong>{Number(summary.quantityDifference || 0)}</strong></div>
-        <div><span>Model bekleyen</span><strong>{Number(summary.modelPending || 0)}</strong></div>
-        <div className="success"><span>Tamamlanan</span><strong>{Number(summary.completed || 0)}</strong></div>
+        <div><span>Faturasız irsaliye</span><strong>{summaryCount("dispatchWithoutInvoice")}</strong></div>
+        <div><span>İrsaliyesiz fatura</span><strong>{summaryCount("invoiceWithoutDispatch")}</strong></div>
+        <div><span>Adet farkı</span><strong>{summaryCount("quantityDifference")}</strong></div>
+        <div><span>Model bekleyen</span><strong>{summaryCount("modelPending")}</strong></div>
+        <div className="success"><span>Tamamlanan</span><strong>{summaryCount("completed")}</strong></div>
       </section>
 
       {state.error ? <div className="idc-error"><CircleAlert size={18} /> {state.error}</div> : null}
@@ -205,7 +209,7 @@ export default function InvoiceDispatchControlWorkspace({ activeMainCompany, ope
               </thead>
               <tbody>
                 {visibleRows.map((row) => (
-                  <tr key={row.id} onClick={() => setSelected(row)} tabIndex={0}>
+                  <tr key={row.id} onClick={() => setSelected(row)} onKeyDown={e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();setSelected(row)}}} tabIndex={0}>
                     <td><strong>{row.companyName || "Firma eşleşmesi bekliyor"}</strong></td>
                     <td>{row.modelName || "Model bekliyor"}</td>
                     <td>{row.orderNo || "-"}</td>
@@ -224,7 +228,7 @@ export default function InvoiceDispatchControlWorkspace({ activeMainCompany, ope
         ) : (
           <div className="idc-empty">
             <CheckCircle2 size={28} />
-            <strong>Açık kontrol kaydı bulunamadı.</strong>
+            <strong>{state.error?"Kontrol listesi doğrulanamadı.":"Bu filtrede kontrol kaydı bulunamadı."}</strong>
             <span>İrsaliye ve faturalar model, sipariş ve adet bilgileriyle eşleştiğinde burada sonuçlanır.</span>
           </div>
         )}

@@ -1,6 +1,7 @@
 import {useEffect,useState} from "react";
 import {apiGet} from "../../../utils/api";
 import {canonicalCompanySlug} from "../../../utils/companyIdentity";
+import {canPrepareDispatch,invoicePreparationCandidates} from "./eBelgeWorkQueue.js";
 const fmt=v=>v==null?"—":Number(v).toLocaleString("tr-TR");
 const verified=v=>typeof v==="number"&&Number.isFinite(v)&&v>=0;
 export default function EBelgeRev3Overview({dashboard,openModule}){
@@ -36,6 +37,9 @@ export default function EBelgeRev3Overview({dashboard,openModule}){
    metric("Giden e-Arşiv",data.OUTGOING_ARCHIVE,"earchive-out",dateOpts,"",true),
    draft("ARCHIVE","e-Arşiv taslakları","earchive-drafts")]},
   {title:"KYERP Otomasyon Merkezi",items:[
+   metric("Sevk taslağı adayı",customerCount(canPrepareDispatch),"gelen-irsaliyeler",{...dateOpts,billingFilter:"CUSTOMER_READY_DISPATCH"},"blue",true),
+   metric("Fatura taslağı adayı",customerCount(x=>invoicePreparationCandidates(x).length>0),"gelen-irsaliyeler",{...dateOpts,billingFilter:"CUSTOMER_READY_INVOICE"},"blue",true),
+   metric("Müşteri mutabakatı",customerCount(x=>!x.workLifecycle||x.workLifecycle.review),"gelen-irsaliyeler",{...dateOpts,billingFilter:"CUSTOMER_REVIEW"},"amber",true),
    metric("Eşleştirme bekleyen",data.MATCHING_WAIT,"eslestirmeler",dateOpts,"blue"),
    metric("Muhasebe onayı bekleyen",data.APPROVAL_WAIT,"muhasebe-onayi",dateOpts,"blue"),
    metric("Eksik XML / PDF",data.MISSING_ORIGINAL,"eksik-orijinaller",dateOpts,"amber"),
