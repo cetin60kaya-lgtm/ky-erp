@@ -453,7 +453,7 @@ export default function LoginPage({ onClose }) {
     if (!flow.phoneApprovalId || !flow.phoneApprovalToken) return;
     const state = phoneApprovalCheckRef.current;
     if (state.busy || state.settled || state.actionBusy || state.id !== String(flow.phoneApprovalId) || Date.now() < (state.nextAt || 0)) return;
-    const isCurrent = () => phoneApprovalCheckRef.current === state && !state.settled;
+    const isCurrent = () => loginAliveRef.current && phoneApprovalCheckRef.current === state && !state.settled;
     state.busy = true;
     let finishPoll;
     state.pollDone = new Promise(resolve => { finishPoll = resolve; });
@@ -515,7 +515,7 @@ export default function LoginPage({ onClose }) {
   async function resendPhoneApprovalNotification() {
     if (!flow.phoneApprovalId || !flow.phoneApprovalToken || loading) return;
     const state = phoneApprovalCheckRef.current;
-    const isCurrent = () => phoneApprovalCheckRef.current === state && !state.settled && state.id === String(flow.phoneApprovalId);
+    const isCurrent = () => loginAliveRef.current && phoneApprovalCheckRef.current === state && !state.settled && state.id === String(flow.phoneApprovalId);
     if (!(await beginPhoneAction(state, isCurrent))) return;
     try {
       setLoading(true);
@@ -545,7 +545,7 @@ export default function LoginPage({ onClose }) {
       return;
     }
     const state = phoneApprovalCheckRef.current;
-    const isCurrent = () => phoneApprovalCheckRef.current === state && !state.settled && state.id === String(flow.phoneApprovalId);
+    const isCurrent = () => loginAliveRef.current && phoneApprovalCheckRef.current === state && !state.settled && state.id === String(flow.phoneApprovalId);
     if (!(await beginPhoneAction(state, isCurrent))) return;
     try {
       setLoading(true);
@@ -580,7 +580,7 @@ export default function LoginPage({ onClose }) {
   async function switchToAuthenticator(method = "AUTHENTICATOR") {
     if (!flow.phoneApprovalId || !flow.phoneApprovalToken) return;
     const state = phoneApprovalCheckRef.current;
-    const isCurrent = () => phoneApprovalCheckRef.current === state && !state.settled && state.id === String(flow.phoneApprovalId);
+    const isCurrent = () => loginAliveRef.current && phoneApprovalCheckRef.current === state && !state.settled && state.id === String(flow.phoneApprovalId);
     if (!(await beginPhoneAction(state, isCurrent))) return;
     try {
       setLoading(true);
@@ -615,7 +615,7 @@ export default function LoginPage({ onClose }) {
     if (!flow.approvalId || !flow.approvalToken) return;
     const state = managerApprovalCheckRef.current;
     if (state.busy || state.settled || state.id !== String(flow.approvalId) || Date.now() < (state.nextAt || 0)) return;
-    const isCurrent = () => managerApprovalCheckRef.current === state && !state.settled;
+    const isCurrent = () => loginAliveRef.current && managerApprovalCheckRef.current === state && !state.settled;
     state.busy = true;
     try {
       const response = await checkApproval({ approvalId: flow.approvalId, approvalToken: flow.approvalToken, isCurrent });
