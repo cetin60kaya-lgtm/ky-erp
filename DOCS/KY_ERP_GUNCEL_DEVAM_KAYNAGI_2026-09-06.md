@@ -1,5 +1,12 @@
 # KY ERP — GÜNCEL DEVAM + YAPILAN İŞLER ANA KAYNAĞI
 
+## 10.12.2026 — KYERP PRO R05 / tek kullanıcı ve modül görünürlüğü
+
+- R04 canlı: kaynak 566b28ecabfe43ef73b416413e03cc9bae133436, run 48484481708 SUCCESS; API d2adaf71-8d7e-4f11-bf57-188ad3c8d848, Security host 16f7f312-1a66-4a9b-8c23-d91dbe7f5bfc. Bağımsız API health true ve PRO landing erişimi doğrulandı.
+- #869 merge d887d2750224aa599a877c9f701d18dd2340f4ff; son CI 48488225849 SUCCESS; frontend 333+6, Worker 1562+18 yerel entegrasyon, her iki dry-run başarılı. İlk 48488043670 Worker sözleşme testi eski konum nedeniyle FAIL, güncel ortak kaynağa bağlandı. AppV3 ve PRO ortak rol/sekme projeksiyonu, company admin/denetim kısıtları, Sentinel yetkisi ve oturum scope temizliği; iki hedefli giriş dock. Mevcut sunucu yetkileri, PWA kimliği, cihaz ve iş verileri değişmez.
+- Eşzamanlı #866 muhasebe PR merge 26109ea9e89174692d6bed30d2ba25c7b3487f76; CI 48487802274 SUCCESS. #869 sonrası sekiz dosyalık muhasebe kapsamı, çakışma yok. Mevcut Security host yayınında yeni canonical HEAD korunur; canlı kanıtı ayrı.
+- #857 platform health/MCP ayrı taslak ve birleştirme çakışmalı; bağımsız kapsam ve açık kabul kapıları korunur. Gerçek cihaz, tüm modül saha matrisi, native paketler, Cloudflare hesap yetkisi ve sunucu Passkey açık. Ücret/migration/üretim veri değişikliği yok.
+
 ## 10.12.2026 — KYERP PRO R04 / onay merkezi seri ve hızlı yenileme
 
 - R03 canlı yayın kanıtı: kaynak 46d5785ca618214a6ed7878251257de6391981a8, run 48483787999 SUCCESS; API 8910710f-fdef-4d94-9b5e-83e5e0841b15, Security host fe4d5ae9-ac2b-4ae2-981c-a351ca284115. Canlı PC kurulum metni, workspace=1 ERP güvenli giriş ve API health true doğrulandı.
