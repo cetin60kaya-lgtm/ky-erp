@@ -11,11 +11,11 @@ import {draftAmountPreview} from "./eBelgeDraftAmountPreview.js";
 import EBelgeCommercialHistory from "./EBelgeCommercialHistory";
 import EBelgeCatalogDrawer from "./EBelgeCatalogDrawer";
 import {historicalPricePatch,catalogUnit} from "./eBelgeHistoricalPrice.js";
-import {OPERATOR_READ_TIMEOUT_MS,vatOptions,vatLabel,SPECIAL_INVOICE_SCENARIOS,SPECIAL_INVOICE_TYPES,carrierVknInput,carrierVknError,SPECIAL_DISPATCH_SCENARIOS,dateOffset,fullInvoiceSource} from "./eBelgeEntryOptions.js";
+import {OPERATOR_READ_TIMEOUT_MS,vatOptions,vatLabel,SPECIAL_INVOICE_SCENARIOS,SPECIAL_INVOICE_TYPES,carrierVknInput,carrierVknError,SPECIAL_DISPATCH_SCENARIOS,dateOffset,fullInvoiceSource,usableDispatchSource} from "./eBelgeEntryOptions.js";
 import {applyPartyDocumentDefaults,partyDefaultsMatch} from "./eBelgePartyDefaults.js";
 import {istanbulDispatchClock,applyDispatchDefaults,carrierSettingsFields,carrierSettingsEqual,hasEnteredLines} from "./eBelgeDispatchDefaults.js";
 const base="/e-belge/operator-drafts",unwrap=v=>v?.ok===true?v.data:v;
-const localDate=()=>{const d=new Date();return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0")};
+const localDate=()=>istanbulDispatchClock().date;
 const blankLine=(kind,vatRate="20")=>({catalogId:"",description:"",quantity:"1",unit:"C62",price:"0",vatRate:kind==="INVOICE"?vatRate:"",discountRate:"0",freeKind:"",note:""});
 const blank=kind=>({issueDate:localDate(),...(kind==="INVOICE"?{dueDate:""}:{}),partyId:"",partyName:"",scenario:kind==="INVOICE"?"TICARIFATURA":"TEMELIRSALIYE",currency:"TRY",note:"",lines:[blankLine(kind)],deliveryAddress:"",driver:"",plate:"",carrier:"",transportMode:"",carrierTaxNo:"",dispatchDate:istanbulDispatchClock().date,dispatchTime:kind==="DISPATCH"?istanbulDispatchClock().time:""});
 // Only reorder authorized recent parties; never invent or auto-select a company identity.
@@ -67,7 +67,7 @@ export default function EBelgeDraftWorkspace({activeMainCompany,kind,family="ALL
  const resetCatalog=()=>{setCatalogIndex(-1);setCatalogQuery("");setCatalog([]);setCatalogError("");setCatalogLoading(false)};
  const queryCatalog=q=>{setCatalogQuery(q);setCatalog([]);setCatalogError("");setCatalogLoading(Boolean(q.trim()||form?.partyId))};
  const partyLocked=Boolean(form?.lines.some(l=>l.sourceLineId));
- const chooseParty=c=>{if(busy||!form||partyLocked||(!c?.id&&!form.partyId))return;const nextId=c?.id||"",changed=Boolean(form.partyId&&form.partyId!==nextId),resetLines=changed&&(hasEnteredLines(form.lines,defaultVat)||Boolean(form.note));if(resetLines&&!window.confirm("Cari değişince mevcut belge kalemleri ve eski müşterinin fiyatları temizlenecek. Devam edilsin mi?"))return;resetSources();resetCatalog();setHistoryIndex(-1);if((form.partyId||"")!==nextId){setDispatchDefaults(null);copiedDraftId.current="";}setForm(f=>({...f,partyId:c?.id||"",partyName:c?.name||"",partyTaxNo:c?.tax_no||"",...(changed?{note:"",...(invoice?{scenario:family==="ARCHIVE"?"EARSIVFATURA":"TICARIFATURA",currency:"TRY"}:{deliveryAddress:"",carrier:"",driver:"",plate:"",carrierTaxNo:"",transportMode:""}),lines:[blankLine(kind)]}:{})}));setDirty(true);setPreview(false);setPartyQuery(null);setCompanies([]);setPartyError("");setPartyLoading(false);setNotice(nextId?"":"Cari seçimi kaldırıldı. Yeni cari seçebilirsiniz.")};
+ const chooseParty=c=>{if(busy||!form||partyLocked||(!c?.id&&!form.partyId))return;const nextId=c?.id||"",changed=Boolean(form.partyId&&form.partyId!==nextId),resetLines=changed&&(hasEnteredLines(form.lines,defaultVat)||Boolean(form.note));if(resetLines&&!window.confirm("Cari değişince mevcut belge kalemleri ve eski müşterinin fiyatları temizlenecek. Devam edilsin mi?"))return;resetSources();resetCatalog();setHistoryIndex(-1);if((form.partyId||"")!==nextId){setDispatchDefaults(null);copiedDraftId.current="";}setForm(f=>({...f,partyId:c?.id||"",partyName:c?.name||"",partyTaxNo:c?.tax_no||"",...(changed?{note:"",...(invoice?{scenario:family==="ARCHIVE"?"EARSIVFATURA":"TICARIFATURA",currency:"TRY",dueDate:""}:{deliveryAddress:"",carrier:"",driver:"",plate:"",carrierTaxNo:"",transportMode:""}),lines:[blankLine(kind)]}:{})}));setDirty(true);setPreview(false);setPartyQuery(null);setCompanies([]);setPartyError("");setPartyLoading(false);setNotice(nextId?"":"Cari seçimi kaldırıldı. Yeni cari seçebilirsiniz.")};
  const clearParty=()=>chooseParty(null);
  useEffect(()=>{let live=true;setPartyProfile(null);setProfileError("");if(!slug||!form?.partyId||!draftId){profileAttempt.current=null;return;}
   const tenant=slug,partyId=form.partyId,key=JSON.stringify([tenant,draftId,partyId]);
@@ -108,7 +108,7 @@ export default function EBelgeDraftWorkspace({activeMainCompany,kind,family="ALL
  },[invoice,sourceOpen,slug,form?.partyId,sourceNo,sourcePage,sourceReload]); // eslint-disable-line react-hooks/exhaustive-deps
  const sourceKey=s=>s.documentId+":"+s.lineId;
  const sourceLine=s=>({...blankLine(kind,defaultVat),description:s.description,unit:s.unit,quantity:String(s.internalRemaining),sourceDocumentId:s.documentId,sourceLineId:s.lineId});
- const sourceUsable=s=>s.sourceState!=="INVOICE_DRAFT_RESERVED"&&Number(s.internalRemaining)>0&&Boolean(s.description&&s.unit);
+ const sourceUsable=usableDispatchSource;
  function addSources(items){
   if(!form||busy||sourceLoading)return;
   const existing=form.lines.filter(l=>l.sourceLineId||hasEnteredLines([l],defaultVat)),keys=new Set(existing.filter(l=>l.sourceLineId).map(l=>l.sourceDocumentId+":"+l.sourceLineId));
@@ -134,9 +134,9 @@ export default function EBelgeDraftWorkspace({activeMainCompany,kind,family="ALL
  }
  async function loadDirectSource(s){
   if(lock.current||!slug)return;const tenant=slug;lock.current=true;setBusy(true);
-  try{const r=unwrap(await apiGet("/e-belge/operator-dispatch-sources",{mainCompanySlug:tenant,partyId:s.partyId,documentId:s.documentId,targetKind:kind},{forceFresh:true}));
+  try{const r=unwrap(await apiGet("/e-belge/operator-dispatch-sources",{mainCompanySlug:tenant,partyId:s.partyId,documentId:s.documentId,targetKind:kind},{forceFresh:true,timeoutMs:OPERATOR_READ_TIMEOUT_MS}));
    if(scopeRef.current!==tenant)return;
-   if(!validScope(r)||r.partyId!==s.partyId||r.documentId!==s.documentId||r.targetKind!==kind||r.party?.id!==s.partyId||!Array.isArray(r.items)||r.items.some(x=>x.documentId!==s.documentId))throw Error("Kaynak irsaliye doğrulanamadı.");
+   if(!validScope(r)||r.partyId!==s.partyId||r.documentId!==s.documentId||r.targetKind!==kind||r.party?.id!==s.partyId||r.hasMore||!Array.isArray(r.items)||r.items.some(x=>x.documentId!==s.documentId))throw Error("Kaynak irsaliye doğrulanamadı.");
    const usable=r.items.filter(sourceUsable);if(invoice&&!fullInvoiceSource(r.items,s.documentId))throw Error("İrsaliyenin tüm kalemleri ve miktarları uygun değil. Sevk ve Faturalandırma ekranında inceleyin.");if(!usable.length)throw Error("Aktarılabilir kaynak kalemi yok. Mevcut sevk/fatura bağlantısı, XML veya taslak rezervasyonu kontrol edilmeli.");
    setForm(f=>({...f,partyId:r.party.id,partyName:r.party.name,partyTaxNo:r.party.taxNo||"",lines:usable.map(sourceLine)}));setDirty(true);setSourceOpen(false);setNotice(invoice?"İrsaliye ve cari aktarıldı. Fiyat, KDV ve kalan miktarı kontrol edin.":"Gelen irsaliyenin kullanılabilir kalan miktarı ve cari aktarıldı. Sevk adedini elle azaltabilirsiniz; üst sınır kaynak bakiyesidir. Kaydetme iç rezervasyondur, resmî sevk ayrı doğrulanır.");
   }catch(e){if(scopeRef.current===tenant){setForm(null);setSaved(null);setDirty(false);setError(e.message||"İrsaliye aktarılamadı.")}}finally{lock.current=false;setBusy(false)}

@@ -23,3 +23,22 @@ test("date shortcuts use calendar days and full-source transfer requires all ava
  const p={confirmedAddress:true,address:{street:"Test",buildingNumber:"1",district:"Test",city:"Test",postalCode:"34000"}};
  assert.equal(preparationFieldsReady(p,"1234567890"),true);assert.equal(preparationFieldsReady(p,"12345678901"),false);assert.equal(preparationFieldsReady({...p,firstName:"Test",familyName:"Test"},"12345678901"),true);
 });
+
+test("source conversion rejects unknown state, invalid amounts and ambiguous identifiers",async()=>{
+ const {fullInvoiceSource,usableDispatchSource,shipmentValueInput}=await import("./eBelgeEntryOptions.js");
+ const s={documentId:"d",lineId:"l",sourceState:"OPEN",quantity:5,internalRemaining:5,description:"Test",unit:"C62"};
+ assert.equal(fullInvoiceSource([s],"d"),true);
+ assert.equal(usableDispatchSource({...s,sourceState:"PARTIAL",internalRemaining:3}),true);
+ for(const patch of [{sourceState:"UNKNOWN"},{quantity:Infinity,internalRemaining:Infinity},{internalRemaining:6},{lineId:" "},{description:" "},{unit:" "},{quantity:true,internalRemaining:1},{internalRemaining:0}]){
+  assert.equal(usableDispatchSource({...s,...patch}),false);
+  assert.equal(fullInvoiceSource([{...s,...patch}],"d"),false);
+ }
+ assert.equal(fullInvoiceSource([s,{...s,lineId:"l2",sourceState:"PARTIAL",internalRemaining:1}],"d"),false);
+ assert.equal(fullInvoiceSource([s,{...s,lineId:"l2",documentId:"d2"}],"d"),false);
+ assert.equal(shipmentValueInput(" 125,50 "),"125.50");
+ for(const invalid of ["",null,"1.234,56","-1","1e3","12,345","1,2,3"])assert.equal(shipmentValueInput(invalid),"");
+});
+test("document date uses Istanbul calendar even for UTC previous day",async()=>{
+ const {istanbulDispatchClock}=await import("./eBelgeDispatchDefaults.js");
+ assert.equal(istanbulDispatchClock(new Date("2026-12-09T21:30:00Z")).date,"2026-12-10");
+});

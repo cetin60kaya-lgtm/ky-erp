@@ -24,8 +24,17 @@ export function dateOffset(value,days){
  if(!Number.isFinite(d.getTime())||d.toISOString().slice(0,10)!==value)return "";
  d.setUTCDate(d.getUTCDate()+days);return d.toISOString().slice(0,10);
 }
+const nonEmpty=v=>typeof v==="string"&&v.trim().length>0;
+const positiveQuantity=v=> (typeof v==="number"||typeof v==="string"&&v.trim()!=="")&&Number.isFinite(Number(v))&&Number(v)>0;
+export function usableDispatchSource(s){
+ return Boolean(s&&nonEmpty(s.documentId)&&nonEmpty(s.lineId)&&nonEmpty(s.description)&&nonEmpty(s.unit)&&["OPEN","PARTIAL"].includes(s.sourceState)&&positiveQuantity(s.quantity)&&positiveQuantity(s.internalRemaining)&&Number(s.internalRemaining)<=Number(s.quantity));
+}
 export function fullInvoiceSource(items,documentId){
- return Array.isArray(items)&&items.length>0&&items.length<=200&&items.every(s=>s.documentId===documentId&&s.sourceState==="OPEN"&&Number(s.quantity)>0&&Number(s.internalRemaining)===Number(s.quantity)&&s.description&&s.unit)&&new Set(items.map(s=>s.lineId)).size===items.length&&items.every(s=>Boolean(s.lineId));
+ return nonEmpty(documentId)&&Array.isArray(items)&&items.length>0&&items.length<=200&&items.every(s=>usableDispatchSource(s)&&s.documentId===documentId&&s.sourceState==="OPEN"&&Number(s.internalRemaining)===Number(s.quantity))&&new Set(items.map(s=>s.lineId)).size===items.length;
+}
+export function shipmentValueInput(v){
+ const value=String(v??"").trim().replace(",",".");
+ return /^\d{1,15}(?:\.\d{1,2})?$/.test(value)?value:"";
 }
 export function preparationFieldsReady(p,taxNo){
  const a=p?.address;return Boolean(p?.confirmedAddress&&a&&["street","buildingNumber","district","city"].every(k=>String(a[k]||"").trim())&&/^\d{5}$/.test(a.postalCode||"")&&(/^\d{10}$/.test(taxNo)||/^\d{11}$/.test(taxNo)&&String(p.firstName||"").trim()&&String(p.familyName||"").trim()));
