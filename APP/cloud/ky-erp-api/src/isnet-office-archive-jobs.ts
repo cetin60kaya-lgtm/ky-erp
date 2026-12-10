@@ -18,7 +18,8 @@ type Env={Bindings:Cloudflare.Env;Variables:{requestId:string}};
 type DB=Cloudflare.Env["DB"];
 const SCOPE="ISNET_OFFICE_ARCHIVE_V1",MAX_DOCS=500,TTL=3*60*60*1000,CLAIM_TIMEOUT=5*60*1000;
 const UUID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
-import { archiveDirectionFolder, acceptedArchiveDirectionFolders } from "./e-belge-archive-folders.ts";
+import { acceptedArchiveDirectionFolders } from "./e-belge-archive-folders.ts";
+import { flatArchiveOriginalPath } from "./e-belge-model-archive-path.ts";
 const directionPlaceholders=acceptedArchiveDirectionFolders.map(()=>"?").join(",");
 type Entry={source:Source;ettn:string};
 type Binding={connectionId:string;root:string;companyFolder:string};
@@ -206,10 +207,10 @@ export async function acceptOfficeArchiveDocument(c:Context<Env>,lease:OfficeFen
  }
  // Claim before any external side effect. No automatic replay after uncertain response.
  j.claim={id:crypto.randomUUID(),fence:lease.fence,at:now};if(!await save(db,lease,s,now))throw Error("ARCHIVE_CLAIM_UNAVAILABLE");
- const claimRaw=JSON.stringify(j),base=[binding.root,archiveDirectionFolder(binding.root,entry.source),binding.companyFolder,identity.date.slice(0,4),identity.date.slice(5,7),identity.no+"_"+entry.ettn].filter(Boolean).join("/");
+ const claimRaw=JSON.stringify(j),originalPath=(ext:string)=>flatArchiveOriginalPath(binding.root,entry.source,identity.no,entry.ettn,ext);
  let stage="XML_ARCHIVE_INDEX";
  try{
-  const xa=await archiveVerifiedIsnetGoogleOriginal(c,tenant,binding.connectionId,binding.root,existingXmlPath||base+"/"+identity.no+".xml","application/xml",xb,prior?{assetId:txt(prior.xml_file_asset_id),providerFileId:existingXmlProviderId}:undefined);
+  const xa=await archiveVerifiedIsnetGoogleOriginal(c,tenant,binding.connectionId,binding.root,existingXmlPath||originalPath("xml"),"application/xml",xb,prior?{assetId:txt(prior.xml_file_asset_id),providerFileId:existingXmlProviderId}:undefined);
   if(prior&&xa!==prior.xml_file_asset_id)throw Error("ARCHIVE_ORIGINAL_CONFLICT");
   if(prior)j.existing++;else j.xml++;
   if(!prior||pb)j.pendingIntake=(j.pendingIntake||0)+1;
@@ -218,7 +219,7 @@ export async function acceptOfficeArchiveDocument(c:Context<Env>,lease:OfficeFen
   // synchronous multi-line document writes inside the office agent request.
   if(pb){
    stage="PDF_ARCHIVE_INDEX";
-   await archiveVerifiedIsnetGoogleOriginal(c,tenant,binding.connectionId,binding.root,(existingXmlPath?existingXmlPath.replace(/\.xml$/i,".pdf"):base+"/"+identity.no+".pdf"),"application/pdf",pb);
+   await archiveVerifiedIsnetGoogleOriginal(c,tenant,binding.connectionId,binding.root,(existingXmlPath?existingXmlPath.replace(/\.xml$/i,".pdf"):originalPath("pdf")),"application/pdf",pb);
    j.pdf++;
   }else{j.pdfPending++;noteFailure(j,"PDF_PROVIDER_MISSING","PDF_SOURCE")}
   advance(j);
