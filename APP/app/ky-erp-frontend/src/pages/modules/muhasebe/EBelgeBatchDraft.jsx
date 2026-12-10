@@ -4,7 +4,7 @@ import {apiPost} from "../../../utils/api";
 import {canonicalCompanySlug} from "../../../utils/companyIdentity";
 import "./eBelgeOperator.css";
 const MAX=10;
-export default function EBelgeBatchDraft({slug,candidates,onClose}){
+export default function EBelgeBatchDraft({slug,candidates,onClose,onOpenReviewDrafts}){
  const ref=useRef(null),live=useRef(true),lock=useRef(false);
  const [selected,setSelected]=useState([]),[scenario,setScenario]=useState(""),[busy,setBusy]=useState(false),[results,setResults]=useState([]),[finished,setFinished]=useState(false);
  useEffect(()=>{live.current=true;const el=ref.current,previous=document.activeElement;if(el&&!el.open)el.showModal();return()=>{live.current=false;if(el?.open)el.close();if(previous instanceof HTMLElement&&previous.isConnected)previous.focus()}},[]);
@@ -38,6 +38,6 @@ export default function EBelgeBatchDraft({slug,candidates,onClose}){
  <div className="ebo-actions"><button type="button" disabled={busy||finished} onClick={()=>setSelected(candidates.slice(0,MAX).map(c=>c.documentId))}>İlk {MAX} Adayı Seç</button><button type="button" disabled={busy||finished} onClick={()=>setSelected([])}>Seçimi Temizle</button><span>{selected.length}/{MAX} seçili</span></div>
  <div className="ebo-batch-list">{candidates.map(c=><label key={c.documentId} className="ebo-batch-choice"><input type="checkbox" checked={selected.includes(c.documentId)} disabled={busy||finished||(!selected.includes(c.documentId)&&selected.length>=MAX)} onChange={()=>toggle(c.documentId)}/><span>{c.partyName} · {c.documentNo||"Doğrulanmış sevk"}</span></label>)}</div>
  {results.length>0&&<div role="status">{results.map(r=><p key={r.documentId}>{r.documentNo||r.partyName} · {r.state==="CREATED"?"İç taslak kaydedildi; fiyat/KDV bekliyor":"Sonuç doğrulanamadı veya kaynak değişti. Taslakları kontrol edin; kalanlar başlatılmadı."}</p>)}</div>}
- <footer className="ebo-batch-footer"><button type="button" className="ebo-primary-action" disabled={busy||finished||!selected.length||!scenario} onClick={()=>void prepare()}>{busy?"Taslaklar hazırlanıyor…":finished?"İşlem sona erdi":selected.length+" iç taslağı oluştur (gönderim yok)"}</button></footer>
+ <footer className="ebo-batch-footer"><button type="button" className="ebo-primary-action" disabled={busy||finished||!selected.length||!scenario} onClick={()=>void prepare()}>{busy?"Taslaklar hazırlanıyor…":finished?"İşlem sona erdi":selected.length+" iç taslağı oluştur (gönderim yok)"}</button>{finished&&results.length>0&&onOpenReviewDrafts&&<button type="button" onClick={onOpenReviewDrafts}>Fiyat / KDV bekleyen taslakları aç</button>}</footer>
  </div></dialog>,document.body);
 }
