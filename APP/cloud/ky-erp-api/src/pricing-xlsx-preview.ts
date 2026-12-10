@@ -81,3 +81,10 @@ export async function previewPricingXlsx(bytes:Uint8Array){
  }
  return {tables,issues,authoritative:false as const};
 }
+
+export function selectPricingXlsxCell(preview:Awaited<ReturnType<typeof previewPricingXlsx>>,sheet:string,row:number,column:number){
+ if(!sheet||sheet.length>31||!Number.isSafeInteger(row)||!Number.isSafeInteger(column)||row<1||column<0)throw Error("PRICING_XLSX_CELL_REVIEW");
+ const table=preview.tables.find(t=>t.sheet===sheet),r=table?.rows.find(x=>x.sourceRow===row),cell=r?.cells.find(x=>x.column===column);
+ if(!table||!r||!r.variant||!r.quantity||!cell||cell.operation==="UNSPECIFIED")throw Error("PRICING_XLSX_CELL_REVIEW");
+ return {sheet,row,column,actualRow:table.headerRow+row,model:r.model,plm:r.plm,variant:r.variant,quantity:r.quantity,detail:r.detail,technique:r.technique,cell,authoritative:false as const};
+}

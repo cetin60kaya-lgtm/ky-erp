@@ -11,7 +11,7 @@ export function selectPricingMailCell(html:unknown,table:number,row:number,colum
  if(!r||!cell||!r.variant||!r.quantity||cell.operation==="UNSPECIFIED")throw Error("PRICING_MAIL_SCOPE_UNRESOLVED");
  return {table,row,column,header:t.header,rawRow:t.rows[row-1],model:r.model,plm:r.plm,variant:r.variant,quantity:r.quantity,detail:r.detail,technique:r.technique,cell,authoritative:false as const};
 }
-export function matchPricingMailCases(candidate:ReturnType<typeof selectPricingMailCell>,jobs:readonly Row[],customerIds:readonly string[]){
+export function matchPricingMailCases(candidate:Pick<ReturnType<typeof selectPricingMailCell>,"model"|"plm"|"variant"|"cell">,jobs:readonly Row[],customerIds:readonly string[]){
  const customers=[...new Set(customerIds.filter(Boolean))];
  if(customers.length!==1)return [];
  return jobs.filter(j=>j.customer_id===customers[0]&&key(j.model_name)===key(candidate.model)&&(!candidate.plm||key(j.model_code)===key(candidate.plm))&&key(j.variant_key)===key(candidate.variant)&&j.operation_key===candidate.cell.operation);
