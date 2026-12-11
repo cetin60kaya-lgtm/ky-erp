@@ -901,7 +901,7 @@ export function registerAuthPolicyRoutes(app: any) {
     if (approval.status === "DENIED") {
       return c.json({ ok: true, stage: "PHONE_APPROVAL_DENIED", message: "Telefonunuzdan giriş isteği reddedildi." });
     }
-    if (approval.status === "EXPIRED") {
+    if (approval.status === "EXPIRED" || (approval.status === "APPROVED" && !approval.consumedAt && !(Date.parse(text(approval.expiresAt)) > Date.now()))) {
       return c.json({ ok: true, stage: "PHONE_APPROVAL_EXPIRED", message: "Telefon giriş onayının süresi doldu." });
     }
     if (approval.status === "SUPERSEDED") {
@@ -911,7 +911,12 @@ export function registerAuthPolicyRoutes(app: any) {
         message: "Bu bekleme penceresinin yerine daha yeni bir giriş isteği açıldı. Eski istek reddedilmiş sayılmaz.",
       });
     }
+    if (approval.status === "FALLBACK") {
+      return c.json({ ok: true, stage: "PHONE_APPROVAL_SUPERSEDED", message: "Bu telefon isteği alternatif doğrulama için kapatıldı." });
+    }
     if (approval.status !== "APPROVED") {
+      const delivery = text(approval.pushDeliveryState);
+      const pushDeliveryPending = delivery === "PENDING" && Date.now() - Date.parse(text(approval.requestedAt)) < 30000;
       return c.json({
         ok: true,
         stage: "PHONE_APPROVAL_PENDING",
@@ -919,6 +924,7 @@ export function registerAuthPolicyRoutes(app: any) {
         phoneApprovalToken: text(body.phoneApprovalToken),
         phoneApprovalExpiresAt: approval.expiresAt,
         matchNumber: text(approval.matchNumber),
+        ...(delivery ? { pushDeliveryPending, ...(pushDeliveryPending ? {} : { pushDelivered: delivery === "DELIVERED" }) } : {}),
         message: "Telefonunuzdan onay bekleniyor.",
       });
     }
@@ -986,7 +992,7 @@ export function registerAuthPolicyRoutes(app: any) {
     if (!approval || approval.status !== "PENDING") return c.json(jsonError("PHONE_APPROVAL_INVALID", "Telefon giriş onayı bulunamadı veya artık beklemiyor."), 401);
     const user = await userById(c, text(approval.userId));
     if (!user || !Boolean(user.is_active)) return c.json(jsonError("USER_UNAVAILABLE", "Kullanıcı hesabı aktif değil."), 403);
-    await cancelPhoneApproval(c, approval.id);
+    if (!(await cancelPhoneApproval(c, approval.id))) return c.json(jsonError("PHONE_APPROVAL_NOT_PENDING", "Telefon onayının durumu değişti. Mevcut isteğin sonucunu kontrol edin."), 409);
     await audit(c, "PHONE_LOGIN_FALLBACK_TO_TOTP", user.id, user.id, text(user.main_company_slug), "", { phoneApprovalId: approval.id });
     return c.json(await beginPolicyLogin(c, user, {
       deviceLabel: approval.deviceLabel,
@@ -1130,7 +1136,7 @@ export function registerAuthPolicyRoutes(app: any) {
     const body = await bodyOf(c);
     const approval = await c.env.DB.prepare("SELECT * FROM auth_login_approvals WHERE id=? LIMIT 1").bind(text(c.req.param("id"))).first<AnyRow>();
     if (!approval || !safeEqual(text(approval.approval_token_hash), await sha256(text(body.approvalToken)))) return c.json(jsonError("APPROVAL_INVALID", "Giriş onayı bulunamadı."), 401);
-    if (Date.parse(text(approval.expires_at)) <= Date.now() && approval.status === "PENDING") return c.json({ ok: true, stage: "APPROVAL_EXPIRED", message: "Giriş onayının süresi doldu." });
+    if (!(Date.parse(text(approval.expires_at)) > Date.now()) && (approval.status === "PENDING" || (approval.status === "APPROVED" && !approval.consumed_at))) return c.json({ ok: true, stage: "APPROVAL_EXPIRED", message: "Giriş onayının süresi doldu." });
     if (approval.status === "DENIED") return c.json({ ok: true, stage: "APPROVAL_DENIED", message: "Giriş isteği reddedildi." });
     if (approval.status !== "APPROVED") return c.json({ ok: true, stage: "APPROVAL_PENDING", approvalId: approval.id, approvalToken: text(body.approvalToken), approvalExpiresAt: approval.expires_at });
     if (approval.consumed_at) return c.json(jsonError("APPROVAL_CONSUMED", "Bu giriş onayı daha önce kullanıldı."), 409);

@@ -3,6 +3,7 @@ import {DESIGN_PREVIEW_FOLDER,designPreviewName,type ReadyDrivePreview} from "./
 import {pngCanvasInfo,psdSha256,PSD_PREVIEW_MAX_BYTES} from "./file-hub-psd-proof.ts";
 import {currentSmallImageSource,readSmallImage,writeSmallImage,markSmallImageRetry,SMALL_IMAGE_LIMIT,SMALL_IMAGE_SCOPE} from "./desen-small-image-index.ts";
 import {viewerRealModelSql} from "./desen-viewer-catalog-scope.ts";
+import {hasDtfImageSuffix} from "./desen-dtf-image-hint.ts";
 import {technicalPreviewName} from "./desen-cover-policy.ts";
 import {verifiedDesignImageSignature} from "./desen-source-health-core.ts";
 import {reconcileExistingScopeXml,selectScopeXmlCandidate,readScopeXmlDriveEvidence,finishScopeXmlEvidence} from "./isnet-scope-xml-link.ts";
@@ -451,6 +452,7 @@ async function syncCloudDesignBinding(c:Context<AppEnv>,slug:string,connectionId
      ORDER BY LENGTH(root_path) DESC`).bind(slug,connectionId).all<Row>();
   const binding=selectCloudModelBinding(result.results||[],relativePath,text(item.name));
   if(!binding)return null;
+  if(upper(binding.purpose_code)==="MODEL_IMAGE"&&hasDtfImageSuffix(item.name))return null;
   const extension=upper(text(item.name).split(".").pop());
   const classified=classifyDesignSourcePath(binding,relativePath);
   const purposeCode=classified.isDtf && extension!=="PDF" ? "MODEL_SOURCE" : classified.purposeCode;
@@ -547,6 +549,7 @@ export async function indexStd02DriveFile(c:Context<AppEnv>,slug:string,input:Ro
   if(!binding||upper(binding.purpose_code)!==purposeCode||!sourceBinding||upper(sourceBinding.purpose_code)!=="MODEL_SOURCE")throw fail("DESEN_BINDING_MISMATCH");
   const extension=upper(text(meta.name).split(".").pop());
   if(purposeCode==="MODEL_IMAGE"){
+    if(hasDtfImageSuffix(meta.name))throw fail("DTF_IMAGE_REVIEW_REQUIRED");
     if(!["JPG","JPEG","PNG","WEBP"].includes(extension)||!["image/jpeg","image/png","image/webp"].includes(text(meta.mimeType)))throw fail("CARD_IMAGE_INVALID");
   }else if(purposeCode==="MODEL_SOURCE" && !(base===modelFolder||base.startsWith(modelFolder+"/")))throw fail("MODEL_FOLDER_FILE_MISMATCH");
   const oldLinks=await c.env.DB.prepare("SELECT DISTINCT r.entity_id FROM file_hub_locations l JOIN file_hub_relations r ON r.file_asset_id=l.file_asset_id AND r.main_company_slug=l.main_company_slug WHERE l.main_company_slug=? AND l.storage_connection_id=? AND l.provider_file_id=? AND r.entity_type='MODEL'").bind(slug,connectionId,fileId).all<Row>();
@@ -707,13 +710,46 @@ export async function readIkPrivateDocument(c:Context<AppEnv>,slug:string,employ
  if(await ikArchiveSha256(encrypted)!==ref.sha256)throw Error("IK_ARCHIVE_READBACK_MISMATCH");
  return openIkArchive(encrypted,text(c.env.FILE_HUB_OAUTH_KEY),slug,employeeId,documentId);
 }
-export async function archiveFileToCloudConnection(c:Context<AppEnv>,slug:string,connectionId:string,input:{relativePath:string;fileName:string;mimeType?:string;bytes:ArrayBuffer;noOverwrite?:boolean}){
+// Accounting originals: use the existing folder tree, never overwrite a
+// different original, and recover an identical upload after a lost response.
+async function uniqueGoogleArchiveChild(token:string,parent:string,name:string,folder:boolean){
+ const q="'"+googleQueryValue(parent)+"' in parents and name='"+googleQueryValue(name)+"' and trashed=false";
+ const raw=await providerJson("https://www.googleapis.com/drive/v3/files?"+new URLSearchParams({q,fields:"nextPageToken,incompleteSearch,files(id,name,mimeType,size,sha256Checksum,webViewLink)",pageSize:"100",spaces:"drive"}),token);
+ const found=Array.isArray(raw.files)?raw.files:[];
+ if(raw.nextPageToken||raw.incompleteSearch||found.length>1||found.some((x:Row)=>text(x.name)!==name||(x.mimeType==="application/vnd.google-apps.folder")!==folder))throw Error("ARCHIVE_NAME_COLLISION");
+ return found[0]||null;
+}
+async function verifiedGoogleAccountingOriginal(token:string,rootId:string,parts:{folders:string[];fileName:string},mime:string,bytes:ArrayBuffer){
+ let parent=rootId;
+ for(const name of parts.folders){
+  if(!name||name==="."||name===".."||/[\x00-\x1f]/.test(name))throw Error("ARCHIVE_PATH_INVALID");
+  const folder=await uniqueGoogleArchiveChild(token,parent,name,true);
+  if(!folder?.id)throw Error("ARCHIVE_FOLDER_UNVERIFIED");
+  parent=text(folder.id);
+ }
+ let found=await uniqueGoogleArchiveChild(token,parent,parts.fileName,false);
+ if(!found){await googleUpload(token,parent,parts.fileName,mime,bytes,true);found=await uniqueGoogleArchiveChild(token,parent,parts.fileName,false)}
+ if(!found?.id)throw Error("ARCHIVE_ORIGINAL_ID_MISSING");
+ const sha=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),n=>n.toString(16).padStart(2,"0")).join("");
+ const checks=originalChecks(found,mime,bytes.byteLength,sha);
+ if(checks.size!=="MATCH"||checks.mime!=="MATCH"||checks.sha256==="MISMATCH")throw Error("ARCHIVE_ORIGINAL_CONFLICT");
+ // Provider SHA-256 is independently re-read after upload; also read back
+ // ordinary XML/PDF bytes using the bounded Google-only media reader.
+ if(bytes.byteLength>=20&&bytes.byteLength<=8*1024*1024){
+  const actual=await readBoundedGoogleOriginal(text(found.id),token,bytes.byteLength);
+  const actualSha=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",actual)),n=>n.toString(16).padStart(2,"0")).join("");
+  if(actualSha!==sha)throw Error("ARCHIVE_ORIGINAL_SHA256_MISMATCH");
+ }else if(checks.sha256!=="MATCH")throw Error("ARCHIVE_ORIGINAL_SHA256_UNAVAILABLE");
+ return {id:text(found.id),name:text(found.name),webUrl:text(found.webViewLink),sha256:sha,size:bytes.byteLength,parentId:parent};
+}
+export async function archiveFileToCloudConnection(c:Context<AppEnv>,slug:string,connectionId:string,input:{relativePath:string;fileName:string;mimeType?:string;bytes:ArrayBuffer;noOverwrite?:boolean;verifyOriginal?:boolean}){
   const {link,accessToken}=await connectionAccount(c,slug,connectionId);
   if(Number(link.is_active)===0)throw Object.assign(new Error("Bulut depolama servisi pasif."),{code:"CONNECTION_DISABLED"});
   if(upper(link.sync_mode)!=="CLOUD_API")throw Object.assign(new Error("Seçilen hedef doğrudan bulut API bağlantısı değil."),{code:"NOT_CLOUD_API"});
   const provider=upper(link.provider_type),driveId=text(link.provider_drive_id),rootId=text(link.remote_root_id)||"root",parts=archiveParts(input.relativePath,input.fileName);
   if(input.noOverwrite&&provider!=="GOOGLE_DRIVE")throw Object.assign(new Error("Üzerine yazmama koruması bu işlemde yalnız Google Drive için doğrulanmıştır."),{code:"CREATE_ONLY_PROVIDER_UNSUPPORTED",status:422});
   if(provider==="GOOGLE_DRIVE"){
+    if(input.verifyOriginal)return{...(await verifiedGoogleAccountingOriginal(accessToken,rootId,parts,text(input.mimeType)||"application/octet-stream",input.bytes)),providerType:provider,relativePath:text(input.relativePath)};
     const parentId=await ensureGooglePath(accessToken,rootId,parts.folders);
     return{...(await googleUpload(accessToken,parentId,parts.fileName,text(input.mimeType)||"application/octet-stream",input.bytes,input.noOverwrite===true)),providerType:provider,parentId,relativePath:text(input.relativePath)};
   }

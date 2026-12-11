@@ -8,10 +8,12 @@ import {authorizeOfficeDevice,heartbeatOfficeDevice,officeRegistry,officeStatus,
 import {getOfficeArchiveJob,queueOfficeArchiveJob,queueOfficeArchiveRecovery,officeArchiveTick,maybeQueueOfficeAutoArchive,acceptOfficeArchiveDocument,OFFICE_ARCHIVE_MAX_BYTES} from "./isnet-office-archive-jobs.ts";
 import {getOfficeIntakeJob,isOfficeIntakeTask,officeIntakeTick,maybeQueueOfficeDirectIntake,acceptOfficeIntakeDocument} from "./isnet-office-intake-jobs.ts";
 import {ingestVerifiedOfficeEBelge} from "./e-belge-center-cloud.ts";
-import {getOfficeReadJob,queueOfficeReadJob,officeReadTick,getOfficeAutomation,saveOfficeAutomation,maybeQueueOfficeScheduledRead,OFFICE_AUTOMATION_POLICY} from "./isnet-office-read-jobs.ts";
+import {canResumeNewPeriod,getOfficeReadJob,queueOfficeReadJob,officeReadTick,getOfficeAutomation,saveOfficeAutomation,maybeQueueOfficeScheduledRead,OFFICE_AUTOMATION_POLICY} from "./isnet-office-read-jobs.ts";
 import {LIVE_ENDPOINTS,LIVE_NOT_BEFORE,normalizeLiveProbe} from "./isnet-live-contract.ts";
-import {nextLiveOfficeSend,grantQueuedLiveSend,settleQueuedLiveSend,liveSendStatus} from "./isnet-prod-send-queue.ts";
-import {requestIsnetDriveScope,verifyIsnetDriveScopeStep,requireIsnetDriveScope,repairIsnetDriveScopeStep,maintainIsnetDriveScope,reconcileIsnetScopeXml,isnetScopeXmlReadSteps,isnetScopeConflictEvidenceSource} from "./file-hub-cloud-oauth.ts";
+import {nextLiveOfficeSend,grantQueuedLiveSend,settleQueuedLiveSend,liveSendStatus,nextLiveReconcileTask,isLiveReconcileTask,acceptLiveReconcileOriginal} from "./isnet-prod-send-queue.ts";
+import {processLiveDocumentArchive} from "./isnet-prod-drive-proof.ts";
+import {nextOperatorLivePreparation,settleOperatorLivePreparation} from "./isnet-prod-operator-preflight.ts";
+import {readFileHubAssetForMail,requestIsnetDriveScope,verifyIsnetDriveScopeStep,requireIsnetDriveScope,repairIsnetDriveScopeStep,maintainIsnetDriveScope,reconcileIsnetScopeXml,isnetScopeXmlReadSteps,isnetScopeConflictEvidenceSource} from "./file-hub-cloud-oauth.ts";
 import {getScopeIndexConflictDetails,getScopeProofView} from "./isnet-archive-scope.ts";
 import {getScopeXmlRead,queueScopeXmlRead,stepScopeXmlRead} from "./isnet-scope-xml-read.ts";
 import {canManageOwnCompanyStorage} from "./file-hub-company-owner-access";
@@ -22,8 +24,8 @@ type Env={Bindings:Cloudflare.Env & {ISNET_OFFICE_REGISTRY_JSON?:string};Variabl
 export const OFFICE_HEARTBEAT_PATH="/api/isnet/office/heartbeat";
 export function isOfficeHeartbeatRequest(path:string,method:string){return path===OFFICE_HEARTBEAT_PATH&&method==="POST";}
 export const OFFICE_ARCHIVE_PATH="/api/isnet/office/archive-document";
-export const OFFICE_SEND_GRANT_PATH="/api/isnet/office/send-grant",OFFICE_SEND_RECEIPT_PATH="/api/isnet/office/send-receipt";
-export function isOfficeNativeRequest(path:string,method:string){return isOfficeHeartbeatRequest(path,method)||path===OFFICE_ARCHIVE_PATH&&method==="POST"||path===OFFICE_SEND_GRANT_PATH&&method==="POST"||path===OFFICE_SEND_RECEIPT_PATH&&method==="POST"}
+export const OFFICE_SEND_GRANT_PATH="/api/isnet/office/send-grant",OFFICE_SEND_RECEIPT_PATH="/api/isnet/office/send-receipt",OFFICE_PREPARATION_RECEIPT_PATH="/api/isnet/office/preparation-receipt";
+export function isOfficeNativeRequest(path:string,method:string){return isOfficeHeartbeatRequest(path,method)||path===OFFICE_ARCHIVE_PATH&&method==="POST"||path===OFFICE_SEND_GRANT_PATH&&method==="POST"||path===OFFICE_SEND_RECEIPT_PATH&&method==="POST"||path===OFFICE_PREPARATION_RECEIPT_PATH&&method==="POST"}
 const error=(code:string)=>({ok:false,error:{code,message:"İşNet ofis bağlantısı doğrulanamadı."}});
 const scopeLog=(phase:string,requestId:string,code?:string)=>console.info(JSON.stringify({event:"ISNET_SCOPE_HTTP",phase,requestId,...(code?{code}:{})}));
 export function registerIsnetOfficeRoutes(app:Hono<Env>){
@@ -46,19 +48,26 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
    const enabled=await selections(c,d.tenant);
    if(enabled.selected.ISNET!==true||enabled.enabled.ISNET!==true)return c.json(error("ISNET_ADAPTER_INACTIVE"),409);
    // Optional bounded metadata only; old heartbeat agents without body remain compatible.
-   let probe=null,readReport:unknown=null,readProtocol=0,sendProtocol=0;
+   let probe=null,readReport:unknown=null,readProtocol=0,sendProtocol=0,prepareProtocol=0,reconcileProtocol=0;
    if(c.req.raw.body){
     const reader=c.req.raw.body.getReader();let size=0,raw="";const decoder=new TextDecoder();
     try{while(true){const x=await reader.read();if(x.done)break;size+=x.value.byteLength;if(size>4096){await reader.cancel();return c.json(error("OFFICE_PROBE_TOO_LARGE"),400)}raw+=decoder.decode(x.value,{stream:true})}raw+=decoder.decode()}finally{reader.releaseLock()}
-    if(raw){try{const value=JSON.parse(raw);readReport=value.readReport??null;readProtocol=value.readProtocol===1?1:0;sendProtocol=value.sendProtocol===1?1:0;if(value.liveProbe!=null){probe=normalizeLiveProbe(value.liveProbe,Date.now());if(!probe)return c.json(error("OFFICE_PROBE_INVALID"),400)}}catch{return c.json(error("OFFICE_PROBE_INVALID"),400)}}
+    if(raw){try{const value=JSON.parse(raw);readReport=value.readReport??null;readProtocol=value.readProtocol===1?1:0;sendProtocol=value.sendProtocol===1?1:0;prepareProtocol=value.prepareProtocol===1?1:0;reconcileProtocol=value.reconcileProtocol===1?1:0;if(value.liveProbe!=null){probe=normalizeLiveProbe(value.liveProbe,Date.now());if(!probe)return c.json(error("OFFICE_PROBE_INVALID"),400)}}catch{return c.json(error("OFFICE_PROBE_INVALID"),400)}}
    }
-   const result=await heartbeatOfficeDevice(c.env.DB,d,Date.now(),probe,readProtocol);
+   const result=await heartbeatOfficeDevice(c.env.DB,d,Date.now(),probe,readProtocol,prepareProtocol);
    // Only a previously authorized, immutable, durable reservation can become a send task.
    // Old agents receive exactly the existing read-only protocol.
    if(result.lease&&sendProtocol===1&&!readReport){
     try{const sendTask=await nextLiveOfficeSend(c.env.DB,c.env.FILES,result.lease);if(sendTask)return c.json({ok:true,data:{...result,sendTask,readTask:null,archiveTask:null,providerAuthorized:true,sendEnabled:true,pollAfterMs:1000}})}catch{/* Failed queue read cannot authorize a send. Existing read service stays available. */}
    }
-   let readTask=null,archiveTask=null,archiveBusy=false;if(result.lease&&readProtocol===1){try{const a=await officeArchiveTick(c.env.DB,result.lease);archiveTask=a.task;archiveBusy=a.busy;if(!archiveBusy){const direct=await officeIntakeTick(c.env.DB,result.lease);archiveTask=direct.task;archiveBusy=direct.busy;if(!archiveBusy){readTask=await officeReadTick(c.env.DB,result.lease,readReport);if(!readTask){await maybeQueueOfficeDirectIntake(c.env.DB,result.lease);await maybeQueueOfficeAutoArchive(c.env.DB,result.lease,Date.now(),(binding,ready)=>requireIsnetDriveScope(c,d.tenant,binding,ready));const intake=await getOfficeIntakeJob(c.env.DB,d.tenant);if(!["QUEUED","RUNNING"].includes(intake?.state||""))await maybeQueueOfficeScheduledRead(c.env.DB,d.tenant,await getOfficeArchiveJob(c.env.DB,d.tenant),Date.now(),result.lease,true,intake?.autoPaused===true)}}}}catch(e){const code=e instanceof Error?e.message:"";console.info(JSON.stringify({event:"ISNET_OFFICE_TICK",phase:"READ_OR_ARCHIVE_STORAGE_FAILED",code:/^[A-Z_]{3,70}$/.test(code)?code:"OFFICE_STORAGE_UNAVAILABLE"}))}}
+   // Preparation is read-only with respect to the provider; never returns sendEnabled.
+   if(result.lease&&prepareProtocol===1&&!readReport){
+    try{const preparationTask=await nextOperatorLivePreparation(c.env.DB,c.env.FILES,result.lease);if(preparationTask)return c.json({ok:true,data:{...result,preparationTask,readTask:null,archiveTask:null,providerAuthorized:false,sendEnabled:false,pollAfterMs:1000}})}catch{/* Failed preparation leaves the existing read service available. */}
+   }
+   if(result.lease&&reconcileProtocol===1&&!readReport){
+    try{const archiveTask=await nextLiveReconcileTask(c.env.DB,c.env.FILES,result.lease);if(archiveTask)return c.json({ok:true,data:{...result,readTask:null,archiveTask,providerAuthorized:false,sendEnabled:false,pollAfterMs:1000}})}catch{/* No resubmit or fallback write on a failed reconciliation. */}
+   }
+   let readTask=null,archiveTask=null,archiveBusy=false;if(result.lease&&readProtocol===1){try{const a=await officeArchiveTick(c.env.DB,result.lease);archiveTask=a.task;archiveBusy=a.busy;if(!archiveBusy){const direct=await officeIntakeTick(c.env.DB,result.lease);archiveTask=direct.task;archiveBusy=direct.busy;if(!archiveBusy){readTask=await officeReadTick(c.env.DB,result.lease,readReport);if(!readTask){await maybeQueueOfficeDirectIntake(c.env.DB,result.lease);await maybeQueueOfficeAutoArchive(c.env.DB,result.lease,Date.now(),(binding,ready)=>requireIsnetDriveScope(c,d.tenant,binding,ready));const intake=await getOfficeIntakeJob(c.env.DB,d.tenant);if(!["QUEUED","RUNNING"].includes(intake?.state||""))await maybeQueueOfficeScheduledRead(c.env.DB,d.tenant,await getOfficeArchiveJob(c.env.DB,d.tenant),Date.now(),result.lease,true,intake?.autoPaused===true&&!canResumeNewPeriod(await getOfficeAutomation(c.env.DB,d.tenant),intake))}}}}catch(e){const code=e instanceof Error?e.message:"";console.info(JSON.stringify({event:"ISNET_OFFICE_TICK",phase:"READ_OR_ARCHIVE_STORAGE_FAILED",code:/^[A-Z_]{3,70}$/.test(code)?code:"OFFICE_STORAGE_UNAVAILABLE"}))}}
    // Only the verified idle leader can advance an existing read-only proof.
    // It cannot initiate a repair or financial movement. It may resume only an
    // already owner-approved, immutable repair plan under its existing fence.
@@ -88,7 +97,7 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
    const row=await c.env.DB.prepare("SELECT data FROM json_store WHERE id=? AND scope=? AND main_company_slug=?").bind(officeLeaseKey(d.tenant),OFFICE_LEASE_SCOPE,d.tenant).first<{data:string}>();
    const lease=JSON.parse(row?.data||"null") as OfficeFence|null;
    if(!lease||lease.tenant!==d.tenant||lease.deviceId!==d.deviceId||lease.instanceId!==d.instanceId||lease.expiresAt<=Date.now())return c.json(error("OFFICE_LEASE_EXPIRED"),409);
-   const data=await grantQueuedLiveSend(c.env.DB,c.env.FILES,d,lease,b.draftId,b.binding);
+   const data=await grantQueuedLiveSend(c.env.DB,c.env.FILES,d,lease,b.draftId,b.binding,async asset=>(await readFileHubAssetForMail(c,d.tenant,asset,8*1024*1024)).bytes);
    return c.json({ok:true,data});
   }catch{return c.json(error("LIVE_GRANT_REVIEW_REQUIRED"),409)}
  });
@@ -98,6 +107,11 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
   // A previously dispatched claim may settle even when the adapter was paused or
   // the leader lease expired. This route cannot dispatch any document.
   try{const b=await nativeBody(c),status=await settleQueuedLiveSend(c.env.DB,c.env.FILES,d,b.draftId,b.claimId,b.receipt);return c.json({ok:true,data:{status,finalStatusVerified:false}})}catch{return c.json(error("LIVE_SETTLE_REVIEW_REQUIRED"),409)}
+ });
+ app.post(OFFICE_PREPARATION_RECEIPT_PATH,async c=>{
+  c.header("Cache-Control","no-store");
+  let d;try{d=await nativeDevice(c)}catch{return c.json(error("OFFICE_DEVICE_DENIED"),403)}
+  try{const b=await nativeBody(c),enabled=await selections(c,d.tenant);if(enabled.selected.ISNET!==true||enabled.enabled.ISNET!==true)return c.json(error("ISNET_ADAPTER_INACTIVE"),409);const data=await settleOperatorLivePreparation(c.env.DB,c.env.FILES,d,b);return c.json({ok:true,data})}catch{return c.json(error("LIVE_PREP_RECEIPT_REVIEW_REQUIRED"),409)}
  });
  app.get("/api/isnet/office/send-status",async c=>{
   c.header("Cache-Control","no-store");
@@ -261,7 +275,12 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
    try{while(true){const part=await reader.read();if(part.done)break;size+=part.value.byteLength;if(size>limit){await reader.cancel();return c.json(error("ARCHIVE_FILE_TOO_LARGE"),413)}chunks.push(part.value)}}finally{reader.releaseLock()}
    const bytes=new Uint8Array(size);let off=0;for(const p of chunks){bytes.set(p,off);off+=p.length}
    const form=await new Response(bytes,{headers:{"Content-Type":ct}}).formData();
-   for(const k of ["jobId","source","ettn","fence","result","xml","pdf","pdfState","errorCode"])if(form.getAll(k).length>1)return c.json(error("ARCHIVE_FORM_INVALID"),400);
+   for(const k of ["jobId","source","ettn","fence","result","xml","pdf","pdfState","errorCode","providerStatus","providerDetailStatus","archiveApprovalStatus","archiveReportStatus","archiveSendingStatus","archiveCanceled","archiveContested","qrText","qrPdfSha256"])if(form.getAll(k).length>1)return c.json(error("ARCHIVE_FORM_INVALID"),400);
+   if(await isLiveReconcileTask(c.env.DB,d.tenant,form.get("jobId"))){
+    const result=await acceptLiveReconcileOriginal(c.env.DB,c.env.FILES,lease,form,input=>ingestVerifiedOfficeEBelge(c,d.tenant,input),Date.now(),async asset=>(await readFileHubAssetForMail(c,d.tenant,asset,8*1024*1024)).bytes);
+    if(result.state==="COMPLETE"&&result.canonicalPdf&&result.documentId)c.executionCtx.waitUntil(processLiveDocumentArchive(c,d.tenant,result.documentId).catch(()=>{}));
+    return c.json({ok:true,data:{job:{state:result.state}}});
+   }
    const job=await isOfficeIntakeTask(c.env.DB,d.tenant,form.get("jobId"))?await acceptOfficeIntakeDocument(c.env.DB,lease,form,input=>ingestVerifiedOfficeEBelge(c,d.tenant,input)):await acceptOfficeArchiveDocument(c,lease,form);
    return c.json({ok:true,data:{job}});
   }catch{return c.json(error("ARCHIVE_REVIEW_REQUIRED"),409)}
@@ -283,11 +302,11 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
   const user=await getAuthenticatedUser(c);let body:any;try{body=await c.req.json()}catch{return c.json(error("BODY_INVALID"),400)}
   const tenants=accountingTenantCandidates(c.req.query("mainCompanySlug")||"",c.req.header("X-KYERP-Tenant-Slug")||"",body||{});
   if(tenants.length!==1||!user||!accountingTenantReadAllowed(user,tenants[0]!)||!accountingAccess(user,"PUT",c.req.path)||!accountingAccess(user,"POST","/api/isnet/office/read-job")||!accountingAccess(user,"POST","/api/isnet/office/archive-job"))return c.json(error("FORBIDDEN"),403);
-  if(typeof body?.enabled!=="boolean"||typeof body?.autoArchive!=="boolean"||(!body.enabled&&body.autoArchive))return c.json(error("AUTOMATION_INVALID"),400);
+  if(typeof body?.enabled!=="boolean"||typeof body?.autoArchive!=="boolean"||(!body.enabled&&body.autoArchive)||(body.startDate!==undefined&&typeof body.startDate!=="string"))return c.json(error("AUTOMATION_INVALID"),400);
   const tenant=tenants[0]!;
   try{const selected=await selections(c,tenant);if(body.enabled&&(selected.selected.ISNET!==true||selected.enabled.ISNET!==true))return c.json(error("ISNET_ADAPTER_INACTIVE"),409);
-   return c.json({ok:true,data:{mainCompanySlug:tenant,automation:{...await saveOfficeAutomation(c.env.DB,tenant,{enabled:body.enabled,autoArchive:body.autoArchive}),policy:OFFICE_AUTOMATION_POLICY}}})
-  }catch{return c.json(error("OFFICE_AUTOMATION_UNAVAILABLE"),503)}
+   return c.json({ok:true,data:{mainCompanySlug:tenant,automation:{...await saveOfficeAutomation(c.env.DB,tenant,{enabled:body.enabled,autoArchive:body.autoArchive,...(body.startDate!==undefined?{startDate:body.startDate}:{})}),policy:OFFICE_AUTOMATION_POLICY}}})
+  }catch(e){const code=(e as Error).message;if(["DATE_INVALID","AUTOMATION_START_BUSY"].includes(code))return c.json(error(code),409);return c.json(error("OFFICE_AUTOMATION_UNAVAILABLE"),503)}
  });
  app.get("/api/isnet/office/read-job",async c=>{
   c.header("Cache-Control","no-store");
@@ -305,13 +324,14 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
    const enabled=await selections(c,tenant);if(enabled.selected.ISNET!==true||enabled.enabled.ISNET!==true)return c.json(error("ISNET_ADAPTER_INACTIVE"),409);
    const status=await officeStatus(c.env.DB,tenant,officeRegistry(c.env.ISNET_OFFICE_REGISTRY_JSON));
    if(!status.configured||!status.devices.some(d=>d.online&&d.role==="LEADER"&&d.readProtocol===1))return c.json({ok:false,error:{code:"OFFICE_NOT_READY",message:"Yeni belge protokolünü destekleyen yetkili ofis cihazı bağlı değil; sorgu başlatılmadı."}},409);
-   const autoArchive=body?.autoArchive===true;
+   const autoArchive=body?.autoArchive===true,intakeCanary=body?.intakeCanary===true;
+   if(intakeCanary&&(!autoArchive||!Array.isArray(body?.sources)||body.sources.length!==1||!["INVOICE_IN","DISPATCH_IN"].includes(body.sources[0])))return c.json(error("INTAKE_CANARY_INVALID"),400);
    if(autoArchive&&!accountingAccess(user,"POST","/api/isnet/office/archive-job"))return c.json(error("FORBIDDEN"),403);
    const intake=await getOfficeIntakeJob(c.env.DB,tenant);if(intake&&["QUEUED","RUNNING"].includes(intake.state))return c.json(error("INTAKE_JOB_ALREADY_RUNNING"),409);
    const previous=await getOfficeArchiveJob(c.env.DB,tenant);if(previous&&["QUEUED","RUNNING"].includes(previous.state))return c.json(error("ARCHIVE_JOB_ALREADY_RUNNING"),409);
    const current=await getOfficeReadJob(c.env.DB,tenant);if(current?.state==="COMPLETE"&&current.autoArchiveState==="WAITING"&&Date.now()-current.updatedAt<30*60*1000)return c.json(error("ARCHIVE_JOB_ALREADY_RUNNING"),409);
-   const job=await queueOfficeReadJob(c.env.DB,tenant,{from:body?.from,to:body?.to,sources:body?.sources,autoArchive,directIntake:autoArchive});return c.json({ok:true,data:{mainCompanySlug:tenant,job}},202);
-  }catch(e){const code=(e as Error).message;const messages:Record<string,string>={DATE_INVALID:"Tarih geçersiz.",DATE_RANGE_MAX_31_DAYS:"En fazla 31 gün seçin.",SOURCE_INVALID:"Belge türü geçersiz.",COMPANY_TAX_REQUIRED:"Ana firma vergi kimliği eksik.",READ_JOB_ALREADY_RUNNING:"Bu firma için devam eden bir sorgu var."};return c.json({ok:false,error:{code:messages[code]?code:"OFFICE_READ_UNAVAILABLE",message:messages[code]||"Sorgu başlatılamadı."}},messages[code]?409:503)}
+   const job=await queueOfficeReadJob(c.env.DB,tenant,{from:body?.from,to:body?.to,sources:body?.sources,autoArchive,directIntake:autoArchive,intakeCanary});return c.json({ok:true,data:{mainCompanySlug:tenant,job}},202);
+  }catch(e){const code=(e as Error).message;const messages:Record<string,string>={DATE_INVALID:"Tarih geçersiz.",DATE_BEFORE_SYSTEM_START:"Entegrasyon başlangıç tarihinden önce sorgu veya aktarım yapılamaz.",DATE_RANGE_MAX_31_DAYS:"En fazla 31 gün seçin.",SOURCE_INVALID:"Belge türü geçersiz.",COMPANY_TAX_REQUIRED:"Ana firma vergi kimliği eksik.",READ_JOB_ALREADY_RUNNING:"Bu firma için devam eden bir sorgu var."};return c.json({ok:false,error:{code:messages[code]?code:"OFFICE_READ_UNAVAILABLE",message:messages[code]||"Sorgu başlatılamadı."}},messages[code]?409:503)}
  });
  app.get("/api/isnet/office/status",async c=>{
   c.header("Cache-Control","no-store");

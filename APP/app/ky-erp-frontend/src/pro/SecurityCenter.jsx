@@ -1,4 +1,5 @@
-import {useCallback,useEffect,useRef,useState} from "react";
+import {useCallback,useEffect,useMemo,useRef,useState} from "react";
+import {createSecurityRefreshQueue} from "./securityRefreshQueue.js";
 import {Search,ChevronLeft,ChevronRight,Send,ShieldCheck,RefreshCw,LockKeyhole,KeyRound,MonitorSmartphone,Activity,History,NotebookPen,MessageCircle} from "lucide-react";
 import {decideTrustedApproval,decideTrustedSecurityAction,getSignedSecurityResponse,getTrustedDevice,unlockTrustedDevice,closeTrustedSession} from "./securityDevice";
 
@@ -17,19 +18,22 @@ export default function SecurityCenter(){
  const [peerSearch,setPeerSearch]=useState(""),[notesError,setNotesError]=useState(""),[peersError,setPeersError]=useState(""),[messagesError,setMessagesError]=useState(""),[messagesLoading,setMessagesLoading]=useState(false),[lastChecked,setLastChecked]=useState(null);
  const [companyFilter,setCompanyFilter]=useState(""),[logSearch,setLogSearch]=useState("");
  const [aiReview,setAiReview]=useState(null),[aiError,setAiError]=useState(""),[aiBusy,setAiBusy]=useState(false);
- const messageRequest=useRef(0),refreshLock=useRef(false),filterRef=useRef("");
+ const messageRequest=useRef(0),controlRequest=useRef(0),filterRef=useRef(""),busyRef=useRef(false);
+ useEffect(()=>{busyRef.current=busy},[busy]);
  const loadControl=useCallback(async(slug)=>{
-   const data=await getSignedSecurityResponse("/auth/push/device/control-center"+(slug?"?companySlug="+encodeURIComponent(slug):""));
-   if(slug&&data.companySlug!==slug)throw new Error("Seçili firma kapsamı doğrulanamadı.");
-   if(filterRef.current===slug){setControl(data);setControlError("")}
+   const request=++controlRequest.current;
+   const current=()=>request===controlRequest.current&&filterRef.current===slug;
+   try{
+     const data=await getSignedSecurityResponse("/auth/push/device/control-center"+(slug?"?companySlug="+encodeURIComponent(slug):""));
+     if(slug&&data.companySlug!==slug)throw new Error("Seçili firma kapsamı doğrulanamadı.");
+     if(current()){setControl(data);setControlError("")}
+   }catch(error){if(current()){setControl(null);setControlError(error?.message||"Güvenlik kapsamı doğrulanamadı.")}}
  },[]);
- const refresh=useCallback(async()=>{
-   if(refreshLock.current)return;
-   refreshLock.current=true;
+ const refreshOnce=useCallback(async()=>{
    try{
      const stored=await getTrustedDevice();
      setDevice(stored);
-     if(!stored?.deviceId||!stored?.signingPrivateKey){messageRequest.current++;setSelectedPeer(null);setMessages([]);setNotes([]);setPeers([]);setPending([]);setCritical([]);setPendingReady(false);setControl(null);setStatus("Bu telefon henüz güvenilir cihaz olarak kayıtlı değil.");return}
+     if(!stored?.deviceId||!stored?.signingPrivateKey){controlRequest.current++;messageRequest.current++;setSelectedPeer(null);setMessages([]);setNotes([]);setPeers([]);setPending([]);setCritical([]);setPendingReady(false);setControl(null);setStatus("Bu telefon henüz güvenilir cihaz olarak kayıtlı değil.");return}
      const [loginResult,criticalResult]=await Promise.allSettled([
        getSignedSecurityResponse("/auth/push/device/pending"),
        getSignedSecurityResponse("/auth/security-actions/device/pending")
@@ -39,28 +43,35 @@ export default function SecurityCenter(){
      setPending(Array.isArray(loginResult.value.items)?loginResult.value.items:[]);
      setCritical(criticalResult.status==="fulfilled"&&Array.isArray(criticalResult.value.items)?criticalResult.value.items:[]);
      setCriticalError(criticalResult.status==="rejected"?(criticalResult.reason?.message||"Kritik işlem kuyruğu kontrol edilemedi."):"");
-     const slug=filterRef.current;
-     try{await loadControl(slug)}catch(error){if(filterRef.current===slug){setControl(null);setControlError(error?.message||"Güvenlik kapsamı doğrulanamadı.")}}
-     try{const data=await getSignedSecurityResponse("/auth/push/device/workspace/notes");setNotes(Array.isArray(data.items)?data.items:[]);setNotesError("")}catch{setNotes([]);setNotesError("Notlar doğrulanamadı. Yeniden deneyin.")}
-     try{const data=await getSignedSecurityResponse("/auth/push/device/workspace/chat/users");setPeers(Array.isArray(data.items)?data.items:[]);setPeersError("")}catch{setPeers([]);setPeersError("Kullanıcı listesi doğrulanamadı. Yeniden deneyin.")}
      setLastChecked(new Date());
-   }catch(error){messageRequest.current++;setSelectedPeer(null);setMessages([]);setNotes([]);setPeers([]);setPending([]);setCritical([]);setPendingReady(false);setControl(null);setStatus(error?.message||"Güvenlik bilgisi alınamadı.")}
-   finally{refreshLock.current=false}
+     // The signed approval queues are displayed before optional workspace reads.
+     const slug=filterRef.current;
+     await Promise.all([
+       loadControl(slug),
+       getSignedSecurityResponse("/auth/push/device/workspace/notes").then(data=>{setNotes(Array.isArray(data.items)?data.items:[]);setNotesError("")},()=>{setNotes([]);setNotesError("Notlar doğrulanamadı. Yeniden deneyin.")}),
+       getSignedSecurityResponse("/auth/push/device/workspace/chat/users").then(data=>{setPeers(Array.isArray(data.items)?data.items:[]);setPeersError("")},()=>{setPeers([]);setPeersError("Kullanıcı listesi doğrulanamadı. Yeniden deneyin.")}),
+     ]);
+   }catch(error){controlRequest.current++;messageRequest.current++;setSelectedPeer(null);setMessages([]);setNotes([]);setPeers([]);setPending([]);setCritical([]);setPendingReady(false);setControl(null);setStatus(error?.message||"Güvenlik bilgisi alınamadı.")}
  },[loadControl]);
+ const refreshQueue=useMemo(()=>createSecurityRefreshQueue(refreshOnce),[refreshOnce]);
+ const refresh=useCallback(()=>refreshQueue.request(),[refreshQueue]);
  const chooseCompany=async(slug)=>{
    filterRef.current=slug;setCompanyFilter(slug);setControlError("");setAiReview(null);setAiError("");
    setControl(prev=>prev?{...prev,companySlug:slug,summary:null,review:null,sessions:null,devices:null,activity:null,audit:null}:null);
-   try{await loadControl(slug)}catch(error){if(filterRef.current===slug)setControlError(error?.message||"Firma kayıtları alınamadı.")}
+   await loadControl(slug);
  };
  useEffect(()=>{
    refresh();
-   const timer=setInterval(()=>{if(document.visibilityState==="visible"&&!busy)refresh()},20000);
+   const timer=setInterval(()=>{if(document.visibilityState==="visible"&&!busyRef.current&&!refreshQueue.isRunning())refresh()},20000);
    const onFocus=()=>refresh();
-   const onPush=event=>{if(event.data?.type==="KYERP_SECURITY_PUSH_WAKE")refresh();if(event.data?.type==="KYERP_SECURITY_OPEN_APPROVAL"){setSection("approvals");refresh()}};
+   const onVisible=()=>{if(document.visibilityState==="visible")refresh()};
+   const onPush=event=>{if(["KYERP_SECURITY_PUSH_WAKE","KYERP_SECURITY_PENDING_WAKE"].includes(event.data?.type))refresh();if(event.data?.type==="KYERP_SECURITY_OPEN_APPROVAL"){setSection("approvals");refresh()}};
    window.addEventListener("focus",onFocus);
+   window.addEventListener("online",onFocus);
+   document.addEventListener("visibilitychange",onVisible);
    navigator.serviceWorker?.addEventListener?.("message",onPush);
-   return()=>{clearInterval(timer);window.removeEventListener("focus",onFocus);navigator.serviceWorker?.removeEventListener?.("message",onPush)};
- },[busy,refresh]);
+   return()=>{clearInterval(timer);window.removeEventListener("focus",onFocus);window.removeEventListener("online",onFocus);document.removeEventListener("visibilitychange",onVisible);navigator.serviceWorker?.removeEventListener?.("message",onPush)};
+ },[refresh,refreshQueue]);
  useEffect(()=>{if(!code)return;const wait=setTimeout(()=>{if(Date.parse(code.expiresAt)<=Date.now())setCode(null)},Math.max(0,Date.parse(code.expiresAt)-Date.now()));return()=>clearTimeout(wait)},[code]);
  const decision=async(item,value)=>{
    if(busy)return;

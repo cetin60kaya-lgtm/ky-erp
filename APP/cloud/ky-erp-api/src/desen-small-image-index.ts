@@ -1,3 +1,4 @@
+import {hasDtfImageSuffix} from "./desen-dtf-image-hint.ts";
 import {verifiedDesignImageSignature} from "./desen-source-health-core.ts";
 import {selectCloudModelBinding} from "./file-hub-cloud-model-binding.ts";
 import {viewerRealModelSql} from "./desen-viewer-catalog-scope.ts";
@@ -26,7 +27,7 @@ const fields="a.id,a.file_name,a.extension,l.provider_file_id,l.provider_modifie
 async function allowedSmallImageSources(db:any,slug:string,rows:any[]){
  const ids=[...new Set(rows.map(r=>r.storage_connection_id).filter(Boolean))];if(!ids.length)return [];
  const bindings=(await db.prepare("SELECT storage_connection_id,module_code,purpose_code,root_path FROM file_hub_bindings WHERE main_company_slug=? AND module_code='DESEN' AND read_enabled=1 AND sync_enabled=1 AND storage_connection_id IN ("+ids.map(()=>"?").join(",")+")").bind(slug,...ids).all()).results||[];
- return rows.filter(r=>selectCloudModelBinding(bindings.filter((b:any)=>b.storage_connection_id===r.storage_connection_id),r.relative_path,r.file_name)?.purpose_code==="MODEL_IMAGE");
+ return rows.filter(r=>!hasDtfImageSuffix(r.file_name)&&selectCloudModelBinding(bindings.filter((b:any)=>b.storage_connection_id===r.storage_connection_id),r.relative_path,r.file_name)?.purpose_code==="MODEL_IMAGE");
 }
 export async function currentSmallImageSource(db:any,slug:string,id:string){
  const rows=(await db.prepare("SELECT "+fields+sourceFrom+sourceWhere+" AND a.id=? LIMIT 2").bind(slug,id).all()).results||[];const r=rows[0];

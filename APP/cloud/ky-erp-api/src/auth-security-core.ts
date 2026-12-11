@@ -316,6 +316,41 @@ export async function securityPushPublicKey(c: any) {
   return text((await ensureVapidKeyPair(c)).publicKey);
 }
 
+// Push delivery is advisory, never a device enrollment or authorization write.
+// A delayed response must not overwrite a revoked device or rotated subscription.
+export async function recordSecurityPushOutcome(c: any, sentDevice: AnyRow, reachable: boolean, error: string, gone: boolean) {
+  const stored = await c.env.DB.prepare(
+    "SELECT id,data FROM json_store WHERE scope=? AND file_name=? ORDER BY updated_at DESC,id DESC LIMIT 1",
+  ).bind(AUTH_SECURITY_SCOPES.DEVICE, text(sentDevice.id)).first<AnyRow>();
+  if (!stored) return;
+  const current = normalizeSecurityDevice(objectOf(stored.data));
+  if (trustedDeviceIsRetired(current) || current.isActive === false ||
+      text(current.deviceTokenHash) !== text(sentDevice.deviceTokenHash) ||
+      pushEndpointOf(current) !== pushEndpointOf(sentDevice)) return;
+  const timestamp = nowIso();
+  const invalidAt = reachable ? "" : gone ? timestamp : text(current.pushInvalidAt);
+  const next = {
+    ...current,
+    ...(gone && current.securityApp !== true ? { isActive: false } : {}),
+    pushReachable: reachable,
+    pushInvalidAt: invalidAt,
+    ...(reachable ? { lastPushAt: timestamp } : {}),
+    lastError: error,
+    updatedAt: timestamp,
+    pushChannel: {
+      ...current.pushChannel,
+      reachable,
+      invalidAt,
+      ...(reachable ? { lastPushAt: timestamp } : {}),
+      lastError: error,
+    },
+  };
+  // Compare-and-swap against the exact row read. No retry with stale device data.
+  await c.env.DB.prepare(
+    "UPDATE json_store SET data=?,updated_at=? WHERE id=? AND scope=? AND data=?",
+  ).bind(JSON.stringify(next), timestamp, stored.id, AUTH_SECURITY_SCOPES.DEVICE, stored.data).run();
+}
+
 export async function sendSecurityWake(c: any, deviceValue: AnyRow) {
   const device = normalizeSecurityDevice(deviceValue);
   const endpoint = pushEndpointOf(device);
@@ -344,55 +379,19 @@ export async function sendSecurityWake(c: any, deviceValue: AnyRow) {
     ));
     const response = await fetch(endpoint, {
       method: "POST",
+      signal: AbortSignal.timeout(5000),
       headers: {
         TTL: "60",
         Urgency: "high",
         Authorization: `vapid t=${input}.${base64Url(signature)}, k=${pair.publicKey}`,
       },
     });
-    const timestamp = nowIso();
-    if (!response.ok) {
-      const gone = response.status === 404 || response.status === 410;
-      await saveSecurityDevice(c, {
-        ...device,
-        // Transport can expire without revoking the trusted device identity.
-        isActive: device.securityApp === true ? true : (gone ? false : device.isActive !== false),
-        pushReachable: false,
-        pushInvalidAt: gone ? timestamp : text(device.pushInvalidAt),
-        lastError: `HTTP ${response.status}`,
-        pushChannel: {
-          ...device.pushChannel,
-          endpoint,
-          reachable: false,
-          invalidAt: gone ? timestamp : text(device.pushChannel?.invalidAt),
-          lastError: `HTTP ${response.status}`,
-        },
-      });
-      return false;
-    }
-    await saveSecurityDevice(c, {
-      ...device,
-      pushReachable: true,
-      pushInvalidAt: "",
-      lastPushAt: timestamp,
-      lastError: "",
-      pushChannel: {
-        ...device.pushChannel,
-        endpoint,
-        reachable: true,
-        invalidAt: "",
-        lastPushAt: timestamp,
-        lastError: "",
-      },
-    });
-    return true;
+    await recordSecurityPushOutcome(c, device, response.ok, response.ok ? "" : `HTTP ${response.status}`, [404, 410].includes(response.status));
+    return response.ok;
   } catch (error) {
-    const message = error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300);
-    await saveSecurityDevice(c, {
-      ...device,
-      lastError: message,
-      pushChannel: { ...device.pushChannel, endpoint, reachable: false, lastError: message },
-    });
+    // Never persist raw provider exceptions or private endpoint URLs.
+    const message = error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name) ? "PUSH_TIMEOUT" : "PUSH_TRANSPORT_ERROR";
+    await recordSecurityPushOutcome(c, device, false, message, false).catch(() => {});
     return false;
   }
 }

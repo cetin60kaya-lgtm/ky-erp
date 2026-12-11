@@ -1,5 +1,5 @@
 import test from "node:test";import assert from "node:assert/strict";import {DatabaseSync} from "node:sqlite";
-import {queueOfficeReadJob,getOfficeReadJob,officeReadTick,validateOfficeReadRange,completedOfficeReadManifest,getOfficeAutoArchiveCandidate,settleOfficeAutoArchive,getOfficeAutomation,saveOfficeAutomation,maybeQueueOfficeScheduledRead,officeAutomationRange,resumePartialOfficeRead,officeAutomationWeekday,OFFICE_AUTOMATION_POLICY} from "./isnet-office-read-jobs.ts";
+import {canResumeNewPeriod,queueOfficeReadJob,getOfficeReadJob,officeReadTick,validateOfficeReadRange,completedOfficeReadManifest,getOfficeAutoArchiveCandidate,settleOfficeAutoArchive,getOfficeAutomation,saveOfficeAutomation,maybeQueueOfficeScheduledRead,officeAutomationRange,resumePartialOfficeRead,officeAutomationWeekday,OFFICE_AUTOMATION_POLICY} from "./isnet-office-read-jobs.ts";
 import {getOfficeIntakeJob,queueOfficeIntakeJob,officeIntakeTick,acceptOfficeIntakeDocument,maybeQueueOfficeDirectIntake} from "./isnet-office-intake-jobs.ts";
 import {authorizeOfficeDevice,heartbeatOfficeDevice,officeRegistry} from "./isnet-office-coordinator.ts";
 class DB{sql=new DatabaseSync(":memory:");constructor(){this.sql.exec("CREATE TABLE json_store(id TEXT PRIMARY KEY,scope TEXT,main_company_slug TEXT,file_name TEXT,data TEXT,created_at TEXT,updated_at TEXT); CREATE TABLE main_companies(slug TEXT,tax_number TEXT,is_active INTEGER); INSERT INTO main_companies VALUES('firm-a','1234567890',1),('firm-b','2345678901',1); CREATE TABLE accounting_documents(main_company_slug TEXT,uuid TEXT,direction TEXT,document_type TEXT,deleted_at TEXT,xml_file_asset_id TEXT,pdf_file_asset_id TEXT,posted_at TEXT);");}prepare(q:string){return{bind:(...a:any[])=>({run:async()=>({meta:{changes:this.sql.prepare(q).run(...a).changes}}),first:async()=>this.sql.prepare(q).get(...a)||null,all:async()=>({results:this.sql.prepare(q).all(...a)})})}}}
@@ -164,4 +164,111 @@ test("legacy all-failure receipt is paused and no invented success",async()=>{
  const {db,sql,now}=await fixture();
  sql.prepare("INSERT INTO json_store VALUES(?,?,?,?,?,?,?)").run("ISNET_OFFICE_INTAKE_V1:firm-a","ISNET_OFFICE_INTAKE_V1","firm-a","old",JSON.stringify({state:"REVIEW_REQUIRED",entries:[{}, {}, {}],cursor:3,registered:0,existing:0,failed:3,pdf:0,pdfPending:0,failureCodes:{DOCUMENT_READ_FAILED:3},updatedAt:now}),"old","old");
  const result=(await getOfficeIntakeJob(db,"firm-a",now))!;assert.equal(result.autoPaused,true);assert.equal(result.preflightVerified,false);assert.equal(result.remaining,0);
+});
+
+test("scheduler preserves completed manifest through handoff TTL, then allows fresh read",async()=>{
+ const {db,sql}=await fixture();
+ const now=Date.parse("2026-12-10T08:00:00Z");
+ await saveOfficeAutomation(db,"firm-a",{enabled:true,autoArchive:true},now);
+ const first=await maybeQueueOfficeScheduledRead(db,"firm-a",null,now);assert.ok(first);
+ sql.prepare("UPDATE json_store SET data=json_set(data,'$.state','COMPLETE','$.autoArchiveState','WAITING','$.updatedAt',?) WHERE scope='ISNET_OFFICE_READ_V1'").run(now);
+ const snapshot=sql.prepare("SELECT data FROM json_store WHERE scope='ISNET_OFFICE_READ_V1'").get()!.data;
+ for(const offset of [20*60000,25*60000,30*60000]){
+  assert.equal(await maybeQueueOfficeScheduledRead(db,"firm-a",null,now+offset),null);
+  assert.equal(sql.prepare("SELECT data FROM json_store WHERE scope='ISNET_OFFICE_READ_V1'").get()!.data,snapshot);
+ }
+ const fresh=await maybeQueueOfficeScheduledRead(db,"firm-a",null,now+30*60000+1);
+ assert.ok(fresh);assert.notEqual(fresh.id,first.id);assert.equal(fresh.state,"QUEUED");
+});
+test("concurrent automatic ticks preserve the single winning job without throwing",async()=>{
+ const {db}=await fixture(),now=Date.parse("2026-12-10T08:00:00Z");
+ await saveOfficeAutomation(db,"firm-a",{enabled:true,autoArchive:true},now);
+ const results=await Promise.all([maybeQueueOfficeScheduledRead(db,"firm-a",null,now),maybeQueueOfficeScheduledRead(db,"firm-a",null,now)]);
+ const winner=results.filter(x=>x!==null);assert.equal(winner.length,1);
+ assert.equal((await getOfficeReadJob(db,"firm-a",now))?.id,winner[0]?.id);
+});
+test("removed company tax stops the read with a durable review receipt",async()=>{
+ const {db,sql,lease,now}=await fixture();
+ await queueOfficeReadJob(db,"firm-a",{from:"2026-12-01",to:"2026-12-10",sources:["INVOICE_IN"]},now);
+ const task=(await officeReadTick(db,lease,null,now))!;assert.ok(task);
+ sql.prepare("UPDATE main_companies SET tax_number=NULL WHERE slug='firm-a'").run();
+ assert.equal(await officeReadTick(db,lease,{...task,ok:true,companyVerified:true},now),null);
+ const status=(await getOfficeReadJob(db,"firm-a",now))!;
+ assert.equal(status.state,"REVIEW_REQUIRED");assert.equal(status.error,"COMPANY_TAX_REQUIRED");
+ assert.equal(status.companyVerified,false);
+ await assert.rejects(()=>completedOfficeReadManifest(db,"firm-a",status.id,now),/READ_MANIFEST_REQUIRED/);
+ assert.equal(await officeReadTick(db,lease,null,now+1),null);
+});
+
+
+test("direct scheduler operates on weekends, rotates incoming before outgoing and preserves source failure isolation",async()=>{
+ const {db,sql}=await fixture(),start=Date.parse("2026-12-12T09:00:00Z"),interval=OFFICE_AUTOMATION_POLICY.directIntervalMinutes*60000;
+ await saveOfficeAutomation(db,"firm-a",{enabled:true,autoArchive:true},start);
+ const sequence=["INVOICE_IN","DISPATCH_IN","INVOICE_OUT","INVOICE_IN","DISPATCH_IN","DISPATCH_OUT","INVOICE_IN","DISPATCH_IN","ARCHIVE_OUT","INVOICE_IN"];
+ for(let i=0;i<sequence.length;i++){
+  const now=start+i*interval;
+  const job=await maybeQueueOfficeScheduledRead(db,"firm-a",null,now,undefined,true);assert.ok(job);assert.equal(job.counts.length,1);assert.equal(job.counts[0]?.source,sequence[i]);assert.equal(job.autoArchive,true);
+  assert.equal(await maybeQueueOfficeScheduledRead(db,"firm-a",null,now,undefined,true),null);
+  sql.prepare("UPDATE json_store SET data=json_set(data,'$.state',?,'$.autoArchiveState','NOTHING','$.updatedAt',?) WHERE scope='ISNET_OFFICE_READ_V1'").run(i===2?"REVIEW_REQUIRED":"COMPLETE",now);
+  assert.equal(await maybeQueueOfficeScheduledRead(db,"firm-a",null,now+interval-1,undefined,true),null);
+ }
+});
+test("direct automatic inbound source completes and queues intake before any outgoing search",async()=>{
+ const {db,lease,now}=await fixture();await saveOfficeAutomation(db,"firm-a",{enabled:true,autoArchive:true},now);
+ const job=await maybeQueueOfficeScheduledRead(db,"firm-a",null,now,lease,true);assert.ok(job);assert.deepEqual(job.counts.map(c=>c.source),["INVOICE_IN"]);
+ const company=(await officeReadTick(db,lease,null,now))!,page=(await officeReadTick(db,lease,{...company,ok:true,companyVerified:true},now))!;
+ assert.equal(page.source,"INVOICE_IN");await officeReadTick(db,lease,{...page,ok:true,total:1,ids:[crypto.randomUUID()]},now);
+ await maybeQueueOfficeDirectIntake(db,lease,now);const intake=await getOfficeIntakeJob(db,"firm-a",now);assert.equal(intake?.total,1);assert.equal(intake?.queryId,job.id);assert.equal((await officeIntakeTick(db,lease,now)).task?.source,"INVOICE_IN");
+});
+
+test("explicit incoming canary limits fresh manifest to one document, preserves other candidates and never changes automation",async()=>{
+ const {db,lease,now}=await fixture(),ids=[crypto.randomUUID(),crypto.randomUUID(),crypto.randomUUID()];
+ await saveOfficeAutomation(db,"firm-a",{enabled:true,autoArchive:false},now);
+ await assert.rejects(()=>queueOfficeReadJob(db,"firm-a",{from:"2026-12-01",to:"2026-12-10",sources:["INVOICE_OUT"],autoArchive:true,directIntake:true,intakeCanary:true},now),/INTAKE_CANARY_INVALID/);
+ await queueOfficeReadJob(db,"firm-a",{from:"2026-12-01",to:"2026-12-10",sources:["INVOICE_IN"],autoArchive:true,directIntake:true,intakeCanary:true},now);
+ const company=(await officeReadTick(db,lease,null,now))!,page=(await officeReadTick(db,lease,{...company,ok:true,companyVerified:true},now))!;
+ await officeReadTick(db,lease,{...page,ok:true,total:3,ids},now);
+ await maybeQueueOfficeDirectIntake(db,lease,now);
+ const j=(await getOfficeIntakeJob(db,"firm-a",now))!;assert.equal(j.canary,true);assert.equal(j.total,1);assert.equal(j.manifestTotal,3);
+ const task=(await officeIntakeTick(db,lease,now)).task!;assert.equal(task.ettn,ids[0]);
+ const form=new FormData();for(const k of ["jobId","source","ettn","fence"] as const)form.set(k,task[k]);form.set("result","FAILED");form.set("errorCode","WSDL_FIELD_ORDER_CHANGED");
+ const done=await acceptOfficeIntakeDocument(db,lease,form,async()=>{throw Error("unexpected write")},now);
+ assert.equal(done?.processed,1);assert.equal(done?.autoPaused,true);assert.equal(done?.haltReason,"WSDL_FIELD_ORDER_CHANGED");assert.equal((await officeIntakeTick(db,lease,now)).task,null);
+ assert.equal((await completedOfficeReadManifest(db,"firm-a",j.queryId,now)).entries.length,3);
+ assert.deepEqual(await getOfficeAutomation(db,"firm-a"),{enabled:true,autoArchive:false});
+ assert.equal(await getOfficeIntakeJob(db,"firm-b",now),null);
+});
+
+test("single-document canary completes only with verified XML and PDF; missing PDF keeps auto paused",async()=>{
+ for(const hasPdf of [true,false]){
+  const {db,lease,now}=await fixture(),id=crypto.randomUUID(),second=crypto.randomUUID();
+  await queueOfficeReadJob(db,"firm-a",{from:"2026-12-01",to:"2026-12-10",sources:["INVOICE_IN"],autoArchive:true,directIntake:true,intakeCanary:true},now);
+  const company=(await officeReadTick(db,lease,null,now))!,page=(await officeReadTick(db,lease,{...company,ok:true,companyVerified:true},now))!;
+  await officeReadTick(db,lease,{...page,ok:true,total:2,ids:[id,second]},now);await maybeQueueOfficeDirectIntake(db,lease,now);
+  const task=(await officeIntakeTick(db,lease,now)).task!,form=new FormData();
+  for(const k of ["jobId","source","ettn","fence"] as const)form.set(k,task[k]);form.set("result","OK");
+  const xml='<Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2" xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2" xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"><cbc:ID>ABC2026000000001</cbc:ID><cbc:UUID>'+id+'</cbc:UUID><cbc:IssueDate>2026-12-01</cbc:IssueDate><cac:AccountingCustomerParty><cac:Party><cac:PartyIdentification><cbc:ID schemeID="VKN">1234567890</cbc:ID></cac:PartyIdentification></cac:Party></cac:AccountingCustomerParty></Invoice>';
+  form.set("xml",new Blob([xml],{type:"application/xml"}),"original.xml");
+  let calls=0;const done=await acceptOfficeIntakeDocument(db,lease,form,async()=>{calls++;return {existing:false,pdf:hasPdf}},now);
+  assert.equal(calls,1);assert.equal(done?.state,hasPdf?"COMPLETE":"REVIEW_REQUIRED");assert.equal(done?.autoPaused,!hasPdf);assert.equal(done?.registered,1);assert.equal(done?.processed,1);assert.equal(done?.manifestTotal,2);assert.equal((await officeIntakeTick(db,lease,Date.now())).task,null);
+ }
+});
+
+ test("tenant takeover date persists, legacy automation updates preserve it, other tenants unaffected",async()=>{const{db}=await fixture();const now=Date.parse("2026-12-11T08:00:00Z");await saveOfficeAutomation(db,"firm-a",{enabled:true,autoArchive:false,startDate:"2026-12-01"},now);await saveOfficeAutomation(db,"firm-a",{enabled:true,autoArchive:true},now);assert.deepEqual(await getOfficeAutomation(db,"firm-a"),{enabled:true,autoArchive:true,startDate:"2026-12-01"});assert.deepEqual(await getOfficeAutomation(db,"firm-b"),{enabled:false,autoArchive:false});await assert.rejects(queueOfficeReadJob(db,"firm-a",{from:"2026-11-30",to:"2026-12-11"},now),/DATE_BEFORE_SYSTEM_START/);await assert.rejects(saveOfficeAutomation(db,"firm-a",{enabled:true,autoArchive:true,startDate:"2026-12-12"},now),/DATE_INVALID/);const job=await maybeQueueOfficeScheduledRead(db,"firm-a",null,now,undefined,true);assert.equal(job?.from,"2026-12-01");assert.equal(job?.to,"2026-12-11");assert.equal(job?.autoArchive,true);await assert.rejects(saveOfficeAutomation(db,"firm-a",{enabled:true,autoArchive:true,startDate:"2026-12-02"},now),/AUTOMATION_START_BUSY/);});
+ test("configured first month is fully included and subsequent windows remain bounded",()=>{assert.deepEqual(officeAutomationRange(Date.parse("2026-12-31T12:00:00Z"),"2026-12-01"),{from:"2026-12-01",to:"2026-12-31"});assert.deepEqual(officeAutomationRange(Date.parse("2027-01-15T12:00:00Z"),"2026-12-01"),{from:"2026-12-16",to:"2027-01-15"});});
+ test("only fully failed pre-start receipt without claim can permit a fresh period; new failure pauses",()=>{const config={enabled:true,autoArchive:true,startDate:"2026-12-01"};const old={from:"2026-11-30",state:"REVIEW_REQUIRED",registered:0,existing:0,failed:117,total:117,autoPaused:true,claimPending:false,error:"WSDL_FIELD_ORDER_CHANGED"};assert.equal(canResumeNewPeriod(config,old),true);for(const extra of [{from:"2026-12-01"},{claimPending:true},{registered:1},{error:"INTAKE_RESULT_UNCERTAIN"},{failed:1}])assert.equal(canResumeNewPeriod(config,{...old,...extra}),false);});
+
+test("takeover date permits expired archive recovery but blocks active recovery and unresolved claims",async()=>{
+ const {db,sql}=await fixture(),now=Date.parse("2026-12-11T08:00:00Z"),scope="ISNET_OFFICE_ARCHIVE_V1",id=scope+":firm-a",stamp=new Date(now).toISOString();
+ const expired={state:"REVIEW_REQUIRED",recovery:{state:"RUNNING",expiresAt:now}};
+ sql.prepare("INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) VALUES(?,?,?,?,?,?,?)").run(id,scope,"firm-a",id,JSON.stringify(expired),stamp,stamp);
+ const input={enabled:false,autoArchive:false,startDate:"2026-12-01"};
+ assert.equal((await saveOfficeAutomation(db,"firm-a",input,now)).startDate,"2026-12-01");
+ const set=(v:unknown)=>sql.prepare("UPDATE json_store SET data=? WHERE id=?").run(JSON.stringify(v),id);
+ for(const state of ["QUEUED","RUNNING"]){set({...expired,recovery:{state,expiresAt:now+1}});await assert.rejects(saveOfficeAutomation(db,"firm-a",{...input,startDate:"2026-12-02"},now),/AUTOMATION_START_BUSY/);}
+ set({...expired,claim:{id:"pending"}});await assert.rejects(saveOfficeAutomation(db,"firm-a",{...input,startDate:"2026-12-02"},now),/AUTOMATION_START_BUSY/);
+ assert.equal((await getOfficeAutomation(db,"firm-a")).startDate,"2026-12-01");
+ assert.equal((await saveOfficeAutomation(db,"firm-b",input,now)).startDate,"2026-12-01");
+ set(expired);assert.equal((await saveOfficeAutomation(db,"firm-a",{...input,startDate:"2026-12-02"},now)).startDate,"2026-12-02");
+ assert.equal(sql.prepare("SELECT data FROM json_store WHERE id=?").get(id)?.data,JSON.stringify(expired));
 });

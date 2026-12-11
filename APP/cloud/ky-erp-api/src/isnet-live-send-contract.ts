@@ -44,6 +44,7 @@ export async function prepareLiveProviderNumberedRequest(args:{profile:Profile;d
  const xml=new TextDecoder("utf-8",{fatal:true}).decode(bytes);
  if(/urn:kyerp:qa:never-send|UNSIGNED_TEST_ONLY|NOT FOR SENDING|GONDERILMEYECEK|GÖNDERİLMEYECEK|RESM[IİÎ] BELGE DEĞ[Iİ]LD[Iİ]R/i.test(xml))throw Error("LIVE_DRAFT_MARKER");
  const root:Node=parseSoapXml(xml);
+ if(root.children.some(n=>n.uri===B&&n.local==="ProfileID"&&n.text.trim()==="EARSIVFATURA"))throw Error("LIVE_ARCHIVE_SEPARATE_CONTRACT_REQUIRED");
  if(root.local!==i.root||root.uri!==U+i.root+"-2")throw Error("LIVE_UBL_KIND_MISMATCH");
  const ettn=scalar(one(root,B,"UUID")),localNumber=scalar(one(root,B,"ID"));
  if(!UUID.test(ettn)||ettn.toLowerCase()!==draft.ettn.toLowerCase()||!/^[A-Z0-9]{3}[0-9]{13}$/.test(localNumber))throw Error("LIVE_UBL_DOCUMENT_IDENTITY");

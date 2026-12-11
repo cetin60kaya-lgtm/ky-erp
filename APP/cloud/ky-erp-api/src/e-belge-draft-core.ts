@@ -17,10 +17,12 @@ export function normalizeDraft(value:unknown,kind:DraftKind) {
   if(!partyId)throw new Error("Kayıtlı cari seçin.");
   if(!["TRY","USD","EUR","GBP"].includes(currency))throw new Error("Desteklenmeyen para birimi.");
   const invoice=kind==="INVOICE";
+  const dueDate=invoice&&x.dueDate?date(x.dueDate):"";
+  if(dueDate&&dueDate<issueDate)throw Error("Vade tarihi belge tarihinden önce olamaz.");
   const scenario=clean(x.scenario,30);
   if(!(invoice?["TEMELFATURA","TICARIFATURA","EARSIVFATURA"]:["TEMELIRSALIYE"]).includes(scenario))throw new Error("Belge senaryosu geçersiz.");
   if(!Array.isArray(x.lines)||!x.lines.length||x.lines.length>200)throw new Error("1–200 belge kalemi gerekir.");
-  let net=0n,vat=0n;
+  let net=0n,vat=0n,withholding=0n;
   const sources=new Set<string>();
   const lines=x.lines.map((raw:Record<string,unknown>,i:number)=>{
     if(!raw||typeof raw!=="object")throw new Error("Geçersiz kalem.");
@@ -38,7 +40,15 @@ export function normalizeDraft(value:unknown,kind:DraftKind) {
     const gross=round(quantity*price,100000n);
     const lineNet=gross-round(gross*discount,10000n);
     const lineVat=round(lineNet*rate,10000n);
-    net+=lineNet;vat+=lineVat;
+    const tenths=String(raw.withholdingTenths??"").trim();
+    if(tenths!==""&&!/^[0-9]$/.test(tenths))throw new Error("Kısmi tevkifat payı 1–9/10 olmalıdır.");
+    const withholdingTenths=Number(tenths||0);
+    const taxReviewCode=clean(raw.taxReviewCode,10),taxReviewNote=clean(raw.taxReviewNote,500);
+    if(taxReviewCode&&!/^\d{3}$/.test(taxReviewCode))throw new Error("Vergi inceleme kodu üç haneli olmalıdır.");
+    if(!invoice&&(withholdingTenths||taxReviewCode||taxReviewNote))throw new Error("Vergi incelemesi yalnız fatura taslağı içindir.");
+    if(withholdingTenths&&(freeKind||lineVat<=0n))throw new Error("Tevkifat ön hesabı için pozitif KDV ve ücretli kalem gerekir.");
+    const withheld=round(lineVat*BigInt(withholdingTenths),10n);
+    withholding+=withheld;net+=lineNet;vat+=lineVat;
     const catalogId=clean(raw.catalogId,150);
     if(catalogId&&!/^(MODEL|PRODUCT|HISTORY):.+$/.test(catalogId))throw Error("Geçersiz katalog kimliği.");
     const sourceDocumentId=clean(raw.sourceDocumentId,100),sourceLineId=clean(raw.sourceLineId,100);
@@ -48,7 +58,7 @@ export function normalizeDraft(value:unknown,kind:DraftKind) {
       if(sources.has(key))throw Error("Aynı kaynak kalemi bir taslakta iki kez kullanılamaz.");
       sources.add(key);
     }
-    return {...(sourceLineId?{sourceDocumentId,sourceLineId}:{}),catalogId,description,unit,quantity:decimal(quantity,3),price:decimal(price,4),vatRate:decimal(rate,2),discountRate:decimal(discount,2),freeKind,note:clean(raw.note,500),net:decimal(lineNet,2),vat:decimal(lineVat,2)};
+    return {...(sourceLineId?{sourceDocumentId,sourceLineId}:{}),catalogId,description,unit,quantity:decimal(quantity,3),price:decimal(price,4),vatRate:decimal(rate,2),discountRate:decimal(discount,2),freeKind,note:clean(raw.note,500),net:decimal(lineNet,2),vat:decimal(lineVat,2),...(withholdingTenths?{withholdingTenths,withholdingEstimate:decimal(withheld,2)}:{}),...(taxReviewCode?{taxReviewCode}:{}),...(taxReviewNote?{taxReviewNote}:{})};
   });
   const deliveryAddress=clean(x.deliveryAddress,500),driver=clean(x.driver,160),plate=clean(x.plate,32),carrier=clean(x.carrier,160),dispatchDate=invoice?"":date(x.dispatchDate),dispatchTime=invoice?"":clean(x.dispatchTime,5);
   const transportMode=invoice?"":clean(x.transportMode,20)||"OWN",carrierTaxNo=invoice?"":clean(x.carrierTaxNo,20);
@@ -59,6 +69,10 @@ export function normalizeDraft(value:unknown,kind:DraftKind) {
   const warnings:string[]=[];
   if(invoice&&lines.some((l:typeof lines[number])=>l.freeKind))warnings.push("Bedelsiz kalemlerin vergi/istisna kabulü ayrı doğrulanmalıdır.");
   if(invoice&&lines.some((l:typeof lines[number])=>l.vatRate==="0.00"&&!l.freeKind))warnings.push("Sıfır KDV için yasal dayanak doğrulanmalıdır.");
+  if(invoice&&lines.some((l:typeof lines[number])=>l.price==="0.0000"&&!l.freeKind))warnings.push("Sıfır fiyatlı ücretli kalem için bedelsizlik ve vergi dayanağı incelenmelidir.");
+  if(invoice&&lines.some((l:typeof lines[number])=>l.discountRate==="100.00"))warnings.push("Tam iskonto için bedelsiz işlem ve vergi dayanağı incelenmelidir.");
+  if(invoice&&lines.some((l:typeof lines[number])=>l.withholdingTenths))warnings.push("Tevkifat tutarı yalnız ön hesaptır; alıcı, malzeme temini, güncel sınır, GİB kodu ve sağlayıcı kabulü doğrulanmadan gönderilemez.");
+  if(invoice&&lines.some((l:typeof lines[number])=>l.taxReviewCode||l.taxReviewNote))warnings.push("Vergi inceleme bilgisi kullanıcı beyanıdır; resmî vergi onayı değildir.");
   if(!invoice&&transportMode==="OWN"&&(!driver||!plate))warnings.push("Kendi araçla sevkte sürücü ve plaka doğrulanmalıdır.");
   if(!invoice&&transportMode==="CARRIER"&&(!carrier||!carrierTaxNo))warnings.push("Taşıyıcı firmanın unvanı ve 10 haneli VKN doğrulanmalıdır.");
   if(invoice&&currency!=="TRY")warnings.push("Döviz kuru ve yasal dönüşüm kontrolü tamamlanmalıdır.");
@@ -66,5 +80,5 @@ export function normalizeDraft(value:unknown,kind:DraftKind) {
   // capacity and identity are checked atomically in the draft write guard.
   const blockingWarnings=[...warnings],sourceReconciliationRequired=sources.size>0;
   if(sourceReconciliationRequired)warnings.push(invoice?"Kaynak irsaliyelerin resmî fatura mutabakatı doğrulanmadan gönderim yapılamaz.":"Gelen kaynak irsaliyenin resmî sevk mutabakatı doğrulanmadan gönderim yapılamaz.");
-  return {blockingWarnings,sourceReconciliationRequired,issueDate,partyId,currency,scenario,note:clean(x.note,2000),lines,deliveryAddress,driver,plate,carrier,transportMode,carrierTaxNo,dispatchDate,dispatchTime,net:decimal(net,2),vat:decimal(vat,2),total:decimal(net+vat,2),warnings};
+  return {blockingWarnings,sourceReconciliationRequired,issueDate,...(dueDate?{dueDate}:{}),partyId,currency,scenario,note:clean(x.note,2000),lines,deliveryAddress,driver,plate,carrier,transportMode,carrierTaxNo,dispatchDate,dispatchTime,net:decimal(net,2),vat:decimal(vat,2),total:decimal(net+vat,2),...(invoice&&lines.some(l=>l.withholdingTenths)?{withholdingEstimate:decimal(withholding,2),estimatedPayable:decimal(net+vat-withholding,2)}:{}),warnings};
 }

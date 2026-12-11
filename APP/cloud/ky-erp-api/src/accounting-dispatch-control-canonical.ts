@@ -1,9 +1,11 @@
+import {readInvoiceDraftReservations} from "./e-belge-invoice-reservation-view.ts";
 import {searchRegisteredItems,resolveRegisteredItems} from "./isnet-registered-items.ts";
 import {testProductCatalog,resolveTestProductAction} from "./isnet-test-product-catalog.ts";
 import {fetchSource,remainingLines} from "./isnet-provider-source.ts";
 import {readProviderCatalog} from "./isnet-provider-catalog.ts";
 // @ts-nocheck
 import {dispatchPartyRole,normalizedTax} from "./e-belge-incoming-dispatch-identity.ts";
+import {customerWorkLifecycle,type WorkDocument,type WorkEdge} from "./customer-dispatch-lifecycle.ts";
 import type { Context, Hono } from "hono";
 import { getAuthenticatedUser } from "./auth-cloud";
 import { accountingAccess } from "./accounting-access-policy";
@@ -178,11 +180,54 @@ export async function buildIncomingDispatchBilling(c:Context<AppEnv>){
       xmlPending:!doc.xml_file_asset_id||json(json(doc.raw_metadata).earlySource).state==="XML_PENDING",companyType:group,companyCardRole:role,roleSource:classification.source,salesEvidence:history?.sales||0,purchaseEvidence:history?.purchases||0,status,invoiceIds:unique.map(v=>v.id),
       invoiceNumbers:unique.map(v=>v.no).filter(Boolean),dispatchLinkStatus:group!=="CUSTOMER"?"NOT_APPLICABLE":dispatches.length?"DISPATCH_LINKED":"DISPATCH_LINK_MISSING",outgoingDispatchIds:dispatches.map(v=>v.id),outgoingDispatchNumbers:dispatches.map(v=>v.no).filter(Boolean)};
   });
+  // Preserve the existing relationship flags for dashboard and supplier consumers.
+  // Customer lifecycle is a separate derived quantity read model, never a DB status write.
+  const customers=result.filter(x=>x.companyType==="CUSTOMER");
+  const customerIds=new Set(customers.map(x=>x.id));
+  const invoiceIds=[...new Set(customers.flatMap(x=>x.invoiceIds))];
+  const workRelations=[...relations,...await readRelations(invoiceIds)];
+  const edges:WorkEdge[]=workRelations.map(r=>({a:text(r.a_id),b:text(r.b_id),type:upper(r.relation_type)}));
+  const edgeMap=new Map<string,WorkEdge[]>();
+  for(const e of edges)for(const id of [e.a,e.b]){const list=edgeMap.get(id)||[];list.push(e);edgeMap.set(id,list)}
+  const relevant=new Set(customerIds);
+  for(const id of customerIds)for(const e of edgeMap.get(id)||[])relevant.add(e.a===id?e.b:e.a);
+  for(const id of [...relevant])for(const e of edgeMap.get(id)||[])relevant.add(e.a===id?e.b:e.a);
+  for(const id of [...relevant])for(const e of edgeMap.get(id)||[])relevant.add(e.a===id?e.b:e.a);
+  const docIds=[...relevant],workDocs=new Map<string,WorkDocument>();
+  let complete=docIds.length<=10000;
+  if(complete)for(let offset=0;offset<docIds.length;offset+=200){
+    const part=JSON.stringify(docIds.slice(offset,offset+200));
+    const [dr,lr]=await Promise.all([
+      c.env.DB.prepare("SELECT d.id,d.direction,d.document_type,d.party_company_id,d.party_tax_no,d.xml_file_asset_id,d.raw_metadata,d.status,CASE WHEN EXISTS (SELECT 1 FROM json_store j WHERE j.main_company_slug=d.main_company_slug AND j.scope='ISNET_PROD_SEND_CLAIM_V1' AND json_extract(j.data,'$.sourceProofSha256') IS NOT NULL AND lower(json_extract(j.data,'$.providerEttn'))=lower(d.uuid) AND (COALESCE(json_extract(j.data,'$.reconcile.sourceRelationVerified'),0)<>1 OR COALESCE(json_extract(j.data,'$.reconcile.canonicalIntake'),0)<>1 OR COALESCE(json_extract(j.data,'$.documentNo'),'')<>COALESCE(d.document_no,'') OR COALESCE(json_extract(j.data,'$.reconcile.documentId'),'')<>d.id OR COALESCE(json_extract(j.data,'$.reconcile.providerStatus'),'') IN ('Alici_Reddetti','Alici_Iade_Etti','Iade_Edildi','Reddedildi'))) THEN 1 ELSE 0 END AS source_relation_pending FROM accounting_documents d WHERE d.main_company_slug=? AND d.deleted_at IS NULL AND COALESCE(d.record_scope,'OFFICIAL')='OFFICIAL' AND d.id IN (SELECT value FROM json_each(?))").bind(slug,part).all<Row>(),
+      c.env.DB.prepare("SELECT document_id,product_id,supplier_product_code,product_code,description,unit_code,quantity FROM accounting_document_lines WHERE main_company_slug=? AND document_id IN (SELECT value FROM json_each(?)) LIMIT 20001").bind(slug,part).all<Row>()
+    ]);
+    if((lr.results||[]).length>20000){complete=false;break}
+    const grouped=new Map<string,WorkDocument["lines"]>();
+    for(const l of lr.results||[]){const list=grouped.get(text(l.document_id))||[];list.push({key:canonicalLineKey(l),unit:canonicalUnit(l.unit_code),quantity:Number(l.quantity)});grouped.set(text(l.document_id),list)}
+    for(const d of dr.results||[]){
+      const direction=upper(d.direction),kind=direction==="INCOMING"&&isDispatch(d.document_type)?"INCOMING":direction==="OUTGOING"&&isDispatch(d.document_type)?"DISPATCH":direction==="OUTGOING"&&isInvoice(d.document_type)?"INVOICE":null;
+      if(!kind)continue;
+      const metadata=json(d.raw_metadata),status=upper(d.status);
+      const valid=Number(d.source_relation_pending)!==1&&Boolean(status)&&!["CANCELLED","CANCELED","REJECTED","IPTAL","REDDEDILDI","DRAFT","PENDING","FAILED","UNKNOWN_REVIEW_REQUIRED"].includes(status)&&!/(IADE|RETURN)/.test(upper(d.document_type))&&(kind!=="INVOICE"||["SATIS","ISTISNA","TEVKIFAT","OZELMATRAH","IHRACKAYITLI"].includes(upper(metadata.invoiceTypeCode)));
+      workDocs.set(text(d.id),{id:text(d.id),party:text(d.party_company_id),tax:normalizedTax(d.party_tax_no),kind,valid,verified:Boolean(d.xml_file_asset_id)&&metadata.ublVerified===true,lines:grouped.get(text(d.id))||[]});
+    }
+  }
+  const candidateDocumentIds=[...new Set(customers.flatMap(row=>row.outgoingDispatchIds))];
+  const reservations=await readInvoiceDraftReservations(c.env.DB,slug,candidateDocumentIds).catch(()=>null);
+  const lifecycleRows=result.map(row=>{
+    if(row.companyType!=="CUSTOMER")return {...row,workLifecycle:null};
+    const source=workDocs.get(row.id)||{id:row.id,party:row.companyId,tax:"",kind:"INCOMING" as const,valid:false,verified:false,lines:[]};
+    const local=new Set<WorkEdge>(),visit=new Set([row.id]);
+    for(let level=0;level<3;level++)for(const id of [...visit])for(const e of edgeMap.get(id)||[]){local.add(e);visit.add(e.a);visit.add(e.b)}
+    const workLifecycle=customerWorkLifecycle(source,workDocs,[...local],complete&&row.companyCardRole==="CUSTOMER"&&!row.xmlPending);
+    const invoiceCandidates=workLifecycle.invoiceCandidateIds.filter(id=>row.outgoingDispatchIds.includes(id)).map(id=>{const relation=(byDocument.get(row.id)||[]).find(r=>text(r.a_id)===id||text(r.b_id)===id);return {documentId:id,documentNo:relation?candidate(relation,row.id).no:"",reservationState:!reservations?"REVIEW_REQUIRED":reservations.get(id)??"REVIEW_REQUIRED"}});
+    return {...row,workLifecycle,invoiceCandidates};
+  });
   const totals={customerDispatchLinkMissing:result.filter(x=>x.companyType==="CUSTOMER"&&x.dispatchLinkStatus==="DISPATCH_LINK_MISSING").length,customerLinkMissing:result.filter(x=>x.companyType==="CUSTOMER"&&x.status==="INVOICE_LINK_MISSING").length,
     customerLinked:result.filter(x=>x.companyType==="CUSTOMER"&&x.status==="INVOICE_LINKED").length,
     supplier:result.filter(x=>x.companyType==="SUPPLIER").length,
     roleReview:result.filter(x=>x.status==="ROLE_REVIEW").length};
-  return {mainCompanySlug:slug,rows:result,summary:totals,total:result.length,truncated,
+  return {mainCompanySlug:slug,rows:lifecycleRows,summary:{...totals,customerActive:lifecycleRows.filter(x=>x.workLifecycle?.active).length,customerAwaitingInvoice:lifecycleRows.filter(x=>x.workLifecycle?.awaitingInvoice).length,customerBilled:lifecycleRows.filter(x=>x.workLifecycle?.state==='BILLED').length},total:result.length,truncated,
     readModel:"READ_ONLY_EXPLICIT_RELATIONS",note:"Sevk veya fatura bağı bulunmaması resmî belgenin düzenlenmediğini kanıtlamaz. Bağlı belge de tüm miktarın tamamlandığını göstermez."};
 }
 
@@ -255,8 +300,9 @@ async function saveWorkflowDefaults(c:Context<AppEnv>,slug:string){
     if(sampleProductId&&!await c.env.DB.prepare("SELECT id FROM products WHERE id=? AND main_company_slug=?").bind(sampleProductId,slug).first())throw Object.assign(new Error("Numune ürünü mevcut firma ürün kartında bulunamadı."),{status:400,code:"DEFAULTS_PRODUCT_INVALID"});
     const sampleQuantity=text(p.sampleQuantity);
     if(sampleQuantity&&(!Number.isFinite(Number(sampleQuantity))||Number(sampleQuantity)<=0))throw Object.assign(new Error("Varsayılan numune miktarı pozitif olmalıdır."),{status:400,code:"DEFAULTS_QUANTITY_INVALID"});
-    const fields=Object.fromEntries(["driver","driverId","carrierTaxNo","plate","carrierName","trailerPlate","deliveryAddress","dispatchNote","invoiceNote","sampleReason","sampleCode"].map(k=>[k,text(p[k]).slice(0,1000)]));
-    profiles.push({id,name,companyId,isDefault:p.isDefault===true,vat,scenario:p.scenario,deliveryMethod:p.deliveryMethod,sampleProductId,sampleQuantity,...fields});
+    const fields=Object.fromEntries(["driver","driverId","carrierTaxNo","plate","carrierName","trailerPlate","deliveryAddress","dispatchNote","invoiceNote","sampleReason","sampleCode"].map(k=>[k,text(p[k]).slice(0,["dispatchNote","invoiceNote"].includes(k)?2000:1000)]));
+    if(p.currency!==undefined&&!["TRY","USD","EUR","GBP"].includes(p.currency)||p.transportMode!==undefined&&!["OWN","CARRIER"].includes(p.transportMode))throw Object.assign(new Error("Para birimi veya taşıma türü geçersiz."),{status:400,code:"DEFAULTS_INVALID"});
+    profiles.push({id,name,companyId,isDefault:p.isDefault===true,vat,scenario:p.scenario,deliveryMethod:p.deliveryMethod,sampleProductId,sampleQuantity,...fields,...(p.currency!==undefined?{currency:p.currency}:{}),...(p.transportMode!==undefined?{transportMode:p.transportMode}:{})});
   }
   const current=await readWorkflowDefaults(c,slug);
   if(current.version!==body.version)throw Object.assign(new Error("Ayarlar başka bir oturumda değişti; yenileyin."),{status:409,code:"DEFAULTS_CONFLICT"});

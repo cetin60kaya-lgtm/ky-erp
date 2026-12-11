@@ -1,0 +1,45 @@
+/* R02: one PRO identity, adaptive presentation only. All business APIs remain canonical. */
+.ky-pro-app>.ky-pro-header{order:-1}
+.ky-pro-app>.ky-pro-content,.ky-pro-app>.ky-pro-workspace-content{min-block-size:0;min-inline-size:0}
+.ky-pro-app>.ky-pro-dock{position:relative;inset:auto;flex:none;order:10}
+.ky-pro-home,.ky-pro-security,.ky-pro-firm-center{padding-bottom:24px}
+.ky-pro-app .shell-v3-workspace{padding-bottom:24px!important}
+.ky-pro-app .shell-v3-status{padding-bottom:0}
+.ky-pro-dialog{inset:0;width:min(94vw,760px);max-width:94vw;max-height:calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom));margin:auto;border-radius:18px}
+.ky-pro-sheet-header:before{display:none}
+.ky-pro-sheet-header{padding-top:16px}
+.ky-pro-app button:focus-visible,.ky-pro-dialog button:focus-visible,.ky-pro-dialog summary:focus-visible,.ky-pro-app select:focus-visible,.ky-pro-app input:focus-visible{outline:2px solid #2868a7;outline-offset:2px}
+@media(max-width:760px){
+ .ky-pro-header{padding-top:max(8px,env(safe-area-inset-top))}
+ .ky-pro-app .shell-v3-workspace{padding-bottom:18px!important}
+ .ky-pro-dock>button{min-height:48px}
+ .ky-pro-dialog{width:calc(100vw - 20px);max-width:calc(100vw - 20px)}
+}
+@media(min-width:761px){
+ .ky-pro-home,.ky-pro-security,.ky-pro-firm-center{width:100%;max-width:1440px;margin-inline:auto;box-sizing:border-box;padding:20px 24px 24px}
+ .ky-pro-home-tools,.ky-pro-home-modules{grid-template-columns:repeat(3,minmax(0,1fr))}
+ .ky-pro-dock{grid-template-columns:repeat(5,minmax(0,1fr));padding-inline:max(12px,calc((100vw - 980px)/2))}
+ .ky-pro-device-mode .ky-pro-dock{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .ky-pro-dock>button{display:flex;justify-content:center;min-height:48px;font-size:12px;gap:7px}
+ .ky-pro-dock>button svg{width:20px;height:20px}
+ .ky-pro-workspace-content{display:flex;flex-direction:column;overflow:hidden}
+ .ky-pro-workspace-content>.shell-v3{flex:1 1 auto;height:100%!important;min-height:0!important;max-height:100%!important;min-width:0!important}
+ .ky-pro-security-tabs{grid-template-columns:repeat(auto-fit,minmax(120px,1fr))}
+ .ky-pro-firm-modules{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@media(min-width:1200px){
+ .ky-pro-home-tools,.ky-pro-home-modules{grid-template-columns:repeat(4,minmax(0,1fr))}
+ .ky-pro-firm-modules{grid-template-columns:repeat(4,minmax(0,1fr))}
+ .ky-pro-home-hero{padding:24px}
+ .ky-pro-home-modules b,.ky-pro-home-tools b{font-size:14px}
+ .ky-pro-home-modules small,.ky-pro-home-tools small{font-size:12px}
+}
+@media(max-height:540px) and (orientation:landscape){
+ .ky-pro-dock>button{min-height:42px;gap:2px}
+ .ky-pro-dock>button svg{width:18px;height:18px}
+ .ky-pro-header{min-height:44px;padding-block:5px}
+ .ky-pro-mark{width:32px;height:32px}
+}
+
+/* Two actual login/approval destinations, not five empty mobile dock slots. */
+.ky-pro-app.ky-pro-device-mode>.ky-pro-dock{grid-template-columns:repeat(2,minmax(0,1fr))}

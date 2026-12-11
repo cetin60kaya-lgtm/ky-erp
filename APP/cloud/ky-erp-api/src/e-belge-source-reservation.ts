@@ -12,8 +12,33 @@ export const sourceEligible = `d.direction='OUTGOING' AND d.document_type='GIDEN
  AND r.relation_type IN ('INVOICE_OF','DESPATCH_OF','DISPATCH_OF')
  AND peer.direction='OUTGOING' AND (peer.document_type LIKE '%FATURA%' OR peer.document_type LIKE '%INVOICE%' OR peer.document_type LIKE '%ARSIV%')
  AND peer.deleted_at IS NULL)`;
-// Incoming customer work dispatch -> outgoing dispatch draft. Existing official
-// links require explicit line allocation reconciliation; never guess a balance.
+// Own outgoing dispatch -> invoice: reserve the WHOLE document for one active
+// invoice draft, regardless of the selected line or requested quantity.
+const invoiceDraftOwner = (excludeCurrent:boolean)=>`EXISTS (SELECT 1 FROM accounting_document_drafts a JOIN json_each(a.payload,'$.lines') j
+ WHERE a.main_company_slug=d.main_company_slug AND a.kind='INVOICE' AND a.state IN ('DRAFT','CHECKED')
+ ${excludeCurrent?"AND a.id<>?":""} AND json_extract(j.value,'$.sourceDocumentId')=d.id)`;
+// Incoming dispatch -> outgoing dispatch: an official link may be exempted
+// from the legacy review lock ONLY if the existing immutable PROD journal and
+// its locked draft prove which quantities belong to this exact outgoing XML.
+// The locked CHECKED draft remains the quantity ledger, so never count it twice.
+const provenOutgoingAllocation = `peer.direction='OUTGOING' AND peer.document_type='GIDEN_IRSALIYE'
+ AND r.relation_type IN ('DESPATCH_OF','DISPATCH_OF')
+ AND EXISTS (SELECT 1 FROM json_store send JOIN accounting_document_drafts a
+ ON a.main_company_slug=send.main_company_slug AND a.id=json_extract(send.data,'$.draftId')
+ JOIN json_each(a.payload,'$.lines') j
+ WHERE send.scope='ISNET_PROD_SEND_CLAIM_V1' AND send.main_company_slug=d.main_company_slug
+ AND json_extract(send.data,'$.environment')='PROD' AND json_extract(send.data,'$.kind')='E_IRSALIYE'
+ AND json_extract(send.data,'$.status')='PROVIDER_ACCEPTED'
+ AND json_extract(send.data,'$.reconcile.provider1300Reported')=1
+ AND json_extract(send.data,'$.reconcile.xmlVerified')=1
+ AND json_extract(send.data,'$.reconcile.canonicalIntake')=1
+ AND json_extract(send.data,'$.reconcile.documentId')=peer.id
+ AND lower(json_extract(send.data,'$.providerEttn'))=lower(peer.uuid)
+ AND json_extract(send.data,'$.documentNo')=peer.document_no
+ AND a.kind='DISPATCH' AND a.state='CHECKED' AND a.party_company_id=d.party_company_id
+ AND CAST(json_extract(send.data,'$.version') AS INTEGER)=a.version
+ AND json_extract(j.value,'$.sourceDocumentId')=d.id)`;
+// Historical relations without exact allocation evidence remain review-only.
 export const incomingSourceEligible = `d.direction='INCOMING' AND d.document_type='GELEN_IRSALIYE'
  AND d.deleted_at IS NULL AND COALESCE(d.record_scope,'OFFICIAL')='OFFICIAL'
  AND d.xml_file_asset_id IS NOT NULL
@@ -25,10 +50,10 @@ export const incomingSourceEligible = `d.direction='INCOMING' AND d.document_typ
  ON peer.main_company_slug=r.main_company_slug AND peer.id=CASE WHEN r.document_id=d.id THEN r.related_document_id ELSE r.document_id END
  WHERE r.main_company_slug=d.main_company_slug AND (r.document_id=d.id OR r.related_document_id=d.id)
  AND peer.deleted_at IS NULL AND r.relation_type IN ('INVOICE_OF','DESPATCH_OF','DISPATCH_OF')
- AND (peer.document_type LIKE '%IRSALIYE%' OR peer.document_type LIKE '%DISPATCH%' OR peer.document_type LIKE '%DESPATCH%' OR peer.document_type LIKE '%FATURA%' OR peer.document_type LIKE '%INVOICE%' OR peer.document_type LIKE '%ARSIV%'))`;
+ AND (peer.document_type LIKE '%IRSALIYE%' OR peer.document_type LIKE '%DISPATCH%' OR peer.document_type LIKE '%DESPATCH%' OR peer.document_type LIKE '%FATURA%' OR peer.document_type LIKE '%INVOICE%' OR peer.document_type LIKE '%ARSIV%') AND NOT COALESCE((${provenOutgoingAllocation}),0))`;
 const sourceQuantity = `l.quantity>0 AND l.quantity<=9999999.999
  AND ABS(l.quantity*1000-ROUND(l.quantity*1000))<0.00001`;
-export const sourceLookupSql = `SELECT d.id AS documentId,d.document_no AS documentNo,l.id AS lineId,l.description,l.unit_code AS unit,l.quantity,
+export const sourceLookupSql = `SELECT d.id AS documentId,d.document_no AS documentNo,l.id AS lineId,l.description,l.unit_code AS unit,l.quantity, CASE WHEN ${invoiceDraftOwner(false)} THEN 1 ELSE 0 END AS invoiceDraftReserved,
  COALESCE((SELECT SUM(CAST(ROUND(CAST(json_extract(j.value,'$.quantity') AS REAL)*1000) AS INTEGER))
  FROM accounting_document_drafts a JOIN json_each(a.payload,'$.lines') j
  WHERE a.main_company_slug=d.main_company_slug AND a.state IN ('DRAFT','CHECKED') AND a.kind='INVOICE'
@@ -38,10 +63,10 @@ export const sourceLookupSql = `SELECT d.id AS documentId,d.document_no AS docum
  ORDER BY d.id,l.line_no LIMIT 201`;
 // Browse the selected customer's verified sources; the exact-ID path is for one-click conversion.
 export const sourceBrowseSql=sourceLookupSql
- .replace("d.document_no AS documentNo,","d.document_no AS documentNo,substr(d.issue_date,1,10) AS issueDate,")
+ .replace("d.document_no AS documentNo,","d.document_no AS documentNo,substr(d.issue_date,1,10) AS issueDate,(SELECT COUNT(*) FROM accounting_document_lines all_lines WHERE all_lines.main_company_slug=d.main_company_slug AND all_lines.document_id=d.id) AS sourceLineCount,")
  .replace("d.document_no=?","(?='' OR d.document_no=?) AND (?='' OR d.id=?)")
  .replace("ORDER BY d.id,l.line_no LIMIT 201","ORDER BY date(d.issue_date) DESC,d.id,l.line_no,l.id LIMIT ? OFFSET ?");
-export const incomingSourceBrowseSql=sourceBrowseSql.replace(sourceEligible,incomingSourceEligible).replace("a.kind='INVOICE'","a.kind='DISPATCH'");
+export const incomingSourceBrowseSql=sourceBrowseSql.replace(sourceEligible,incomingSourceEligible).replace("CASE WHEN "+invoiceDraftOwner(false)+" THEN 1 ELSE 0 END AS invoiceDraftReserved","0 AS invoiceDraftReserved").replace("a.kind='INVOICE'","a.kind='DISPATCH'");
 // All source references are validated again inside the same INSERT/UPDATE that persists
 // the reservation. The current draft is excluded for edits; cancelled drafts release capacity.
 export function sourceReservationGuard(tenant:string,draftId:string,partyId:string,payload:string,kind:"INVOICE"|"DISPATCH"="INVOICE"){
@@ -55,6 +80,7 @@ export function sourceReservationGuard(tenant:string,draftId:string,partyId:stri
  AND d.id=json_extract(requested.value,'$.sourceDocumentId') AND l.id=json_extract(requested.value,'$.sourceLineId')
  AND l.description=json_extract(requested.value,'$.description') AND l.unit_code=json_extract(requested.value,'$.unit')
  AND ${kind==="DISPATCH"?incomingSourceEligible:sourceEligible} AND ${sourceQuantity}
+ ${kind==="INVOICE"?"AND NOT "+invoiceDraftOwner(true):""}
  AND CAST(ROUND(CAST(json_extract(requested.value,'$.quantity') AS REAL)*1000) AS INTEGER)
  + COALESCE((SELECT SUM(CAST(ROUND(CAST(json_extract(j.value,'$.quantity') AS REAL)*1000) AS INTEGER))
  FROM accounting_document_drafts a JOIN json_each(a.payload,'$.lines') j
@@ -62,5 +88,14 @@ export function sourceReservationGuard(tenant:string,draftId:string,partyId:stri
  AND json_extract(j.value,'$.sourceDocumentId')=d.id AND json_extract(j.value,'$.sourceLineId')=l.id),0)
  <= CAST(ROUND(l.quantity*1000) AS INTEGER)
  ))`;
- return {sql,args:[payload,tenant,partyId,draftId]};
+ return {sql,args:[payload,tenant,partyId,...(kind==="INVOICE"?[draftId]:[]),draftId]};
 }
+
+// Exact lookup explains a blocked outgoing source instead of pretending it never existed.
+export const billedOutgoingSourceSql = `SELECT d.document_no AS documentNo,peer.document_no AS invoiceNo
+ FROM accounting_documents d JOIN accounting_document_relations r ON r.main_company_slug=d.main_company_slug AND (r.document_id=d.id OR r.related_document_id=d.id)
+ JOIN accounting_documents peer ON peer.main_company_slug=d.main_company_slug AND peer.id=CASE WHEN r.document_id=d.id THEN r.related_document_id ELSE r.document_id END
+ WHERE d.main_company_slug=? AND d.party_company_id=? AND d.direction='OUTGOING' AND d.document_type='GIDEN_IRSALIYE' AND d.deleted_at IS NULL
+ AND (?='' OR d.document_no=?) AND (?='' OR d.id=?)
+ AND r.relation_type IN ('INVOICE_OF','DESPATCH_OF','DISPATCH_OF') AND peer.direction='OUTGOING' AND peer.deleted_at IS NULL
+ AND (peer.document_type LIKE '%FATURA%' OR peer.document_type LIKE '%INVOICE%' OR peer.document_type LIKE '%ARSIV%') LIMIT 2`;

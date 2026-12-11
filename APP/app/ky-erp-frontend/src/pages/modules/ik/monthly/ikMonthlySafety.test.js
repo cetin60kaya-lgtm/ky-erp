@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { frozenEmployee, financeAuditSource, selectMonthlyOutputRows } from "./ikMonthlySafety.js";
+import { frozenEmployee, financeAuditSource, selectMonthlyOutputRows, isCurrentPersonnel } from "./ikMonthlySafety.js";
 
 test("historical paid employee remains protected across every editor entry",()=>{
  const rows=[{employee:{id:"a"},paidLocked:true,saved:{status:"PAID"}},{employee:{id:"b"},paidLocked:false}];
@@ -25,4 +25,14 @@ test("bank preparation excludes paid and zero-bank rows; empty selected scope ne
  assert.deepEqual(selectMonthlyOutputRows(rows,"SELECTED",[],"REPORT"),[]);
  assert.deepEqual(selectMonthlyOutputRows(rows,"ALL",[],"REPORT"),rows);
  assert.deepEqual(selectMonthlyOutputRows(rows,"SELECTED",["a"],"BANK_LIST"),[]);
+});
+
+test("current roster excludes passive staff and ended employment regardless of selected historical month",()=>{
+ const today="2026-12-08";
+ assert.equal(isCurrentPersonnel({status:"Pasif",hireDate:"2020-01-01"},today),false);
+ assert.equal(isCurrentPersonnel({status:"ACTIVE",activePassive:"PASİF"},today),false);
+ assert.equal(isCurrentPersonnel({status:"AKTIF",exitDate:"2026-11-25"},today),false);
+ assert.equal(isCurrentPersonnel({status:"AKTIF",exitDate:today},today),false);
+ assert.equal(isCurrentPersonnel({status:"AKTIF",hireDate:"2027-01-01"},today),false);
+ assert.equal(isCurrentPersonnel({status:"AKTIF",hireDate:"2020-01-01"},today),true);
 });

@@ -10,7 +10,7 @@ type DB=Cloudflare.Env["DB"];
 type ReadDiagnostic={phase?:string;httpStatus?:number;providerResult?:string;providerCode?:string};
 type ReadRetry={source:Source|"COMPANY";page:number;attempts:number;nextAt:number;code:string;diagnostic?:ReadDiagnostic};
 type Counts={source:Source;total:number|null;seen:string[];missingIds?:string[];repairPdfIds?:string[];matched:number;withXml:number;withPdf:number;posted:number;complete:boolean;error?:string;diagnostic?:ReadDiagnostic;retryExhausted?:boolean};
-type Job={id:string;from:string;to:string;expiresAt:number;state:"QUEUED"|"RUNNING"|"COMPLETE"|"REVIEW_REQUIRED";taxHash:string;companyVerified:boolean;index:number;page:number;counts:Counts[];updatedAt:number;error?:string;autoArchive?:boolean;directIntake?:boolean;autoArchiveState?:"WAITING"|"QUEUED"|"NOTHING"|"REVIEW";autoArchiveError?:string;autoArchiveNextAt?:number;retry?:ReadRetry;inflight?:{id:string;source:Source|"COMPANY";page:number};resumedAt?:number;resumeRequiresFreshManifest?:boolean};
+type Job={id:string;from:string;to:string;expiresAt:number;state:"QUEUED"|"RUNNING"|"COMPLETE"|"REVIEW_REQUIRED";taxHash:string;companyVerified:boolean;index:number;page:number;counts:Counts[];updatedAt:number;error?:string;autoArchive?:boolean;directIntake?:boolean;autoArchiveState?:"WAITING"|"QUEUED"|"NOTHING"|"REVIEW";autoArchiveError?:string;autoArchiveNextAt?:number;retry?:ReadRetry;inflight?:{id:string;source:Source|"COMPANY";page:number};resumedAt?:number;resumeRequiresFreshManifest?:boolean;scheduledSlot?:number;intakeCanary?:boolean};
 type Task={jobId:string;source:Source|"COMPANY";page:number;from:string;to:string;taxCode:string;fence:string;attemptId:string};
 const key=(tenant:string)=>SCOPE+":"+tenant;
 const date=(v:unknown)=>{if(typeof v!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(v))throw Error("DATE_INVALID");const n=Date.parse(v+"T00:00:00Z");if(!Number.isFinite(n)||new Date(n).toISOString().slice(0,10)!==v)throw Error("DATE_INVALID");return n};
@@ -19,13 +19,15 @@ const sha=async(s:string)=>Array.from(new Uint8Array(await crypto.subtle.digest(
 async function taxOf(db:DB,tenant:string){const r=await db.prepare("SELECT tax_number FROM main_companies WHERE slug=? AND is_active=1 LIMIT 2").bind(tenant).all<{tax_number:string}>();if(r.results.length!==1||!/^\d{10,11}$/.test(r.results[0]!.tax_number||""))throw Error("COMPANY_TAX_REQUIRED");return r.results[0]!.tax_number}
 async function current(db:DB,tenant:string){const row=await db.prepare("SELECT data FROM json_store WHERE id=? AND scope=? AND main_company_slug=?").bind(key(tenant),SCOPE,tenant).first<{data:string}>();if(!row)return null;return {raw:row.data,job:JSON.parse(row.data) as Job}}
 const active=(job:Job,now:number)=>["QUEUED","RUNNING"].includes(job.state)&&job.expiresAt>now;
-export function publicOfficeReadJob(job:Job|null,now=Date.now()){if(!job)return null;const handoffExpired=job.state==="COMPLETE"&&job.autoArchiveState==="WAITING"&&(now-job.updatedAt>TTL||now<job.updatedAt);return {id:job.id,from:job.from,to:job.to,companyVerified:job.companyVerified,state:["QUEUED","RUNNING"].includes(job.state)&&job.expiresAt<=now?"EXPIRED":job.state,updatedAt:job.updatedAt,error:job.error||null,autoArchive:job.autoArchive===true,directIntake:job.directIntake===true,autoArchiveState:handoffExpired?"REVIEW":job.autoArchiveState||null,autoArchiveError:handoffExpired?"READ_MANIFEST_REQUIRED":job.autoArchiveError||null,retry:job.retry||null,resumedAt:job.resumedAt||null,resumeRequiresFreshManifest:job.resumeRequiresFreshManifest===true,counts:job.counts.map(({seen,missingIds:_missingIds,repairPdfIds,...c})=>({...c,read:seen.length,missing:seen.length-c.matched,missingXml:c.matched-c.withXml,missingPdf:c.matched-c.withPdf,unposted:c.matched-c.posted,repairPdf:repairPdfIds?.length??0}))}}
+export function publicOfficeReadJob(job:Job|null,now=Date.now()){if(!job)return null;const handoffExpired=job.state==="COMPLETE"&&job.autoArchiveState==="WAITING"&&(now-job.updatedAt>TTL||now<job.updatedAt);return {id:job.id,from:job.from,to:job.to,companyVerified:job.companyVerified,state:["QUEUED","RUNNING"].includes(job.state)&&job.expiresAt<=now?"EXPIRED":job.state,updatedAt:job.updatedAt,error:job.error||null,autoArchive:job.autoArchive===true,directIntake:job.directIntake===true,intakeCanary:job.intakeCanary===true,autoArchiveState:handoffExpired?"REVIEW":job.autoArchiveState||null,autoArchiveError:handoffExpired?"READ_MANIFEST_REQUIRED":job.autoArchiveError||null,retry:job.retry||null,resumedAt:job.resumedAt||null,resumeRequiresFreshManifest:job.resumeRequiresFreshManifest===true,counts:job.counts.map(({seen,missingIds:_missingIds,repairPdfIds,...c})=>({...c,read:seen.length,missing:seen.length-c.matched,missingXml:c.matched-c.withXml,missingPdf:c.matched-c.withPdf,unposted:c.matched-c.posted,repairPdf:repairPdfIds?.length??0}))}}
 export async function getOfficeReadJob(db:DB,tenant:string,now=Date.now()){return publicOfficeReadJob((await current(db,tenant))?.job||null,now)}
-export async function queueOfficeReadJob(db:DB,tenant:string,input:{from:unknown;to:unknown;sources?:unknown;autoArchive?:boolean;directIntake?:boolean},now=Date.now()){
+export async function queueOfficeReadJob(db:DB,tenant:string,input:{from:unknown;to:unknown;sources?:unknown;autoArchive?:boolean;directIntake?:boolean;scheduledSlot?:number;intakeCanary?:boolean},now=Date.now()){
  const range=validateOfficeReadRange(input.from,input.to),sources=input.sources??READ_SOURCES;
+ await assertOfficeStartBoundary(db,tenant,range.from);
  if(!Array.isArray(sources)||!sources.length||sources.length>READ_SOURCES.length||new Set(sources).size!==sources.length||sources.some(s=>!READ_SOURCES.includes(s)))throw Error("SOURCE_INVALID");
+ if(input.intakeCanary===true&&(input.autoArchive!==true||input.directIntake!==true||sources.length!==1||!["INVOICE_IN","DISPATCH_IN"].includes(sources[0])))throw Error("INTAKE_CANARY_INVALID");
  const taxHash=await sha(await taxOf(db,tenant)),id=key(tenant),ts=new Date(now).toISOString();
- const job:Job={id:crypto.randomUUID(),...range,expiresAt:now+TTL,state:"QUEUED",taxHash,companyVerified:false,index:0,page:1,updatedAt:now,...(input.autoArchive===true?{autoArchive:true,directIntake:input.directIntake===true,autoArchiveState:"WAITING" as const}:{}),counts:sources.map(source=>({source,total:null,seen:[],missingIds:[],repairPdfIds:[],matched:0,withXml:0,withPdf:0,posted:0,complete:false}))};
+ const job:Job={id:crypto.randomUUID(),...range,expiresAt:now+TTL,state:"QUEUED",taxHash,companyVerified:false,index:0,page:1,updatedAt:now,...(Number.isInteger(input.scheduledSlot)?{scheduledSlot:input.scheduledSlot}:{}),...(input.intakeCanary===true?{intakeCanary:true}:{}),...(input.autoArchive===true?{autoArchive:true,directIntake:input.directIntake===true,autoArchiveState:"WAITING" as const}:{}),counts:sources.map(source=>({source,total:null,seen:[],missingIds:[],repairPdfIds:[],matched:0,withXml:0,withPdf:0,posted:0,complete:false}))};
  const result=await db.prepare("INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) SELECT ?,?,?,?,?,?,? WHERE "+NO_ACTIVE_RECOVERY_SQL+" ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE scope=excluded.scope AND main_company_slug=excluded.main_company_slug AND (json_extract(data,'$.state') NOT IN ('QUEUED','RUNNING') OR json_extract(data,'$.expiresAt')<=?) AND NOT (COALESCE(json_extract(data,'$.state'),'')='COMPLETE' AND COALESCE(json_extract(data,'$.autoArchiveState'),'')='WAITING' AND CAST(COALESCE(json_extract(data,'$.updatedAt'),0) AS INTEGER)>=? AND CAST(COALESCE(json_extract(data,'$.updatedAt'),0) AS INTEGER)<=?)").bind(id,SCOPE,tenant,id,JSON.stringify(job),ts,ts,...noActiveRecoveryArgs(tenant,now),now,now-TTL,now).run();
  if(Number(result.meta.changes)!==1)throw Error("READ_JOB_ALREADY_RUNNING");return publicOfficeReadJob(job,now);
 }
@@ -72,8 +74,12 @@ async function matchedPage(db:DB,tenant:string,source:Source,ids:string[]){
  */
 export async function officeReadTick(db:DB,lease:OfficeFence,report:unknown,now=Date.now()):Promise<Task|null>{
  const tenant=lease.tenant,stored=await current(db,tenant);if(!stored||!active(stored.job,now))return null;
- const job=stored.job,tax=await taxOf(db,tenant),guard=officeFenceCondition(lease,tenant,now);let validatedPage:{source:Source|"COMPANY";page:number;total:number;received:number;read:number}|undefined;
- if(await sha(tax)!==job.taxHash){job.state="REVIEW_REQUIRED";job.error="COMPANY_IDENTITY_CHANGED";}
+ const job=stored.job,guard=officeFenceCondition(lease,tenant,now);let tax:string|null=null;
+ try{tax=await taxOf(db,tenant)}catch(e){if(!(e instanceof Error)||e.message!=="COMPANY_TAX_REQUIRED")throw e}
+ let validatedPage:{source:Source|"COMPANY";page:number;total:number;received:number;read:number}|undefined;
+ const config=await getOfficeAutomation(db,tenant);
+ if(config.startDate&&job.from<config.startDate){job.state="REVIEW_REQUIRED";job.error="DATE_BEFORE_SYSTEM_START";}
+ else if(tax===null||await sha(tax)!==job.taxHash){job.state="REVIEW_REQUIRED";job.error=tax===null?"COMPANY_TAX_REQUIRED":"COMPANY_IDENTITY_CHANGED";}
  else {
   // Backoff is durable. A replayed failure cannot consume another retry while
   // the page is waiting. At dispatch, ignore the old report entirely.
@@ -119,7 +125,7 @@ export async function officeReadTick(db:DB,lease:OfficeFence,report:unknown,now=
  const changed=await db.prepare("UPDATE json_store SET data=?,updated_at=? WHERE id=? AND scope=? AND main_company_slug=? AND data=?"+guard.sql).bind(JSON.stringify(job),new Date(now).toISOString(),key(tenant),SCOPE,tenant,stored.raw,...guard.args).run();
  if(Number(changed.meta.changes)!==1)return null;
  if(validatedPage)logRead(job,"PAGE_COMMITTED",validatedPage.source,validatedPage.page,{total:validatedPage.total,received:validatedPage.received,read:validatedPage.read});
- if(!sendTask||!source||!job.inflight)return null;
+ if(!sendTask||!source||!job.inflight||tax===null)return null;
  return{jobId:job.id,source,page:job.page,from:job.from,to:job.to,taxCode:tax,fence:lease.fence,attemptId:job.inflight.id};
 }
 
@@ -130,6 +136,7 @@ export async function officeReadTick(db:DB,lease:OfficeFence,report:unknown,now=
 export async function resumePartialOfficeRead(db:DB,lease:OfficeFence,now=Date.now()){
  const tenant=lease.tenant,stored=await current(db,tenant);if(!stored)return null;
  const j=stored.job;
+ const {startDate}=await getOfficeAutomation(db,tenant);if(startDate&&j.from<startDate)return null;
  if(j.state!=="REVIEW_REQUIRED"||j.autoArchive===true||j.resumedAt||!j.companyVerified||j.error||now-j.updatedAt>2*60*60*1000||now<j.updatedAt)return null;
  const incomplete=j.counts.filter(c=>!c.complete);
  if(!incomplete.length||!j.counts.some(c=>c.complete)||incomplete.some(c=>!retryableOfficeReadError(c.error)||c.retryExhausted!==undefined))return null;
@@ -146,6 +153,7 @@ export async function resumePartialOfficeRead(db:DB,lease:OfficeFence,now=Date.n
 
 export async function completedOfficeReadManifest(db:DB,tenant:string,jobId:string,now=Date.now()){
  const saved=await current(db,tenant),job=saved?.job;if(!job||job.id!==jobId||job.state!=="COMPLETE"||!job.companyVerified||job.resumeRequiresFreshManifest||now-job.updatedAt>30*60*1000||now<job.updatedAt)throw Error("READ_MANIFEST_REQUIRED");
+ await assertOfficeStartBoundary(db,tenant,job.from);
  if(await sha(await taxOf(db,tenant))!==job.taxHash)throw Error("COMPANY_IDENTITY_CHANGED");
  if(job.counts.some(c=>!c.complete||c.error||c.total!==c.seen.length||!Array.isArray(c.missingIds)||c.missingIds.length!==c.seen.length-c.matched||!Array.isArray(c.repairPdfIds)))throw Error("READ_MANIFEST_REQUIRED");
  const entries=job.counts.flatMap(c=>[...(c.missingIds||[]).map(ettn=>({source:c.source,ettn})),...(c.repairPdfIds||[]).map(ettn=>({source:c.source,ettn}))]);
@@ -159,7 +167,7 @@ export async function officeReadCompanyTax(db:DB,tenant:string,expectedHash:stri
 export async function getOfficeAutoArchiveCandidate(db:DB,tenant:string,now=Date.now()){
  const s=await current(db,tenant);const j=s?.job;
  if(!j||j.state!=="COMPLETE"||!j.companyVerified||j.autoArchive!==true||j.autoArchiveState!=="WAITING"||(j.autoArchiveNextAt||0)>now)return null;
- return {id:j.id,directIntake:j.directIntake===true,expired:now-j.updatedAt>TTL||now<j.updatedAt};
+ return {id:j.id,directIntake:j.directIntake===true,intakeCanary:j.intakeCanary===true,expired:now-j.updatedAt>TTL||now<j.updatedAt};
 }
 export async function settleOfficeAutoArchive(db:DB,lease:OfficeFence,id:string,state:"WAITING"|"QUEUED"|"NOTHING"|"REVIEW",code="",now=Date.now()){
  const s=await current(db,lease.tenant);if(!s||s.job.id!==id||s.job.autoArchiveState!=="WAITING")return false;
@@ -170,40 +178,63 @@ export async function settleOfficeAutoArchive(db:DB,lease:OfficeFence,id:string,
 }
 
 const AUTO_SCOPE="ISNET_OFFICE_AUTOMATION_V1";
-export const OFFICE_AUTOMATION_POLICY={intervalMinutes:20,weekdaysOnly:true,lookbackDays:14,timeZone:"Europe/Istanbul"} as const;
+// Direct intake uses one source per job, so a failed outgoing service cannot invalidate a completed incoming manifest.
+const DIRECT_ROTATION=["INVOICE_IN","DISPATCH_IN","INVOICE_OUT","INVOICE_IN","DISPATCH_IN","DISPATCH_OUT","INVOICE_IN","DISPATCH_IN","ARCHIVE_OUT"] as const;
+export const OFFICE_AUTOMATION_POLICY={intervalMinutes:20,weekdaysOnly:true,lookbackDays:14,timeZone:"Europe/Istanbul",directIntervalMinutes:4,directWeekdaysOnly:false,directSources:DIRECT_ROTATION} as const;
+export function nextOfficeDirectSlot(previous:unknown){return typeof previous==="number"&&Number.isInteger(previous)&&previous>=0&&previous<DIRECT_ROTATION.length?(previous+1)%DIRECT_ROTATION.length:0;}
 const AUTO_INTERVAL=OFFICE_AUTOMATION_POLICY.intervalMinutes*60*1000;
 export function officeAutomationWeekday(now:number){
  const day=new Intl.DateTimeFormat("en-US",{timeZone:OFFICE_AUTOMATION_POLICY.timeZone,weekday:"short"}).format(new Date(now));
  return !["Sat","Sun"].includes(day);
 }
-type Automation={enabled:boolean;autoArchive:boolean};
+type Automation={enabled:boolean;autoArchive:boolean;startDate?:string};
+export async function assertOfficeStartBoundary(db:DB,tenant:string,from:string){const {startDate}=await getOfficeAutomation(db,tenant);if(startDate&&from<startDate)throw Error("DATE_BEFORE_SYSTEM_START");}
+export function canResumeNewPeriod(config:Automation,prior:{from?:string;state?:string;registered?:number;existing?:number;failed?:number;total?:number;claimPending?:boolean;autoPaused?:boolean;error?:string|null}|null){return Boolean(config.startDate&&prior?.from&&prior.from<config.startDate&&prior.state==="REVIEW_REQUIRED"&&prior.autoPaused===true&&prior.claimPending===false&&prior.registered===0&&prior.existing===0&&prior.failed===prior.total&&Number(prior.failed)>0&&["WSDL_FIELD_ORDER_CHANGED","INTAKE_XML_REVIEW"].includes(prior.error||""));}
 export async function getOfficeAutomation(db:DB,tenant:string):Promise<Automation>{
  const row=await db.prepare("SELECT data FROM json_store WHERE id=? AND scope=? AND main_company_slug=?").bind(AUTO_SCOPE+":"+tenant,AUTO_SCOPE,tenant).first<{data:string}>();
  if(!row)return {enabled:false,autoArchive:false};
- const v=JSON.parse(row.data);return {enabled:v.enabled===true,autoArchive:v.enabled===true&&v.autoArchive===true};
+ const v=JSON.parse(row.data);if(v.startDate!==undefined)date(v.startDate);return {enabled:v.enabled===true,autoArchive:v.enabled===true&&v.autoArchive===true,...(v.startDate?{startDate:v.startDate}:{})};
 }
 export async function saveOfficeAutomation(db:DB,tenant:string,input:Automation,now=Date.now()){
  if(typeof input.enabled!=="boolean"||typeof input.autoArchive!=="boolean"||(!input.enabled&&input.autoArchive))throw Error("AUTOMATION_INVALID");
- const id=AUTO_SCOPE+":"+tenant,stamp=new Date(now).toISOString();
- await db.prepare("INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE scope=excluded.scope AND main_company_slug=excluded.main_company_slug").bind(id,AUTO_SCOPE,tenant,id,JSON.stringify(input),stamp,stamp).run();
+ const previous=await getOfficeAutomation(db,tenant),startDate=input.startDate===undefined?previous.startDate:input.startDate;
+ if(startDate!==undefined){date(startDate);if(startDate>officeAutomationRange(now).to)throw Error("DATE_INVALID");}
+ const changedBoundary=startDate!==previous.startDate;
+ const id=AUTO_SCOPE+":"+tenant,stamp=new Date(now).toISOString(),next={enabled:input.enabled,autoArchive:input.autoArchive,...(startDate?{startDate}:{})};
+ // Changing the cutoff never interrupts a claimed write, active read, or recovery.
+ const idle="NOT EXISTS(SELECT 1 FROM json_store j WHERE j.main_company_slug=? AND j.scope IN ('ISNET_OFFICE_READ_V1','ISNET_OFFICE_INTAKE_V1','ISNET_OFFICE_ARCHIVE_V1') AND (json_extract(j.data,'$.claim.id') IS NOT NULL OR (json_extract(j.data,'$.state') IN ('QUEUED','RUNNING') AND json_extract(j.data,'$.expiresAt')>?) OR (json_extract(j.data,'$.recovery.state') IN ('QUEUED','RUNNING') AND json_extract(j.data,'$.recovery.expiresAt')>?)))";
+ const result=await db.prepare("INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) SELECT ?,?,?,?,?,?,? WHERE "+(changedBoundary?idle:"1=1")+" ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE scope=excluded.scope AND main_company_slug=excluded.main_company_slug AND COALESCE(json_extract(data,'$.startDate'),'')=?").bind(id,AUTO_SCOPE,tenant,id,JSON.stringify(next),stamp,stamp,...(changedBoundary?[tenant,now,now]:[]),previous.startDate||"").run();
+ if(Number(result.meta.changes)!==1)throw Error("AUTOMATION_START_BUSY");
  return await getOfficeAutomation(db,tenant);
 }
-export function officeAutomationRange(now:number){
+export function officeAutomationRange(now:number,startDate?:string){
  const day=new Intl.DateTimeFormat("sv-SE",{timeZone:"Europe/Istanbul",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date(now));
- const from=new Date(Date.parse(day+"T00:00:00Z")-(OFFICE_AUTOMATION_POLICY.lookbackDays-1)*86400000).toISOString().slice(0,10);
- return {from,to:day};
+ const rolling=new Date(Date.parse(day+"T00:00:00Z")-(startDate?30:OFFICE_AUTOMATION_POLICY.lookbackDays-1)*86400000).toISOString().slice(0,10);
+ if(startDate){date(startDate);if(startDate>day)throw Error("DATE_INVALID");}
+ return {from:startDate&&startDate>rolling?startDate:rolling,to:day};
 }
 // Called only by the existing authorized leader heartbeat. A manual or scheduled
 // live job and its archive handoff cannot be overwritten. No send or ledger write.
 export async function maybeQueueOfficeScheduledRead(db:DB,tenant:string,archive:{state?:string;error?:string|null}|null,now=Date.now(),lease?:OfficeFence,directIntake=false,intakePaused=false){
- const config=await getOfficeAutomation(db,tenant);if(!config.enabled||!officeAutomationWeekday(now))return null;
+ const config=await getOfficeAutomation(db,tenant);if(!config.enabled||(!directIntake&&!officeAutomationWeekday(now)))return null;
  if(archive&&["QUEUED","RUNNING"].includes(archive.state||""))return null;
  const prior=await current(db,tenant);
- if(prior?.job.state==="REVIEW_REQUIRED"&&prior.job.autoArchive!==true&&prior.job.counts.some(c=>c.complete)&&prior.job.counts.some(c=>!c.complete)){
+ if(prior?.job.state==="REVIEW_REQUIRED"&&(!config.startDate||prior.job.from>=config.startDate)&&prior.job.autoArchive!==true&&prior.job.scheduledSlot===undefined&&prior.job.counts.some(c=>c.complete)&&prior.job.counts.some(c=>!c.complete)){
   if(lease){const resumed=await resumePartialOfficeRead(db,lease,now);if(resumed)return resumed;}
   return null; // Preserve partial receipts until explicit new query.
  }
- if(prior&&(active(prior.job,now)||now-prior.job.updatedAt<AUTO_INTERVAL))return null;
+ const cadence=directIntake?OFFICE_AUTOMATION_POLICY.directIntervalMinutes*60000:AUTO_INTERVAL;
+ if(prior&&(active(prior.job,now)||now-prior.job.updatedAt<cadence))return null;
+ // Match the atomic queue guard: the completed manifest owns the handoff
+ // until its original TTL expires. Heartbeats must not repeatedly try to replace it.
+ if(prior?.job.state==="COMPLETE"&&prior.job.autoArchiveState==="WAITING"&&now-prior.job.updatedAt<=TTL&&now>=prior.job.updatedAt)return null;
  const archiveBlocked=archive?.state==="REVIEW_REQUIRED"||archive?.state==="EXPIRED";
- return await queueOfficeReadJob(db,tenant,{...officeAutomationRange(now),autoArchive:config.autoArchive&&(directIntake||!archiveBlocked)&&!intakePaused,directIntake},now);
+ const slot=nextOfficeDirectSlot(prior?.job.scheduledSlot);
+ try{return await queueOfficeReadJob(db,tenant,{...officeAutomationRange(now,config.startDate),...(directIntake?{sources:[DIRECT_ROTATION[slot]],scheduledSlot:slot}:{}),autoArchive:config.autoArchive&&(directIntake||!archiveBlocked)&&!intakePaused,directIntake},now)}
+ catch(e){
+  // A competing heartbeat/manual query or an active recovery won the atomic guard.
+  // Preserve it; propagate genuine storage/identity errors for diagnosis.
+  if(e instanceof Error&&e.message==="READ_JOB_ALREADY_RUNNING")return null;
+  throw e;
+ }
 }

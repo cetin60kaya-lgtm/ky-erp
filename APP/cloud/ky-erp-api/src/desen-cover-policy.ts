@@ -1,3 +1,4 @@
+import {hasDtfImageSuffix} from "./desen-dtf-image-hint.ts";
 type Row=Record<string,any>;
 const text=(v:unknown)=>String(v??"").trim();
 const rgb=/\.(?:jpe?g|png|webp)$/i;
@@ -9,7 +10,7 @@ export function technicalPreviewName(value:unknown){
 export function isDesignCover(file:Row|null|undefined){
  if(!file||file.role!=="MODEL_IMAGE"||file.isDtf===true)return false;
  const name=text(file.fileName),path=text(file.sourceRelativePath).replace(/\\/g,"/");
- if(!rgb.test(name)||technicalPreviewName(name)||technicalPreviewName(path.split("/").pop())||/(?:^|\/)(?:Giden Desenler|Yerleşim Dosyaları)(?:\/|$)/iu.test(path))return false;
+ if(!rgb.test(name)||hasDtfImageSuffix(name)||technicalPreviewName(name)||technicalPreviewName(path.split("/").pop())||/(?:^|\/)(?:Giden Desenler|Yerleşim Dosyaları)(?:\/|$)/iu.test(path))return false;
  const mime=text(file.contentType||file.mimeType).toLowerCase();
  if(mime&&!["image/jpeg","image/png","image/webp"].includes(mime))return false;
  const original=text(file.originalFileName||file.sourceFileName||file.derivedFromFileName||file.metadata?.sourceFileName||file.metadata?.derivedFromFileName);

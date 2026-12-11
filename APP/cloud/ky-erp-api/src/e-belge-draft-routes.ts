@@ -1,3 +1,6 @@
+import {draftReviewPredicate,draftFamilyPredicate,safeDraftListRow} from "./e-belge-draft-review.ts";
+import {buildSourceInvoiceDraft,fullSourceInvoiceGuard} from "./e-belge-batch-draft.ts";
+import {readAutomationHealth} from "./e-belge-automation-health.ts";
 import {activeIsnetTemplate} from "./isnet-company-template";
 import type {Context,Hono} from "hono";
 import {getAuthenticatedUser} from "./auth-cloud";
@@ -7,13 +10,19 @@ import {resolveRegisteredItemIds} from "./isnet-registered-items";
 import {createEBelgeCatalogProduct} from "./e-belge-product-store";
 import {readSettings} from "./isnet-business-settings-cloud";
 import {dispatchDefaultsFromRecords} from "./e-belge-dispatch-defaults";
+import {partyDefaultsView,replacePartyDefault} from "./e-belge-party-defaults";
 import {searchOperatorItems,getCommercialHistory,recentPartySql} from "./e-belge-commercial-history";
 import {parseDirectCommand,resolveDirectFields,storedWorkflowFields} from "./e-belge-command-core";
 import {checkCompanyAiAllowance,recordCompanyAiUsage} from "./company-billing-cloud";
 import {validateInterpretation} from "./e-belge-ai-intent";
 import {normalizeDraft,type DraftKind} from "./e-belge-draft-core";
-import {sourceBrowseSql,incomingSourceBrowseSql,sourceReservationGuard} from "./e-belge-source-reservation";
+import {sourceBrowseSql,incomingSourceBrowseSql,sourceReservationGuard,billedOutgoingSourceSql} from "./e-belge-source-reservation";
 import {prodDraftEditGuard} from "./isnet-prod-send-journal.ts";
+import {operatorLivePreparationView,createOperatorLivePreparation,approveOperatorLivePreparation} from "./isnet-prod-operator-preflight.ts";
+import {liveArchiveProofTarget} from "./isnet-prod-send-queue.ts";
+import {verifyLiveDrivePair} from "./isnet-prod-drive-proof.ts";
+import {resolveOfficialSourceAllocations,officialSourceAtomicGuard} from "./isnet-official-source-proof.ts";
+import {readFileHubAssetForMail} from "./file-hub-cloud-oauth.ts";
 type Env={Bindings:Cloudflare.Env;Variables:{requestId:string}};
 type Row=Record<string,any>;
 const clean=(v:unknown)=>String(v??"").trim();
@@ -57,10 +66,10 @@ async function verifiedDraft(c:Context<Env>,tenant:string,value:unknown,kind:Dra
   }
   return data;
 }
-async function persistNewDraft(c:Context<Env>,a:{tenant:string;userId:string},id:string,kind:DraftKind,provider:string,data:Row,company:Row,context:Row={}){
+async function persistNewDraft(c:Context<Env>,a:{tenant:string;userId:string},id:string,kind:DraftKind,provider:string,data:Row,company:Row,context:Row={},extra:{sql:string;args:unknown[]}={sql:"",args:[]}){
  const payload=JSON.stringify({...data,partyName:company.name,partyTaxNo:company.tax_no||""}),now=new Date().toISOString(),audit=JSON.stringify(context);
  const guard=data.lines.some((l:Row)=>l.sourceLineId)?sourceReservationGuard(a.tenant,id,data.partyId,payload,kind):{sql:"",args:[]};
- const result=await c.env.DB.prepare("INSERT INTO accounting_document_drafts(id,main_company_slug,kind,provider_key,party_company_id,payload,version,state,created_by,updated_by,created_at,updated_at,creation_context) SELECT ?,?,?,?,?,?,1,'DRAFT',?,?,?,?,? WHERE 1=1"+guard.sql+" ON CONFLICT(main_company_slug,id) DO NOTHING").bind(id,a.tenant,kind,provider||null,data.partyId,payload,a.userId,a.userId,now,now,audit,...guard.args).run();
+ const result=await c.env.DB.prepare("INSERT INTO accounting_document_drafts(id,main_company_slug,kind,provider_key,party_company_id,payload,version,state,created_by,updated_by,created_at,updated_at,creation_context) SELECT ?,?,?,?,?,?,1,'DRAFT',?,?,?,?,? WHERE 1=1"+guard.sql+extra.sql+" ON CONFLICT(main_company_slug,id) DO NOTHING").bind(id,a.tenant,kind,provider||null,data.partyId,payload,a.userId,a.userId,now,now,audit,...guard.args,...extra.args).run();
  const saved=await read(c,a.tenant,id);
  if(!saved||(!result.meta.changes&&(saved.kind!==kind||saved.provider_key!==(provider||null)||JSON.stringify(saved.payload)!==payload||JSON.stringify(saved.creation_context)!==audit||saved.version!==1)))return null;
  return saved;
@@ -96,6 +105,63 @@ async function draftAiReview(c:Context<Env>,a:{tenant:string;userId:string},data
  }catch{return {ok:false,code:"AI_CONTROL_UNAVAILABLE",message:"AI kontrolü tamamlanamadı. Otomatik onay verilmedi."}}
 }
 export function registerEBelgeDraftRoutes(app:Hono<Env>){
+  app.get("/api/e-belge/operator-automation-health",async c=>{
+    const a=await operatorAccess(c,"GET");if(!a)return c.json(err("FORBIDDEN","Firma erişimi gerekli."),403);
+    c.header("Cache-Control","private, no-store");
+    try{return c.json({ok:true,data:{mainCompanySlug:a.tenant,...await readAutomationHealth(c.env.DB,a.tenant)}})}catch{console.error("EBELGE_AUTOMATION_HEALTH_UNAVAILABLE");return c.json(err("AUTOMATION_HEALTH_UNAVAILABLE","İşNet iş kuyruğu doğrulanamadı."),503)}
+  });
+  // Production preparation and explicit approval use the same canonical draft,
+  // tenant and accounting permission checks. No client-provided SOAP, XML or proof.
+  const liveError=(e:unknown)=>{const raw=String((e as Error)?.message||"");const code=/^(?:LIVE|UBL|PROFILE|CAPABILITY|APPROVAL|DRAFT)_[A-Z0-9_]{1,75}$/.test(raw)?raw:"LIVE_PREPARATION_REVIEW_REQUIRED";return err(code,"Resmî belge işlemi doğrulanamadı ("+code+"). Gönderim sonucunu kontrol etmeden tekrar göndermeyin.");};
+  const liveBase="/api/e-belge/operator-drafts/:id/official";
+  // Read-only source readiness: same accounting permission and canonical draft.
+  // No legal approval or queue release is implied by this result.
+  app.get(liveBase+"/source-proof",async c=>{
+    c.header("Cache-Control","private, no-store");
+    const a=await operatorAccess(c,"GET"),id=clean(c.req.param("id"));
+    if(!a||!idOk(id))return c.json(err("FORBIDDEN","Firma/taslak erişimi gerekli."),403);
+    try{
+      const d=await c.env.DB.prepare("SELECT kind,party_company_id,payload,version FROM accounting_document_drafts WHERE main_company_slug=? AND id=? AND state='CHECKED' AND provider_key='ISNET'").bind(a.tenant,id).first<Row>();
+      const kind=kindOf(d?.kind);
+      if(!d||!kind)throw Error("LIVE_CHECKED_DRAFT_REQUIRED");
+      const sender=await c.env.DB.prepare("SELECT tax_number FROM main_companies WHERE slug=? AND is_active=1").bind(a.tenant).first<Row>();
+      const receiver=await c.env.DB.prepare("SELECT tax_no FROM companies WHERE main_company_slug=? AND id=? AND is_active=1 AND deleted_at IS NULL").bind(a.tenant,d.party_company_id).first<Row>();
+      const senderTax=clean(sender?.tax_number),receiverTax=clean(receiver?.tax_no);
+      if(!/^\d{10,11}$/.test(senderTax)||!/^\d{10,11}$/.test(receiverTax)||senderTax===receiverTax)throw Error("LIVE_SOURCE_PARTY");
+      const proof=await resolveOfficialSourceAllocations(c.env.DB,a.tenant,id,kind,d.payload,senderTax,receiverTax,async asset=>{
+        const original=await readFileHubAssetForMail(c,a.tenant,asset,8*1024*1024);
+        return original.bytes;
+      });
+      const gate=officialSourceAtomicGuard(a.tenant,id,kind,d.payload,proof);
+      const unchanged=await c.env.DB.prepare("SELECT 1 AS ok WHERE EXISTS (SELECT 1 FROM accounting_document_drafts WHERE main_company_slug=? AND id=? AND version=? AND payload=? AND state='CHECKED' AND provider_key='ISNET')"+gate.sql).bind(a.tenant,id,d.version,d.payload,...gate.args).first();
+      if(!unchanged)throw Error("LIVE_SOURCE_SNAPSHOT_CHANGED");
+      return c.json({ok:true,data:{mainCompanySlug:a.tenant,draftId:id,version:d.version,status:proof.length?"SOURCE_PROOF_READY":"NO_SOURCE_REQUIRED",sources:proof.map(({canonicalLines,sourceAssetId,...visible})=>visible),sendAllowed:false}});
+    }catch(e){return c.json(liveError(e),409)}
+  });
+  app.get(liveBase,async c=>{
+    c.header("Cache-Control","private, no-store");const a=await operatorAccess(c,"GET"),id=clean(c.req.param("id"));
+    if(!a||!idOk(id))return c.json(err("FORBIDDEN","Firma/taslak erişimi gerekli."),403);
+    try{const data=await operatorLivePreparationView(c.env.DB,c.env.FILES,a.tenant,id);
+      const target=await liveArchiveProofTarget(c.env.DB,a.tenant,id);
+      if(target&&"send" in data&&data.send?.readback){try{data.send.readback.driveArchiveVerified=await verifyLiveDrivePair(c,a.tenant,target)}catch{/* Do not report Drive success without actual provider bytes. */}}
+      return c.json({ok:true,data:{mainCompanySlug:a.tenant,...data}})
+    }catch(e){return c.json(liveError(e),409)}
+  });
+  app.post(liveBase+"/prepare",async c=>{
+    const body=await c.req.json<Row>().catch(()=>null);if(!body)return c.json(err("INVALID_BODY","Belge hazırlığı gerekli."),400);
+    const a=await operatorAccess(c,"POST",body),id=clean(c.req.param("id"));if(!a||!idOk(id))return c.json(err("FORBIDDEN","Firma/taslak hazırlama yetkisi gerekli."),403);
+    try{const enabled=await selections(c,a.tenant);if(enabled.selected.ISNET!==true||enabled.enabled.ISNET!==true)return c.json(err("ISNET_ADAPTER_INACTIVE","İşNet bu firma için etkin değil."),409);
+      return c.json({ok:true,data:{mainCompanySlug:a.tenant,...await createOperatorLivePreparation(c.env.DB,c.env.FILES,a.tenant,a.userId,id,body,async asset=>(await readFileHubAssetForMail(c,a.tenant,asset,8*1024*1024)).bytes)}},202);
+    }catch(e){return c.json(liveError(e),409)}
+  });
+  app.post(liveBase+"/send",async c=>{
+    const body=await c.req.json<Row>().catch(()=>null);if(!body)return c.json(err("INVALID_BODY","Belgeye özel gönderim onayı gerekli."),400);
+    const a=await operatorAccess(c,"POST",body),id=clean(c.req.param("id"));if(!a||!idOk(id))return c.json(err("FORBIDDEN","Resmî gönderim onay yetkisi gerekli."),403);
+    try{const enabled=await selections(c,a.tenant);if(enabled.selected.ISNET!==true||enabled.enabled.ISNET!==true)return c.json(err("ISNET_ADAPTER_INACTIVE","İşNet bu firma için etkin değil."),409);
+      const data=await approveOperatorLivePreparation(c.env.DB,c.env.FILES,a.tenant,a.userId,id,body,async asset=>(await readFileHubAssetForMail(c,a.tenant,asset,8*1024*1024)).bytes);return c.json({ok:true,data:{mainCompanySlug:a.tenant,...data}},202);
+    }catch(e){return c.json(liveError(e),409)}
+  });
+
   app.get("/api/e-belge/operator-policy",async c=>{
     const a=await operatorAccess(c,"GET");if(!a)return c.json(err("FORBIDDEN","Firma erişimi gerekli."),403);
     c.header("Cache-Control","no-store");return c.json({ok:true,data:{mainCompanySlug:a.tenant,...await aiPolicy(c,a.tenant),canManage:canManagePolicy(a.role)}});
@@ -209,6 +275,35 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
     const settings=await readSettings(c,a.tenant);
     c.header("Cache-Control","private, no-store");return c.json({ok:true,data:{mainCompanySlug:a.tenant,partyId,defaults:dispatchDefaultsFromRecords(settings.carrier,company?.address,Boolean(partyId))}});
   });
+  // Existing workflow-defaults JSON row is the sole profile store for the common editor.
+  const workflowRow=(c:Context<Env>,tenant:string)=>{const key="workflow-defaults:"+tenant;return c.env.DB.prepare("SELECT data FROM json_store WHERE id=? AND scope='ISNET_BUSINESS_SETTINGS' AND main_company_slug=? AND file_name=?").bind(key,tenant,key).first<Row>();};
+  const profileCompany=(c:Context<Env>,tenant:string,partyId:string)=>c.env.DB.prepare("SELECT address FROM companies WHERE main_company_slug=? AND id=? AND deleted_at IS NULL AND is_active=1 LIMIT 1").bind(tenant,partyId).first<Row>();
+  app.get("/api/e-belge/operator-party-defaults",async c=>{
+    const a=await operatorAccess(c,"GET");if(!a)return c.json(err("FORBIDDEN","Firma erişimi gerekli."),403);
+    const partyId=clean(c.req.query("partyId"));const company=partyId?await profileCompany(c,a.tenant,partyId):null;
+    if(!company)return c.json(err("PARTY_NOT_FOUND","Seçili cari doğrulanamadı."),404);
+    try{
+      const [row,settings]=await Promise.all([workflowRow(c,a.tenant),readSettings(c,a.tenant)]);
+      const view=partyDefaultsView(row?JSON.parse(row.data):{},partyId,dispatchDefaultsFromRecords(settings.carrier,company.address,true));
+      c.header("Cache-Control","private, no-store");return c.json({ok:true,data:{mainCompanySlug:a.tenant,partyId,...view,canManage:canManagePolicy(a.role)}});
+    }catch{return c.json(err("DEFAULTS_REVIEW_REQUIRED","Cari varsayılanı okunamadı veya çakışıyor."),409)}
+  });
+  app.put("/api/e-belge/operator-party-defaults",async c=>{
+    const body=await c.req.json<Row>().catch(()=>null);if(!body)return c.json(err("INVALID_BODY","Varsayılan ayarlar gerekli."),400);
+    const a=await operatorAccess(c,"PUT",body);if(!a||!canManagePolicy(a.role))return c.json(err("FORBIDDEN","Firma yönetimi yetkisi gerekli."),403);
+    const partyId=clean(body.partyId),company=partyId?await profileCompany(c,a.tenant,partyId):null;
+    if(!company)return c.json(err("PARTY_NOT_FOUND","Seçili cari doğrulanamadı."),404);
+    if(typeof body.version!=="string")return c.json(err("DEFAULTS_INVALID","Profil sürümü gerekli."),400);
+    try{
+      const row=await workflowRow(c,a.tenant),key="workflow-defaults:"+a.tenant,version=crypto.randomUUID(),now=new Date().toISOString();
+      const next=replacePartyDefault(row?JSON.parse(row.data):{},partyId,body.version,body.defaults,version,crypto.randomUUID()),data=JSON.stringify(next);
+      const result=row?await c.env.DB.prepare("UPDATE json_store SET data=?,updated_at=? WHERE id=? AND scope='ISNET_BUSINESS_SETTINGS' AND main_company_slug=? AND file_name=? AND data=?").bind(data,now,key,a.tenant,key,row.data).run():await c.env.DB.prepare("INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) VALUES(?,'ISNET_BUSINESS_SETTINGS',?,?,?,?,?) ON CONFLICT(id) DO NOTHING").bind(key,a.tenant,key,data,now,now).run();
+      if(!result.meta.changes)return c.json(err("DEFAULTS_CONFLICT","Profil değişti. Yeniden okuyup düzenleyin."),409);
+      const saved=await workflowRow(c,a.tenant);if(saved?.data!==data)return c.json(err("DEFAULTS_CONFLICT","Kayıt yeniden doğrulanamadı. Yeniden okuyun."),409);
+      const settings=await readSettings(c,a.tenant);
+      c.header("Cache-Control","private, no-store");return c.json({ok:true,data:{mainCompanySlug:a.tenant,partyId,...partyDefaultsView(JSON.parse(saved.data),partyId,dispatchDefaultsFromRecords(settings.carrier,company.address,true)),canManage:true}});
+    }catch(e){const code=(e as Error).message;if(code==="DEFAULTS_CARRIER_VKN")return c.json(err(code,"Taşıyıcı firma VKN 10 rakam olmalıdır."),400);const conflict=code==="DEFAULTS_CONFLICT";return c.json(err(conflict?"DEFAULTS_CONFLICT":"DEFAULTS_INVALID",conflict?"Profil değişti veya çakışıyor. Yeniden okuyun.":"Varsayılan ayarlar doğrulanamadı."),conflict?409:400)}
+  });
   app.get("/api/e-belge/operator-companies",async c=>{
     const a=await operatorAccess(c,"GET");if(!a)return c.json(err("FORBIDDEN","Firma yetkisi doğrulanamadı."),403);
     const q=clean(c.req.query("q")).slice(0,100);const items=c.req.query("recent")==="1"&&!q?(await c.env.DB.prepare(recentPartySql).bind(a.tenant).all<Row>()).results||[]:q.length<1?[]:(await c.env.DB.prepare("SELECT id,name,tax_no FROM companies WHERE main_company_slug=? AND deleted_at IS NULL AND is_active=1 AND (instr(upper(name),upper(?))>0 OR instr(COALESCE(tax_no,''),?)>0) ORDER BY name LIMIT 30").bind(a.tenant,q,q).all<Row>()).results||[];
@@ -278,9 +373,41 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
     if(!customer||documentNo.length>100||documentId.length>100)return c.json(err("INVALID_SOURCE","Aktif cari ve geçerli kaynak gerekli."),400);
     const exact=Boolean(documentNo||documentId),page=exact?1:Math.min(10000,Math.max(1,Math.trunc(Number(c.req.query("page"))||1))),limit=exact?200:100;
     const rows=(await c.env.DB.prepare(targetKind==="DISPATCH"?incomingSourceBrowseSql:sourceBrowseSql).bind(a.tenant,partyId,documentNo,documentNo,documentId,documentId,limit+1,(page-1)*limit).all<Row>()).results||[];
+    if(exact&&targetKind==="INVOICE"){
+      const billed=(await c.env.DB.prepare(billedOutgoingSourceSql).bind(a.tenant,partyId,documentNo,documentNo,documentId,documentId).all<Row>()).results||[];
+      if(billed.length)return c.json(err("SOURCE_ALREADY_INVOICED","Bu irsaliyeye fatura kesilmiştir. Fatura: "+billed[0].invoiceNo+". İkinci fatura oluşturulamaz."),409);
+      if(rows.length&&rows.every(r=>Number(r.invoiceDraftReserved)===1))return c.json(err("SOURCE_INVOICE_RESERVED","Bu irsaliye için aktif fatura taslağı mevcut. Mevcut taslağı açın."),409);
+    }
     if(exact&&(rows.length>200||new Set(rows.map(r=>r.documentId)).size>1))return c.json(err("SOURCE_REVIEW_REQUIRED","Kaynak belge tekil değil veya kalem sınırı aşıldı."),409);
+    // Quantity SQL filters invalid lines; an exact conversion may never silently omit them.
+    if(exact&&rows.length&&rows.some(r=>Number(r.sourceLineCount)!==rows.length||!clean(r.lineId)||!clean(r.description)||!clean(r.unit)))return c.json(err("SOURCE_LINES_INCOMPLETE","Kaynağın tüm kalemleri okunamadı. Belgenin XML ve miktarlarını inceleyin."),409);
     c.header("Cache-Control","no-store");
-    return c.json({ok:true,data:{mainCompanySlug:a.tenant,partyId,documentNo,documentId,targetKind,party:{id:customer.id,name:customer.name,taxNo:customer.tax_no||""},page,hasMore:rows.length>limit,items:rows.slice(0,limit).map(r=>({documentId:r.documentId,documentNo:r.documentNo,issueDate:r.issueDate,lineId:r.lineId,description:r.description,unit:r.unit,quantity:r.quantity,internalRemaining:Math.max(0,Math.round(Number(r.quantity)*1000)-Number(r.reservedMilli))/1000})),officialRemainingVerified:false}});
+    return c.json({ok:true,data:{mainCompanySlug:a.tenant,partyId,documentNo,documentId,targetKind,party:{id:customer.id,name:customer.name,taxNo:customer.tax_no||""},page,hasMore:rows.length>limit,items:rows.slice(0,limit).map(r=>({documentId:r.documentId,documentNo:r.documentNo,issueDate:r.issueDate,lineId:r.lineId,description:r.description,unit:r.unit,quantity:r.quantity,reservedQuantity:Number(r.reservedMilli)/1000,sourceState:targetKind==="INVOICE"&&Number(r.invoiceDraftReserved)===1?"INVOICE_DRAFT_RESERVED":Number(r.reservedMilli)>=Math.round(Number(r.quantity)*1000)?"FULLY_ALLOCATED":Number(r.reservedMilli)>0?"PARTIAL":"OPEN",internalRemaining:targetKind==="INVOICE"&&Number(r.invoiceDraftReserved)===1?0:Math.max(0,Math.round(Number(r.quantity)*1000)-Number(r.reservedMilli))/1000})),sourceCoverage:exact&&rows.length>0?"ALL_CANONICAL_LINES":"NOT_VERIFIED",officialRemainingVerified:false}});
+  });
+  // One source per atomic draft; UI can batch a bounded number of explicit selections.
+  app.post("/api/e-belge/operator-source-invoice-draft",async c=>{
+    const body=await c.req.json<Row>().catch(()=>null);
+    if(!body||body.confirmInternalDraft!==true||!idOk(body.id)||typeof body.partyId!=="string"||typeof body.documentId!=="string"||!body.partyId.trim()||!body.documentId.trim()||body.partyId.length>100||body.documentId.length>100||body.partyId!==body.partyId.trim()||body.documentId!==body.documentId.trim()||!["TICARIFATURA","TEMELFATURA"].includes(body.scenario)||body.currency!=="TRY")return c.json(err("SOURCE_DRAFT_INPUT","Cari, kaynak, normal fatura senaryosu ve açık iç taslak onayı gerekli."),400);
+    const a=await operatorAccess(c,"POST",body);if(!a)return c.json(err("FORBIDDEN","Taslak oluşturma yetkisi gerekli."),403);
+    if(!await readiness(c))return c.json(err("DRAFT_SCHEMA_REQUIRED","Taslak şeması hazır değil."),503);
+    const company=await c.env.DB.prepare("SELECT id,name,tax_no FROM companies WHERE main_company_slug=? AND id=? AND deleted_at IS NULL AND is_active=1 AND UPPER(COALESCE(NULLIF(company_type,''),type,''))='CUSTOMER'").bind(a.tenant,body.partyId).first<Row>();
+    if(!company)return c.json(err("INVALID_PARTY","Aktif müşteri doğrulanamadı."),409);
+    const enabled=await selections(c,a.tenant);if(!enabled.selected.ISNET||!enabled.enabled.ISNET)return c.json(err("INVALID_PROVIDER","İşNet bu firma için etkin ve seçili değil."),409);
+    const id=clean(body.id),context={source:"BATCH_SOURCE_INVOICE",documentId:body.documentId,priceState:"REVIEW_REQUIRED",taxState:"REVIEW_REQUIRED",sendAllowed:false};
+    try{
+      const prior=await read(c,a.tenant,id);
+      if(prior){
+        if(prior.kind!=="INVOICE"||prior.provider_key!=="ISNET"||prior.party_company_id!==body.partyId||prior.creation_context?.source!==context.source||prior.creation_context?.documentId!==body.documentId||prior.payload?.scenario!==body.scenario||prior.payload?.currency!==body.currency||prior.state==="CANCELLED")return c.json(err("DRAFT_CONFLICT","İşlem kimliği başka kayda ait veya iptal edilmiş."),409);
+        return c.json({ok:true,data:{mainCompanySlug:a.tenant,draftId:id,state:prior.state,existing:true,sendAllowed:false}});
+      }
+      const rows=await c.env.DB.prepare(sourceBrowseSql).bind(a.tenant,body.partyId,"","",body.documentId,body.documentId,201,0).all<Row>();
+      if(!rows.success||!Array.isArray(rows.results))throw Error("SOURCE_READ_FAILED");
+      const today=new Date().toLocaleDateString("sv-SE",{timeZone:"Europe/Istanbul"});
+      const data=buildSourceInvoiceDraft(rows.results,body.documentId,body.partyId,body.scenario,today);
+      const saved=await persistNewDraft(c,a,id,"INVOICE","ISNET",data,company,context,fullSourceInvoiceGuard(a.tenant,body.partyId,body.documentId,data));
+      if(!saved||saved.state!=="DRAFT"||saved.version!==1)return c.json(err("DRAFT_CONFLICT","Kaynak veya rezervasyon değişti. Taslak listesini yenileyin."),409);
+      return c.json({ok:true,data:{mainCompanySlug:a.tenant,draftId:saved.id,state:saved.state,existing:false,sendAllowed:false}},201);
+    }catch(e){if((e as Error).message==="SOURCE_NOT_COMPLETE")return c.json(err("SOURCE_NOT_COMPLETE","Kaynağın bütün kalemleri veya rezervasyonu doğrulanamadı."),409);console.error("EBELGE_SOURCE_DRAFT_UNVERIFIED");return c.json(err("SOURCE_DRAFT_UNVERIFIED","Sonuç doğrulanamadı; yeniden denemeden önce taslakları kontrol edin."),503)}
   });
   const base="/api/e-belge/operator-drafts";
   app.get(base,async c=>{
@@ -289,17 +416,17 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
     const kind=kindOf(c.req.query("kind"));if(!kind)return c.json(err("INVALID_KIND","Belge türü seçin."),400);
     const page=Math.min(100000,Math.max(1,Math.trunc(Number(c.req.query("page"))||1)));
     const state=clean(c.req.query("state")).toUpperCase()||"ACTIVE";
-    if(!["ACTIVE","DRAFT","CHECKED","CANCELLED"].includes(state))return c.json(err("INVALID_STATE","Taslak durumu geçersiz."),400);
+    if(!["ACTIVE","DRAFT","CHECKED","CANCELLED","REVIEW_REQUIRED"].includes(state))return c.json(err("INVALID_STATE","Taslak durumu geçersiz."),400);
     const family=clean(c.req.query("family")).toUpperCase()||"ALL";
     if(!["ALL","EINVOICE","ARCHIVE"].includes(family)||(kind!=="INVOICE"&&family!=="ALL"))return c.json(err("INVALID_FAMILY","Taslak ailesi geçersiz."),400);
-    const clause=(state==="ACTIVE"?"state IN ('DRAFT','CHECKED')":"state=?")+(family==="ARCHIVE"?" AND json_extract(payload,'$.scenario')='EARSIVFATURA'":family==="EINVOICE"?" AND COALESCE(json_extract(payload,'$.scenario'),'')<>'EARSIVFATURA'":"");
-    const args=state==="ACTIVE"?[a.tenant,kind]:[a.tenant,kind,state];
+    const clause=(state==="ACTIVE"?"state IN ('DRAFT','CHECKED')":state==="REVIEW_REQUIRED"?draftReviewPredicate:"state=?")+draftFamilyPredicate(family);
+    const args=state==="ACTIVE"||state==="REVIEW_REQUIRED"?[a.tenant,kind]:[a.tenant,kind,state];
     const [result,count]=await Promise.all([
       c.env.DB.prepare("SELECT "+select+" FROM accounting_document_drafts WHERE main_company_slug=? AND kind=? AND "+clause+" ORDER BY updated_at DESC,id LIMIT 50 OFFSET ?").bind(...args,(page-1)*50).all<Row>(),
       c.env.DB.prepare("SELECT COUNT(*) n FROM accounting_document_drafts WHERE main_company_slug=? AND kind=? AND "+clause).bind(...args).first<Row>()
     ]);
     c.header("Cache-Control","no-store");
-    return c.json({ok:true,data:{mainCompanySlug:a.tenant,items:(result.results||[]).map(unpack),total:Number(count?.n||0),page,pageSize:50}});
+    return c.json({ok:true,data:{mainCompanySlug:a.tenant,items:(result.results||[]).map(safeDraftListRow),total:Number(count?.n||0),page,pageSize:50}});
   });
   app.post(base,async c=>{
     const body=await c.req.json<Row>().catch(()=>null);

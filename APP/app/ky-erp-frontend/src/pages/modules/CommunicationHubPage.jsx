@@ -16,6 +16,7 @@ import {
   syncMailFolder,
 } from "../../services/mailApi";
 import "./CommunicationHubPage.css";
+import MailLiveWorkspace from "./MailLiveWorkspace.jsx";
 import MailTemplatesWorkspace from "./MailTemplatesWorkspace.jsx";
 import CommunicationFilesWorkspace from "./CommunicationFilesWorkspace.jsx";
 
@@ -311,7 +312,13 @@ function flattenFolders(rows) {
   return result;
 }
 
-export default function CommunicationHubPage({ activeTab, activeMainCompany, openModule }) {
+export default function CommunicationHubPage(props) {
+  const tenant=String(props.activeMainCompany?.slug||"no-company");
+  if (props.activeTab==="mail-live"||props.activeTab==="mail-dot-isler") return <MailLiveWorkspace key={tenant} {...props}/>;
+  return <CommunicationHubMailbox key={tenant} {...props}/>;
+}
+
+function CommunicationHubMailbox({ activeTab, activeMainCompany, openModule }) {
   const isMail = MAIL_TABS.has(activeTab);
   const [overview, setOverview] = useState(null);
   const [accounts, setAccounts] = useState([]);
@@ -504,25 +511,7 @@ export default function CommunicationHubPage({ activeTab, activeMainCompany, ope
     return () => { cancelled = true; };
   }, [selectedMessage?.id, selectedMessage?.body_html, selectedMessage?.bodyHtml, attachments]);
 
-  useEffect(() => {
-    if (!selectedMessage?.id || Number(selectedMessage.is_read ?? selectedMessage.isRead ?? 1) !== 0 || activeTab === "mail-gonderilen" || activeTab === "mail-taslaklar") return;
-    const messageId = selectedMessage.id;
-    setMessages((current) => current.map((item) => item.id === messageId ? { ...item, is_read: 1, isRead: 1 } : item));
-    setSelectedMessage((current) => current?.id === messageId ? { ...current, is_read: 1, isRead: 1 } : current);
-    if (selectedFolderCountsUnread) {
-      adjustInboxUnreadCount(-1);
-      setOverview((current) => current ? { ...current, unreadCount: Math.max(0, Number(current.unreadCount || 0) - 1) } : current);
-    }
-    runMailMessageAction(messageId, "MARK_READ", {}).catch((error) => {
-      setMessages((current) => current.map((item) => item.id === messageId ? { ...item, is_read: 0, isRead: 0 } : item));
-      setSelectedMessage((current) => current?.id === messageId ? { ...current, is_read: 0, isRead: 0 } : current);
-      if (selectedFolderCountsUnread) {
-        adjustInboxUnreadCount(1);
-        setOverview((current) => current ? { ...current, unreadCount: Number(current.unreadCount || 0) + 1 } : current);
-      }
-      setNotice("Hata: " + (error?.message || "Mail okundu olarak işaretlenemedi."));
-    });
-  }, [selectedMessage?.id, selectedMessage?.is_read, selectedMessage?.isRead, activeTab, selectedFolderCountsUnread, activeUnreadFolderId, adjustInboxUnreadCount]);
+  // Never mark mail read merely by opening or previewing it.
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -716,27 +705,9 @@ export default function CommunicationHubPage({ activeTab, activeMainCompany, ope
     }
   }
 
-  async function selectMessage(row) {
+  function selectMessage(row) {
+    // Opening a message is read-only. Explicit MARK_READ remains in the action menu.
     setSelectedMessage(row);
-    if (Number(row?.is_read ?? row?.isRead ?? 1) !== 0 || activeTab === "mail-gonderilen" || activeTab === "mail-taslaklar") return;
-    const messageId = row.id;
-    setMessages((current) => current.map((item) => item.id === messageId ? { ...item, is_read: 1, isRead: 1 } : item));
-    setSelectedMessage((current) => current?.id === messageId ? { ...current, is_read: 1, isRead: 1 } : current);
-    if (selectedFolderCountsUnread) {
-      adjustInboxUnreadCount(-1);
-      setOverview((current) => current ? { ...current, unreadCount: Math.max(0, Number(current.unreadCount || 0) - 1) } : current);
-    }
-    try {
-      await runMailMessageAction(messageId, "MARK_READ", {});
-    } catch (error) {
-      setMessages((current) => current.map((item) => item.id === messageId ? { ...item, is_read: 0, isRead: 0 } : item));
-      setSelectedMessage((current) => current?.id === messageId ? { ...current, is_read: 0, isRead: 0 } : current);
-      if (selectedFolderCountsUnread) {
-        adjustInboxUnreadCount(1);
-        setOverview((current) => current ? { ...current, unreadCount: Number(current.unreadCount || 0) + 1 } : current);
-      }
-      setNotice("Hata: " + (error?.message || "Mail okundu olarak işaretlenemedi."));
-    }
   }
 
   function applyMessageActionLocally(messageId, action, values = {}) {

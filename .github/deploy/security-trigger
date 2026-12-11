@@ -1,8 +1,8 @@
-deploy: kyerp-security-pro-final-20261130
-pr: 735, 736
-merge: c0966fca9130274df68ed5243f6a06a281f6acfd
-ci: 46388609410 SUCCESS
-scope: canonical PRO security host and shared API security review
+deploy: kyerp-pro-r05-shared-navigation-20261210
+pr: 869, 866
+merge: 26109ea9e89174692d6bed30d2ba25c7b3487f76
+ci: 48488225849 SUCCESS; 48487802274 SUCCESS
+scope: existing Security host and canonical API release; R05 shared role navigation and current canonical business code
 release: Existing KY Security Canonical Final Deploy
 migration: NONE
 production_data_mutation: NONE

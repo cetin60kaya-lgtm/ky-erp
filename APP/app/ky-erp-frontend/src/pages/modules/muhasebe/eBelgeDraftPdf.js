@@ -9,9 +9,11 @@ export function operatorDraftPdfDefinition({draft,companyName}){
  return {pageSize:"A4",pageMargins:[35,36,35,40],defaultStyle:{fontSize:10},content:[
   {text:"TASLAK • RESMÎ BELGE DEĞİLDİR",alignment:"center",bold:true,color:"#52677d",fontSize:16,margin:[0,0,0,16]},
   {text:invoice?"FATURA TASLAĞI":"İRSALİYE TASLAĞI",bold:true,fontSize:19,margin:[0,0,0,10]},
-  {text:String(companyName||""),bold:true},{text:"Cari: "+String(p.partyName||"")},...(p.partyTaxNo?[{text:"VKN / TCKN: "+String(p.partyTaxNo)}]:[]),{text:"Tarih: "+p.issueDate+"  |  Senaryo: "+p.scenario},{text:"Resmî numara / ETTN: —",margin:[0,0,0,12]},
+  {text:String(companyName||""),bold:true},{text:"Cari: "+String(p.partyName||"")},...(p.partyTaxNo?[{text:"VKN / TCKN: "+String(p.partyTaxNo)}]:[]),{text:"Tarih: "+p.issueDate+"  |  Senaryo: "+p.scenario},...(invoice&&p.dueDate?[{text:"Vade tarihi: "+p.dueDate}]:[]),{text:"Resmî numara / ETTN: —",margin:[0,0,0,12]},
   {table:{headerRows:1,widths:invoice?["*","auto","auto","auto","auto"]:["*","auto"],body:[(invoice?["Mal / Hizmet","Miktar","Birim fiyat","Matrah","KDV"]:["Mal / Hizmet","Miktar"]).map(text=>({text,bold:true,fillColor:"#eef3f8"})),...lineRows]},layout:"lightHorizontalLines"},
   ...(invoice?[{text:"Matrah: "+fmt(p.net)+" "+p.currency+"\nKDV: "+fmt(p.vat)+" "+p.currency+"\nGenel toplam: "+fmt(p.total)+" "+p.currency,alignment:"right",bold:true,margin:[0,12,0,8]}]:[{text:"Sevk: "+p.dispatchDate+" "+p.dispatchTime+"\nTeslim adresi: "+p.deliveryAddress+"\nSürücü: "+p.driver+"  |  Plaka: "+p.plate+"\nTaşıyıcı: "+p.carrier,margin:[0,12,0,8]}]),
+  ...(invoice&&p.withholdingEstimate!=null?[{text:"TEVKİFAT ÖN HESABI · RESMÎ DEĞİLDİR\nTevkif edilen KDV: "+fmt(p.withholdingEstimate)+" "+p.currency+"\nTahmini ödenecek: "+fmt(p.estimatedPayable)+" "+p.currency,alignment:"right",margin:[0,5,0,8]}]:[]),
+  ...(invoice?p.lines.flatMap((l,i)=>l.taxReviewCode||l.taxReviewNote||l.withholdingTenths?[{text:"Kalem "+(i+1)+" vergi incelemesi: "+[l.withholdingTenths?l.withholdingTenths+"/10":"",l.taxReviewCode,l.taxReviewNote].filter(Boolean).join(" · "),fontSize:9}]:[]):[]),
   {text:String(p.note||"")},...(p.warnings||[]).map(text=>({text,color:"#785820",fontSize:9,margin:[0,5,0,0]})),
   {text:"KYERP • Çalışma taslağı / sürüm "+draft.version+" • Resmî gönderim veya GİB onayı değildir.",fontSize:9,margin:[0,16,0,0],color:"#52677d"}
  ]};

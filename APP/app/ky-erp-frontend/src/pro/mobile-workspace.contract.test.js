@@ -12,7 +12,7 @@ test("one installed PRO PWA reuses the canonical modules, not a parallel mobile 
  assert.match(app,/const PRO_PREFIX="\/guvenlik\/pro"/);
  assert.match(app,/const LazyWorkspace=React\.lazy/);
  assert.match(app,/import\("\.\.\/AppV3\.jsx"\)/);
- assert.match(app,/import\{MODULES,getModuleTabs\}from"\.\.\/app\/moduleRegistry"/);
+ assert.match(app,/import\{getModuleTabs\}from"\.\.\/app\/moduleRegistry"/);
  assert.doesNotMatch(app,/MobileApp|mobileApi|second-pwa/i);
 });
 
@@ -20,7 +20,7 @@ test("Android PRO has module-aware one-handed navigation that follows in-app rou
  const app=read("./main.jsx");
  const workspace=read("../AppV3.jsx");
  const mobileCss=read("./pro-mobile-workspace.css");
- assert.match(app,/function ProWorkspaceToolbar\(\)/);
+ assert.match(app,/function ProWorkspaceToolbar\(\{allowed\}\)/);
  assert.match(app,/getModuleTabs\(module\)/);
  assert.match(app,/aria-current=\{tab\[0\]===currentTab\[0\]\?"page":undefined\}/);
  assert.match(app,/addEventListener\("kyerp:route-change",sync\)/);

@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {buildTestUblFromOperatorDraft} from "./isnet-operator-ubl.ts";
+import {buildTestUblFromOperatorDraft,buildProdUblFromOperatorDraft,buildSourceLinkedProdUbl} from "./isnet-operator-ubl.ts";
 import {buildTestTagRequest,parseTestTagResponse,queryTestTags} from "./isnet-test-tag-evidence.ts";
 import {requireProviderUnsignedStructure} from "./isnet-soap-provider-numbering.ts";
+import {parseCanonicalEBelgeUbl} from "./e-belge-ubl.ts";
+import {expectedOfficialQr} from "./isnet-official-qr.ts";
 const address={street:"TEST Sokak",buildingNumber:"1",district:"Merkez",city:"Istanbul",postalCode:"34000",country:"Türkiye"};
 const sender={id:"sender",taxNo:"0000000000",name:"TEST Tedarikçi",taxOffice:"TEST",address};
 const receiver={id:"receiver",taxNo:"1111111111",name:"TEST Alıcı",taxOffice:"TEST",address};
@@ -19,7 +21,7 @@ test("four-line operator draft produces the same calculated amounts; explicit ex
  assert.throws(()=>buildTestUblFromOperatorDraft({...invoice,exemptions:[]}),/UBL_EXEMPTION_APPROVAL/);
  assert.throws(()=>buildTestUblFromOperatorDraft({...invoice,receiver:{...receiver,id:"wrong"}}),/UBL_PARTY_MISMATCH/);
  assert.throws(()=>buildTestUblFromOperatorDraft({...invoice,draft:{...invoice.draft,scenario:"EARSIVFATURA"}}),/UBL_UNSUPPORTED_SCENARIO/);
- assert.throws(()=>buildTestUblFromOperatorDraft({...invoice,draft:{...invoice.draft,lines:[{...invoice.draft.lines[0],discountRate:"10"},...invoice.draft.lines.slice(1)]}}),/UBL_DISCOUNT_REVIEW_REQUIRED/);
+ assert.throws(()=>buildTestUblFromOperatorDraft({...invoice,draft:{...invoice.draft,lines:[{...invoice.draft.lines[0],discountRate:"100"},...invoice.draft.lines.slice(1)]}}),/UBL_FULL_DISCOUNT_REVIEW_REQUIRED/);
  const sourced=buildTestUblFromOperatorDraft({...invoice,sourceDespatches:[{documentNo:"TST2026000000003",issueDate:"2026-11-25"}]});
  assert.match(sourced.xml,/DespatchDocumentReference/);
 });
@@ -76,3 +78,48 @@ test("carrier company dispatch preserves exact saved carrier identity, no fabric
  assert.doesNotThrow(()=>requireProviderUnsignedStructure(new TextEncoder().encode(r.xml),"E_IRSALIYE"));
  assert.throws(()=>buildTestUblFromOperatorDraft({...input,shipment:{...input.shipment,carrier:{name:"OTHER",taxNo:"0000000000"}}}),/UBL_CARRIER_MISMATCH/);
 });
+
+test("PROD builder shares amounts and shipment rules but never releases an unvalidated or fixture document",()=>{
+ const production={...invoice,environment:"PROD" as const,draft:{...invoice.draft,note:"",lines:invoice.draft.lines.map(l=>({...l,description:l.description.replace("TEST ","")}))}};
+ const built=buildProdUblFromOperatorDraft(production);
+ assert.equal(built.total,"1200.00");assert.equal(built.sendAllowed,false);assert.equal(built.requiresExternalValidation,true);
+ assert.throws(()=>buildProdUblFromOperatorDraft({...invoice,environment:"PROD"}),/UBL_PROD_FIXTURE_NOT_ALLOWED/);
+ assert.throws(()=>buildProdUblFromOperatorDraft({...production,sourceDespatches:[{documentNo:"TST2026000000003",issueDate:"2026-11-25"}]}),/UBL_SOURCE_RECONCILIATION_REQUIRED/);
+ assert.throws(()=>buildProdUblFromOperatorDraft({...production,environment:"TEST" as "PROD"}),/UBL_PROD_ONLY/);
+ const sh=buildProdUblFromOperatorDraft({...dispatch,environment:"PROD",draft:{...dispatch.draft,note:""}});
+ assert.match(sh.xml,/ValueAmount currencyID="TRY">50000.00/);assert.equal(sh.sendAllowed,false);
+});
+
+test("PROD ordinary line discount preserves GIB gross total and canonical net/VAT without double discount",()=>{
+ const built=buildProdUblFromOperatorDraft({...invoice,environment:"PROD",exemptions:[],draft:{...invoice.draft,note:"",lines:[line("Baskı","100","10","20"),{...line("İşçilik","3.125","12.3456","10"),discountRate:"12.34"}].map((l,i)=>i===0?{...l,discountRate:"10"}:l)}});
+ assert.equal(built.net,"933.82");assert.equal(built.vat,"183.38");assert.equal(built.total,"1117.20");
+ assert.match(built.xml,/<cbc:MultiplierFactorNumeric>0\.1000<\/cbc:MultiplierFactorNumeric>/);
+ assert.match(built.xml,/<cbc:MultiplierFactorNumeric>0\.1234<\/cbc:MultiplierFactorNumeric>/);
+ assert.match(built.xml,/<cac:LegalMonetaryTotal><cbc:LineExtensionAmount currencyID="TRY">1038.58<\/cbc:LineExtensionAmount><cbc:TaxExclusiveAmount currencyID="TRY">933.82<\/cbc:TaxExclusiveAmount>/);
+ assert.match(built.xml,/<cbc:AllowanceTotalAmount currencyID="TRY">104.76<\/cbc:AllowanceTotalAmount>/);
+ assert.match(built.xml,/<cbc:LineExtensionAmount currencyID="TRY">900.00<\/cbc:LineExtensionAmount><cac:AllowanceCharge>/);
+ const parsed=parseCanonicalEBelgeUbl(built.xml,"OUTGOING");
+ assert.equal(parsed.subtotal,933.82);assert.equal(parsed.discountTotal,104.76);assert.equal(parsed.taxTotal,183.38);assert.equal(parsed.payableTotal,1117.20);assert.equal(parsed.lines[0].lineTotal,900);assert.equal(parsed.lines[0].discountTotal,100);
+ const qr=expectedOfficialQr(built.xml,"E_FATURA");assert.equal(qr.malhizmettoplam,"1038.58");assert.equal(qr["kdvmatrah(20)"],"900.00");assert.equal(qr.odenecek,"1117.20");
+ assert.equal(built.sendAllowed,false);
+});
+test("source-linked dispatch keeps 4000 quantity and original 5000 source identity, no send",()=>{
+ const ref={sourceDocumentId:"source",sourceLineId:"line"};
+ const proof=[{sourceDocumentId:"source",sourceAssetId:"asset",documentNo:"SRC2026000000001",issueDate:"2026-11-25",ettn:"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",xmlSha256:"a".repeat(64),allocations:[{lineIndex:0,...ref,sourceUblLineId:"7",unit:"C62",quantity:"4000.000"}],canonicalLines:[{id:"line",lineNo:1,description:"Emprime baskı",unit:"C62",quantityMilli:5000000}]}];
+ const input={...dispatch,environment:"PROD" as const,draft:{...dispatch.draft,note:"",lines:[{...line("Emprime baskı","4000","0","0"),...ref}]}};
+ const r=buildSourceLinkedProdUbl(input,proof);
+ assert.equal(r.sendAllowed,false);assert.match(r.xml,/<cbc:DeliveredQuantity unitCode="C62">4000.000/);assert.match(r.xml,/<cac:AdditionalDocumentReference><cbc:ID>SRC2026000000001/);
+ assert.throws(()=>buildSourceLinkedProdUbl({...input,draft:{...input.draft,lines:[{...input.draft.lines[0],quantity:"4001"}]}},proof),/PROOF_CHANGED/);
+ assert.throws(()=>buildProdUblFromOperatorDraft(input),/SOURCE_RECONCILIATION_REQUIRED/);
+});
+
+
+test("unverified special tax review never silently becomes standard sales UBL",()=>{
+ for(const special of [{withholdingTenths:7},{taxReviewCode:"601"},{taxReviewNote:"Review only"}]){
+  const draft={...invoice.draft,note:"",lines:[{...line("Baskı","100","10","20"),...special}]};
+  assert.throws(()=>buildProdUblFromOperatorDraft({...invoice,environment:"PROD",exemptions:[],draft}),/UBL_SPECIAL_TAX_REVIEW_REQUIRED/);
+  assert.throws(()=>buildTestUblFromOperatorDraft({...invoice,exemptions:[],draft}),/UBL_SPECIAL_TAX_REVIEW_REQUIRED/);
+ }
+});
+
+test("selected due date is bound in unsigned invoice XML before tax totals",()=>{const r=buildTestUblFromOperatorDraft({...invoice,draft:{...invoice.draft,dueDate:"2026-12-26"}});assert.match(r.xml,/<cac:PaymentTerms><cbc:PaymentDueDate>2026-12-26<\/cbc:PaymentDueDate><\/cac:PaymentTerms>/);assert.ok(r.xml.indexOf("<cac:PaymentTerms>")<r.xml.indexOf("<cac:TaxTotal>"));assert.equal(r.total,"1200.00");assert.equal(r.sendAllowed,false);});

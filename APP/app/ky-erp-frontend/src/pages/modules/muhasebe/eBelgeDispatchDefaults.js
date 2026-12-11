@@ -20,6 +20,6 @@ export function carrierSettingsEqual(actual,expected){
  const a=carrierSettingsFields(actual),b=carrierSettingsFields(expected);
  return Object.keys(b).every(k=>a[k]===b[k]);
 }
-export function hasEnteredLines(lines){
- return (lines||[]).some(l=>Boolean(l.catalogId||l.description?.trim()||l.note?.trim()||l.sourceLineId||l.freeKind||Number(l.quantity)!==1||Number(l.price)!==0||String(l.vatRate??"")!==""||Number(l.discountRate)!==0||l.unit!=="C62"));
+export function hasEnteredLines(lines,defaultVatRate=""){
+ return (lines||[]).some(l=>Boolean(l.catalogId||l.description?.trim()||l.note?.trim()||l.sourceLineId||l.freeKind||Number(l.quantity)!==1||Number(l.price)!==0||String(l.vatRate??"")!==defaultVatRate||Number(l.withholdingTenths||0)!==0||Boolean(l.taxReviewCode||l.taxReviewNote)||Number(l.discountRate)!==0||l.unit!=="C62"));
 }

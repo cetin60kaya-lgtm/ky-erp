@@ -87,12 +87,15 @@ test("new personnel is blocked in a closed period and duplicate card is checked 
   assert.match(monthly, /Bu kart numarası başka bir personele bağlı/);
 });
 
-test("personnel cards use the complete HKN master roster while payroll stays period scoped", () => {
+test("personnel cards separate active HKN roster and explicit archive while payroll stays period scoped", () => {
   assert.match(monthly, /const rawMasterEmployees = safeList\(data\.masterEmployees\)/);
   assert.match(monthly, /const masterEmployees = useMemo\(\(\) => sortHknEmployees\(rawMasterEmployees\.filter\(isHknEmployee\)\)/);
   assert.match(monthly, /const employees = safeList\(data\.employees\)\.filter\(\(item\) => payrollVisibleEmployee\(item, period\)\)/);
   assert.match(monthly, /filteredMasterEmployees/);
-  assert.match(monthly, /İK Ana Personel Kadrosu/);
+  assert.match(monthly, /İK Personel Kadrosu/);
+  assert.match(monthly, /Pasif Personel Arşivi/);
+  assert.match(monthly, /activeMasterEmployees = useMemo/);
+  assert.match(monthly, /employeeStatusFilter === "PASSIVE" && page === "personel"/);
   assert.match(monthly, /nextHknCode\(masterEmployees\)/);
   assert.match(monthly, /Personel Kodu/);
   assert.match(monthly, /HKN Değiştir/);

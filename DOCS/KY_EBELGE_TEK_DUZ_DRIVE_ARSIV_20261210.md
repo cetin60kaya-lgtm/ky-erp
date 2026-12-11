@@ -1,0 +1,3 @@
+# KYERP — tek düz e-Belge arşivi
+
+10.12.2026 kullanıcı kararı: yıl/ay/gün, cari, model ve belge alt klasörü yok. Mevcut canlı E_BELGE/E_DOCUMENT bağı `MUHASEBE/e-Belgeler`, Google Drive CLOUD_API CONNECTED; mevcut beş yön klasörü korunur. Yeni XML/PDF doğrudan ilgili klasörün dosyasıdır. İsim belge no + ETTN (yoksa canonical document ID). Tarih, cari, model yalnız ERP indeksinde. D1 ana veri, yerel DB yalnız istek/yedek/kurtarma. Eski dosya ve klasörler taşınmaz/silinmez; daha önce hedefi sabitlenmiş arşiv işi aynı yolda kalır ve mevcut XML/PDF eşinin yolu korunur. Eski klasörlerin fiziksel düzleştirilmesi ayrıca provider ID/hash/ERP relation readback ve çakışmasız taşıma planı gerektirir. Yeni migration, ikinci arşiv kökü, otomasyon açma veya gerçek gönderim yok.
