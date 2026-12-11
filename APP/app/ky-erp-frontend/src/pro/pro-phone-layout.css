@@ -1,0 +1,123 @@
+/* R06 — one bounded workspace, a real dock row, compact phone navigation.
+   All rules are scoped to PRO: no desktop ERP or business logic changes. */
+@media(max-width:760px), (max-width:1024px) and (max-height:540px) and (pointer:coarse){
+ html.kyerp-pro-mode #root{height:100%;min-height:0}
+ html.kyerp-pro-mode .ky-pro-app{box-sizing:border-box;height:100vh;height:100dvh;max-height:100dvh;min-height:0}
+ html.kyerp-pro-mode[data-ky-keyboard-open] .ky-pro-app{height:var(--ky-visual-height,100dvh);max-height:var(--ky-visual-height,100dvh)}
+ .ky-pro-app>.ky-pro-content,.ky-pro-app>.ky-pro-workspace-content{flex:1 1 0!important;min-height:0!important}
+ .ky-pro-app>.ky-pro-header,.ky-pro-app>.ky-pro-workspace-toolbar,.ky-pro-app>.ky-pro-dock{flex:0 0 auto!important;box-sizing:border-box}
+ .ky-pro-app>.ky-pro-dock{position:relative!important;inset:auto!important;order:10;padding:4px 5px max(5px,env(safe-area-inset-bottom));gap:2px}
+ .ky-pro-app>.ky-pro-dock>button{min-height:48px;font-size:10px;line-height:1.2;box-shadow:none;white-space:normal}
+ .ky-pro-app>.ky-pro-dock>button.is-active{background:#245fa5;color:#fff}
+ .ky-pro-app>.ky-pro-dock>.ky-pro-dock-main:not(.is-active){background:transparent;color:#52718f}
+ .ky-pro-app>.ky-pro-header{min-height:48px;padding: max(5px,env(safe-area-inset-top)) 10px 5px;gap:6px}
+ .ky-pro-header-action{min-height:44px;padding:6px 9px;flex:none}
+ .ky-pro-brand strong{font-size:15px}.ky-pro-brand small{font-size:10px;line-height:1.25}
+ .ky-pro-app>.ky-pro-workspace-toolbar:not([hidden]){display:block;flex:none;position:relative;z-index:104}
+ .ky-pro-module-context{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:6px;padding:5px 9px;min-height:0}
+ .ky-pro-module-context>div strong{font-size:13px;white-space:normal;overflow-wrap:anywhere}
+ .ky-pro-current-tab{display:flex;align-items:center;justify-content:space-between;gap:5px;min-height:44px;padding:6px 8px;font-size:13px;line-height:1.3;border:1px solid #ccdbea;border-radius:10px;color:#193b60;background:#f8fbff;text-align:left;font-weight:750;min-width:0}
+ .ky-pro-current-tab span{white-space:normal;overflow-wrap:anywhere;min-width:0}.ky-pro-current-tab svg{flex:none}
+ .ky-pro-module-options{max-height:min(55dvh,420px);overflow-y:auto;scrollbar-width:thin;scrollbar-color:#a0b2c5 transparent}
+ .ky-pro-app .ky-pro-workspace-content:not([hidden]){display:flex;flex-direction:column;overflow:hidden!important}
+ .ky-pro-app .ky-pro-workspace-content>.shell-v3{flex:1 1 0!important;grid-template-columns:minmax(0,1fr)!important;grid-template-rows:minmax(0,1fr)!important;grid-auto-rows:0;min-height:0!important;height:100%!important;max-height:100%!important;width:100%!important;max-width:100%!important;overflow:hidden!important;zoom:1!important}
+ .ky-pro-app .ky-pro-workspace-content>.shell-v3>.shell-v3-main{grid-column:1!important;grid-row:1!important;display:flex!important;flex-direction:column!important;height:100%!important;max-height:100%!important;min-height:0!important;overflow:hidden!important}
+ .ky-pro-app .ky-pro-workspace-content>.shell-v3>.shell-v3-main>.shell-v3-topbar{flex:0 0 auto!important;min-height:50px!important;height:auto!important;padding:4px 6px!important;gap:5px!important}
+ .ky-pro-app .ky-pro-workspace-content>.shell-v3>.shell-v3-main>.shell-v3-workspace{flex:1 1 0!important;min-height:0!important;height:auto!important;max-height:none!important;width:100%!important;max-width:100%!important;box-sizing:border-box;overflow-x:hidden!important;overflow-y:auto!important;overscroll-behavior-y:contain;scrollbar-width:thin;scrollbar-color:#a0b2c5 transparent;padding:8px 8px 20px!important;scroll-padding-bottom:24px!important}
+ .ky-pro-app .ky-pro-workspace-content>.shell-v3>.shell-v3-main>:is(.shell-v3-tabs-bar,.shell-v3-crumb,.shell-v3-status){display:none!important}
+ .ky-pro-app .shell-v3-workspace> *{min-width:0;max-width:100%}
+ .ky-pro-app .shell-v3-workspace :is(.table-wrap,.kyerp-table-wrap,.kyop-table-wrap,.gop-payment-ledger-table,.bh-table-wrap,.production-table-wrap){overflow-x:auto;touch-action:auto;scrollbar-width:thin}
+ .ky-pro-app .shell-v3-topbar :is(.shell-v3-icon,.shell-v3-quick-button,.shell-v3-user-trigger){min-width:44px!important;min-height:44px!important}
+ .ky-pro-app .shell-v3-topbar :is(.shell-v3-company-context,.shell-v3-owner-scope){flex:1 1 auto;min-width:0;max-width:none}
+ .ky-pro-app .shell-v3-owner-scope :is(strong,span){font-size:10px;white-space:normal;overflow-wrap:anywhere}
+ .ky-pro-app .shell-v3-workspace :is(button,a,[role="button"]):focus-visible{outline:2px solid #2868a7;outline-offset:2px}
+ .ky-pro-dialog{width:calc(100% - 16px);max-width:calc(100% - 16px);max-height:calc(100dvh - 20px - env(safe-area-inset-top) - env(safe-area-inset-bottom));box-sizing:border-box;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#a0b2c5 transparent;overscroll-behavior-y:contain}
+ .ky-pro-sheet-header{padding:12px 12px 9px;gap:8px}.ky-pro-sheet-header h2{font-size:19px}.ky-pro-sheet-header p{font-size:12px;line-height:1.3}
+ .ky-pro-dialog .ky-pro-search{margin:8px 10px;padding:7px 10px;min-height:44px;box-sizing:border-box}
+ .ky-pro-dialog .ky-pro-module-list{gap:6px;padding:0 10px 10px}
+ .ky-pro-dialog .ky-pro-module>summary{min-height:48px;padding:8px 10px;gap:8px}
+ .ky-pro-dialog .ky-pro-module>summary strong{min-width:0;overflow-wrap:anywhere;font-size:14px}
+ .ky-pro-dialog .ky-pro-module>summary small{flex:none;font-size:11px}
+ .ky-pro-dialog .ky-pro-module-tabs{grid-template-columns:minmax(0,1fr);gap:5px;padding:0 8px 8px}
+ .ky-pro-dialog .ky-pro-module-tabs>button{min-height:44px;font-size:13px;line-height:1.35;overflow-wrap:anywhere}
+ .ky-pro-app .ky-pro-content:not([hidden]){overflow-y:auto;scrollbar-width:thin}
+ .ky-pro-app .ky-pro-home{min-height:0;overflow:visible;padding:10px 10px 18px}
+}
+
+/* Shared group menu. The same dialog handles the full registry and one module. */
+.ky-pro-module-toggle{display:grid;grid-template-columns:34px minmax(0,1fr) auto 18px;align-items:center;gap:9px;width:100%;min-height:50px;padding:8px 10px;border:0;background:#fff;color:#193a59;text-align:left;cursor:pointer}
+.ky-pro-module-toggle-icon{display:grid;place-items:center;width:32px;height:32px;border-radius:9px;background:#e8f1fc;color:#2868a7}
+.ky-pro-module-toggle strong{min-width:0;overflow-wrap:anywhere;font-size:14px}
+.ky-pro-module-toggle small{color:#506b86;font-size:12px}
+.ky-pro-module-toggle[aria-expanded="true"]>svg{transform:rotate(90deg)}
+.ky-pro-menu-section{padding:7px 8px 9px;border-top:1px solid #e1e8f1}
+.ky-pro-menu-section h3{margin:0 3px 6px;color:#536b85;font-size:12px;font-weight:800;line-height:1.35}
+.ky-pro-menu-section .ky-pro-module-tabs{padding:0}
+.ky-pro-module-tabs button[aria-current="page"]{border-color:#8eafd3;background:#e9f2ff;color:#164d89}
+.ky-pro-module-tabs button span{min-width:0;overflow-wrap:anywhere}
+.ky-pro-dialog:not([open]){display:none!important}
+@media(max-width:760px), (max-width:1024px) and (max-height:540px) and (pointer:coarse){
+ /* Portal dialogs live under body, not necessarily under .ky-pro-app.
+    Use only known panels and leave business handlers/disabled controls intact. */
+ html.kyerp-pro-mode{
+   --ky-pro-visible-height:100dvh;
+   --ky-pro-modal-height:calc(var(--ky-pro-visible-height) - 16px - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px));
+ }
+ html.kyerp-pro-mode[data-ky-keyboard-open]{--ky-pro-visible-height:var(--ky-visual-height,100dvh)}
+ html.kyerp-pro-mode body :is(.ky-record-backdrop,.modal-bg.show,.gop-dialog-backdrop,.eb-modal-backdrop,.eb-submodal-backdrop,.accounting-modal-backdrop,.ccw-modal-layer,.pdks-action-modal-layer,.comm-modal-backdrop,.pc2-layer,.hr-modal-overlay,.ik-fast-modal-shell,.invoice-review-backdrop,.eb-line-modal-backdrop){
+   align-items:center!important;justify-content:center!important;place-items:center!important;box-sizing:border-box;
+   padding:8px!important;max-width:100vw!important;max-height:var(--ky-pro-visible-height)!important;
+ }
+ html.kyerp-pro-mode body :is(.ky-record-modal,.modal-bg>.modal,.gop-dialog,.eb-document-modal,.eb-submodal,.accounting-center-modal,.ccw-modal,.pdks-quick-assistant,.comm-compose-modal,.pc2-layer>.pc2-drawer,.hr-modal,.ik-fast-modal-panel,.invoice-review-modal,.eb-line-modal){
+   box-sizing:border-box!important;width:min(100%,680px)!important;max-width:calc(100vw - 16px)!important;min-width:0!important;
+   min-height:0!important;max-height:var(--ky-pro-modal-height)!important;border-radius:13px!important;
+   margin:auto!important;resize:none!important;overscroll-behavior:contain;
+ }
+ html.kyerp-pro-mode body :is(.eb-document-modal,.pc2-layer>.pc2-drawer){
+   position:relative!important;inset:auto!important;transform:none!important;
+ }
+ html.kyerp-pro-mode body :is(.ky-record-modal,.modal-bg>.modal,.gop-quick-dialog){
+   height:var(--ky-pro-modal-height)!important;display:flex!important;flex-direction:column!important;overflow:hidden!important;
+ }
+ html.kyerp-pro-mode body :is(.ky-record-body,.modal-bg>.modal>.mb,.gop-quick-dialog>.quick-groups){
+   flex:1 1 0!important;min-height:0!important;min-width:0!important;max-width:100%!important;overflow:auto!important;
+   scrollbar-width:thin;overscroll-behavior:contain;
+ }
+ html.kyerp-pro-mode body :is(.ky-record-head,.ky-record-foot,.modal-bg>.modal>.mh,.ik-dialog-fixed-footer,.gop-quick-dialog>header,.gop-quick-dialog>footer){
+   flex:0 0 auto!important;min-width:0;flex-wrap:wrap;gap:6px;
+ }
+ html.kyerp-pro-mode body :is(.ky-record-foot,.modal-bg .mf,.gop-dialog footer,.eb-submodal>footer,.accounting-modal-actions){flex-wrap:wrap}
+ html.kyerp-pro-mode body :is(.ky-record-modal,.modal-bg>.modal,.gop-dialog,.eb-document-modal,.eb-submodal,.accounting-center-modal,.ccw-modal,.pdks-quick-assistant,.comm-compose-modal,.pc2-drawer) :is(input:not([type="checkbox"]):not([type="radio"]),select,textarea){
+   box-sizing:border-box;max-width:100%;min-width:0;min-height:44px;font-size:16px;scroll-margin-block:12px;
+ }
+ html.kyerp-pro-mode body :is(.ky-record-close,.modal-bg .mh>button,.gop-dialog header button,.eb-document-modal-head>button,.eb-submodal>header button,.pdks-action-modal-head>button){
+   min-width:44px!important;min-height:44px!important;flex-shrink:0;
+ }
+ html.kyerp-pro-mode body :is(.ky-record-resize,.ky-modal-resize-handle){display:none!important}
+ html.kyerp-pro-mode body .eb-document-modal-head{cursor:default;touch-action:auto;user-select:auto}
+ html.kyerp-pro-mode body .eb-document-modal{overflow-y:auto!important}
+ html.kyerp-pro-mode body .eb-edit-grid{grid-template-columns:minmax(0,1fr)!important;min-width:0}
+ html.kyerp-pro-mode body .gop-quick-dialog :is(.quick-controls,.quick-kpis,.quick-day-nav){flex-shrink:0;min-width:0}
+ html.kyerp-pro-mode body .gop-quick-dialog>.quick-groups{min-height:44px!important}
+ html.kyerp-pro-mode body .gop-quick-dialog{overflow-y:auto!important}
+ html.kyerp-pro-mode body .gop-quick-dialog :is(.quick-footer,.quick-controls){flex-wrap:wrap}
+ html.kyerp-pro-mode body .gop-quick-dialog .quick-controls .gop-search{flex:1 1 100%;width:100%;min-width:0}
+ .ky-pro-app .pdks-context-tabs{display:flex;flex-wrap:wrap;gap:5px}
+ .ky-pro-app .pdks-context-tabs button{min-height:44px;white-space:normal}
+ .ky-pro-app .pdks-context-title{min-width:0;overflow-wrap:anywhere}
+ .ky-pro-app .shell-v3-workspace :is(.accounting-page-header,.eb-hero,.production-center-head,.production-settings-head,.pdks-context-bar){min-width:0;max-width:100%;flex-wrap:wrap}
+ .ky-pro-app .shell-v3-workspace :is(.eb-hero-actions,.eb-pool-toolbar,.accounting-modal-actions,.production-entry-actions){flex-wrap:wrap;min-width:0;max-width:100%}
+ .ky-pro-app .shell-v3-workspace :is(.eb-hero-actions,.eb-pool-toolbar,.production-entry-actions) button{min-height:44px;white-space:normal}
+ .ky-pro-app .shell-v3-workspace :is(.pdks-module-content,.pdks-module-shell,.gop-workspace,.ik-monthly-pro){min-width:0;max-width:100%}
+ .ky-pro-app .shell-v3-workspace .tw{max-width:100%;overflow-x:auto;scrollbar-width:thin}
+ .ky-pro-app>.ky-pro-content .ky-pro-home-tools{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+ .ky-pro-app .ky-pro-home-tools button,.ky-pro-app .ky-pro-home-modules>button{min-height:66px;padding:9px 8px;gap:6px}
+ .ky-pro-app .ky-pro-home-hero{padding:15px 13px;gap:7px;border-radius:15px}
+ .ky-pro-app .ky-pro-home-hero h1{font-size:23px}
+ .ky-pro-app .ky-pro-home-title{margin:14px 0 8px}
+ .ky-pro-app .ky-pro-home-title h2{font-size:19px}
+ .ky-pro-dialog .ky-pro-menu-section .ky-pro-module-tabs{padding:0;gap:4px}
+ .ky-pro-dialog .ky-pro-module-tabs>button{background:#fff}
+ .ky-pro-dialog .ky-pro-module-tabs>button[aria-current="page"]{background:#e9f2ff}
+}
+@media(max-width:350px){.ky-pro-app>.ky-pro-content .ky-pro-home-tools{grid-template-columns:minmax(0,1fr)}}
