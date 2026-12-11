@@ -619,7 +619,7 @@ export function registerMicrosoftMailRoutes(app:any){
       const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");
       const preview=await previewPricingXlsx(bytes);
       return {b,current,tenant,messageId,accountId,attachmentId,sourceDigest:digest,preview,row};
-    }catch{return c.json(err("PRICING_XLSX_REVIEW","Ek kaynağı veya çalışma kitabı doğrulanamadı; elle inceleme gerekli."),422);}
+    }catch{return {failure:c.json(err("PRICING_XLSX_REVIEW","Ek kaynağı veya çalışma kitabı doğrulanamadı; elle inceleme gerekli."),422)};}
   }
 
   app.get("/api/mail/messages/:messageId/attachments/:attachmentId/pricing-preview/microsoft",async(c:any)=>{
