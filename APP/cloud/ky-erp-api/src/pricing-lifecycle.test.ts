@@ -1,0 +1,14 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {repeatLink,reconcileWork,type Work,type Assignment,type Delivery,type InvoiceLine} from "./pricing-lifecycle.ts";
+const work:Work={tenant:"t1",customer:"c1",model:"m1",variant:"v1",order:"o1",operation:"front",unit:"SET",currency:"TRY",tax:"EXCLUDED",quantity:100};
+const a:Assignment={work,id:"a1",amount:"100000",validFrom:"2026-01-01T00:00:00Z",approved:true};
+const d:Delivery={work,id:"d1",supplier:"s1",quantity:100,verified:true};
+const i:InvoiceLine={work,id:"i1",deliveryId:"d1",quantity:60,amount:"100000",state:"ISSUED",verified:true,assignedId:"a1",issuedAt:"2026-01-02T00:00:00Z"};
+test("partial invoices and balance",()=>{const r=reconcileWork(work,"s1",[a],[d],[i]);assert.equal(r.remainingToInvoice,40);assert.equal(r.complete,false);assert.equal(reconcileWork(work,"s1",[a],[d],[i,{...i,id:"i2",quantity:40}]).complete,true);});
+test("wrong supplier, unit or tenant never closes work",()=>{for(const bad of [{...d,supplier:"s2"},{...d,work:{...work,unit:"PIECE"}},{...d,work:{...work,tenant:"t2"}}])assert.equal(reconcileWork(work,"s1",[a],[bad],[i]).invoiced,0);});
+test("cancel request does not erase issued quantity, cancelled does",()=>{assert.equal(reconcileWork(work,"s1",[a],[d],[{...i,state:"CANCEL_REQUESTED"}]).invoiced,60);assert.equal(reconcileWork(work,"s1",[a],[d],[{...i,state:"CANCELLED"}]).invoiced,0);});
+test("exact assigned version and price difference",()=>{const r=reconcileWork(work,"s1",[a,{...a,id:"a2",amount:"120000"}],[d],[{...i,amount:"110000"}]);assert.equal(r.priceDifference,"600000");assert.ok(r.issues.includes("PRICE_DIFFERENCE"));});
+test("duplicate and excess invoice lines block closure",()=>{assert.ok(reconcileWork(work,"s1",[a],[d],[i,i]).issues.includes("INVOICE_DUPLICATE"));assert.ok(reconcileWork(work,"s1",[a],[d],[i,{...i,id:"i2"}]).issues.includes("DELIVERY_OVERINVOICED"));});
+test("repeat new order never inherits agreed price",()=>{assert.deepEqual(repeatLink(work,{...work,order:"o2"}),{previousOrder:"o1",newOrder:"o2",requiresPriceConfirmation:true});assert.throws(()=>repeatLink(work,work));assert.throws(()=>repeatLink(work,{...work,tenant:"t2",order:"o2"}));});
+test("offsetting discrepancies and future assignments never close",()=>{const r=reconcileWork(work,"s1",[a],[d],[{...i,quantity:50,amount:"110000"},{...i,id:"i2",quantity:50,amount:"90000"}]);assert.equal(r.priceDifference,"0");assert.ok(r.issues.includes("PRICE_DIFFERENCE"));assert.equal(r.complete,false);assert.equal(reconcileWork(work,"s1",[{...a,validFrom:"2026-01-03T00:00:00Z"}],[d],[i]).invoiced,0);});

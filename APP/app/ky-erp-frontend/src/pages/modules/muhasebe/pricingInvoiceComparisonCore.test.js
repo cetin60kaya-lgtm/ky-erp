@@ -1,0 +1,10 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {compareInvoicePricePreview,displaySignedPrice} from "./pricingInvoiceComparisonCore.js";
+const job={id:"c",customer_id:"co",model_id:"model1",variant_key:"v",operation_key:"PRINT"};
+const ref={scope:{customer:"co",model:"model1",variant:"v",technique:"PRINT",unit:"PIECE",tax:"EXCLUDED",currency:"TRY",minQty:1000,maxQty:1000},reference:{amount:"85000",at:"2026-12-01T09:00:00Z"},issues:[]};
+const line={documentId:"d",lineId:"l",unit:"ADET",currency:"TRY",quantity:100,unitPriceScaled:"80000",discountScaled:"0",lineTotalScaled:"8000000",issueDate:"2026-12-02",xmlLinked:true,issues:[]};
+test("manual comparison uses actual partial quantity and exact signed decimals",()=>{const d=compareInvoicePricePreview(job,ref,line,true);assert.equal(d.ok,true);assert.equal(d.unitDelta,"-5000");assert.equal(d.totalDelta,"-500000");assert.equal(displaySignedPrice(d.totalDelta),"−50,00");});
+test("no scope confirmation or unrelated case blocks calculation",()=>{assert.equal(compareInvoicePricePreview(job,ref,line,false).ok,false);assert.equal(compareInvoicePricePreview({...job,variant_key:"x"},ref,line,true).ok,false);});
+test("set price, inclusive tax, currency or discount do not mix",()=>{for(const scope of [{unit:"SET"},{tax:"INCLUDED"},{currency:"USD"}])assert.equal(compareInvoicePricePreview(job,{...ref,scope:{...ref.scope,...scope}},line,true).ok,false);assert.equal(compareInvoicePricePreview(job,ref,{...line,discountScaled:"100"},true).ok,false);});
+test("unknown source, mismatched line amount or late approval blocks calculation",()=>{for(const x of [{xmlLinked:false},{issues:["SOURCE_TRUNCATED"]},{lineTotalScaled:"8000001"},{issueDate:"2026-12-01"},{quantity:1001}])assert.equal(compareInvoicePricePreview(job,ref,{...line,...x},true).ok,false);});
