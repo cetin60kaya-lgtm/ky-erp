@@ -1,3 +1,4 @@
+import {readIncomingSourceReview} from "./e-belge-incoming-source-review.ts";
 import {draftReviewPredicate,draftFamilyPredicate,safeDraftListRow} from "./e-belge-draft-review.ts";
 import {buildSourceInvoiceDraft,fullSourceInvoiceGuard} from "./e-belge-batch-draft.ts";
 import {readAutomationHealth} from "./e-belge-automation-health.ts";
@@ -363,6 +364,14 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
     const saved=await persistNewDraft(c,a,id,intent.kind,providerKey,data,company,{source:"REV3_COMMAND",commandHash,provenance:resolved.provenance,rule:proposal.rule,workflowProfile:workflow.source,sendAllowed:false});
     if(!saved)return c.json(err("DRAFT_CONFLICT","İşlem kimliği kayıtlı veya varsayılanlar değişti. Taslak listesini kontrol edin."),409);
     return c.json({ok:true,data:{mainCompanySlug:a.tenant,missing:[],proposal,draft:saved}},201);
+  });
+  app.get("/api/e-belge/operator-incoming-source-review",async c=>{
+    const a=await operatorAccess(c,"GET");if(!a)return c.json(err("FORBIDDEN","Firma erişimi gerekli."),403);
+    const partyId=clean(c.req.query("partyId")),documentId=clean(c.req.query("documentId"));
+    if(!partyId||!documentId||partyId.length>100||documentId.length>100)return c.json(err("INVALID_SOURCE","Cari ve kaynak kimliği gerekli."),400);
+    if(!await readiness(c))return c.json(err("DRAFT_SCHEMA_REQUIRED","Taslak şeması hazır değil."),503);
+    c.header("Cache-Control","private, no-store");
+    try{const result=await readIncomingSourceReview(c.env.DB,a.tenant,partyId,documentId);return result?c.json({ok:true,data:{mainCompanySlug:a.tenant,...result}}):c.json(err("SOURCE_NOT_FOUND","Gelen kaynak bu firmada bulunamadı."),404);}catch{return c.json(err("SOURCE_REVIEW_UNAVAILABLE","Kaynak veya rezervasyon doğrulanamadı."),503);}
   });
   app.get("/api/e-belge/operator-dispatch-sources",async c=>{
     const a=await operatorAccess(c,"GET");if(!a)return c.json(err("FORBIDDEN","Firma erişimi gerekli."),403);

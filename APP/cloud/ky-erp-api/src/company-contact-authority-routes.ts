@@ -1,3 +1,4 @@
+import {sourceScopeKeys,reviewedSourceCandidate,insertScopeReviewSql,type ScopeSource,type ScopeCandidate} from "./pricing-source-scope-review.ts";
 import {reviewDraftPriceCandidates} from "./pricing-draft-reference-adapter.ts";
 import type {Hono,Context} from "hono";
 import {getAuthenticatedUser} from "./auth-cloud";
@@ -25,7 +26,7 @@ async function access(c:Ctx){
  if(!await c.env.DB.prepare("SELECT slug FROM main_companies WHERE slug=?").bind(tenant).first())return {failure:c.json(err("TENANT_NOT_FOUND","Ana firma bulunamadı."),404)} as const;
  const schema=await c.env.DB.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE type='table' AND name IN ('company_contact_authority_events','pricing_verbal_reviews')").first<{n:number}>();
  if(schema?.n!==2)return {failure:c.json(err("AUTHORITY_SCHEMA_NOT_READY","Yetki şeması hazır değil."),503)} as const;
- return {tenant,actor:text(user.id)} as const;
+ return {tenant,actor:text(user.id),canApprove:accountingAccess(user,"POST","/api/muhasebe/pricing/source-line-reference/approve")} as const;
 }
 async function body(c:Ctx,tenant:string){
  const raw=await c.req.text();if(raw.length>20000)throw Error("INPUT_INVALID");
@@ -82,35 +83,74 @@ async function loadCaseReferences(c:Ctx,tenant:string,caseId:string,now:string){
   return {job,model,canonical,data:{items,written,...persistedPriceReferences(job,r.results,confirmed,now,canonical),source:"VERBAL_REVIEW_HISTORY"}};
 }
 export function registerCompanyContactAuthorityRoutes(app:Hono<Env>){
- // Read only: exact official outgoing source line and canonical model link. No draft mutation.
- app.get("/api/muhasebe/pricing/source-line-reference",async c=>{
-  const a=await access(c);if(a.failure)return a.failure;
-  const documentId=text(c.req.query("documentId")),lineId=text(c.req.query("lineId")),partyId=text(c.req.query("partyId")),currency=text(c.req.query("currency")),requestedQuantity=text(c.req.query("quantity")),requestedUnit=text(c.req.query("unit"));
-  if(![documentId,lineId,partyId].every(x=>x.length>0&&x.length<=200)||!["TRY","USD","EUR","GBP"].includes(currency)||!/^\d{1,7}(?:[.,]0{1,3})?$/.test(requestedQuantity)||!["C62","ADET","AD","PCS","PCE"].includes(requestedUnit))return c.json(err("PRICE_SOURCE_INVALID","Kaynak kimliği ve para birimi gerekli."),400);
-  const review=(reason:string,candidates:unknown[]=[])=>c.json({ok:true,data:{documentId,lineId,partyId,currency,status:"REVIEW_REQUIRED",reason,candidates,transferAllowed:false,sendAllowed:false}});
+ // Source projection shared by GET and explicit approver route; no browser-supplied price authority.
+ const sourceRoute="/api/muhasebe/pricing/source-line-reference";
+ const sourceInput=(v:Row)=>{
+  const documentId=text(v.documentId),lineId=text(v.lineId),partyId=text(v.partyId),currency=text(v.currency),requestedQuantity=text(v.quantity),requestedUnit=text(v.unit);
+  if(![documentId,lineId,partyId].every(x=>x.length>0&&x.length<=200)||!["TRY","USD","EUR","GBP"].includes(currency)||!/^\d{1,7}(?:[.,]0{1,3})?$/.test(requestedQuantity)||!["C62","ADET","AD","PCS","PCE"].includes(requestedUnit))return null;
+  return {documentId,lineId,partyId,currency,requestedQuantity,requestedUnit};
+ };
+ type Input=NonNullable<ReturnType<typeof sourceInput>>;
+ async function loadSource(c:Ctx,a:{tenant:string},input:Input){
+  const {documentId,lineId,partyId,currency,requestedQuantity,requestedUnit}=input;
+  const review=(reason:string)=>({reason,candidates:[] as (ScopeCandidate & Awaited<ReturnType<typeof sourceScopeKeys>>)[],source:null as ScopeSource|null});
   const table=await c.env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='accounting_document_model_links'").first();
   if(!table)return review("CANONICAL_MODEL_LINK_REQUIRED");
   const columns=(await c.env.DB.prepare("PRAGMA table_info(accounting_document_model_links)").all<Row>()).results;
   if(!["document_id","document_line_id","model_id","main_company_slug"].every(n=>columns.some(x=>x.name===n)))return review("CANONICAL_MODEL_LINK_REQUIRED");
-  const src=await c.env.DB.prepare("SELECT d.id,d.updated_at AS document_version,l.updated_at AS line_version,l.quantity,l.unit_code,f.sha256 FROM accounting_documents d JOIN accounting_document_lines l ON l.main_company_slug=d.main_company_slug AND l.document_id=d.id JOIN file_hub_assets f ON f.main_company_slug=d.main_company_slug AND f.id=d.xml_file_asset_id WHERE d.main_company_slug=? AND d.id=? AND l.id=? AND d.party_company_id=? AND d.direction='OUTGOING' AND d.document_type='GIDEN_IRSALIYE' AND d.deleted_at IS NULL AND COALESCE(TRIM(d.duplicate_of_id),'')='' AND COALESCE(d.record_scope,'OFFICIAL')='OFFICIAL' AND UPPER(COALESCE(d.status,'')) NOT IN ('','DRAFT','PENDING','FAILED','UNKNOWN_REVIEW_REQUIRED','CANCELLED','CANCELED','REJECTED','IPTAL','REDDEDILDI') AND CASE WHEN json_valid(d.raw_metadata) THEN json_extract(d.raw_metadata,'$.ublVerified') ELSE 0 END=1 AND UPPER(f.status)='AVAILABLE'").bind(a.tenant,documentId,lineId,partyId).first<Row>();
-  if(!src||!text(src.document_version)||!text(src.line_version)||!/^[a-f0-9]{64}$/i.test(text(src.sha256))||!Number.isSafeInteger(src.quantity)||Number(src.quantity)<=0)return review("SOURCE_XML_OR_QUANTITY_REVIEW");
+  const src=await c.env.DB.prepare("SELECT d.id,d.updated_at AS document_version,l.updated_at AS line_version,l.quantity,l.unit_code,f.sha256,d.xml_file_asset_id,substr(d.issue_date,1,10) AS issue_day FROM accounting_documents d JOIN accounting_document_lines l ON l.main_company_slug=d.main_company_slug AND l.document_id=d.id JOIN file_hub_assets f ON f.main_company_slug=d.main_company_slug AND f.id=d.xml_file_asset_id WHERE d.main_company_slug=? AND d.id=? AND l.id=? AND d.party_company_id=? AND d.direction='OUTGOING' AND d.document_type='GIDEN_IRSALIYE' AND d.deleted_at IS NULL AND COALESCE(TRIM(d.duplicate_of_id),'')='' AND COALESCE(d.record_scope,'OFFICIAL')='OFFICIAL' AND UPPER(COALESCE(d.status,'')) NOT IN ('','DRAFT','PENDING','FAILED','UNKNOWN_REVIEW_REQUIRED','CANCELLED','CANCELED','REJECTED','IPTAL','REDDEDILDI') AND CASE WHEN json_valid(d.raw_metadata) THEN json_extract(d.raw_metadata,'$.ublVerified') ELSE 0 END=1 AND UPPER(f.status)='AVAILABLE'").bind(a.tenant,documentId,lineId,partyId).first<Row>();
+  if(!src||!text(src.document_version)||!text(src.line_version)||!/^[a-f0-9]{64}$/i.test(text(src.sha256))||!Number.isSafeInteger(src.quantity)||Number(src.quantity)<=0||!text(src.xml_file_asset_id)||!/^\d{4}-\d{2}-\d{2}$/.test(text(src.issue_day)))return review("SOURCE_XML_OR_QUANTITY_REVIEW");
   if(Number(requestedQuantity.replace(",","."))!==src.quantity||requestedUnit!==text(src.unit_code))return review("DRAFT_QUANTITY_OR_UNIT_REVIEW");
   const links=(await c.env.DB.prepare("SELECT DISTINCT model_id FROM accounting_document_model_links WHERE main_company_slug=? AND document_id=? AND document_line_id=? LIMIT 2").bind(a.tenant,documentId,lineId).all<Row>()).results;
   if(links.length!==1||!text(links[0].model_id))return review("CANONICAL_MODEL_LINK_REQUIRED");
   const model=text(links[0].model_id),jobs=(await c.env.DB.prepare("SELECT id FROM pricing_cases WHERE main_company_slug=? AND customer_id=? AND model_id=? ORDER BY id LIMIT 11").bind(a.tenant,partyId,model).all<Row>()).results;
   if(jobs.length>10)return review("PRICE_CASE_LIMIT");
-  const now=new Date().toISOString(),candidates=[];
+  const now=new Date().toISOString(),candidates: (ScopeCandidate & Awaited<ReturnType<typeof sourceScopeKeys>>)[]=[];
+  const source:ScopeSource={tenant:a.tenant,documentId,lineId,partyId,modelId:model,documentVersion:text(src.document_version),lineVersion:text(src.line_version),xmlAssetId:text(src.xml_file_asset_id),xmlSha256:text(src.sha256).toLowerCase(),quantity:Number(src.quantity),unit:text(src.unit_code),currency,issueDate:text(src.issue_day)};
+  if(!Number.isFinite(Date.parse(source.issueDate+"T00:00:00Z"))||new Date(source.issueDate+"T00:00:00Z").toISOString().slice(0,10)!==source.issueDate)return review("SOURCE_XML_OR_QUANTITY_REVIEW");
   for(const j of jobs){
    const loaded=await loadCaseReferences(c,a.tenant,text(j.id),now);
    if(loaded.error||!loaded.canonical)return review("PRICE_CASE_BINDING_REVIEW");
-   for(const candidate of reviewDraftPriceCandidates({tenant:a.tenant,customer:partyId,model,quantity:Number(src.quantity),unitCode:text(src.unit_code),currency,asOf:now},loaded.data))candidates.push({...candidate,caseId:text(j.id)});
+   for(const candidate of reviewDraftPriceCandidates({tenant:a.tenant,customer:partyId,model,quantity:Number(src.quantity),unitCode:text(src.unit_code),currency,asOf:now},loaded.data)){
+    const workKey=text(loaded.job.work_key);if(!workKey)return review("PRICE_CASE_BINDING_REVIEW");
+    const value:ScopeCandidate={caseId:text(j.id),workKey,scope:candidate.scope,price:candidate.price,evidenceId:candidate.evidenceId,approvedAt:candidate.approvedAt};
+    candidates.push({...value,...await sourceScopeKeys(source,value)});
+   }
    if(candidates.length>20)return review("PRICE_CANDIDATE_LIMIT");
   }
-  // There is no persisted exact work/variant/operation/specification binding for this source.
-  // Keep candidate visibility separate from price transfer and VAT approval.
-  return review(candidates.length?"COMMERCIAL_SCOPE_CONFIRMATION_REQUIRED":"NO_REVIEWED_PRICE",candidates);
+  return {reason:candidates.length?"COMMERCIAL_SCOPE_CONFIRMATION_REQUIRED":"NO_REVIEWED_PRICE",candidates,source};
+ }
+ const schemaReady=async(c:Ctx)=>Boolean(await c.env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='ebelge_source_price_scope_reviews'").first());
+ const readReviews=async(c:Ctx,tenant:string,sourceKey:string)=>(await c.env.DB.prepare("SELECT token,scope_key,reviewed_at FROM ebelge_source_price_scope_reviews WHERE main_company_slug=? AND source_key=? LIMIT 101").bind(tenant,sourceKey).all<{token:string;scope_key:string;reviewed_at:string}>()).results;
+ app.get(sourceRoute,async c=>{
+  const a=await access(c);if(a.failure)return a.failure;
+  const input=sourceInput(c.req.query());if(!input)return c.json(err("PRICE_SOURCE_INVALID","Kaynak kimliği ve para birimi gerekli."),400);
+  const result=await loadSource(c,a,input),ready=await schemaReady(c);
+  const rows=ready&&result.candidates.length?await readReviews(c,a.tenant,result.candidates[0].sourceKey):[];
+  const approved=reviewedSourceCandidate(result.candidates,rows,ready&&rows.length<=100);
+  const reason=approved?"MANUAL_SCOPE_CONFIRMED":result.reason;
+  // Operator attestation is not legal/tax approval; no draft mutation.
+  return c.json({ok:true,data:{documentId:input.documentId,lineId:input.lineId,partyId:input.partyId,currency:input.currency,status:approved?"SCOPE_CONFIRMED":"REVIEW_REQUIRED",reason,candidates:result.candidates.map(v=>({caseId:v.caseId,workKey:v.workKey,scope:v.scope,price:v.price,evidenceId:v.evidenceId,approvedAt:v.approvedAt,token:v.token,scopeConfirmed:approved?.token===v.token,transferAllowed:false})),scopeReviewReady:ready,canApprove:ready&&a.canApprove&&rows.length<=100,transferAllowed:false,sendAllowed:false}});
  });
-
+ app.post(sourceRoute+"/approve",async c=>{
+  const a=await access(c);if(a.failure)return a.failure;
+  if(!a.canApprove)return c.json(err("PRICE_SCOPE_FORBIDDEN","Kapsam onay yetkisi gerekli."),403);
+  if(!await schemaReady(c))return c.json(err("PRICE_SCOPE_SCHEMA_REQUIRED","Kapsam onay şeması hazır değil."),503);
+  let b:Row;try{b=await body(c,a.tenant);}catch{return c.json(err("PRICE_SCOPE_INPUT","Kaynak ve kapsam onayı gerekli."),422);}
+  const keys=["documentId","lineId","partyId","currency","quantity","unit","token","sourceNote","confirmed"];
+  const input=sourceInput(b),token=text(b.token),note=text(b.sourceNote);
+  if(Object.keys(b).length!==keys.length||keys.some(k=>!Object.prototype.hasOwnProperty.call(b,k))||!input||b.confirmed!==true||!/^[a-f0-9]{64}$/.test(token)||note.length<10||note.length>1000)return c.json(err("PRICE_SCOPE_INPUT","Kaynak, açık kapsam onayı ve kanıt açıklaması gerekli."),422);
+  const result=await loadSource(c,a,input),matches=result.candidates.filter(v=>v.token===token),source=result.source;
+  if(!source||matches.length!==1)return c.json(err("PRICE_SCOPE_STALE","Kaynak veya onaylı fiyat değişmiş; yeniden inceleyin."),409);
+  const candidate=matches[0],now=new Date().toISOString();
+  const snapshot=JSON.stringify({source,caseId:candidate.caseId,workKey:candidate.workKey,scope:candidate.scope,price:candidate.price,evidenceId:candidate.evidenceId,approvedAt:candidate.approvedAt,sourceKey:candidate.sourceKey,scopeKey:candidate.scopeKey,token});
+  try{await c.env.DB.prepare(insertScopeReviewSql).bind(a.tenant,token,candidate.sourceKey,candidate.scopeKey,source.documentId,source.lineId,candidate.caseId,candidate.evidenceId,a.actor,now,note,snapshot,source.tenant,source.documentId,source.lineId,source.partyId,source.modelId,source.documentVersion,source.lineVersion,source.xmlAssetId,source.xmlSha256,source.quantity,source.unit,source.issueDate,a.tenant,candidate.sourceKey,candidate.scopeKey).run();}catch{return c.json(err("PRICE_SCOPE_CONFLICT","Kaynak kapsamı veya kayıt değişmiş."),409);}
+  const row=await c.env.DB.prepare("SELECT token,reviewed_by,source_note,snapshot_json FROM ebelge_source_price_scope_reviews WHERE main_company_slug=? AND token=?").bind(a.tenant,token).first<Row>();
+  if(!row||row.reviewed_by!==a.actor||row.source_note!==note||row.snapshot_json!==snapshot)return c.json(err("PRICE_SCOPE_CONFLICT","Kapsam başka bir karara bağlı veya kaynak değişmiş."),409);
+  // Never return a price usable as an approved transfer from a write response.
+  return c.json({ok:true,data:{token,status:"SCOPE_RECORDED",transferAllowed:false,sendAllowed:false}});
+ });
+ 
  app.get("/api/muhasebe/pricing/cases/:caseId/verbal-reviews",async c=>{
   const a=await access(c);if(a.failure)return a.failure;
   const caseId=c.req.param("caseId")??"",now=new Date().toISOString();

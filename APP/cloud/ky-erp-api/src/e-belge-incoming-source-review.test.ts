@@ -1,0 +1,9 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {incomingSourceReviewProjection} from "./e-belge-incoming-source-review.ts";
+const src={id:"d",party_company_id:"c",company_id:"c",is_active:1,company_type:"BOTH",xml_file_asset_id:"x",xml_status:"AVAILABLE",sha256:"a".repeat(64),raw_metadata:'{"ublVerified":true}',status:"APPROVED",record_scope:"OFFICIAL",eligible:0};
+const line={id:"l",description:"print",unit_code:"C62",quantity:100};
+const draft={draft_id:"a",state:"DRAFT",version:1,party_company_id:"c",line_id:"l",quantity:"40.000"};
+test("dual role, XML, relations and reservations explained independently",()=>{const r=incomingSourceReviewProjection(src,[line],[{id:"peer"}],[draft],false);assert.ok(r.reasons.includes("DOCUMENT_ROLE_APPROVAL_REQUIRED"));assert.ok(r.reasons.includes("OFFICIAL_RELATION_REVIEW"));assert.ok(r.reasons.includes("ACTIVE_DRAFT_EXISTS"));assert.deepEqual(r.units,[{unit:"C62",sourceQuantity:100,reservedQuantity:40,internalRemaining:60}]);assert.equal(r.officialRemainingVerified,false);assert.equal(r.sendAllowed,false);assert.equal(r.existingDrafts[0].id,"a")});
+test("invalid quantity and foreign or corrupt reservation never shows available quantity",()=>{for(const [ls,rs,bad] of [[[line],[{...draft,party_company_id:"other"}],false],[[line],[{...draft,quantity:"101"}],false],[[line],[draft],true],[[{...line,quantity:0}],[draft],false]] as const){const r=incomingSourceReviewProjection(src,[...ls],[],[...rs],bad);assert.equal(r.units.length,0)}});
+test("missing XML and inactive company separate from role lock",()=>{const r=incomingSourceReviewProjection({...src,xml_status:"MISSING",is_active:0},[line],[],[],false);assert.ok(r.reasons.includes("XML_PROOF_REQUIRED"));assert.ok(r.reasons.includes("PARTY_INACTIVE_OR_MISSING"));assert.ok(r.reasons.includes("DOCUMENT_ROLE_APPROVAL_REQUIRED"))});
