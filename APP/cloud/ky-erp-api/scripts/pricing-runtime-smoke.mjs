@@ -43,6 +43,14 @@ try{
  const invoiceDate=new Date(Date.now()-86400000).toISOString().slice(0,10);
  sql(["--command",`INSERT INTO file_hub_assets(id,main_company_slug,file_name,sha256,size_bytes,status,first_seen_at,last_seen_at,created_at,updated_at) VALUES('xml1','${t}','synthetic.xml','${"a".repeat(64)}',100,'AVAILABLE',${quote(now)},${quote(now)},${quote(now)},${quote(now)});INSERT INTO accounting_documents(id,main_company_slug,direction,document_type,status,record_scope,document_no,issue_date,currency,party_company_id,xml_file_asset_id,raw_metadata,created_at,updated_at) VALUES('invoice1','${t}','OUTGOING','INVOICE','APPROVED','OFFICIAL','SYNTHETIC-1',${quote(invoiceDate)},'TRY','c1','xml1','{"ublVerified":true}',${quote(now)},${quote(now)});INSERT INTO accounting_document_lines(id,main_company_slug,document_id,line_no,description,quantity,unit_code,unit_price,discount_total,tax_amount,line_total,raw_metadata,created_at,updated_at) VALUES('line1','${t}','invoice1',1,'Synthetic model line',100,'C62',8,0,160,800,'{"modelId":"model1"}',${quote(now)},${quote(now)});`]);await start();
  await stop();
+
+ // Isolated e-Belge source fixture: canonical link columns only, no production schema write.
+ sql(["--command",`ALTER TABLE companies ADD COLUMN company_type TEXT;ALTER TABLE companies ADD COLUMN type TEXT;UPDATE companies SET company_type='BOTH',type='BOTH' WHERE main_company_slug='${t}';CREATE TABLE accounting_document_model_links(main_company_slug TEXT NOT NULL,document_id TEXT NOT NULL,document_line_id TEXT NOT NULL,model_id TEXT NOT NULL);INSERT INTO accounting_document_model_links VALUES('${t}','dispatch-source','dispatch-line','model1');`]);
+ for(const [id,direction,kind,hashChar,metadata] of [["dispatch-source","OUTGOING","GIDEN_IRSALIYE","b",{ublVerified:true}],["incoming-customer","INCOMING","GELEN_IRSALIYE","c",{ublVerified:true}],["incoming-supplier","INCOMING","GELEN_IRSALIYE","d",{ublVerified:true}],["purchase-invoice","INCOMING","GELEN_FATURA","e",{ublVerified:true,invoiceTypeCode:"SATIS"}],["incoming-unknown","INCOMING","GELEN_IRSALIYE","f",{ublVerified:true}]]){
+   const xml="xml-"+id;
+   sql(["--command",`INSERT INTO file_hub_assets(id,main_company_slug,file_name,sha256,size_bytes,status,first_seen_at,last_seen_at,created_at,updated_at) VALUES(${quote(xml)},'${t}',${quote(id+".xml")},${quote(hashChar.repeat(64))},100,'AVAILABLE',${quote(now)},${quote(now)},${quote(now)},${quote(now)});INSERT INTO accounting_documents(id,main_company_slug,direction,document_type,status,record_scope,document_no,issue_date,currency,party_company_id,party_name,party_tax_no,xml_file_asset_id,raw_metadata,created_at,updated_at) VALUES(${quote(id)},'${t}',${quote(direction)},${quote(kind)},'APPROVED','OFFICIAL',${quote(id)},${quote(invoiceDate)},'TRY','c1','Synthetic Customer','1234567890',${quote(xml)},${quote(JSON.stringify(metadata))},${quote(now)},${quote(now)});`]);
+ }
+ sql(["--command",`INSERT INTO accounting_document_lines(id,main_company_slug,document_id,line_no,description,quantity,unit_code,created_at,updated_at) VALUES('dispatch-line','${t}','dispatch-source',1,'Synthetic source',100,'C62',${quote(now)},${quote(now)});INSERT INTO accounting_document_relations(id,main_company_slug,document_id,related_document_id,relation_type,created_at) VALUES('rel-sale','${t}','dispatch-source','incoming-customer','DISPATCH_OF',${quote(now)}),('rel-buy','${t}','purchase-invoice','incoming-supplier','INVOICE_OF',${quote(now)});`]);
  const mailAt=new Date(Date.now()-86400000).toISOString();
  const table=(price)=>"<table><tr><th>MODEL</th><th>PLM</th><th>RENK</th><th>ADET</th><th>1 BASKI TUR</th></tr><tr><td>Sample Model</td><td>SAMPLE1</td><td>V1</td><td>100</td><td>"+price+"</td></tr></table>";
  sql(["--command",`INSERT INTO mail_accounts(id,main_company_slug,provider_type,account_type,email_address,status,approval_status,provider_connected,created_at,updated_at) VALUES('mail1','${t}','MICROSOFT_365','PERSONAL','synthetic@example.invalid','ACTIVE','APPROVED',1,${quote(now)},${quote(now)});INSERT INTO mail_folders(id,main_company_slug,account_id,folder_type,name,sync_enabled,created_at,updated_at) VALUES('folder1','${t}','mail1','INBOX','Inbox',1,${quote(now)},${quote(now)});`]);
@@ -76,6 +84,25 @@ try{
  const reviewList=expect(await request(url(path+"/verbal-reviews"),readOnly),200,"review history").data.items;
  assert.equal(reviewList[0].status,"ROLE_REVIEW_CONFIRMED");
  assert.equal(expect(await request(url(path+"/verbal-reviews"),readOnly),200,"current reviewed price").data.references[0].reference.amount,"85000");
+
+ const priceQuery=(patch={})=>url("/source-line-reference?"+new URLSearchParams({documentId:"dispatch-source",lineId:"dispatch-line",partyId:"c1",currency:"TRY",quantity:"100",unit:"C62",...patch}).toString());
+ expect(await request(priceQuery()),401,"source reference requires session");
+ expect(await request(priceQuery(),foreign),403,"source reference cross tenant rejected");
+ expect(await request(priceQuery(),denied),403,"source reference requires accounting view");
+ const candidate=expect(await request(priceQuery(),readOnly),200,"canonical source approved price candidate").data;
+ assert.equal(candidate.status,"REVIEW_REQUIRED");assert.equal(candidate.reason,"COMMERCIAL_SCOPE_CONFIRMATION_REQUIRED");assert.equal(candidate.transferAllowed,false);assert.equal(candidate.sendAllowed,false);assert.equal(candidate.candidates.length,1);assert.equal(candidate.candidates[0].price,"8.5000");assert.equal(candidate.candidates[0].transferAllowed,false);
+ assert.equal(expect(await request(priceQuery({quantity:"99"}),readOnly),200,"different draft quantity blocked").data.reason,"DRAFT_QUANTITY_OR_UNIT_REVIEW");
+ assert.equal(expect(await request(priceQuery({currency:"USD"}),readOnly),200,"different currency no candidate").data.candidates.length,0);
+ assert.equal(expect(await request(priceQuery({partyId:"unknown"}),readOnly),200,"wrong party no candidate").data.candidates.length,0);
+ const rolePath="/api/muhasebe/incoming-dispatches/billing?mainCompanySlug="+t;
+ const work=expect(await request(rolePath,readOnly),200,"dual role document-level evidence");
+ const roles=work.data?.rows||work.rows;
+ assert.ok(Array.isArray(roles));
+ for(const [id,state] of [["incoming-customer","CUSTOMER_WORK_EVIDENCE"],["incoming-supplier","SUPPLIER_PURCHASE_EVIDENCE"],["incoming-unknown","REVIEW_REQUIRED"]]){
+  const row=roles.find(r=>r.id===id);assert.equal(row.companyType,"BOTH");assert.equal(row.documentRoleReview.state,state);assert.equal(row.documentRoleReview.canPrepareDispatch,false);assert.equal(row.documentRoleReview.canPrepareInvoice,false);assert.equal(row.documentRoleReview.companyRoleChange,false);assert.equal(row.workLifecycle,null);
+ }
+ expect(await request(rolePath,foreign),403,"dual role cross tenant rejected");
+ console.log("EBELGE_SOURCE_PRICE_AND_DUAL_ROLE_LOCAL_HTTP_PASS");
  const currentReference=expect(await request(url(path+"/verbal-reviews"),readOnly),200,"reference for invoice review").data.references[0].reference;
  const invoiceReview={mainCompanySlug:t,documentId:"invoice1",lineId:"line1",referenceEvidenceId:currentReference.evidenceId,expectedReference:"85000",expectedActual:"80000",expectedQuantity:100,sourceNote:"Synthetic same order and technical scope review"};
  const invoiceUrl=url(path+"/invoice-reviews/approve");
@@ -111,6 +138,7 @@ try{
  expect(await request(roleUrl,approver,revoke),200,"retroactive revoke kept in history");
  const invalidated=expect(await request(url(path+"/verbal-reviews"),token),200,"retroactive review invalidation").data;
  assert.equal(invalidated.items[0].status,"ROLE_REVIEW_REQUIRED");assert.equal(invalidated.references[0].reference,null);assert.equal(invalidated.written.find(w=>w.outcome==="PRICE_APPROVED")?.status,"ROLE_REVIEW_REQUIRED");assert.equal(invalidated.written.find(w=>w.outcome==="ASSIGNED_UNPRICED")?.status,"ROLE_REVIEW_CONFIRMED");
+ assert.equal(expect(await request(priceQuery(),readOnly),200,"revoked approval no candidate").data.candidates.length,0);
  const history=expect(await request(url(path+"/history"),readOnly),200,"read-only history").data;assert.equal(history.length,3);assert.equal(history.find(r=>r.kind==="PHONE_DECLARATION")?.recorded_by,"pricing-user");
  await stop();await start();const persisted=expect(await request(url(path+"/history"),token),200,"restart retained history").data;assert.deepEqual(persisted,history);assert.deepEqual(expect(await request(url(path+"/verbal-reviews"),readOnly),200,"restart retained written decisions").data.written,invalidated.written);assert.deepEqual(expect(await request(url(path+"/invoice-reviews"),token),200,"restart retained invoice review").data,beforeRestart);const list=expect(await request(url("/cases"),token),200,"restart case list").data;assert.equal(list.rows.length,1);
  console.log(JSON.stringify({ok:true,checks,scope:"isolated LOCAL Worker/D1",caseCount:list.rows.length,eventCount:persisted.length,verbalAuthority:"UNCONFIRMED"}));
