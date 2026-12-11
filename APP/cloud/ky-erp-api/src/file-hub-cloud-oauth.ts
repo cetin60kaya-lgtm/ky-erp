@@ -1,4 +1,5 @@
 // @ts-nocheck
+import {CLOUD_RGB_PREVIEW_SOURCE_SQL,CLOUD_RGB_PREVIEW_PUBLISH_SQL,cloudRgbPreviewSource,cloudRgbPreviewProof,cloudRgbPreviewPublishArgs,providerMatchesRgbSource,verifyCloudRgbPreview} from "./file-hub-preview-revision.ts";
 import {hasDtfImageSuffix,resolveDtfImageModel} from "./desen-dtf-image-hint.ts";
 import {model360PublicIdentity} from "./model-360-identity-core.ts";
 import {DESIGN_PREVIEW_FOLDER,designPreviewName,type ReadyDrivePreview} from "./desen-drive-ready-preview.ts";
@@ -868,11 +869,13 @@ export async function ensureCloudModelImagePreview(c: Context<AppEnv>, slug: str
   const basicImageExtensions=["JPG","JPEG","PNG","WEBP"];
   const documentPreviewExtensions=["PSD","PSB","AI","PDF","TIF","TIFF"];
   if (!row || ![...basicImageExtensions,...documentPreviewExtensions].includes(upper(row.extension))) return false;
+  const rgb=basicImageExtensions.includes(upper(row.extension));
+  const source=rgb?cloudRgbPreviewSource(await c.env.DB.prepare(CLOUD_RGB_PREVIEW_SOURCE_SQL).bind(slug,assetId).first<Row>()):null;
+  if(rgb&&(!source||source.providerId!==text(row.provider_file_id)||(connectionId&&source.connectionId!==connectionId)))return false;
   const { accessToken } = await usableAccount(c,slug,text(row.oauth_account_id));
-  const metadata = await providerJson(
-    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(text(row.provider_file_id))}?fields=thumbnailLink,mimeType`,
-    accessToken,
-  );
+  const metadataUrl=`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(text(row.provider_file_id))}?fields=id,thumbnailLink,mimeType,modifiedTime,sha256Checksum,size,trashed&supportsAllDrives=true`;
+  const metadata = await providerJson(metadataUrl,accessToken);
+  if(source&&!providerMatchesRgbSource(source,metadata))return false;
   const link = text(metadata.thumbnailLink);
   if (!link) return false;
   const thumbnail = new URL(link);
@@ -885,6 +888,16 @@ export async function ensureCloudModelImagePreview(c: Context<AppEnv>, slug: str
   if (Number(response.headers.get("content-length") || 0) > 2_000_000) return false;
   const bytes = await response.arrayBuffer();
   if (!bytes.byteLength || bytes.byteLength > 2_000_000) return false;
+  if(source){
+    const raw=new Uint8Array(bytes);
+    if(!verifiedDesignImageSignature(raw,mime)||!providerMatchesRgbSource(source,await providerJson(metadataUrl,accessToken)))return false;
+    const proof=await cloudRgbPreviewProof(source,raw);
+    await c.env.FILES.put(proof.key,bytes,{httpMetadata:{contentType:mime},customMetadata:{sourceVersion:proof.sourceVersion,previewSha256:proof.previewSha256}});
+    const saved=await c.env.FILES.get(proof.key);
+    if(!saved||saved.size!==raw.byteLength||!(await verifyCloudRgbPreview(source,proof.key,saved.customMetadata,new Uint8Array(await saved.arrayBuffer()))))return false;
+    const result=await c.env.DB.prepare(CLOUD_RGB_PREVIEW_PUBLISH_SQL).bind(...cloudRgbPreviewPublishArgs(source,proof.key,now())).run();
+    return Number(result.meta?.changes||0)===1;
+  }
   const key = `file-hub/previews/cloud/${encodeURIComponent(slug)}/${encodeURIComponent(assetId)}`;
   await c.env.FILES.put(key,bytes,{httpMetadata:{contentType:mime}});
   await c.env.DB.prepare(
