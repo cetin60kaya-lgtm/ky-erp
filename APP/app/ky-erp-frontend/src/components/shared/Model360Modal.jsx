@@ -1,3 +1,4 @@
+import Model360PrintJobs from "./Model360PrintJobs";
 import {useCallback,useEffect,useMemo,useState, useRef} from "react";
 import {AlertTriangle,CheckCircle2,Factory,FileCheck2,ImageOff,Layers3,Mail,Palette,RefreshCcw,Save,X} from "lucide-react";
 import {useAuth} from "../../context/AuthContext";
@@ -265,6 +266,7 @@ export default function Model360Modal({modelId,initialTab="general",activeMainCo
                 <small>Pantone ve teknik iş teyidi bekliyor. Bu dosya baskı tamamlandı kanıtı değildir.</small>
               </article>)}
             </section>}
+            {!loading&&identity?.id===modelId&&<Model360PrintJobs key={tenant+":"+modelId} tenant={tenant} modelId={modelId} identity={identity} canEdit={writeDesign} onSaved={refresh}/>}
             <h4>Emprime / diğer teknik kayıtlar</h4>
             <div className="m360-operation-grid">{array(design?.operations).map((operation,index)=><article key={operation.id||index}>
               <b>{operation.printAreaName||operation.regionName||"Baskı bölgesi"}</b>
