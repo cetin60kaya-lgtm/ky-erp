@@ -1,4 +1,5 @@
 import {parseSoapXml} from "./isnet-soap-read.ts";
+import {normalizedEttn} from "./e-belge-incoming-dispatch-identity.ts";
 import { packageWeightFromItem } from "./e-belge-document-automation.ts";
 
 type Row = Record<string, any>;
@@ -337,4 +338,17 @@ export function officeUblTaxReviewCode(parsed: Row): string | null {
     if(["MISSING","AMBIGUOUS","INVALID"].includes(reason))return "INTAKE_XML_"+side+"_TAX_"+reason;
   }
   return "INTAKE_XML_REVIEW";
+}
+
+/** Provider originals use lowercase UUIDs; the shared accounting identity uses uppercase. Normalize BOTH values, and never equate two invalid IDs. */
+export function sameOfficeIntakeEttn(left:unknown,right:unknown):boolean {
+  const a=normalizedEttn(left),b=normalizedEttn(right);
+  return Boolean(a&&b&&a===b);
+}
+export function parseVerifiedOfficeIntakeUbl(xml:ArrayBuffer,identity:{no:string;date:string;ettn:string;direction:string}):Row {
+  const parsed=parseCanonicalEBelgeUbl(new TextDecoder("utf-8",{fatal:true}).decode(xml),identity.direction);
+  if(!sameOfficeIntakeEttn(parsed.uuid,identity.ettn)||parsed.documentNo!==identity.no||parsed.issueDate!==identity.date||!parsed.lines.length)throw Object.assign(Error("UBL identity or lines not verified"),{code:"INTAKE_XML_IDENTITY_REVIEW"});
+  const taxReview=officeUblTaxReviewCode(parsed);
+  if(taxReview)throw Object.assign(Error("UBL tax identity needs review"),{code:taxReview});
+  return parsed;
 }

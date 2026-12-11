@@ -16,7 +16,7 @@ import { readReconciliationCandidates } from "./e-belge-reconciliation-candidate
 import { readMatchJob,startMatchJob,stepMatchJob,closeReviewedMatchJob } from "./e-belge-reconciliation-job.ts";
 import { canManageOwnCompanyStorage } from "./file-hub-company-owner-access.ts";
 import { chooseCanonicalDocumentModels, archiveDocumentIdentity } from "./e-belge-document-automation.ts";
-import { parseCanonicalEBelgeUbl, officeUblTaxReviewCode } from "./e-belge-ubl";
+import { parseCanonicalEBelgeUbl, parseVerifiedOfficeIntakeUbl, sameOfficeIntakeEttn } from "./e-belge-ubl";
 import { explicitEBelgeDirection, resolveManualEBelgeDirection } from "./e-belge-direction";
 import { eBelgeProductRouting, getEBelgeProduct, getEBelgeSupplierProfile, matchEBelgeProduct, resolveEBelgeExpenseCategory, validateEBelgeChemicalReceipt } from "./e-belge-product-store";
 import { chooseExactCompanyByTax, verifiedContactEmail, verifiedContactPhone } from "./e-belge-company-identity.ts";
@@ -324,16 +324,13 @@ async function stageOfficeOriginal(c:Context<AppEnv>,slug:string,ettn:string,no:
 }
 export async function ingestVerifiedOfficeEBelge(c:Context<AppEnv>,slug:string,input:{entry:{source:string;ettn:string};identity:{no:string;date:string;ettn:string;direction:string};xml:ArrayBuffer;pdf:ArrayBuffer|null;strictPdf?:boolean}){
  const {identity,entry,xml,pdf}=input;
- const parsed=parseCanonicalEBelgeUbl(new TextDecoder("utf-8",{fatal:true}).decode(xml),identity.direction);
- if(normalizedEttn(parsed.uuid)!==identity.ettn||parsed.documentNo!==identity.no||parsed.issueDate!==identity.date||!parsed.lines.length)throw Object.assign(Error("UBL identity or lines not verified"),{code:"INTAKE_XML_IDENTITY_REVIEW"});
- const taxReview=officeUblTaxReviewCode(parsed);
- if(taxReview)throw Object.assign(Error("UBL tax identity needs review"),{code:taxReview});
+ const parsed=parseVerifiedOfficeIntakeUbl(xml,identity);
  const p={...parsed,uuid:identity.ettn,documentType:entry.source==="ARCHIVE_OUT"?"GIDEN_E_ARSIV":parsed.documentType,direction:identity.direction,providerType:"ISNET",providerDocumentId:identity.ettn,sourceType:"ISNET_DIRECT",status:"REVIEW_REQUIRED",extractionConfidence:1,rawMetadata:{...parsed.rawMetadata,officeDirectIntake:true,officeDirectIntakePending:true}};
  let doc=await findExistingDocument(c.env.DB,slug,p),existing=Boolean(doc);
  if(doc){
   // A missing ETTN or a competing/partial original is reviewed per document.
   // Never create a second document or overwrite an established original.
-  if(normalizedEttn(doc.uuid)!==identity.ettn||!text(doc.xml_file_asset_id))throw Object.assign(Error("Existing document needs source review"),{code:"INTAKE_EXISTING_REVIEW"});
+  if(!sameOfficeIntakeEttn(doc.uuid,identity.ettn)||!text(doc.xml_file_asset_id))throw Object.assign(Error("Existing document needs source review"),{code:"INTAKE_EXISTING_REVIEW"});
   const original=await readFileHubAssetForMail(c,slug,text(doc.xml_file_asset_id),8*1024*1024);
   const digest=async(v:ArrayBuffer|Uint8Array)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",v)),b=>b.toString(16).padStart(2,"0")).join("");
   if(await digest(original.bytes)!==await digest(xml))throw Object.assign(Error("Existing original differs"),{code:"INTAKE_ORIGINAL_CONFLICT"});
