@@ -16,17 +16,17 @@ type Row=Record<string,unknown>;
 type Ctx=Context<Env>;
 const text=(v:unknown)=>typeof v==="string"?v.trim():"";
 const err=(code:string,message:string)=>({ok:false,error:{code,message}});
-async function access(c:Ctx){
+async function access(c:Ctx,priceTransfer=false){
  c.header("Cache-Control","private, no-store");
  const user=await getAuthenticatedUser(c);
  if(!user||!text(user.id))return {failure:c.json(err("AUTH_REQUIRED","Oturum gerekli."),401)} as const;
  const candidates=[c.req.query("mainCompanySlug"),c.req.header("X-KYERP-Tenant-Slug"),c.req.query("mainCompanyId")].map(v=>text(v).toLowerCase()).filter(Boolean),tenant=candidates[0];
  if(!tenant||candidates.some(v=>v!==tenant))return {failure:c.json(err("TENANT_REQUIRED","Ana firma seçimi gerekli."),400)} as const;
- if(["PERSONNEL","DENETIM"].includes(text(user.role).toUpperCase().replace(/İ/g,"I"))||!accountingAccess(user,c.req.method,c.req.path)||!accountingTenantReadAllowed(user,tenant))return {failure:c.json(err("CONTACT_AUTHORITY_FORBIDDEN","Muhasebe görüntüleme/onay yetkisi gerekli."),403)} as const;
+ if(["PERSONNEL","DENETIM"].includes(text(user.role).toUpperCase().replace(/İ/g,"I"))||!accountingAccess(user,priceTransfer?"PATCH":c.req.method,priceTransfer?"/api/e-belge/operator-drafts":c.req.path)||!accountingTenantReadAllowed(user,tenant))return {failure:c.json(err("CONTACT_AUTHORITY_FORBIDDEN","Muhasebe görüntüleme/onay yetkisi gerekli."),403)} as const;
  if(!await c.env.DB.prepare("SELECT slug FROM main_companies WHERE slug=?").bind(tenant).first())return {failure:c.json(err("TENANT_NOT_FOUND","Ana firma bulunamadı."),404)} as const;
  const schema=await c.env.DB.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE type='table' AND name IN ('company_contact_authority_events','pricing_verbal_reviews')").first<{n:number}>();
  if(schema?.n!==2)return {failure:c.json(err("AUTHORITY_SCHEMA_NOT_READY","Yetki şeması hazır değil."),503)} as const;
- return {tenant,actor:text(user.id),canApprove:accountingAccess(user,"POST","/api/muhasebe/pricing/source-line-reference/approve"),canUpdate:accountingAccess(user,"PATCH","/api/e-belge/operator-drafts")&&accountingAccess(user,"POST","/api/muhasebe/pricing/source-line-reference/transfer")} as const;
+ return {tenant,actor:text(user.id),canApprove:accountingAccess(user,"POST","/api/muhasebe/pricing/source-line-reference/approve"),canUpdate:accountingAccess(user,"PATCH","/api/e-belge/operator-drafts")} as const;
 }
 async function body(c:Ctx,tenant:string){
  const raw=await c.req.text();if(raw.length>20000)throw Error("INPUT_INVALID");
@@ -173,7 +173,7 @@ export function registerCompanyContactAuthorityRoutes(app:Hono<Env>){
  
  // Explicit price-only transfer into the working editor; existing draft SAVE remains separate.
  app.post(sourceRoute+"/transfer",async c=>{
-  const a=await access(c);if(a.failure)return a.failure;
+  const a=await access(c,true);if(a.failure)return a.failure;
   if(!a.canUpdate)return c.json(err("PRICE_TRANSFER_FORBIDDEN","Taslak güncelleme yetkisi gerekli."),403);
   let b:Row;try{b=await body(c,a.tenant);}catch{return c.json(err("PRICE_TRANSFER_INPUT","Kaynak ve açık aktarım onayı gerekli."),422);}
   const keys=["documentId","lineId","partyId","currency","quantity","unit","token","issueDate","scenario","confirmed"];
