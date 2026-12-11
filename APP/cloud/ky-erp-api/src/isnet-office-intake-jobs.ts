@@ -1,7 +1,7 @@
 // Independent, tenant-fenced İşNet original intake. No Drive binding or root
 // scan in this module. Reuse the native agent's existing archiveTask transport.
 import {officeFenceCondition,type OfficeFence} from "./isnet-office-coordinator.ts";
-import {completedOfficeReadManifest,officeReadCompanyTax,getOfficeAutoArchiveCandidate,settleOfficeAutoArchive,type Source} from "./isnet-office-read-jobs.ts";
+import {assertOfficeStartBoundary,completedOfficeReadManifest,officeReadCompanyTax,getOfficeAutoArchiveCandidate,settleOfficeAutoArchive,type Source} from "./isnet-office-read-jobs.ts";
 import {validateOfficeArchiveXml,OFFICE_ARCHIVE_MAX_BYTES} from "./isnet-office-archive-identity.ts";
 import {verifyIsnetDownloadedFile} from "./isnet-file-validation.ts";
 type DB=Cloudflare.Env["DB"];
@@ -17,7 +17,7 @@ const active=(j:Job,now:number)=>["QUEUED","RUNNING"].includes(j.state)&&j.expir
 export function officeIntakeAutoPaused(j:Pick<Job,"state"|"haltReason"|"failed"|"registered"|"existing"|"entries">|null){
  return Boolean(j&&j.state==="REVIEW_REQUIRED"&&(j.haltReason||(j.entries.length>=3&&j.failed===j.entries.length&&j.registered+j.existing===0)));
 }
-function view(j:Job|null,now=Date.now()){return j?{id:j.id,queryId:j.queryId,from:j.from,to:j.to,state:["QUEUED","RUNNING"].includes(j.state)&&j.expiresAt<=now?"EXPIRED":j.state,total:j.entries.length,canary:j.canary===true,manifestTotal:j.manifestTotal??j.entries.length,processed:j.cursor,remaining:j.entries.length-j.cursor,haltReason:j.haltReason||null,autoPaused:officeIntakeAutoPaused(j),preflightVerified:j.registered+j.existing>0,registered:j.registered,existing:j.existing,pdf:j.pdf,pdfPending:j.pdfPending,failed:j.failed,error:j.error||null,failureCodes:j.failureCodes,updatedAt:j.updatedAt}:null}
+function view(j:Job|null,now=Date.now()){return j?{id:j.id,queryId:j.queryId,from:j.from,to:j.to,state:["QUEUED","RUNNING"].includes(j.state)&&j.expiresAt<=now?"EXPIRED":j.state,total:j.entries.length,canary:j.canary===true,manifestTotal:j.manifestTotal??j.entries.length,processed:j.cursor,remaining:j.entries.length-j.cursor,haltReason:j.haltReason||null,autoPaused:officeIntakeAutoPaused(j),claimPending:!!j.claim,preflightVerified:j.registered+j.existing>0,registered:j.registered,existing:j.existing,pdf:j.pdf,pdfPending:j.pdfPending,failed:j.failed,error:j.error||null,failureCodes:j.failureCodes,updatedAt:j.updatedAt}:null}
 async function stored(db:DB,tenant:string):Promise<Saved|null>{const row=await db.prepare("SELECT data FROM json_store WHERE id=? AND scope=? AND main_company_slug=?").bind(key(tenant),SCOPE,tenant).first<{data:string}>();return row?{raw:row.data,job:JSON.parse(row.data) as Job}:null}
 export async function getOfficeIntakeJob(db:DB,tenant:string,now=Date.now()){return view((await stored(db,tenant))?.job||null,now)}
 export async function isOfficeIntakeTask(db:DB,tenant:string,jobId:unknown){return typeof jobId==="string"&&(await stored(db,tenant))?.job.id===jobId}
@@ -57,14 +57,14 @@ export async function officeIntakeTick(db:DB,lease:OfficeFence,now=Date.now()){
  if(j.claim){if(now-j.claim.at>CLAIM_TTL){fail(j,"INTAKE_RESULT_UNCERTAIN");advance(j);await save(db,lease,s,now)}return {busy:true,task:null}}
  if(!active(j,now))return {busy:false,task:null};
  const entry=j.entries[j.cursor];if(!entry)return {busy:false,task:null};
- try{const tax=await officeReadCompanyTax(db,lease.tenant,j.taxHash);
+ try{await assertOfficeStartBoundary(db,lease.tenant,j.from);const tax=await officeReadCompanyTax(db,lease.tenant,j.taxHash);
  if(j.state==="QUEUED"){j.state="RUNNING";if(!await save(db,lease,s,now))return {busy:true,task:null}}
  return {busy:true,task:{jobId:j.id,...entry,from:j.from,to:j.to,taxCode:tax,fence:lease.fence}};
- }catch{j.state="REVIEW_REQUIRED";j.error="COMPANY_IDENTITY_CHANGED";await save(db,lease,s,now);return {busy:true,task:null}}
+ }catch(e){j.state="REVIEW_REQUIRED";j.error=(e as Error).message==="DATE_BEFORE_SYSTEM_START"?"DATE_BEFORE_SYSTEM_START":"COMPANY_IDENTITY_CHANGED";await save(db,lease,s,now);return {busy:true,task:null}}
 }
 export async function acceptOfficeIntakeDocument(db:DB,lease:OfficeFence,form:FormData,ingest:Ingest,now=Date.now()){
  const s=await stored(db,lease.tenant);if(!s||!active(s.job,now)||s.job.claim)throw Error("INTAKE_CLAIM_UNAVAILABLE");
- const j=s.job,entry=j.entries[j.cursor];
+ const j=s.job,entry=j.entries[j.cursor];await assertOfficeStartBoundary(db,lease.tenant,j.from);
  if(!entry||form.get("jobId")!==j.id||form.get("source")!==entry.source||form.get("ettn")!==entry.ettn||form.get("fence")!==lease.fence)throw Error("INTAKE_TASK_MISMATCH");
  const tax=await officeReadCompanyTax(db,lease.tenant,j.taxHash);
  let xml:ArrayBuffer,identity:Identity,pdf:ArrayBuffer|null=null;

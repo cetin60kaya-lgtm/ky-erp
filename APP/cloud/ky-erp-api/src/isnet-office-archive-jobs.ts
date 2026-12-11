@@ -2,7 +2,7 @@
 // Existing JSON store and File Hub document intake are the canonical records.
 import type {Context} from "hono";
 import {officeFenceCondition,type OfficeFence} from "./isnet-office-coordinator.ts";
-import {completedOfficeReadManifest,officeReadCompanyTax,getOfficeAutoArchiveCandidate,settleOfficeAutoArchive,type Source} from "./isnet-office-read-jobs.ts";
+import {assertOfficeStartBoundary,completedOfficeReadManifest,officeReadCompanyTax,getOfficeAutoArchiveCandidate,settleOfficeAutoArchive,type Source} from "./isnet-office-read-jobs.ts";
 import {archiveVerifiedIsnetGoogleOriginal} from "./file-hub-cloud-oauth.ts";
 import {linkVerifiedOfficePdf} from "./isnet-office-pdf-link.ts";
 import type {ArchiveOriginalChecks} from "./isnet-archive-original-proof.ts";
@@ -171,6 +171,7 @@ export async function officeArchiveTick(db:DB,lease:OfficeFence,now=Date.now()){
  }
  if(!active(j,now))return {busy:false,task:null};
  try{
+  await assertOfficeStartBoundary(db,lease.tenant,j.from);
   const tax=await officeReadCompanyTax(db,lease.tenant,j.taxHash);
   const binding=await bindingOf(db,lease.tenant,false);if(JSON.stringify(binding)!==JSON.stringify(j.binding))throw Error("DRIVE_BINDING_CHANGED");
   const entry=j.entries[j.cursor];if(!entry)throw Error("ARCHIVE_CURSOR_INVALID");
@@ -182,7 +183,7 @@ function noteFailure(j:Job,error:unknown,stage="VALIDATE_SOURCE"){const safe=off
 function advance(j:Job){j.cursor++;delete j.claim;if(j.cursor>=j.entries.length)j.state=j.failed||j.pdfPending?"REVIEW_REQUIRED":"COMPLETE";else j.state="RUNNING"}
 export async function acceptOfficeArchiveDocument(c:Context<Env>,lease:OfficeFence,form:FormData){
  const db=c.env.DB,tenant=lease.tenant,s=await stored(db,tenant),now=Date.now();if(s?.job.recovery&&form.get("jobId")===s.job.recovery.id)return acceptOfficeArchiveRecovery(c,lease,s,form,now);if(!s||!active(s.job,now)||s.job.claim)throw Error("ARCHIVE_CLAIM_UNAVAILABLE");
- const j=s.job,entry=j.entries[j.cursor];if(!entry||form.get("jobId")!==j.id||form.get("source")!==entry.source||form.get("ettn")!==entry.ettn||form.get("fence")!==lease.fence)throw Error("ARCHIVE_TASK_MISMATCH");
+ const j=s.job,entry=j.entries[j.cursor];await assertOfficeStartBoundary(db,tenant,j.from);if(!entry||form.get("jobId")!==j.id||form.get("source")!==entry.source||form.get("ettn")!==entry.ettn||form.get("fence")!==lease.fence)throw Error("ARCHIVE_TASK_MISMATCH");
  const tax=await officeReadCompanyTax(db,tenant,j.taxHash),binding=await bindingOf(db,tenant,false);if(JSON.stringify(binding)!==JSON.stringify(j.binding))throw Error("DRIVE_BINDING_CHANGED");
  // First check again for an already imported identity, including duplicate/conflict.
  const existing=(await db.prepare("SELECT id,uuid,direction,document_type,xml_file_asset_id,pdf_file_asset_id FROM accounting_documents WHERE main_company_slug=? AND LOWER(uuid)=? AND deleted_at IS NULL LIMIT 2").bind(tenant,entry.ettn).all<Record<string,any>>()).results;

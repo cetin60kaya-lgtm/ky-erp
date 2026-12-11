@@ -8,7 +8,7 @@ import {authorizeOfficeDevice,heartbeatOfficeDevice,officeRegistry,officeStatus,
 import {getOfficeArchiveJob,queueOfficeArchiveJob,queueOfficeArchiveRecovery,officeArchiveTick,maybeQueueOfficeAutoArchive,acceptOfficeArchiveDocument,OFFICE_ARCHIVE_MAX_BYTES} from "./isnet-office-archive-jobs.ts";
 import {getOfficeIntakeJob,isOfficeIntakeTask,officeIntakeTick,maybeQueueOfficeDirectIntake,acceptOfficeIntakeDocument} from "./isnet-office-intake-jobs.ts";
 import {ingestVerifiedOfficeEBelge} from "./e-belge-center-cloud.ts";
-import {getOfficeReadJob,queueOfficeReadJob,officeReadTick,getOfficeAutomation,saveOfficeAutomation,maybeQueueOfficeScheduledRead,OFFICE_AUTOMATION_POLICY} from "./isnet-office-read-jobs.ts";
+import {canResumeNewPeriod,getOfficeReadJob,queueOfficeReadJob,officeReadTick,getOfficeAutomation,saveOfficeAutomation,maybeQueueOfficeScheduledRead,OFFICE_AUTOMATION_POLICY} from "./isnet-office-read-jobs.ts";
 import {LIVE_ENDPOINTS,LIVE_NOT_BEFORE,normalizeLiveProbe} from "./isnet-live-contract.ts";
 import {nextLiveOfficeSend,grantQueuedLiveSend,settleQueuedLiveSend,liveSendStatus,nextLiveReconcileTask,isLiveReconcileTask,acceptLiveReconcileOriginal} from "./isnet-prod-send-queue.ts";
 import {processLiveDocumentArchive} from "./isnet-prod-drive-proof.ts";
@@ -67,7 +67,7 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
    if(result.lease&&reconcileProtocol===1&&!readReport){
     try{const archiveTask=await nextLiveReconcileTask(c.env.DB,c.env.FILES,result.lease);if(archiveTask)return c.json({ok:true,data:{...result,readTask:null,archiveTask,providerAuthorized:false,sendEnabled:false,pollAfterMs:1000}})}catch{/* No resubmit or fallback write on a failed reconciliation. */}
    }
-   let readTask=null,archiveTask=null,archiveBusy=false;if(result.lease&&readProtocol===1){try{const a=await officeArchiveTick(c.env.DB,result.lease);archiveTask=a.task;archiveBusy=a.busy;if(!archiveBusy){const direct=await officeIntakeTick(c.env.DB,result.lease);archiveTask=direct.task;archiveBusy=direct.busy;if(!archiveBusy){readTask=await officeReadTick(c.env.DB,result.lease,readReport);if(!readTask){await maybeQueueOfficeDirectIntake(c.env.DB,result.lease);await maybeQueueOfficeAutoArchive(c.env.DB,result.lease,Date.now(),(binding,ready)=>requireIsnetDriveScope(c,d.tenant,binding,ready));const intake=await getOfficeIntakeJob(c.env.DB,d.tenant);if(!["QUEUED","RUNNING"].includes(intake?.state||""))await maybeQueueOfficeScheduledRead(c.env.DB,d.tenant,await getOfficeArchiveJob(c.env.DB,d.tenant),Date.now(),result.lease,true,intake?.autoPaused===true)}}}}catch(e){const code=e instanceof Error?e.message:"";console.info(JSON.stringify({event:"ISNET_OFFICE_TICK",phase:"READ_OR_ARCHIVE_STORAGE_FAILED",code:/^[A-Z_]{3,70}$/.test(code)?code:"OFFICE_STORAGE_UNAVAILABLE"}))}}
+   let readTask=null,archiveTask=null,archiveBusy=false;if(result.lease&&readProtocol===1){try{const a=await officeArchiveTick(c.env.DB,result.lease);archiveTask=a.task;archiveBusy=a.busy;if(!archiveBusy){const direct=await officeIntakeTick(c.env.DB,result.lease);archiveTask=direct.task;archiveBusy=direct.busy;if(!archiveBusy){readTask=await officeReadTick(c.env.DB,result.lease,readReport);if(!readTask){await maybeQueueOfficeDirectIntake(c.env.DB,result.lease);await maybeQueueOfficeAutoArchive(c.env.DB,result.lease,Date.now(),(binding,ready)=>requireIsnetDriveScope(c,d.tenant,binding,ready));const intake=await getOfficeIntakeJob(c.env.DB,d.tenant);if(!["QUEUED","RUNNING"].includes(intake?.state||""))await maybeQueueOfficeScheduledRead(c.env.DB,d.tenant,await getOfficeArchiveJob(c.env.DB,d.tenant),Date.now(),result.lease,true,intake?.autoPaused===true&&!canResumeNewPeriod(await getOfficeAutomation(c.env.DB,d.tenant),intake))}}}}catch(e){const code=e instanceof Error?e.message:"";console.info(JSON.stringify({event:"ISNET_OFFICE_TICK",phase:"READ_OR_ARCHIVE_STORAGE_FAILED",code:/^[A-Z_]{3,70}$/.test(code)?code:"OFFICE_STORAGE_UNAVAILABLE"}))}}
    // Only the verified idle leader can advance an existing read-only proof.
    // It cannot initiate a repair or financial movement. It may resume only an
    // already owner-approved, immutable repair plan under its existing fence.
@@ -302,11 +302,11 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
   const user=await getAuthenticatedUser(c);let body:any;try{body=await c.req.json()}catch{return c.json(error("BODY_INVALID"),400)}
   const tenants=accountingTenantCandidates(c.req.query("mainCompanySlug")||"",c.req.header("X-KYERP-Tenant-Slug")||"",body||{});
   if(tenants.length!==1||!user||!accountingTenantReadAllowed(user,tenants[0]!)||!accountingAccess(user,"PUT",c.req.path)||!accountingAccess(user,"POST","/api/isnet/office/read-job")||!accountingAccess(user,"POST","/api/isnet/office/archive-job"))return c.json(error("FORBIDDEN"),403);
-  if(typeof body?.enabled!=="boolean"||typeof body?.autoArchive!=="boolean"||(!body.enabled&&body.autoArchive))return c.json(error("AUTOMATION_INVALID"),400);
+  if(typeof body?.enabled!=="boolean"||typeof body?.autoArchive!=="boolean"||(!body.enabled&&body.autoArchive)||(body.startDate!==undefined&&typeof body.startDate!=="string"))return c.json(error("AUTOMATION_INVALID"),400);
   const tenant=tenants[0]!;
   try{const selected=await selections(c,tenant);if(body.enabled&&(selected.selected.ISNET!==true||selected.enabled.ISNET!==true))return c.json(error("ISNET_ADAPTER_INACTIVE"),409);
-   return c.json({ok:true,data:{mainCompanySlug:tenant,automation:{...await saveOfficeAutomation(c.env.DB,tenant,{enabled:body.enabled,autoArchive:body.autoArchive}),policy:OFFICE_AUTOMATION_POLICY}}})
-  }catch{return c.json(error("OFFICE_AUTOMATION_UNAVAILABLE"),503)}
+   return c.json({ok:true,data:{mainCompanySlug:tenant,automation:{...await saveOfficeAutomation(c.env.DB,tenant,{enabled:body.enabled,autoArchive:body.autoArchive,...(body.startDate!==undefined?{startDate:body.startDate}:{})}),policy:OFFICE_AUTOMATION_POLICY}}})
+  }catch(e){const code=(e as Error).message;if(["DATE_INVALID","AUTOMATION_START_BUSY"].includes(code))return c.json(error(code),409);return c.json(error("OFFICE_AUTOMATION_UNAVAILABLE"),503)}
  });
  app.get("/api/isnet/office/read-job",async c=>{
   c.header("Cache-Control","no-store");
@@ -331,7 +331,7 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
    const previous=await getOfficeArchiveJob(c.env.DB,tenant);if(previous&&["QUEUED","RUNNING"].includes(previous.state))return c.json(error("ARCHIVE_JOB_ALREADY_RUNNING"),409);
    const current=await getOfficeReadJob(c.env.DB,tenant);if(current?.state==="COMPLETE"&&current.autoArchiveState==="WAITING"&&Date.now()-current.updatedAt<30*60*1000)return c.json(error("ARCHIVE_JOB_ALREADY_RUNNING"),409);
    const job=await queueOfficeReadJob(c.env.DB,tenant,{from:body?.from,to:body?.to,sources:body?.sources,autoArchive,directIntake:autoArchive,intakeCanary});return c.json({ok:true,data:{mainCompanySlug:tenant,job}},202);
-  }catch(e){const code=(e as Error).message;const messages:Record<string,string>={DATE_INVALID:"Tarih geçersiz.",DATE_RANGE_MAX_31_DAYS:"En fazla 31 gün seçin.",SOURCE_INVALID:"Belge türü geçersiz.",COMPANY_TAX_REQUIRED:"Ana firma vergi kimliği eksik.",READ_JOB_ALREADY_RUNNING:"Bu firma için devam eden bir sorgu var."};return c.json({ok:false,error:{code:messages[code]?code:"OFFICE_READ_UNAVAILABLE",message:messages[code]||"Sorgu başlatılamadı."}},messages[code]?409:503)}
+  }catch(e){const code=(e as Error).message;const messages:Record<string,string>={DATE_INVALID:"Tarih geçersiz.",DATE_BEFORE_SYSTEM_START:"Entegrasyon başlangıç tarihinden önce sorgu veya aktarım yapılamaz.",DATE_RANGE_MAX_31_DAYS:"En fazla 31 gün seçin.",SOURCE_INVALID:"Belge türü geçersiz.",COMPANY_TAX_REQUIRED:"Ana firma vergi kimliği eksik.",READ_JOB_ALREADY_RUNNING:"Bu firma için devam eden bir sorgu var."};return c.json({ok:false,error:{code:messages[code]?code:"OFFICE_READ_UNAVAILABLE",message:messages[code]||"Sorgu başlatılamadı."}},messages[code]?409:503)}
  });
  app.get("/api/isnet/office/status",async c=>{
   c.header("Cache-Control","no-store");
