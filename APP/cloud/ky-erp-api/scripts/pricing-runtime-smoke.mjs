@@ -133,7 +133,22 @@ try{
  const draftUrl="/api/e-belge/operator-drafts?mainCompanySlug="+t,invoiceDraftId="00000000-0000-4000-8000-000000000010";
  const invoicePayload={issueDate:today,partyId:"c1",scenario:"TICARIFATURA",currency:"TRY",lines:[{sourceDocumentId:"dispatch-source",sourceLineId:"dispatch-line",description:"Synthetic source",unit:"C62",quantity:"100",price:"0",vatRate:"20",discountRate:"0"}]};
  const createdInvoice=expect(await request(draftUrl,token,{mainCompanySlug:t,id:invoiceDraftId,kind:"INVOICE",payload:invoicePayload}),201,"isolated invoice draft created").data.draft;
- const savedInvoice=expect(await request("/api/e-belge/operator-drafts/"+invoiceDraftId+"?mainCompanySlug="+t,token,{mainCompanySlug:t,version:createdInvoice.version,action:"SAVE",payload:{...invoicePayload,lines:[{...invoicePayload.lines[0],...patch.pricePatch}]}},"PATCH"),200,"explicit price-only draft save").data.draft;
+ const invoiceEditUrl="/api/e-belge/operator-drafts/"+invoiceDraftId+"?mainCompanySlug="+t;
+ const saveInvoice=(version,payload)=>request(invoiceEditUrl,token,{mainCompanySlug:t,version,action:"SAVE",payload},"PATCH");
+ const approvedPayload={...invoicePayload,lines:[{...invoicePayload.lines[0],...patch.pricePatch}]};
+ // Approved price is immutable commercial evidence, not permission for a new discount or currency.
+ expect(await saveInvoice(createdInvoice.version,{...approvedPayload,lines:[{...approvedPayload.lines[0],discountRate:"10"}]}),400,"approved token cannot silently discount");
+ expect(await saveInvoice(createdInvoice.version,{...approvedPayload,currency:"EUR"}),400,"approved TRY token cannot become EUR");
+ expect(await saveInvoice(createdInvoice.version,{...approvedPayload,lines:[{...approvedPayload.lines[0],quantity:"99"}]}),400,"approved quantity cannot change");
+ const manualPayload={...invoicePayload,lines:[{...invoicePayload.lines[0],price:"8.5000",discountRate:"10"}]};
+ const manualSaved=expect(await saveInvoice(createdInvoice.version,manualPayload),200,"separate manual discount save").data.draft;
+ assert.equal(manualSaved.payload.currency,"TRY");assert.equal(manualSaved.payload.lines[0].quantity,"100.000");assert.equal(manualSaved.payload.lines[0].discountRate,"10.00");assert.equal(manualSaved.payload.lines[0].vatRate,"20.00");assert.equal(manualSaved.payload.lines[0].sourceLineId,"dispatch-line");assert.equal(manualSaved.payload.lines[0].approvedPriceToken,undefined);
+ assert.equal(manualSaved.payload.net,"765.00");assert.equal(manualSaved.payload.vat,"153.00");assert.equal(manualSaved.payload.total,"918.00");
+ const savedInvoice=expect(await saveInvoice(manualSaved.version,approvedPayload),200,"explicit price-only draft save").data.draft;
+ assert.equal(savedInvoice.payload.currency,"TRY");assert.equal(savedInvoice.payload.lines[0].discountRate,"0.00");assert.equal(savedInvoice.payload.net,"850.00");assert.equal(savedInvoice.payload.vat,"170.00");assert.equal(savedInvoice.payload.total,"1020.00");
+ expect(await saveInvoice(manualSaved.version,approvedPayload),409,"stale repeat save cannot overwrite");
+ expect(await request(draftUrl,token,{mainCompanySlug:t,id:invoiceDraftId,kind:"INVOICE",payload:approvedPayload}),409,"duplicate draft identity rejected");
+ console.log("EBELGE_DISCOUNT_CURRENCY_QUANTITY_AND_RETRY_LOCAL_HTTP_PASS");
  assert.equal(savedInvoice.payload.lines[0].price,"8.5000");assert.equal(savedInvoice.payload.lines[0].vatRate,"20.00");assert.equal(savedInvoice.payload.lines[0].quantity,"100.000");assert.equal(savedInvoice.payload.lines[0].sourceLineId,"dispatch-line");assert.equal(savedInvoice.state,"DRAFT");assert.equal(savedInvoice.payload.lines[0].approvedPriceToken,scopeApproval.token);
  const roleApprove="/api/e-belge/operator-incoming-source-review/approve?mainCompanySlug="+t;
  const roleQuery=id=>"/api/e-belge/operator-incoming-source-review?mainCompanySlug="+t+"&documentId="+id+"&partyId=c1";
