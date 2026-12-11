@@ -2,7 +2,7 @@ import type {Context,Hono} from "hono";
 import {getAuthenticatedUser} from "./auth-cloud";
 import {accountingTenantCandidates,accountingTenantReadAllowed} from "./accounting-access-policy";
 import {model360PublicIdentity} from "./model-360-identity-core.ts";
-import {JOB_SCOPE,SOURCE_SQL,sourceOptions,printJobFields,printJobId,selectJobEvidence,prepareJobRevision,revisionStatus,revisionInsertArgs,INSERT_REVISION_SQL,parse,jobTypesByModel,type Row} from "./desen-print-jobs-core.ts";
+import {JOB_SCOPE,SOURCE_SQL,sourceOptions,printJobFields,printJobId,selectJobEvidence,prepareJobRevision,revisionStatus,revisionInsertArgs,INSERT_REVISION_SQL,persistedJobRevision,LATEST_TYPES_SQL,parse,jobTypesByModel,type Row} from "./desen-print-jobs-core.ts";
 type Env={Bindings:Cloudflare.Env;Variables:{requestId:string}};
 const t=(v:unknown)=>String(v??"").trim();
 const grant=(v:unknown)=>v===true||v===1||v==="1";
@@ -39,7 +39,7 @@ async function revisionsFor(c:Context<Env>,slug:string,modelId:string){
  return rows.map(r=>parse(r.data));
 }
 export async function readPrintJobTypes(c:Context<Env>,slug:string){
- const rows=(await c.env.DB.prepare("WITH latest AS (SELECT data,ROW_NUMBER() OVER(PARTITION BY json_extract(data,'$.jobId') ORDER BY CAST(json_extract(data,'$.revision') AS INTEGER) DESC) rn FROM json_store WHERE scope=? AND main_company_slug=? AND json_valid(data)) SELECT DISTINCT json_extract(data,'$.modelId') model_id,json_extract(data,'$.fields.type') type FROM latest WHERE rn=1 AND COALESCE(json_extract(data,'$.withdrawn'),0)=0").bind(JOB_SCOPE,slug).all<Row>()).results||[];
+ const rows=(await c.env.DB.prepare(LATEST_TYPES_SQL).bind(JOB_SCOPE,slug).all<Row>()).results||[];
  return jobTypesByModel(rows);
 }
 export function registerDesenPrintJobRoutes(app:Hono<Env>){
@@ -71,7 +71,7 @@ export function registerDesenPrintJobRoutes(app:Hono<Env>){
    const result=await c.env.DB.prepare(INSERT_REVISION_SQL).bind(...revisionInsertArgs(g.slug,g.modelId,g.companyId,revision,expected)).run();
    if(Number(result.meta?.changes||0)!==1)throw failure("JOB_REVISION_OR_SOURCE_CHANGED");
    const read=await c.env.DB.prepare("SELECT data FROM json_store WHERE id=? AND scope=? AND main_company_slug=?").bind(jobId+":"+revision.revision,JOB_SCOPE,g.slug).first<Row>();
-   if(!read||read.data!==JSON.stringify(revision))throw failure("JOB_READBACK_UNVERIFIED");
+   if(!read||read.data!==JSON.stringify(persistedJobRevision(revision)))throw failure("JOB_READBACK_UNVERIFIED");
    c.header("Cache-Control","private, no-store");
    return c.json({ok:true,data:{identity:model360PublicIdentity(g.model),revision:publicRevision(revision,await optionsFor(c,g.slug,g.modelId))}});
   }catch(e:any){return c.json({ok:false,error:{code:e?.code||t(e?.message).slice(0,80)||"JOB_WRITE_FAILED",message:"İş kaydedilemedi. Model, kaynak ve revizyonu yeniden kontrol edin."}},e?.status===403?403:e?.status===404?404:e?.status===400?400:409);}
