@@ -53,7 +53,8 @@ export const incomingSourceEligible = `d.direction='INCOMING' AND d.document_typ
  AND peer.deleted_at IS NULL AND r.relation_type IN ('INVOICE_OF','DESPATCH_OF','DISPATCH_OF')
  AND (peer.document_type LIKE '%IRSALIYE%' OR peer.document_type LIKE '%DISPATCH%' OR peer.document_type LIKE '%DESPATCH%' OR peer.document_type LIKE '%FATURA%' OR peer.document_type LIKE '%INVOICE%' OR peer.document_type LIKE '%ARSIV%') AND NOT COALESCE((${provenOutgoingAllocation}),0))`;
 // Only draft routes opt into this predicate. Official preparation and CHECK retain the original CUSTOMER-only predicate.
-export const reviewedIncomingSourceEligible=incomingSourceEligible.replace("UPPER(COALESCE(NULLIF(c.company_type,''),c.type,''))='CUSTOMER'","(UPPER(COALESCE(NULLIF(c.company_type,''),c.type,''))='CUSTOMER' OR "+approvedDualRolePredicate+")");
+// The reviewed path is exclusively BOTH; legacy CUSTOMER uses its unchanged predicate.
+export const reviewedIncomingSourceEligible=approvedDualRolePredicate;
 const sourceQuantity = `l.quantity>0 AND l.quantity<=9999999.999
  AND ABS(l.quantity*1000-ROUND(l.quantity*1000))<0.00001`;
 export const sourceLookupSql = `SELECT d.id AS documentId,d.document_no AS documentNo,l.id AS lineId,l.description,l.unit_code AS unit,l.quantity, CASE WHEN ${invoiceDraftOwner(false)} THEN 1 ELSE 0 END AS invoiceDraftReserved,

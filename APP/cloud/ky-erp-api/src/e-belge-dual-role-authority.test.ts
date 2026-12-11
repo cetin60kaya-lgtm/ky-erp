@@ -50,3 +50,5 @@ test('malformed same-tenant active reservation blocks dual-role capacity, foreig
  }
  assert.equal(f.browse().length,1);assert.equal(f.insert('valid','100'),1);
 }finally{f.db.close()}});
+
+test('reviewed browse path is BOTH-only; legacy CUSTOMER uses original path',()=>{const f=fixture();try{assert.equal(f.browse('legacy-doc','t','legacy',true).length,0);assert.equal(f.browse('legacy-doc','t','legacy',false).length,1)}finally{f.db.close()}});

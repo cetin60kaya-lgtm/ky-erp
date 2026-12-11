@@ -7,6 +7,7 @@ import {fileURLToPath} from "node:url";
 import {randomUUID} from "node:crypto";
 import {hash} from "bcryptjs";
 import assert from "node:assert/strict";
+import {incomingReviewedSourceBrowseSql} from "../src/e-belge-source-reservation.ts";
 const root=fileURLToPath(new URL("../",import.meta.url));
 const cli=join(root,"node_modules/wrangler/bin/wrangler.js"),config="wrangler.production-local.jsonc",database="ky-erp-production-local";
 const dir=mkdtempSync(join(tmpdir(),"ky-pricing-local-")),port=8791,base=`http://127.0.0.1:${port}`;
@@ -61,6 +62,11 @@ try{
  sql(["--command",`UPDATE mail_messages SET provider_message_id='fixture-provider-id' WHERE id='mail-priced' AND main_company_slug='${t}';INSERT INTO mail_attachments(id,main_company_slug,message_id,provider_attachment_id,file_name,size_bytes,is_inline,provider_metadata,created_at) VALUES('xlsx-removed','${t}','mail-priced','fixture-attachment','fixture.xlsx',100,0,'{"removed":true}',${quote(now)});`]);
  sql(["--command","UPDATE auth_user_module_permissions SET can_update=1 WHERE user_id='pricing-update-only' AND module_key='MUHASEBE'"]);
  await start();
+ // Exact candidate query against disposable D1. Expose SQL compilation failures in synthetic fixtures only.
+ const bindValues=[t,"c1","","","incoming-new-work","incoming-new-work",201,0];let bindIndex=0;
+ const boundSourceSql=incomingReviewedSourceBrowseSql.replace(/\?/g,()=>{const v=bindValues[bindIndex++];return typeof v==="number"?String(v):quote(v)});
+ assert.equal(bindIndex,bindValues.length);
+ sql(["--command",boundSourceSql]);
  const xlsxPath="/api/mail/messages/mail-priced/attachments/xlsx-removed/";
  const xlsxQuery="?"+new URLSearchParams({mainCompanySlug:t,accountId:"mail1",sheet:"Sheet1",row:"1",column:"1",expectedDigest:"fixture"}).toString();
  for(const suffix of ["pricing-preview/microsoft","pricing-candidate/microsoft"]){const fail=expect(await request(xlsxPath+suffix+xlsxQuery,token),422,"removed XLSX GET returns source error");assert.equal(fail.error.code,"PRICING_XLSX_REVIEW");}

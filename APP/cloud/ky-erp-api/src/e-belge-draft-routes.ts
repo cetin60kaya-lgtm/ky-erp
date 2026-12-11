@@ -51,6 +51,11 @@ async function readiness(c:Context<Env>){
 async function party(c:Context<Env>,tenant:string,id:string){
   return c.env.DB.prepare("SELECT id,name,tax_no FROM companies WHERE main_company_slug=? AND id=? AND deleted_at IS NULL AND is_active=1 LIMIT 1").bind(tenant,id).first<Row>();
 }
+async function reviewedDualParty(c:Context<Env>,tenant:string,partyId:string){
+  if(!await roleSchemaReady(c.env.DB))return false;
+  const role=await c.env.DB.prepare("SELECT UPPER(COALESCE(NULLIF(company_type,''),type,'')) role FROM companies WHERE main_company_slug=? AND id=? AND deleted_at IS NULL AND is_active=1").bind(tenant,partyId).first<Row>();
+  return role?.role==="BOTH";
+}
 async function verifiedDraft(c:Context<Env>,tenant:string,value:unknown,kind:DraftKind){
   const data=normalizeDraft(value,kind);
   const ids=[...new Set(data.lines.map((l:Row)=>l.catalogId).filter(Boolean))] as string[];
@@ -68,15 +73,14 @@ async function verifiedDraft(c:Context<Env>,tenant:string,value:unknown,kind:Dra
     }
   }
   if(data.lines.some(l=>l.approvedPriceToken))await verifyControlledDraftPrices(c,tenant,data);
-  if(kind==="DISPATCH"&&data.lines.some(l=>l.sourceLineId)&&await roleSchemaReady(c.env.DB)){
-    const role=await c.env.DB.prepare("SELECT UPPER(COALESCE(NULLIF(company_type,''),type,'')) role FROM companies WHERE main_company_slug=? AND id=?").bind(tenant,data.partyId).first<Row>();
-    if(role?.role==="BOTH"){const warning="Belge bazlı müşteri işi yetkisi yalnız iç sevk taslağı içindir; belge CHECK ve resmî gönderim ayrı kabul gerektirir.";data.blockingWarnings.push(warning);data.warnings.push(warning);}
+  if(kind==="DISPATCH"&&data.lines.some(l=>l.sourceLineId)&&await reviewedDualParty(c,tenant,data.partyId)){
+    const warning="Belge bazlı müşteri işi yetkisi yalnız iç sevk taslağı içindir; belge CHECK ve resmî gönderim ayrı kabul gerektirir.";data.blockingWarnings.push(warning);data.warnings.push(warning);
   }
   return data;
 }
 async function persistNewDraft(c:Context<Env>,a:{tenant:string;userId:string},id:string,kind:DraftKind,provider:string,data:Row,company:Row,context:Row={},extra:{sql:string;args:unknown[]}={sql:"",args:[]}){
  const payload=JSON.stringify({...data,partyName:company.name,partyTaxNo:company.tax_no||""}),now=new Date().toISOString(),audit=JSON.stringify(context);
- const reviewedDual=kind==="DISPATCH"&&data.lines.every((l:Row)=>l.sourceLineId)&&new Set(data.lines.map((l:Row)=>l.sourceDocumentId)).size===1&&await roleSchemaReady(c.env.DB);
+ const reviewedDual=kind==="DISPATCH"&&data.lines.every((l:Row)=>l.sourceLineId)&&new Set(data.lines.map((l:Row)=>l.sourceDocumentId)).size===1&&await reviewedDualParty(c,a.tenant,data.partyId);
  const guard=data.lines.some((l:Row)=>l.sourceLineId)?sourceReservationGuard(a.tenant,id,data.partyId,payload,kind,reviewedDual):{sql:"",args:[]};
  const result=await c.env.DB.prepare("INSERT INTO accounting_document_drafts(id,main_company_slug,kind,provider_key,party_company_id,payload,version,state,created_by,updated_by,created_at,updated_at,creation_context) SELECT ?,?,?,?,?,?,1,'DRAFT',?,?,?,?,? WHERE 1=1"+guard.sql+extra.sql+" ON CONFLICT(main_company_slug,id) DO NOTHING").bind(id,a.tenant,kind,provider||null,data.partyId,payload,a.userId,a.userId,now,now,audit,...guard.args,...extra.args).run();
  const saved=await read(c,a.tenant,id);
@@ -415,7 +419,7 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
     const customer=partyId?await party(c,a.tenant,partyId):null;
     if(!customer||documentNo.length>100||documentId.length>100)return c.json(err("INVALID_SOURCE","Aktif cari ve geçerli kaynak gerekli."),400);
     const exact=Boolean(documentNo||documentId),page=exact?1:Math.min(10000,Math.max(1,Math.trunc(Number(c.req.query("page"))||1))),limit=exact?200:100;
-    const rows=(await c.env.DB.prepare(targetKind==="DISPATCH"?(exact&&documentId&&await roleSchemaReady(c.env.DB)?incomingReviewedSourceBrowseSql:incomingSourceBrowseSql):sourceBrowseSql).bind(a.tenant,partyId,documentNo,documentNo,documentId,documentId,limit+1,(page-1)*limit).all<Row>()).results||[];
+    const rows=(await c.env.DB.prepare(targetKind==="DISPATCH"?(exact&&documentId&&await reviewedDualParty(c,a.tenant,partyId)?incomingReviewedSourceBrowseSql:incomingSourceBrowseSql):sourceBrowseSql).bind(a.tenant,partyId,documentNo,documentNo,documentId,documentId,limit+1,(page-1)*limit).all<Row>()).results||[];
     if(exact&&targetKind==="INVOICE"){
       const billed=(await c.env.DB.prepare(billedOutgoingSourceSql).bind(a.tenant,partyId,documentNo,documentNo,documentId,documentId).all<Row>()).results||[];
       if(billed.length)return c.json(err("SOURCE_ALREADY_INVOICED","Bu irsaliyeye fatura kesilmiştir. Fatura: "+billed[0].invoiceNo+". İkinci fatura oluşturulamaz."),409);
@@ -531,7 +535,7 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
     const payload=JSON.stringify({...data,partyName:company.name,partyTaxNo:company.tax_no||"",...(aiControl?{aiControl}: {})}),state=body.action==="CHECK"?"CHECKED":"DRAFT";
     const oldSources=old.payload.lines.filter((l:Row)=>l.sourceLineId);
     if(oldSources.length&&(old.payload.partyId!==data.partyId||!data.lines.some((l:Row)=>l.sourceLineId)||oldSources.some((l:Row)=>!data.lines.some((n:Row)=>n.sourceDocumentId===l.sourceDocumentId&&n.sourceLineId===l.sourceLineId))))return c.json(err("SOURCE_IDENTITY_LOCKED","Kaydedilmiş kaynak kalemleri ve cari değiştirilemez. Gerekirse taslağı iptal edip yeniden oluşturun."),409);
-    const reviewedDual=body.action==="SAVE"&&old.kind==="DISPATCH"&&data.lines.every((l:Row)=>l.sourceLineId)&&new Set(data.lines.map((l:Row)=>l.sourceDocumentId)).size===1&&await roleSchemaReady(c.env.DB);
+    const reviewedDual=body.action==="SAVE"&&old.kind==="DISPATCH"&&data.lines.every((l:Row)=>l.sourceLineId)&&new Set(data.lines.map((l:Row)=>l.sourceDocumentId)).size===1&&await reviewedDualParty(c,a.tenant,data.partyId);
     const guard=data.lines.some((l:Row)=>l.sourceLineId)?sourceReservationGuard(a.tenant,id,data.partyId,payload,old.kind,reviewedDual):{sql:"",args:[]};
     const changed=await c.env.DB.prepare("UPDATE accounting_document_drafts SET payload=?,party_company_id=?,state=?,version=version+1,updated_by=?,updated_at=? WHERE main_company_slug=? AND id=? AND version=?"+guard.sql+sendGuard.sql).bind(payload,data.partyId,state,a.userId,new Date().toISOString(),a.tenant,id,version,...guard.args,...sendGuard.args).run();
     if(changed.meta.changes!==1)return c.json(err("DRAFT_CONFLICT","Taslak veya kaynak miktarı değişti; üzerine yazılmadı."),409);
