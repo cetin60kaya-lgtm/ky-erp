@@ -24,7 +24,8 @@ export default function MailLiveWorkspace({activeTab,activeMainCompany,openModul
       if(request===seq.current&&tenantRef.current===tenant)setError("Mail Live sağlık verisi alınamadı. Oturum ve bağlantıyı kontrol edin.");
     }finally{if(request===seq.current&&tenantRef.current===tenant)setBusy(false);}
   },[tenant]);
-  useEffect(()=>{void refresh();return()=>{seq.current++;};},[refresh]);
+  const invalidate=useCallback(()=>{seq.current++;},[]);
+  useEffect(()=>{void refresh();return invalidate;},[refresh,invalidate]);
   const verified=snapshot?.tenant===tenant?snapshot:null;
   const dot=activeTab==="mail-dot-isler";
   const accounts=verified?.accounts||[];

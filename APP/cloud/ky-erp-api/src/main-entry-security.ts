@@ -1,5 +1,5 @@
-import { handleMailLiveIngress } from "./mail-live-ingress.ts";
 // @ts-nocheck
+import { handleMailLiveIngress } from "./mail-live-ingress.ts";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import base from "./main-entry-mail";
