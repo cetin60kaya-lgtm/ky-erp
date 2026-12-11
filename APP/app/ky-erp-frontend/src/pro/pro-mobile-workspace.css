@@ -52,7 +52,7 @@
  .ky-pro-app .ky-pro-workspace-content>.shell-v3>.shell-v3-main>.shell-v3-workspace{
    flex:1 1 0!important;min-height:0!important;height:auto!important;max-height:none!important;
    box-sizing:border-box;overflow-x:hidden!important;overflow-y:auto!important;
-   overscroll-behavior-y:contain;touch-action:pan-y pinch-zoom;
+   overscroll-behavior-y:contain;touch-action:pan-x pan-y pinch-zoom;
    -webkit-overflow-scrolling:touch;scrollbar-width:thin;scrollbar-color:#a0b2c5 transparent;
    padding:10px 9px 20px!important;scroll-padding-bottom:24px!important;
  }
