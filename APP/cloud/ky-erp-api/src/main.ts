@@ -1,5 +1,8 @@
 import { registerBrowserSessionRoutes } from "./auth-browser-session";
 import { Hono } from "hono";
+import { isPlatformHealthOwner } from "./platform-health-control";
+import { readCanonicalPlatformHealth } from "./platform-health-live";
+import {readPlatformReleaseEvidence} from "./platform-release-evidence";
 import { cors } from "hono/cors";
 import app from "./index";
 import { getAuthenticatedUser } from "./auth-cloud";
@@ -528,6 +531,24 @@ registerBrowserSessionRoutes(shell, sanitizeNonOwnerUser);
 registerAuthPushRoutes(shell);
 registerAuthPolicyRoutes(shell);
 registerSecurityActionRoutes(shell);
+// Existing owner-only platform overview; no MCP bearer accepted here.
+shell.get("/api/platform-health/overview", async (c) => {
+  c.header("Cache-Control", "no-store");
+  const user = await getAuthenticatedUser(c);
+  if (!user) return c.json({ok:false,error:{code:"UNAUTHORIZED"}},401);
+  if (!isPlatformHealthOwner(user.role)) return c.json({ok:false,error:{code:"FORBIDDEN"}},403);
+  const tenant = String(user.security?.main_company_slug || "").trim(); // signed stored company only; never fallback to a client/default company
+  const data=await readCanonicalPlatformHealth(c.env,{role:user.role,tenant});
+  return c.json({ok:true,data});
+});
+shell.get("/api/platform-health/release-evidence",async(c)=>{
+  c.header("Cache-Control","no-store");
+  const user=await getAuthenticatedUser(c);
+  if(!user)return c.json({ok:false,error:{code:"UNAUTHORIZED"}},401);
+  if(!isPlatformHealthOwner(user.role))return c.json({ok:false,error:{code:"FORBIDDEN"}},403);
+  try{return c.json({ok:true,data:await readPlatformReleaseEvidence()});}
+  catch{return c.json({ok:false,error:{code:"RELEASE_EVIDENCE_UNAVAILABLE"}},503);}
+});
 shell.route("/", app);
 
 shell.onError((error, c) => {

@@ -2,6 +2,7 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import base from "./main-entry-mail";
+import {handleCanonicalMcp,isMcpPath} from "./mcp-runtime.ts";
 import { getAuthenticatedUser } from "./auth-cloud";
 import { registerSecurityCenterRoutes } from "./security-center-cloud";
 import { registerSecurityCenterLoginRoutes } from "./security-center-login-cloud";
@@ -135,6 +136,7 @@ export default {
   },
   async fetch(request: Request, env: Cloudflare.Env, ctx: ExecutionContext) {
     const path = new URL(request.url).pathname;
+    if(isMcpPath(path))return handleCanonicalMcp(request,env,(read)=>base.fetch(read,env,ctx));
     if (path === "/api/ai/command" || path.startsWith("/api/ai/command/") || path === "/api/ai/platform-access" || path.startsWith("/api/ai/platform-access/") || /^\/api\/admin\/users\/[^/]+\/ai-platform-access$/.test(path)) return command.fetch(request, env, ctx);
     if (path.startsWith("/api/ui/dialog-layouts/")) return ui.fetch(request, env, ctx);
     if (path === "/api/security-center" || path.startsWith("/api/security-center/")) {

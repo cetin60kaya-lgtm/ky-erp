@@ -2,6 +2,7 @@
 import type { Context, Hono } from "hono";
 import { getAuthenticatedUser } from "./auth-cloud.ts";
 import { canUseAiPlatform } from "./ai-platform-access.ts";
+import { commandPreviewAuditMetadata } from "./command-preview-audit.ts";
 
 type Bindings = Cloudflare.Env;
 type Variables = { requestId: string };
@@ -111,7 +112,7 @@ async function audit(c: Context<AppEnv>, user: Row, action: string, detail: Row)
       CHAT_AUDIT_SCOPE,
       text(user?.mainCompanySlug || user?.security?.main_company_slug),
       `${text(user?.id)}-${Date.now()}`,
-      JSON.stringify({ actorUserId: text(user?.id), actorEmail: text(user?.email), action, ...detail }),
+      JSON.stringify({ actorUserId: text(user?.id), ...(action === "COMMAND_PREVIEW" ? {} : { actorEmail: text(user?.email) }), action, ...detail }),
       ts,
       ts,
     ).run();
@@ -205,13 +206,15 @@ export function registerErpCommandGatewayRoutes(app: Hono<AppEnv>) {
       const platformGate = await canUseAiPlatform(c, user, platform, capability);
       if (!platformGate.allowed) return c.json({ ok: false, error: { code: platformGate.code, message: "Bu AI platformu için gerekli KY ERP yetkisi açık değil." }, command: resolved }, 403);
     }
-    await audit(c, user, "COMMAND_PREVIEW", { message, platform: platform || "KY_ERP", resolved });
+    const correlationId = crypto.randomUUID();
+    await audit(c, user, "COMMAND_PREVIEW", { ...commandPreviewAuditMetadata(platform, resolved), correlationId });
     if (!resolved.allowed) {
-      return c.json({ ok: false, error: { code: resolved.reason || "COMMAND_FORBIDDEN", message: "Bu komut için KY ERP yetkiniz bulunmuyor." }, command: resolved }, 403);
+      return c.json({ ok: false, error: { code: resolved.reason || "COMMAND_FORBIDDEN", message: "Bu komut için KY ERP yetkiniz bulunmuyor." }, correlationId, command: resolved }, 403);
     }
     return c.json({
       ok: true,
       success: true,
+      correlationId,
       command: {
         ...resolved,
         actor: { userId: text(user.id), email: text(user.email), role: text(user.role), mainCompanySlug: text(user.mainCompanySlug) },

@@ -255,6 +255,18 @@ async function allDevices(c: any) {
   }).filter(Boolean);
 }
 
+// Owner-only metadata projection of the existing bounded device inventory.
+export async function readPlatformSentinelHeartbeatForOwner(env:Cloudflare.Env,role:unknown) {
+  if(!isOwner(role))throw Error("OWNER_ONLY");
+  const rows=await allDevices({env});
+  return {rows:rows.map((device:AnyRow)=>({active:device.active,lastSeenAt:device.lastSeenAt})),windowMs:ONLINE_WINDOW_MS};
+}
+export async function readPlatformSentinelHeartbeat(c: any) {
+  const owner=await ownerOnly(c);
+  if(!owner)throw Error("OWNER_ONLY");
+  return readPlatformSentinelHeartbeatForOwner(c.env,owner.role);
+}
+
 async function event(c: any, actorId: string, action: string, detail: AnyRow = {}, deviceId = "") {
   const id = crypto.randomUUID();
   const data = {

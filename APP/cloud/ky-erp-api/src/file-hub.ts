@@ -5,6 +5,7 @@ import { getAuthenticatedUser } from "./auth-cloud";
 import { canManageOwnCompanyStorage, canReadOwnCompanyStorage } from "./file-hub-company-owner-access";
 import { verifyFileHubAgentCredential } from "./file-hub-agent-auth";
 import { buildFileHubSmartDiagnostics } from "./file-hub-smart-diagnostics";
+import {readFileHubOverviewCounts} from "./file-hub-overview-counts.ts";
 
 type Bindings = Cloudflare.Env & { FILE_HUB_AGENT_KEY?: string };
 type Variables = { requestId: string };
@@ -58,15 +59,12 @@ export function registerFileHubRoutes(app: Hono<AppEnv>) {
   app.get("/api/file-hub/overview", async c => {
     if (!await requireUser(c)) return c.json(err("UNAUTHORIZED","Oturum gerekli."),401);
     const slug = slugOf(c);
-    const [connections,assets,unmatched,missing,events,agents] = await Promise.all([
-      c.env.DB.prepare(`SELECT COUNT(*) n FROM file_hub_connections WHERE main_company_slug=? AND is_active=1`).bind(slug).first<Row>(),
-      c.env.DB.prepare(`SELECT COUNT(*) n FROM file_hub_assets a WHERE a.main_company_slug=? AND ${currentIndexAssetPredicate}`).bind(slug).first<Row>(),
-      c.env.DB.prepare(`SELECT COUNT(*) n FROM file_hub_assets a WHERE a.main_company_slug=? AND ${currentIndexAssetPredicate} AND NOT EXISTS(SELECT 1 FROM file_hub_relations r WHERE r.file_asset_id=a.id AND r.main_company_slug=a.main_company_slug)`).bind(slug).first<Row>(),
-      c.env.DB.prepare(`SELECT COUNT(*) n FROM file_hub_assets a WHERE a.main_company_slug=? AND a.status='MISSING' AND ${currentIndexAssetPredicate}`).bind(slug).first<Row>(),
-      c.env.DB.prepare(`SELECT * FROM file_hub_events WHERE main_company_slug=? ORDER BY created_at DESC LIMIT 20`).bind(slug).all<Row>(),
-      c.env.DB.prepare(`SELECT * FROM file_hub_agent_status WHERE main_company_slug=? ORDER BY last_seen_at DESC`).bind(slug).all<Row>(),
+    const [counts,events,agents]=await Promise.all([
+      readFileHubOverviewCounts(c.env.DB,slug),
+      c.env.DB.prepare("SELECT * FROM file_hub_events WHERE main_company_slug=? ORDER BY created_at DESC LIMIT 20").bind(slug).all<Row>(),
+      c.env.DB.prepare("SELECT * FROM file_hub_agent_status WHERE main_company_slug=? ORDER BY last_seen_at DESC").bind(slug).all<Row>(),
     ]);
-    return c.json({ok:true,data:{connectionCount:Number(connections?.n||0),fileCount:Number(assets?.n||0),unmatchedCount:Number(unmatched?.n||0),missingCount:Number(missing?.n||0),recentEvents:events.results||[],agents:agents.results||[]}});
+    return c.json({ok:true,data:{...counts,recentEvents:events.results||[],agents:agents.results||[]}});
   });
 
   app.get("/api/file-hub/connections", async c => {
