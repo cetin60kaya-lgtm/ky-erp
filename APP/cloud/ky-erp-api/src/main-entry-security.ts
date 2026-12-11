@@ -13,7 +13,8 @@ import { registerErpCommandGatewayRoutes } from "./erp-command-gateway";
 import { registerAiPlatformAccessRoutes } from "./ai-platform-access";
 import { registerUiDialogLayoutRoutes } from "./ui-dialog-layout-cloud";
 import { runSecurityWorkspaceReminderSweep } from "./auth-security-mobile-control";
-import { runFileHubCloudScheduledSync } from "./file-hub-cloud-oauth";
+import { runFileHubCloudScheduledSync, runFileHubLiveDelta } from "./file-hub-cloud-oauth";
+import { handleFileHubLiveIngress, processFileHubWake } from "./file-hub-live-events.ts";
 import { runScheduledDesignAiReview } from "./desen-workflow";
 import { runMicrosoftMailScheduledSync, loadMicrosoftMailLiveRequest } from "./mail-microsoft-graph";
 import { runGmailMailScheduledSync, loadGmailMailLiveRequest } from "./mail-google-gmail";
@@ -131,7 +132,15 @@ security.onError((error, c) => {
 const loadMailLiveProvider=(env,account)=>account.provider==="GMAIL"||account.provider_type==="GMAIL"?loadGmailMailLiveRequest(env,account):loadMicrosoftMailLiveRequest(env,account);
 
 export default {
-  async queue(batch,env){return consumeMailLiveQueue(batch,env,loadMailLiveProvider);},
+  async queue(batch,env){
+    if(batch.queue!=="ky-mail-live-wakes")throw Error("LIVE_QUEUE_UNEXPECTED");
+    for(const [i,item] of batch.messages.entries()){
+      if(i>0){item.retry({delaySeconds:10});continue;}
+      if(item.body?.fileWakeId){
+        try{const state=await processFileHubWake(env,item.body.fileWakeId,runFileHubLiveDelta);if(state==="CONTINUE")await env.MAIL_LIVE_WAKE_QUEUE.send(item.body);item.ack();}catch{item.retry({delaySeconds:30});}
+      }else await consumeMailLiveQueue({queue:batch.queue,messages:[item]},env,loadMailLiveProvider);
+    }
+  },
   async scheduled(_controller: ScheduledController, env: Cloudflare.Env, ctx: ExecutionContext) {
     // Single D1 resource window: never launch six competing maintenance jobs.
     // Each task still runs every existing cron tick and catches its own error.
@@ -156,6 +165,7 @@ export default {
   },
   async fetch(request: Request, env: Cloudflare.Env, ctx: ExecutionContext) {
     const path = new URL(request.url).pathname;
+    if(path==="/api/file-hub-live/webhooks/google"||path==="/api/file-hub-live/webhooks/microsoft")return handleFileHubLiveIngress(request,env);
     if(path==="/api/mail-live/webhooks/gmail"||path==="/api/mail-live/webhooks/microsoft"){
       if(!mailLiveRuntimeConfigured(env))return new Response(null,{status:404,headers:{"Cache-Control":"no-store"}});
       return handleMailLiveIngress(request,env,Date.now(),fetch,wakeId=>env.MAIL_LIVE_WAKE_QUEUE.send({wakeId}));

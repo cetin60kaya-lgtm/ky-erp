@@ -48,3 +48,17 @@ CREATE TABLE IF NOT EXISTS mail_live_setup_journal (
  updated_at TEXT NOT NULL, PRIMARY KEY(main_company_slug,account_id), UNIQUE(provider,mailbox_key)
 );
 CREATE INDEX IF NOT EXISTS idx_mail_live_subscription_expiry ON mail_live_subscriptions(state,expires_at);
+
+CREATE TABLE IF NOT EXISTS file_hub_live_subscriptions (
+ id TEXT PRIMARY KEY, main_company_slug TEXT NOT NULL, connection_id TEXT NOT NULL,
+ oauth_account_id TEXT NOT NULL, provider TEXT NOT NULL CHECK(provider IN ('GOOGLE_DRIVE','ONEDRIVE','SHAREPOINT')),
+ root_id TEXT NOT NULL, drive_id TEXT NOT NULL DEFAULT '', external_id TEXT NOT NULL,
+ resource_id TEXT NOT NULL, secret_hash TEXT NOT NULL, expires_at TEXT NOT NULL,
+ state TEXT NOT NULL CHECK(state IN ('PREPARING','ACTIVE','REVIEW','DISABLED')),
+ last_error TEXT NOT NULL DEFAULT '', UNIQUE(main_company_slug,connection_id), UNIQUE(provider,external_id)
+);
+CREATE TABLE IF NOT EXISTS file_hub_live_wakes (
+ wake_id TEXT PRIMARY KEY, subscription_id TEXT NOT NULL REFERENCES file_hub_live_subscriptions(id),
+ received_at TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'PENDING' CHECK(state IN ('PENDING','COMPLETE','REVIEW'))
+);
+CREATE INDEX IF NOT EXISTS idx_file_hub_live_wakes ON file_hub_live_wakes(subscription_id,state);

@@ -2302,3 +2302,19 @@ export async function readReadyDesignDrivePng(c:Context<AppEnv>,slug:string,row:
  if(finalSource.trashed!==false||text(finalSource.sha256Checksum).toLowerCase()!==proof.sourceSha256||text(finalSource.modifiedTime)!==proof.sourceModifiedAt||JSON.stringify(finalSource.parents)!==JSON.stringify(sourceMeta.parents)||finalSource.name!==sourceMeta.name||finalPng.trashed!==false||text(finalPng.sha256Checksum).toLowerCase()!==proof.previewSha256||text(finalPng.modifiedTime)!==proof.previewModifiedAt||Number(finalPng.size)!==proof.bytes||finalPng.name!==name||JSON.stringify(finalPng.parents)!==JSON.stringify(png.parents))throw Error("READY_PNG_CHANGED");
  return {proof,bytes};
 }
+
+
+// Push events use the same connection, OAuth account, root, CAS lease and delta
+// cursor as normal File Hub. A stale/moved binding is never silently rebound.
+export async function runFileHubLiveDelta(env:Cloudflare.Env,pin:{tenant:string;connectionId:string;oauthAccountId:string;provider:string;rootId:string;driveId:string}){
+  const c={env} as Context<AppEnv>;
+  const {link,accessToken}=await connectionAccount(c,pin.tenant,pin.connectionId);
+  if(Number(link.is_active)!==1||link.sync_mode!=="CLOUD_API"||upper(link.provider_type)!==pin.provider||text(link.remote_root_id)!==pin.rootId||text(link.oauth_account_id)!==pin.oauthAccountId||text(link.provider_drive_id)!==pin.driveId)return {skipped:true};
+  const raw=text(link.connection_metadata),metadata=json(raw);
+  // An initial scan or expired cursor must be reconciled through existing
+  // File Hub operations, not by broadening the scope of a webhook.
+  if(metadata.cloudSyncCursor||metadata.cloudNeedsFullRescan||!Date.parse(text(metadata.cloudSyncProgress?.completedAt)))return {requiresFullReconciliation:true};
+  if(pin.provider==="GOOGLE_DRIVE")return runGoogleDeltaBatch(c,pin.tenant,pin.connectionId,link,accessToken,raw,metadata);
+  if(["ONEDRIVE","SHAREPOINT"].includes(pin.provider))return runMicrosoftDeltaBatch(c,pin.tenant,pin.connectionId,link,accessToken,raw,metadata);
+  return {skipped:true};
+}
