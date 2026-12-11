@@ -101,3 +101,13 @@ test("same Drive path with stale canonical file name is independently repairable
  assert.equal(f.sql.prepare("SELECT file_asset_id FROM file_hub_locations WHERE id='lp2'").get()?.file_asset_id,"ap2");
  assert.equal(f.count("accounting_documents"),1);assert.equal(f.count("file_hub_relations"),1);
  }finally{f.sql.close()}});
+
+test("large plan keeps an exact compact authorization and accepts no new candidate",async()=>{const f=repairFixture();try{
+ for(let i=0;i<101;i++)f.proof.nodes.push(["many"+i,dir+"/many"+i+".pdf","application/pdf"]);
+ f.sql.prepare("UPDATE json_store SET data=? WHERE id='ISNET_EBELGE_ROOT_PROOF_V1:tenant'").run(JSON.stringify(f.proof));
+ const request={proofId:f.proof.id,expectedMissingPdf:102,expectedPathDiff:1};
+ await repairScopeIndexStep(f.db,"tenant",f.source,request);
+ const stored=JSON.parse(String(f.sql.prepare("SELECT data FROM json_store WHERE id='ISNET_EBELGE_ROOT_PROOF_V1:tenant'").get()?.data));
+ assert.equal(stored.repair.approvedKeys.length,103);assert.equal(stored.repair.items.length,0);
+ assert.equal(f.count("file_hub_assets"),2);
+ }finally{f.sql.close()}});
