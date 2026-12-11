@@ -2302,3 +2302,61 @@ export async function readReadyDesignDrivePng(c:Context<AppEnv>,slug:string,row:
  if(finalSource.trashed!==false||text(finalSource.sha256Checksum).toLowerCase()!==proof.sourceSha256||text(finalSource.modifiedTime)!==proof.sourceModifiedAt||JSON.stringify(finalSource.parents)!==JSON.stringify(sourceMeta.parents)||finalSource.name!==sourceMeta.name||finalPng.trashed!==false||text(finalPng.sha256Checksum).toLowerCase()!==proof.previewSha256||text(finalPng.modifiedTime)!==proof.previewModifiedAt||Number(finalPng.size)!==proof.bytes||finalPng.name!==name||JSON.stringify(finalPng.parents)!==JSON.stringify(png.parents))throw Error("READY_PNG_CHANGED");
  return {proof,bytes};
 }
+
+
+// Push events use the same connection, OAuth account, root, CAS lease and delta
+// cursor as normal File Hub. A stale/moved binding is never silently rebound.
+export async function runFileHubLiveDelta(env:Cloudflare.Env,pin:{tenant:string;connectionId:string;oauthAccountId:string;provider:string;rootId:string;driveId:string}){
+  const c={env} as Context<AppEnv>;
+  const {link,accessToken}=await connectionAccount(c,pin.tenant,pin.connectionId);
+  if(Number(link.is_active)!==1||link.sync_mode!=="CLOUD_API"||upper(link.provider_type)!==pin.provider||text(link.remote_root_id)!==pin.rootId||text(link.oauth_account_id)!==pin.oauthAccountId||text(link.provider_drive_id)!==pin.driveId)return {skipped:true};
+  const raw=text(link.connection_metadata),metadata=json(raw);
+  // An initial scan or expired cursor must be reconciled through existing
+  // File Hub operations, not by broadening the scope of a webhook.
+  if(metadata.cloudSyncCursor||metadata.cloudNeedsFullRescan||!Date.parse(text(metadata.cloudSyncProgress?.completedAt)))return {requiresFullReconciliation:true};
+  if(pin.provider==="GOOGLE_DRIVE")return runGoogleDeltaBatch(c,pin.tenant,pin.connectionId,link,accessToken,raw,metadata);
+  if(["ONEDRIVE","SHAREPOINT"].includes(pin.provider))return runMicrosoftDeltaBatch(c,pin.tenant,pin.connectionId,link,accessToken,raw,metadata);
+  return {skipped:true};
+}
+
+export async function loadFileHubLiveSubscription(env:Cloudflare.Env,tenant:string,connectionId:string){
+  const c={env} as Context<AppEnv>;
+  const {link,accessToken}=await connectionAccount(c,tenant,connectionId);
+  const provider=upper(link.provider_type),rootId=text(link.remote_root_id),driveId=text(link.provider_drive_id),oauthAccountId=text(link.oauth_account_id),metadata=json(link.connection_metadata);
+  if(Number(link.is_active)!==1||link.sync_mode!=="CLOUD_API"||!rootId||!oauthAccountId||!["GOOGLE_DRIVE","ONEDRIVE","SHAREPOINT"].includes(provider)||metadata.cloudSyncCursor||metadata.cloudNeedsFullRescan||!Date.parse(text(metadata.cloudSyncProgress?.completedAt)))throw Error("FILE_LIVE_BASELINE_REQUIRED");
+  const identity=await accountIdentity(c,provider,accessToken);
+  if(!identity.id||identity.id!==text(link.provider_account_id))throw Error("FILE_LIVE_ACCOUNT_MISMATCH");
+  const pin={tenant,connectionId,oauthAccountId,provider,rootId,driveId};
+  const create=async(channel:string,secret:string,previous?:Row)=>{
+    const tick=Date.now();
+    const safeJson=(url:string,init:RequestInit={})=>providerJson(url,accessToken,{...init,redirect:"manual",headers:{"Content-Type":"application/json",...Object.fromEntries(new Headers(init.headers||{}))}});
+    if(provider==="GOOGLE_DRIVE"){
+      const cursor=text(metadata.cloudDeltaPageToken||metadata.cloudDeltaToken);
+      if(!cursor)throw Error("FILE_LIVE_BASELINE_REQUIRED");
+      const root=await safeJson("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(rootId)+"?fields=id,mimeType,trashed&supportsAllDrives=true");
+      if(root.trashed||root.mimeType!=="application/vnd.google-apps.folder"||(rootId!=="root"&&root.id!==rootId))throw Error("FILE_LIVE_ROOT_UNVERIFIED");
+      const expiration=String(tick+6*86400000);
+      const result=await safeJson("https://www.googleapis.com/drive/v3/changes/watch?"+new URLSearchParams({pageToken:cursor,spaces:"drive"}),{method:"POST",body:JSON.stringify({id:channel,type:"web_hook",address:"https://api.kyerp.net/api/file-hub-live/webhooks/google",token:secret,expiration})});
+      const expires=Number(result.expiration);
+      if(result.id!==channel||!text(result.resourceId)||!Number.isSafeInteger(expires)||expires<=tick||expires>tick+7*86400000)throw Error("FILE_LIVE_GOOGLE_WATCH_UNVERIFIED");
+      // Old channels are allowed to expire; no ambiguous stop request or
+      // unverified deletion. Only the newly pinned channel is accepted.
+      return {externalId:channel,resourceId:text(result.resourceId),expiresAt:new Date(expires).toISOString()};
+    }
+    if(!text(metadata.cloudGraphDeltaLink))throw Error("FILE_LIVE_BASELINE_REQUIRED");
+    const drive=await safeJson(driveId?"https://graph.microsoft.com/v1.0/drives/"+encodeURIComponent(driveId)+"?$select=id,driveType":"https://graph.microsoft.com/v1.0/me/drive?$select=id,driveType");
+    if(!text(drive.id)||(driveId&&drive.id!==driveId))throw Error("FILE_LIVE_DRIVE_UNVERIFIED");
+    const resource=drive.driveType==="personal"?"users/"+encodeURIComponent(identity.id)+"/drive/root":"drives/"+encodeURIComponent(drive.id)+"/root";
+    const root=await safeJson("https://graph.microsoft.com/v1.0/drives/"+encodeURIComponent(drive.id)+(rootId==="root"?"/root":"/items/"+encodeURIComponent(rootId))+"?$select=id,folder");
+    if(!root.folder||(rootId!=="root"&&root.id!==rootId))throw Error("FILE_LIVE_ROOT_UNVERIFIED");
+    const notificationUrl="https://api.kyerp.net/api/file-hub-live/webhooks/microsoft",expirationDateTime=new Date(tick+6*86400000).toISOString();
+    if(previous&&previous.resource_id!==resource)throw Error("FILE_LIVE_GRAPH_RESOURCE_CHANGED");
+    const result=previous
+      ?await safeJson("https://graph.microsoft.com/v1.0/subscriptions/"+encodeURIComponent(previous.external_id),{method:"PATCH",body:JSON.stringify({expirationDateTime})})
+      :await safeJson("https://graph.microsoft.com/v1.0/subscriptions",{method:"POST",body:JSON.stringify({resource,changeType:"updated",notificationUrl,expirationDateTime,clientState:secret})});
+    const expires=Date.parse(text(result.expirationDateTime));
+    if(!text(result.id)||result.resource!==resource||result.changeType!=="updated"||result.notificationUrl!==notificationUrl||(!previous&&result.clientState!==secret)||(previous&&result.id!==previous.external_id)||!Number.isFinite(expires)||expires<=tick||expires>tick+7*86400000)throw Error("FILE_LIVE_GRAPH_SUBSCRIPTION_UNVERIFIED");
+    return {externalId:text(result.id),resourceId:resource,expiresAt:new Date(expires).toISOString()};
+  };
+  return {pin,create};
+}

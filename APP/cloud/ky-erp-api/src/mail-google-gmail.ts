@@ -8,6 +8,7 @@ import { gmailOAuthClientReadiness } from "./mail-google-client-boundary.ts";
 import { gmailHistoryCursor, gmailHistoryQueuePage, gmailHistoryAdvance } from "./mail-gmail-history-cursor.ts";
 import { gmailSafeStage, gmailSafeFailure } from "./mail-gmail-diagnostics.ts";
 
+import { liveProviderRequest } from "./mail-live-provider-events.ts";
 type AnyRow = Record<string, any>;
 
 const AUTHORIZE = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -840,4 +841,14 @@ export function registerGoogleMailRoutes(app:any){
       return c.json(err("UNKNOWN_REVIEW_REQUIRED","Gmail gönderim sonucu belirsiz. Çift gönderimi önlemek için otomatik retry yapılmadı.",{sendJobId:jobId}),409);
     }
   });
+}
+
+// Internal event worker only. No user-facing token endpoint.
+export async function loadGmailMailLiveRequest(env:Cloudflare.Env,account:AnyRow){
+  const tenant=text(account.main_company_slug),ctx={env,req:{header:()=>""}};
+  if(account.provider_type!=="GMAIL"||account.account_type!=="PERSONAL"||!tenant||!text(account.provider_account_id))throw Error("LIVE_MAILBOX_MISMATCH");
+  const token=(await usableToken(ctx,tenant,account)).text;
+  const profile=(await googleJson(USERINFO,token,{redirect:"manual"})).payload;
+  if(text(profile.sub)!==text(account.provider_account_id)||text(profile.email).toLowerCase()!==text(account.email_address).toLowerCase()||profile.email_verified!==true)throw Error("LIVE_MAILBOX_MISMATCH");
+  return liveProviderRequest("GMAIL",token);
 }
