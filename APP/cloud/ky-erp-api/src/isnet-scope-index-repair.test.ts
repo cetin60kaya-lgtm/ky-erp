@@ -53,7 +53,7 @@ test("real SQLite repair inserts one PDF index, corrects only same-ID path, and 
  const request={proofId:f.proof.id,expectedMissingPdf:1,expectedPathDiff:1};
  await assert.rejects(repairScopeIndexStep(f.db,"tenant",f.source,{...request,expectedMissingPdf:2}),/CONFIRM_REQUIRED/);
  const approval=await repairScopeIndexStep(f.db,"tenant",f.source,request);assert.equal(approval.repaired,0);assert.equal(f.count("file_hub_assets"),2);const a=await f.resume();assert.equal(a.repaired,1);assert.equal(a.remaining,1);assert.equal(f.count("file_hub_assets"),3);assert.equal(f.count("file_hub_locations"),3);assert.equal(a.scope?.state,"REVIEW_REQUIRED");
- const b=await f.resume();assert.equal(b.repaired,1);assert.equal(b.remaining,0);const l=f.sql.prepare("SELECT file_asset_id,provider_file_id,relative_path FROM file_hub_locations WHERE id='lp2'").get();assert.equal(l?.file_asset_id,"ap2");assert.equal(l?.provider_file_id,"p2");assert.equal(l?.relative_path,dir+"/move.pdf");
+ const b=await f.resume();assert.equal(b.repaired,1);assert.equal(b.remaining,0);const l=f.sql.prepare("SELECT file_asset_id,provider_file_id,relative_path FROM file_hub_locations WHERE id='lp2'").get();assert.equal(l?.file_asset_id,"ap2");assert.equal(l?.provider_file_id,"p2");assert.equal(l?.relative_path,dir+"/move.pdf");assert.equal(f.sql.prepare("SELECT file_name FROM file_hub_assets WHERE id='ap2'").get()?.file_name,"move.pdf");
  const c=await f.resume();assert.equal(c.scope?.state,"READY");assert.equal(c.scope?.unlinkedXml,0);assert.equal(c.scope?.pendingFolders,0);
  await assert.rejects(repairScopeIndexStep(f.db,"tenant",f.source,request),/NOT_READY/);assert.equal(f.count("file_hub_assets"),3);assert.equal(f.count("file_hub_relations"),1);assert.equal(f.count("accounting_documents"),1);assert.equal(f.sql.prepare("SELECT last_error FROM file_hub_connections").get()?.last_error,"CLOUD_PATH_IDENTITY_CONFLICT");
  }finally{f.sql.close()}});
@@ -91,4 +91,13 @@ test("retry budget exhausted moves to review, never writes an index",async()=>{c
  f.source.changes=async()=>{throw Object.assign(Error("temporary"),{status:503})};
  for(let i=0;i<3;i++){assert.equal((await f.resume()).scope?.repair?.state,"ACTIVE");f.sql.exec("UPDATE json_store SET data=json_set(data,'$.repair.retry.nextAt',0) WHERE scope='ISNET_EBELGE_ROOT_PROOF_V1'")}
  await assert.rejects(f.resume(),/DRIVE_SCOPE_HTTP_RETRY/);assert.equal(f.count("file_hub_assets"),2);
+ }finally{f.sql.close()}});
+
+test("same Drive path with stale canonical file name is independently repairable",async()=>{const f=repairFixture();try{
+ f.sql.exec("UPDATE file_hub_locations SET relative_path='MUHASEBE/e-Belgeler/Gelen e-Fatura/move.pdf' WHERE id='lp2'");
+ const request={proofId:f.proof.id,expectedMissingPdf:1,expectedPathDiff:1};
+ await repairScopeIndexStep(f.db,"tenant",f.source,request);await f.resume();const repaired=await f.resume();
+ assert.equal(repaired.repaired,1);assert.equal(f.sql.prepare("SELECT file_name FROM file_hub_assets WHERE id='ap2'").get()?.file_name,"move.pdf");
+ assert.equal(f.sql.prepare("SELECT file_asset_id FROM file_hub_locations WHERE id='lp2'").get()?.file_asset_id,"ap2");
+ assert.equal(f.count("accounting_documents"),1);assert.equal(f.count("file_hub_relations"),1);
  }finally{f.sql.close()}});
