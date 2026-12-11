@@ -6,7 +6,7 @@ import {usesOutgoingModelArchiveName} from "./e-belge-model-archive-path.ts";
 type DB=Cloudflare.Env["DB"];
 type Row=Record<string,any>;
 const txt=(v:unknown)=>String(v??"").trim();
-const metadata=(v:unknown):Row=>{try{return typeof v==="string"?JSON.parse(v):v&&typeof v==="object"?v as Row:{}}catch{return {}}};
+const metadata=(v:unknown):Row=>{try{const p=typeof v==="string"?JSON.parse(v):v;return p&&typeof p==="object"&&!Array.isArray(p)?p as Row:{}}catch{return {}}};
 const UUID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
 async function modelNames(db:DB,tenant:string,companyId:string,lines:Row[],explicitModelName="",documentNote="",fileName="",documentNo=""){
