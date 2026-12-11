@@ -1,3 +1,4 @@
+import {registerDesenPrintJobRoutes,readPrintJobTypes} from "./desen-print-jobs.ts";
 import {model360PublicIdentity} from "./model-360-identity-core.ts";
 import {hasDtfImageSuffix,dtfImageNameCandidate,assertLegacyDesignImageAllowed} from "./desen-dtf-image-hint.ts";
 import {compactDesenModel} from "./desen-list-summary.ts";
@@ -365,7 +366,8 @@ async function listWorkflowModels(c: Context<AppEnv>, slug: string): Promise<Row
     AND json_valid(a.metadata) AND julianday(json_extract(a.metadata,'$.providerCreatedAt')) IS NOT NULL
     GROUP BY r.entity_id`).bind(slug).all<Row>();
   const byId=new Map((facts.results||[]).map(f=>[text(f.entity_id),modelSourceCreation(f)]));
-  return rows.map(row=>({...row,modelSourceCreatedAt:byId.get(text(row.id))||""}));
+  const types=await readPrintJobTypes(c,slug);
+  return rows.map(row=>({...row,printJobTypes:[...(types.get(text(row.id))||[])],modelSourceCreatedAt:byId.get(text(row.id))||""}));
 }
 function inferArea(fileName: string) {
   const value = normalize(fileName);
@@ -1107,7 +1109,7 @@ function filterModelRows(c: Context<AppEnv>, rows: Row[]) {
         ).includes(q),
     )
     .filter((row) => !companyId || row.companyId === companyId)
-    .filter(row=>!printType||(printType==="DTF"?!!row.dtfImage||row.files?.some((f:Row)=>["DTF_SOURCE","RIP_PDF"].includes(f.role)&&f.isDtf===true):printType==="EMP"?row.files?.some((f:Row)=>f.printType==="EMP"&&f.printTypeConfirmation==="CONFIRMED"):printType==="UNKNOWN"?!row.files?.some((f:Row)=>["EMP","DTF"].includes(f.printType)&&f.printTypeConfirmation==="CONFIRMED"):false))
+    .filter(row=>!printType||(printType==="UNKNOWN"?!row.printJobTypes?.length:["EMP","DTF"].includes(printType)&&row.printJobTypes?.includes(printType)))
     .filter(row=>matchesDesenIssue(row,text(c.req.query("issue"))))
     .filter((row) => !status || row.status === status)
     .filter(
@@ -1209,6 +1211,7 @@ function designSummary(rows: Row[]) {
 }
 
 export function registerDesenWorkflowRoutes(app: Hono<AppEnv>) {
+  registerDesenPrintJobRoutes(app);
   // Lightweight receipt feed: only newly linked JPEGs from the existing Drive
   // delta/STD02 flow. No write, new model, public link or archive scan here.
   app.get("/api/desen/workflow/image-arrivals", async(c)=>{
