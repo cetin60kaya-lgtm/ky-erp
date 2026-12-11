@@ -1,5 +1,5 @@
 // Mail & Dosyalar: tek File Hub kimliğini farklı günlük görünümlerde kullanır.
-export const FILE_TABS = new Set(["drive-dosyalar", "drive-son-kullanilanlar", "drive-firma-dosyalari"]);
+export const FILE_TABS = new Set(["drive-dosyalar", "drive-son-kullanilanlar", "drive-firma-dosyalari", "drive-google", "drive-onedrive", "drive-sharepoint"]);
 
 export function fileName(row) {
   return String(row?.file_name || row?.fileName || "İsimsiz dosya");
@@ -17,7 +17,13 @@ export function filePreviewType(row) {
   if (["txt", "csv", "json", "xml", "md"].includes(ext) || mime.startsWith("text/")) return "text";
   return "download";
 }
+export function fileProvider(tab) {
+  return ({ "drive-google":"GOOGLE_DRIVE", "drive-onedrive":"ONEDRIVE", "drive-sharepoint":"SHAREPOINT" })[tab] || "";
+}
 export function fileViewTitle(tab) {
+  if (tab === "drive-google") return "Google Drive";
+  if (tab === "drive-onedrive") return "OneDrive";
+  if (tab === "drive-sharepoint") return "SharePoint";
   if (tab === "drive-firma-dosyalari") return "ERP ile İlişkili Firma Dosyaları";
   if (tab === "drive-son-kullanilanlar") return "Son Açılan Dosyalar";
   return "Dosya Gezgini";

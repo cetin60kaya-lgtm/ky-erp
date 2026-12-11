@@ -110,7 +110,7 @@ async function usableToken(c:any,tenant:string,account:AnyRow){
   if(!packed)throw Object.assign(new Error("Microsoft mail bağlantı anahtarı bulunamadı."),{code:"MAIL_REAUTH_REQUIRED"});
   let cred=packed.credential;
   const expires=Date.parse(text(cred.expiresAt));
-  if(Number.isFinite(expires)&&expires>Date.now()+120000)return{text:cred.accessToken,credential:cred};
+  if(text(cred.accessToken)&&Number.isFinite(expires)&&expires>Date.now()+120000)return{text:cred.accessToken,credential:cred};
   if(!text(cred.refreshToken))throw Object.assign(new Error("Microsoft yenileme anahtarı bulunamadı; hesabı yeniden bağlayın."),{code:"MAIL_REAUTH_REQUIRED"});
   const payload=await tokenPost(c,{grant_type:"refresh_token",refresh_token:text(cred.refreshToken),scope:scopesForAccount(account)});
   cred={...cred,accessToken:text(payload.access_token),refreshToken:text(payload.refresh_token)||text(cred.refreshToken),expiresAt:new Date(Date.now()+Math.max(60,Number(payload.expires_in||3600))*1000).toISOString(),scope:text(payload.scope)||text(cred.scope),tokenType:text(payload.token_type)||"Bearer"};
@@ -478,12 +478,13 @@ export function registerMicrosoftMailRoutes(app:any){
 
   app.get("/api/auth/mail/oauth/microsoft/callback",async(c:any)=>{
     const state=text(c.req.query("state")),code=text(c.req.query("code")),providerError=text(c.req.query("error")),providerDescription=text(c.req.query("error_description"));
-    const fail=(_message:string,codeValue="MICROSOFT_OAUTH_FAILED")=>{const allowed=["MICROSOFT_OAUTH_DENIED","MICROSOFT_OAUTH_STATE_INVALID","MICROSOFT_ACCOUNT_MISMATCH","MICROSOFT_MAIL_CONFIG_MISSING","MICROSOFT_OAUTH_FAILED"];return c.redirect(APP_RETURN+"?mailProvider=MICROSOFT_365&mailError="+encodeURIComponent(allowed.includes(codeValue)?codeValue:"MICROSOFT_OAUTH_FAILED"),302);};
+    const fail=(_message:string,codeValue="MICROSOFT_OAUTH_FAILED")=>{const allowed=["MICROSOFT_OAUTH_DENIED","MICROSOFT_OAUTH_STATE_INVALID","MICROSOFT_ACCOUNT_MISMATCH","MICROSOFT_MAIL_CONFIG_MISSING","MICROSOFT_REFRESH_TOKEN_MISSING","MICROSOFT_OAUTH_FAILED"];return c.redirect(APP_RETURN+"?mailProvider=MICROSOFT_365&mailError="+encodeURIComponent(allowed.includes(codeValue)?codeValue:"MICROSOFT_OAUTH_FAILED"),302);};
     if(providerError)return fail(providerDescription||providerError,"MICROSOFT_OAUTH_DENIED");
     if(!state||!code)return fail("OAuth state veya code eksik.");
-    const stateHash=await sha256Hex(state),row=await c.env.DB.prepare("SELECT s.*,a.email_address,a.account_type,a.approval_status,a.provider_type FROM mail_oauth_states s JOIN mail_accounts a ON a.id=s.account_id AND a.main_company_slug=s.main_company_slug WHERE s.state_hash=? LIMIT 1").bind(stateHash).first<AnyRow>();
+    const stateHash=await sha256Hex(state),row=await c.env.DB.prepare("SELECT s.*,a.email_address,a.account_type,a.approval_status,a.provider_type FROM mail_oauth_states s JOIN mail_accounts a ON a.id=s.account_id AND a.main_company_slug=s.main_company_slug WHERE s.state_hash=? AND s.provider_type=? AND a.provider_type=? LIMIT 1").bind(stateHash,"MICROSOFT_365","MICROSOFT_365").first<AnyRow>();
     if(!row||Date.parse(text(row.expires_at))<=Date.now())return fail("OAuth state geçersiz veya süresi dolmuş.","MICROSOFT_OAUTH_STATE_INVALID");
-    await c.env.DB.prepare("DELETE FROM mail_oauth_states WHERE state_hash=?").bind(stateHash).run();
+    const consumed=await c.env.DB.prepare("DELETE FROM mail_oauth_states WHERE state_hash=? AND provider_type=? AND expires_at>?").bind(stateHash,"MICROSOFT_365",nowIso()).run();
+    if(Number(consumed.meta?.changes||0)!==1)return fail("OAuth state kullanılmış veya süresi dolmuş.","MICROSOFT_OAUTH_STATE_INVALID");
     try{
       const verifier=await openMailCredential(c,{ciphertext:text(row.code_verifier_ciphertext),nonce:text(row.code_verifier_nonce)});
       const payload=await tokenPost(c,{grant_type:"authorization_code",code,redirect_uri:CALLBACK,code_verifier:verifier,scope:scopesForAccount(row)});
@@ -492,6 +493,7 @@ export function registerMicrosoftMailRoutes(app:any){
       const connectedEmail=text(profile.mail||profile.userPrincipalName).toLowerCase(),mailbox=text(row.email_address).toLowerCase();
       if(upper(row.account_type)==="PERSONAL"&&connectedEmail!==mailbox)return fail("Seçilen Microsoft hesabı talep edilen posta kutusuyla eşleşmiyor.","MICROSOFT_ACCOUNT_MISMATCH");
       if(upper(row.account_type)!=="PERSONAL")await graphJson(GRAPH+"/users/"+encodeURIComponent(mailbox)+"/mailFolders/inbox?$select=id,displayName",accessToken);
+      if(!text(profile.id)||!text(payload.refresh_token))return fail("Kalıcı Microsoft bağlantısı doğrulanamadı.","MICROSOFT_REFRESH_TOKEN_MISSING");
       const cred={accessToken,refreshToken:text(payload.refresh_token),expiresAt:new Date(Date.now()+Math.max(60,Number(payload.expires_in||3600))*1000).toISOString(),scope:text(payload.scope),tokenType:text(payload.token_type)||"Bearer",connectedUserId:text(profile.id),connectedEmail,mailboxAddress:mailbox};
       await saveCredential(c,text(row.main_company_slug),text(row.account_id),cred,{provider:"MICROSOFT_365",connectedEmail,mailboxAddress:mailbox});
       const ts=nowIso(),active=upper(row.approval_status)==="APPROVED";

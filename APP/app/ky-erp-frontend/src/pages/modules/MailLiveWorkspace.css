@@ -1,0 +1,12 @@
+.mail-live-workspace{min-width:0;display:grid;gap:16px;align-content:start}
+.mail-live-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}
+.mail-live-summary article,.mail-live-account{border:1px solid var(--border-color,#d9e1ea);border-radius:12px;padding:16px;min-width:0}
+.mail-live-summary article{display:flex;flex-direction:column;gap:8px}
+.mail-live-summary strong{font-size:1.15rem;overflow-wrap:anywhere}
+.mail-live-summary small,.mail-live-account small{opacity:.75}
+.mail-live-account h2{font-size:1.05rem;margin:0 0 4px;overflow-wrap:anywhere}
+.mail-live-account-title{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px;align-items:start}
+.mail-live-account-title span{font-size:.85rem;padding:6px 10px;border:1px solid currentColor;border-radius:6px}
+.mail-live-warning{padding:12px 16px;border:1px solid currentColor;border-radius:8px;line-height:1.5}
+.mail-live-table{overflow:auto}.mail-live-table table{width:100%;border-collapse:collapse;text-align:left}.mail-live-table th,.mail-live-table td{padding:10px 8px;border-bottom:1px solid var(--border-color,#d9e1ea)}
+@media(max-width:600px){.mail-live-summary{grid-template-columns:1fr 1fr}.mail-live-summary article{padding:10px}.mail-live-summary strong{font-size:1rem}.mail-live-account{padding:12px}}

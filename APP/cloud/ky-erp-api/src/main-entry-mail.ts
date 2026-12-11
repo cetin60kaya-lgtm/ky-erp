@@ -68,7 +68,7 @@ async function dispatch(request:Request,env:Cloudflare.Env,ctx:ExecutionContext)
       return new Response(JSON.stringify({ok:false,error:{code:"MAIL_SCHEMA_NOT_READY",message:"Mail bağlantı servisi hazırlanıyor."}}),{status:503,headers:{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store"}});
     }
 
-    if(path==="/api/mail/providers"&&method==="GET")return overlay.fetch(request,env,ctx);
+    if((path==="/api/mail/providers"||path==="/api/mail/live/status")&&method==="GET")return overlay.fetch(request,env,ctx);
     if(path==="/api/mail/accounts/request"&&method==="POST"){
       const body=await request.clone().json().catch(()=>({})) as Row;
       if(normalizedProvider(body?.providerType||body?.provider)==="GMAIL")return overlay.fetch(request,env,ctx);

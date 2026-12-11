@@ -474,13 +474,18 @@ export function registerMailCommunicationRoutes(app:any){
       args.push(...allowed);
     }
     if(upper(c.req.query("scope"))==="RELATED") where.push("EXISTS (SELECT 1 FROM file_hub_relations related WHERE related.main_company_slug=a.main_company_slug AND related.file_asset_id=a.id)");
+    const storageProvider=upper(c.req.query("provider"));
+    if(storageProvider){
+      if(!["GOOGLE_DRIVE","ONEDRIVE","SHAREPOINT"].includes(storageProvider))return c.json(jsonError("FILE_PROVIDER_INVALID","Depolama sağlayıcısı geçersiz."),400);
+      where.push("UPPER(c.provider_type)=?");args.push(storageProvider);
+    }
     if(q){
       const like="%"+q+"%";
       where.push("(a.file_name LIKE ? OR a.logical_key LIKE ? OR l.relative_path LIKE ? OR r.entity_id LIKE ?)");
       args.push(like,like,like,like);
     }
     args.push(take);
-    const sql="SELECT DISTINCT a.id,a.file_name,a.extension,a.mime_type,a.size_bytes,a.status,a.logical_key,a.updated_at,l.relative_path,l.storage_connection_id,c.provider_type,c.name connection_name,(SELECT COUNT(*) FROM file_hub_relations related WHERE related.main_company_slug=a.main_company_slug AND related.file_asset_id=a.id) relation_count FROM file_hub_assets a LEFT JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.location_role='PRIMARY' LEFT JOIN file_hub_connections c ON c.id=l.storage_connection_id "+join+" WHERE "+where.join(" AND ")+" ORDER BY a.updated_at DESC LIMIT ?";
+    const sql="SELECT DISTINCT a.id,a.file_name,a.extension,a.mime_type,a.size_bytes,a.status,a.logical_key,a.updated_at,l.relative_path,l.storage_connection_id,c.provider_type,c.name connection_name,(SELECT COUNT(*) FROM file_hub_relations related WHERE related.main_company_slug=a.main_company_slug AND related.file_asset_id=a.id) relation_count FROM file_hub_assets a LEFT JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.location_role='PRIMARY' LEFT JOIN file_hub_connections c ON c.id=l.storage_connection_id AND c.main_company_slug=a.main_company_slug "+join+" WHERE "+where.join(" AND ")+" ORDER BY a.updated_at DESC LIMIT ?";
     const r=await c.env.DB.prepare(sql).bind(...args).all<AnyRow>();
     return c.json({ok:true,data:r.results||[]});
   });
