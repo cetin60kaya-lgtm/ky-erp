@@ -45,7 +45,7 @@ const guard=`EXISTS(SELECT 1 ${joins} WHERE w.wake_id=? AND w.state='PENDING' AN
 export function liveIdentity(row:Row):ProviderIdentity{return {provider:row.provider,providerAccountId:s(row.pinned_provider_id||row.provider_account_id),mailboxKey:s(row.mailbox_key||row.email_address).toLowerCase(),baselineAt:s(row.baseline_at)};}
 function liveAccount(row:Row):MailAccount{return {tenantId:s(row.main_company_slug),accountId:s(row.id),provider:row.provider,providerAccountId:s(row.pinned_provider_id),enabled:true,enabledAt:s(row.baseline_at),label:approvedLiveLabel(row.account_label)};}
 const resultChanges=(result:D1Result)=>Number(result.meta?.changes||0);
-function isEligible(row:Row,stamp:string){return Number(row.eligible)===1&&row.subscription_state==="ACTIVE"&&row.expires_at>stamp&&row.processing_state==="READY"&&!!approvedLiveLabel(row.account_label)&&((row.provider==="GMAIL"&&row.resource_mode==="GMAIL_HISTORY")||(row.provider==="MICROSOFT"&&row.resource_mode==="GRAPH_MAILBOX_CREATED")));}
+function isEligible(row:Row,stamp:string){return Number(row.eligible)===1&&row.subscription_state==="ACTIVE"&&row.expires_at>stamp&&row.processing_state==="READY"&&!!approvedLiveLabel(row.account_label)&&((row.provider==="GMAIL"&&row.resource_mode==="GMAIL_HISTORY")||(row.provider==="MICROSOFT"&&row.resource_mode==="GRAPH_MAILBOX_CREATED"));}
 async function finish(env:MailLiveWorkerEnv,row:Row,lease:string,plan:EventPlan,now:number){
  const stamp=iso(now),db=env.DB,conditions=[row.wake_id,stamp,lease,stamp,row.cursor_value],statements:D1PreparedStatement[]=[];
  const events:MailLiveEvent[]=[];
