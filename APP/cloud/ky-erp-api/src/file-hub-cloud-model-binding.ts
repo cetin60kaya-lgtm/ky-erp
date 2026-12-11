@@ -43,6 +43,7 @@ export function selectCloudModelBinding(
     if (!root || !(filePath === root || filePath.startsWith(root + "/"))) return false;
     const purpose=String(row.purpose_code??"").toUpperCase();
     if(purpose==="MODEL_IMAGE"&&technicalPreviewName(fileName))return false;
+    if(extension==="PRT")return purpose==="MODEL_SOURCE"&&classifyDesignSourcePath(row,relativePath).isDtf;
     const supported = extensionsByPurpose[purpose];
     return Boolean(supported && supported.includes(extension));
   });
@@ -78,7 +79,7 @@ export function classifyDesignSourcePath(
   const parts = remainder.split("/").filter(Boolean);
   const firstFolder = parts.length > 1 ? parts[0].trim() : "";
   const isModelFolder = String(binding.purpose_code || "").toUpperCase() === "MODEL_SOURCE";
-  const isDtf = isModelFolder && /(?:\s|[-_])DTF$/i.test(firstFolder);
+  const isDtf = (isModelFolder && /(?:\s|[-_])DTF$/i.test(firstFolder)) || String(binding.purpose_code||"").toUpperCase()==="RIP_PDF";
   const folderModelName = isModelFolder
     ? firstFolder.replace(/(?:\s|[-_])DTF$/i, "").trim()
     : "";
