@@ -20,9 +20,9 @@ test("Android PRO has module-aware one-handed navigation that follows in-app rou
  const app=read("./main.jsx");
  const workspace=read("../AppV3.jsx");
  const mobileCss=read("./pro-mobile-workspace.css");
- assert.match(app,/function ProWorkspaceToolbar\(\{allowed\}\)/);
+ assert.match(app,/function ProWorkspaceToolbar\(\{allowed,onOpenModuleMenu\}\)/);
  assert.match(app,/getModuleTabs\(module\)/);
- assert.match(app,/aria-current=\{tab\[0\]===currentTab\[0\]\?"page":undefined\}/);
+ assert.match(app,/aria-current=\{active\?"page":undefined\}/);
  assert.match(app,/addEventListener\("kyerp:route-change",sync\)/);
  assert.match(workspace,/if \(prefix\) window\.dispatchEvent\(new CustomEvent\("kyerp:route-change"/);
  assert.match(app,/className="ky-pro-workspace-toolbar"/);
@@ -60,4 +60,29 @@ test("Desen search remains visible and detailed filters keep canonical query fie
  assert.match(design,/setAdvancedFiltersOpen/);
  assert.match(css,/\.dsg-filter-disclosure:not\(\[open\]\) \.dsg-filter-extra\{display:none!important\}/);
  assert.match(css,/\.ky-pro-app \.dsg-model-grid/);
+});
+
+test("R06 shares one authorized module chooser for full menu and current module",()=>{
+ const app=read("./main.jsx");
+ assert.match(app,/getModuleGroups\(module\)/);
+ assert.match(app,/allowed\.filter\(module=>!scope\|\|module\.key===scope\)/);
+ assert.match(app,/onOpenModuleMenu=\{setMenuScope\}/);
+ assert.match(app,/scope=\{menuScope\}/);
+ assert.match(app,/dialog\.showModal\(\)/);
+ assert.match(app,/onOpenMenu=\{\(\)=>setMenuScope\(""\)\}/);
+ assert.match(app,/homeActive=\{home&&!securityOpen&&!companyOpen\}/);
+});
+test("R06 scroll ownership is bounded and portal dialogs are included",()=>{
+ const app=read("./main.jsx");
+ const css=read("./pro-phone-layout.css");
+ const sizing=read("../utils/installCanonicalDialogSizing.js");
+ assert.match(app,/import "\.\/pro-phone-layout\.css"/);
+ assert.match(css,/\.shell-v3-main\{grid-column:1!important;grid-row:1!important;display:flex!important/);
+ assert.match(css,/\.shell-v3-main>\.shell-v3-workspace\{flex:1 1 0!important/);
+ assert.match(css,/overflow-x:hidden!important;overflow-y:auto!important/);
+ assert.match(css,/html\.kyerp-pro-mode body :is\(\.ky-record-backdrop,\.modal-bg\.show/);
+ assert.match(css,/\.modal-bg>\.modal>\.mb/);
+ assert.match(css,/--ky-pro-visible-height:var\(--ky-visual-height,100dvh\)/);
+ assert.match(sizing,/rawElement\.closest\?\.\("\.ky-pro-dialog"\)/);
+ assert.match(read("./revision.js"),/PRO_REVISION = "R06"/);
 });
