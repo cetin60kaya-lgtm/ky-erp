@@ -1,5 +1,5 @@
 // @ts-nocheck
-import {hasDtfImageSuffix} from "./desen-dtf-image-hint.ts";
+import {hasDtfImageSuffix,dtfImageNameCandidate} from "./desen-dtf-image-hint.ts";
 import {isDesignCover,technicalPreviewName,selectDesignCover} from "./desen-cover-policy.ts";
 import type { Context } from "hono";
 import { ensureCanonicalModel, canonicalModelKey } from "./canonical-model-identity.ts";
@@ -163,6 +163,7 @@ async function saveModel(c: Context<AppEnv>, slug: string, model: Row, expected?
 }
 
 function roleFor(purposeCode: string, extension: string, isDtf = false) {
+  if(purposeCode==="DTF_IMAGE")return "DTF_IMAGE";
   if(isDtf)return extension==="PDF" ? "RIP_PDF" : "DTF_SOURCE";
   if (purposeCode === "MODEL_IMAGE") return "MODEL_IMAGE";
   if (purposeCode === "PLACEMENT") return extension === "PDF" ? "PLACEMENT_PDF" : ["JPG","JPEG","PNG","WEBP"].includes(extension)?"PLACEMENT_IMAGE":"PLACEMENT_FILE";
@@ -183,6 +184,8 @@ export async function syncFileHubDesignModel(c: Context<AppEnv>, input: Row) {
   if(purposeCode==="MODEL_IMAGE"&&(!["JPG","JPEG","PNG","WEBP"].includes(extension)||technicalPreviewName(input.fileName)||technicalPreviewName(modelName)))return null;
 
   const explicitId=text(input.canonicalModelId);
+  const dtfImage=purposeCode==="DTF_IMAGE";
+  if(dtfImage&&(!explicitId||input.isDtf!==true||!dtfImageNameCandidate(input.fileName)||!["JPG","JPEG"].includes(extension)||!text(input.companyId)||!(/^[a-f0-9]{64}$/i.test(text(input.sha256)))||!text(input.sourceModifiedAt)||text(input.mimeType).toLowerCase()!=="image/jpeg"))return null;
   let explicitSnapshot:{id:string;data:string}|null|undefined;
   let current:Row|null;
   let canonical:Row|null;
@@ -261,6 +264,7 @@ export async function syncFileHubDesignModel(c: Context<AppEnv>, input: Row) {
   if(role==="MODEL_IMAGE" && ((oldIndex>=0 && files[oldIndex].role==="REVISION_IMAGE") ||
     (oldIndex<0 && (files.some((row:Row)=>row.role==="MODEL_IMAGE") || (text(canonical?.image_url)&&text(canonical?.image_url)!==previewUrl))))) role="REVISION_IMAGE";
   if(role==="MODEL_IMAGE"&&objectOf(canonical?.raw).model360CoverManaged===true&&text(objectOf(canonical?.raw).model360ApprovedCoverId)!==fileAssetId)role="REVISION_IMAGE";
+  if(dtfImage&&oldIndex>=0&&files[oldIndex].role!=="DTF_IMAGE")return null;
   const previous=oldIndex>=0?files[oldIndex]:{};
   const incomingModified=text(input.sourceModifiedAt),previousModified=text(previous.sourceModifiedAt);
   const sameVersion=!incomingModified||incomingModified===previousModified;
@@ -283,11 +287,12 @@ export async function syncFileHubDesignModel(c: Context<AppEnv>, input: Row) {
     sourceProvider:upper(input.providerType),
     storageConnectionId:text(input.storageConnectionId),
     isDtf:input.isDtf===true,
+    ...(dtfImage?{printTypeHint:"DTF",printTypeConfirmation:"REVIEW_REQUIRED",pantoneStatus:"REVIEW_REQUIRED"}:{}),
     previewStatus:["SOURCE_PSD","DTF_SOURCE","OUTGOING_DESIGN"].includes(role) ? "NOT_GENERATED" : "PENDING",
     bridgeManaged:false,
     fileHubManaged:true,
-    previewUrl: ["MODEL_IMAGE","REVISION_IMAGE","PLACEMENT_PDF","PLACEMENT_IMAGE","RIP_PDF"].includes(role) || ["PSD","PSB","AI","PDF","TIF","TIFF"].includes(extension) ? previewUrl : "",
-    thumbnailUrl: ["MODEL_IMAGE","REVISION_IMAGE"].includes(role) ? previewUrl : "",
+    previewUrl: ["MODEL_IMAGE","REVISION_IMAGE","DTF_IMAGE","PLACEMENT_PDF","PLACEMENT_IMAGE","RIP_PDF"].includes(role) || ["PSD","PSB","AI","PDF","TIF","TIFF"].includes(extension) ? previewUrl : "",
+    thumbnailUrl: ["MODEL_IMAGE","REVISION_IMAGE","DTF_IMAGE"].includes(role) ? previewUrl : "",
     createdAt:text(previous.createdAt||input.createdAt||now()),
     firstLinkedAt:text(previous.firstLinkedAt||previous.createdAt||now()),
     updatedAt:now(),
