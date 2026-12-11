@@ -426,8 +426,8 @@ async function insertCloudDesignRelation(c:Context<AppEnv>,slug:string,fileAsset
     .bind(slug,fileAssetId,entityId,relationType).first<Row>();
   if(existing?.id)return;
   const ts=now();
-  await c.env.DB.prepare(`INSERT OR IGNORE INTO file_hub_relations(id,main_company_slug,file_asset_id,entity_type,entity_id,relation_type,is_primary,confidence,source,metadata,created_at,updated_at) VALUES(?,?,?,?,?,?,0,1,'CLOUD_RULE',?,?,?)`)
-    .bind(crypto.randomUUID(),slug,fileAssetId,"MODEL",entityId,relationType,JSON.stringify(metadata),ts,ts).run();
+  await c.env.DB.prepare(`INSERT OR IGNORE INTO file_hub_relations(id,main_company_slug,file_asset_id,entity_type,entity_id,relation_type,is_primary,confidence,source,metadata,created_at,updated_at) SELECT ?,?,?,?,?,?,0,1,'CLOUD_RULE',?,?,? WHERE NOT EXISTS(SELECT 1 FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='MODEL' AND entity_id=? AND relation_type=?)`)
+    .bind(crypto.randomUUID(),slug,fileAssetId,"MODEL",entityId,relationType,JSON.stringify(metadata),ts,ts,slug,fileAssetId,entityId,relationType).run();
 }
 // Tek HTTP/scheduled batch boyunca model adlarını yalnız bir defa oku.
 const knownModelsByRequest=new WeakMap<object,Map<string,Promise<string[]>>>();
@@ -1082,7 +1082,11 @@ async function syncRecentBoundGoogleImages(
       if(!indexed.needsModelSync)continue;
       // New JPEG names create canonical model cards. Existing model IDs are
       // reused; source PSD/PDF cannot create ghost models.
-      const model=await syncCloudDesignBinding(c,slug,connectionId,indexed.assetId,item,relativePath,"GOOGLE_DRIVE");
+      // The initial archive crawl must not open historical models. A recently
+      // created Drive JPEG discovered before Changes catches up still emits an arrival.
+      const created=Date.parse(text(item.createdAt));
+      const recent=Number.isFinite(created)&&created<=Date.now()&&Date.now()-created<=10*60000;
+      const model=await syncCloudDesignBinding(c,slug,connectionId,indexed.assetId,item,relativePath,"GOOGLE_DRIVE",recent&&indexed.changed);
       if(model?.modelId)linked+=1;
     }
     if(page.nextPageToken)queue.push({...current,pageToken:page.nextPageToken});
