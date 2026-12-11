@@ -42,7 +42,8 @@ try{
  expect(await request(url("/cases")),401,"no session");expect(await request(url("/cases"),token),503,"migration missing");
  await stop();
  for(const file of ["0030_file_hub_multistorage.sql","0034_accounting_document_core.sql","0050_mail_communication_core.sql","0063_ebelge_operator_drafts.sql","0065_pricing_core.sql","0066_company_contact_authority.sql","0067_pricing_mail_cache_review.sql","0068_pricing_invoice_review_records.sql","0069_pricing_written_mail_decisions.sql","0070_ebelge_source_scope_reviews.sql","0071_ebelge_document_role_reviews.sql"])sql(["--file","migrations/"+file]);
- const invoiceDate=new Date(Date.now()-86400000).toISOString().slice(0,10);
+ // Use the same business calendar as calculateInvoiceReview (Istanbul midnight).
+ const invoiceDate=new Date(Date.now()-86400000).toLocaleDateString("sv-SE",{timeZone:"Europe/Istanbul"});
  sql(["--command",`INSERT INTO file_hub_assets(id,main_company_slug,file_name,sha256,size_bytes,status,first_seen_at,last_seen_at,created_at,updated_at) VALUES('xml1','${t}','synthetic.xml','${"a".repeat(64)}',100,'AVAILABLE',${quote(now)},${quote(now)},${quote(now)},${quote(now)});INSERT INTO accounting_documents(id,main_company_slug,direction,document_type,status,record_scope,document_no,issue_date,currency,party_company_id,xml_file_asset_id,raw_metadata,created_at,updated_at) VALUES('invoice1','${t}','OUTGOING','INVOICE','APPROVED','OFFICIAL','SYNTHETIC-1',${quote(invoiceDate)},'TRY','c1','xml1','{"ublVerified":true}',${quote(now)},${quote(now)});INSERT INTO accounting_document_lines(id,main_company_slug,document_id,line_no,description,quantity,unit_code,unit_price,discount_total,tax_amount,line_total,raw_metadata,created_at,updated_at) VALUES('line1','${t}','invoice1',1,'Synthetic model line',100,'C62',8,0,160,800,'{"modelId":"model1"}',${quote(now)},${quote(now)});`]);await start();
  await stop();
 
@@ -85,6 +86,7 @@ try{
  const call={...draft,requestId:"local-call-1",occurredAt:new Date(Date.now()-2*86400000).toISOString(),channel:"PHONE",outcome:"PRICE_APPROVED",ourPersonId:"pricing-user",customerPersonId:"p1",giverSide:"OUR",giverPersonId:"pricing-user",deciderPersonId:"p1",sourceNote:"Synthetic call, not actual approval"};
  expect(await request(url(path+"/verbal-declarations"),token,{...call,customerAuthority:"CONFIRMED"}),400,"authority injection refused");expect(await request(url(path+"/verbal-declarations"),token,{...call,customerPersonId:"unknown"}),400,"unknown party rejected");
  const c=expect(await request(url(path+"/verbal-declarations"),token,call),200,"atomic verbal declaration").data;assert.equal(c.authority_status,"UNCONFIRMED");assert.equal(expect(await request(url(path+"/verbal-declarations"),token,call),200,"verbal retry").data.id,c.id);
+ assert.ok(Date.parse(call.occurredAt)<Date.parse(invoiceDate+"T00:00:00+03:00"),"fixture approval must predate Istanbul invoice day");
  const roleUrl="/api/muhasebe/company-contacts/c1/p1/authority/approve?mainCompanySlug="+t;
  const role={mainCompanySlug:t,requestId:"role-fixture-1",role:"PRICE_APPROVER",action:"GRANT",effectiveAt:new Date(Date.now()-3*86400000).toISOString(),sourceNote:"Synthetic approved customer role"};
  const reviewUrl=url(path+"/verbal-declarations/"+c.id+"/approve"),review={mainCompanySlug:t,sourceNote:"Synthetic independently reviewed conversation"};

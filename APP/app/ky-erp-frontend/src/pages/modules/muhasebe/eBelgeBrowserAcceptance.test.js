@@ -2,6 +2,8 @@
 // the canonical Worker pricing-runtime-smoke separately exercises real local D1 HTTP.
 import test from "node:test";
 import assert from "node:assert/strict";
+import process from "node:process";
+import {Buffer} from "node:buffer";
 import {createServer} from "node:http";
 import {execFile,execFileSync} from "node:child_process";
 import {promisify} from "node:util";
