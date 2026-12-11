@@ -110,6 +110,8 @@ const ILETISIM_MODULE = {
         ["mail-taslaklar", "Taslaklar", "dosya"],
         ["mail-yanit-bekleyen", "Yanıt Bekleyenler", "file-check"],
         ["mail-sablonlar", "Şablonlar", "dosya"],
+        ["mail-live", "Mail Live", "eposta"],
+        ["mail-dot-isler", "Dot İş Takibi", "file-check"],
       ],
     },
     {
@@ -331,6 +333,8 @@ export const MODULE_ROUTE_ALIASES = {
     taslaklar: "mail-taslaklar",
     "yanit-bekleyen": "mail-yanit-bekleyen",
     sablonlar: "mail-sablonlar",
+    live: "mail-live",
+    dot: "mail-dot-isler",
     drive: "drive-dosyalar",
     dosyalar: "drive-dosyalar",
     "son-kullanilanlar": "drive-son-kullanilanlar",
