@@ -4,12 +4,13 @@ import {officeFenceCondition,type OfficeFence} from "./isnet-office-coordinator.
 import {assertOfficeStartBoundary,completedOfficeReadManifest,officeReadCompanyTax,getOfficeAutoArchiveCandidate,settleOfficeAutoArchive,type Source} from "./isnet-office-read-jobs.ts";
 import {validateOfficeArchiveXml,OFFICE_ARCHIVE_MAX_BYTES} from "./isnet-office-archive-identity.ts";
 import {verifyIsnetDownloadedFile} from "./isnet-file-validation.ts";
+import {officePdfPendingCode,type OfficePdfPendingCode} from "./isnet-office-intake-pdf.ts";
 type DB=Cloudflare.Env["DB"];
 type Entry={source:Source;ettn:string};
 type Identity=ReturnType<typeof validateOfficeArchiveXml>;
-type Job={id:string;queryId:string;from:string;to:string;taxHash:string;entries:Entry[];cursor:number;state:"QUEUED"|"RUNNING"|"COMPLETE"|"REVIEW_REQUIRED";expiresAt:number;updatedAt:number;registered:number;existing:number;pdf:number;pdfPending:number;failed:number;error?:string;failureCodes:Record<string,number>;lastFailure?:{code:string;count:number};haltReason?:string;claim?:{id:string;at:number};canary?:boolean;manifestTotal?:number};
+type Job={id:string;queryId:string;from:string;to:string;taxHash:string;entries:Entry[];cursor:number;state:"QUEUED"|"RUNNING"|"COMPLETE"|"REVIEW_REQUIRED";expiresAt:number;updatedAt:number;registered:number;existing:number;pdf:number;pdfPending:number;failed:number;error?:string;failureCodes:Record<string,number>;pdfPendingCodes?:Record<string,number>;lastFailure?:{code:string;count:number};haltReason?:string;claim?:{id:string;at:number};canary?:boolean;manifestTotal?:number};
 type Saved={raw:string;job:Job};
-type Ingest=(input:{entry:Entry;identity:Identity;xml:ArrayBuffer;pdf:ArrayBuffer|null})=>Promise<{existing:boolean;pdf:boolean}>;
+type Ingest=(input:{entry:Entry;identity:Identity;xml:ArrayBuffer;pdf:ArrayBuffer|null})=>Promise<{existing:boolean;pdf:boolean;pdfReviewCode?:OfficePdfPendingCode}>;
 const SCOPE="ISNET_OFFICE_INTAKE_V1",TTL=3*60*60*1000,CLAIM_TTL=5*60*1000;
 const key=(tenant:string)=>SCOPE+":"+tenant;
 const active=(j:Job,now:number)=>["QUEUED","RUNNING"].includes(j.state)&&j.expiresAt>now;
@@ -17,7 +18,7 @@ const active=(j:Job,now:number)=>["QUEUED","RUNNING"].includes(j.state)&&j.expir
 export function officeIntakeAutoPaused(j:Pick<Job,"state"|"haltReason"|"failed"|"registered"|"existing"|"entries">|null){
  return Boolean(j&&j.state==="REVIEW_REQUIRED"&&(j.haltReason||(j.entries.length>=3&&j.failed===j.entries.length&&j.registered+j.existing===0)));
 }
-function view(j:Job|null,now=Date.now()){return j?{id:j.id,queryId:j.queryId,from:j.from,to:j.to,state:["QUEUED","RUNNING"].includes(j.state)&&j.expiresAt<=now?"EXPIRED":j.state,total:j.entries.length,canary:j.canary===true,manifestTotal:j.manifestTotal??j.entries.length,processed:j.cursor,remaining:j.entries.length-j.cursor,haltReason:j.haltReason||null,autoPaused:officeIntakeAutoPaused(j),claimPending:!!j.claim,preflightVerified:j.registered+j.existing>0,registered:j.registered,existing:j.existing,pdf:j.pdf,pdfPending:j.pdfPending,failed:j.failed,error:j.error||null,failureCodes:j.failureCodes,updatedAt:j.updatedAt}:null}
+function view(j:Job|null,now=Date.now()){return j?{id:j.id,queryId:j.queryId,from:j.from,to:j.to,state:["QUEUED","RUNNING"].includes(j.state)&&j.expiresAt<=now?"EXPIRED":j.state,total:j.entries.length,canary:j.canary===true,manifestTotal:j.manifestTotal??j.entries.length,processed:j.cursor,remaining:j.entries.length-j.cursor,haltReason:j.haltReason||null,autoPaused:officeIntakeAutoPaused(j),claimPending:!!j.claim,preflightVerified:j.registered+j.existing>0,registered:j.registered,existing:j.existing,pdf:j.pdf,pdfPending:j.pdfPending,failed:j.failed,error:j.error||null,failureCodes:j.failureCodes,pdfPendingCodes:j.pdfPendingCodes||{},updatedAt:j.updatedAt}:null}
 async function stored(db:DB,tenant:string):Promise<Saved|null>{const row=await db.prepare("SELECT data FROM json_store WHERE id=? AND scope=? AND main_company_slug=?").bind(key(tenant),SCOPE,tenant).first<{data:string}>();return row?{raw:row.data,job:JSON.parse(row.data) as Job}:null}
 export async function getOfficeIntakeJob(db:DB,tenant:string,now=Date.now()){return view((await stored(db,tenant))?.job||null,now)}
 export async function isOfficeIntakeTask(db:DB,tenant:string,jobId:unknown){return typeof jobId==="string"&&(await stored(db,tenant))?.job.id===jobId}
@@ -70,16 +71,16 @@ export async function acceptOfficeIntakeDocument(db:DB,lease:OfficeFence,form:Fo
  const j=s.job,entry=j.entries[j.cursor];await assertOfficeStartBoundary(db,lease.tenant,j.from);
  if(!entry||form.get("jobId")!==j.id||form.get("source")!==entry.source||form.get("ettn")!==entry.ettn||form.get("fence")!==lease.fence)throw Error("INTAKE_TASK_MISMATCH");
  const tax=await officeReadCompanyTax(db,lease.tenant,j.taxHash);
- let xml:ArrayBuffer,identity:Identity,pdf:ArrayBuffer|null=null;
+ let xml:ArrayBuffer,identity:Identity,pdf:ArrayBuffer|null=null,pdfInputIssue:OfficePdfPendingCode="INTAKE_PDF_MISSING";
  try{const x=form.get("xml"),p=form.get("pdf");if(form.get("result")==="FAILED")throw Error(String(form.get("errorCode")||"DOCUMENT_READ_FAILED"));if(form.get("result")!=="OK"||!(x instanceof File)||x.size>OFFICE_ARCHIVE_MAX_BYTES)throw Error("UBL_FILE_REQUIRED");
  xml=await x.arrayBuffer();identity=validateOfficeArchiveXml(xml,entry,tax,j.from,j.to);
  // Optional PDF cannot suppress an independently valid XML. An invalid or
  // missing PDF remains visibly pending and is never attached to the document.
- if(p instanceof File&&p.size&&x.size+p.size<=OFFICE_ARCHIVE_MAX_BYTES){try{const bytes=await p.arrayBuffer();verifyIsnetDownloadedFile("pdf",bytes,"application/pdf");pdf=bytes}catch{}}
+ if(p instanceof File&&p.size){if(x.size+p.size>OFFICE_ARCHIVE_MAX_BYTES)pdfInputIssue="INTAKE_PDF_INPUT_LIMIT";else{try{const bytes=await p.arrayBuffer();verifyIsnetDownloadedFile("pdf",bytes,p.type||"application/pdf");pdf=bytes}catch{pdfInputIssue="INTAKE_PDF_FORMAT_REVIEW"}}}
  }catch(e){fail(j,(e as Error).message);advance(j);if(!await save(db,lease,s,now))throw Error("INTAKE_CLAIM_UNAVAILABLE");return view(j,now)}
  j.claim={id:crypto.randomUUID(),at:now};if(!await save(db,lease,s,now))throw Error("INTAKE_CLAIM_UNAVAILABLE");
  const raw=JSON.stringify(j);
- try{const result=await ingest({entry,identity,xml,pdf});if(result.existing)j.existing++;else j.registered++;if(result.pdf)j.pdf++;else j.pdfPending++;delete j.lastFailure}
+ try{const result=await ingest({entry,identity,xml,pdf});if(result.existing)j.existing++;else j.registered++;if(result.pdf)j.pdf++;else{j.pdfPending++;const code=officePdfPendingCode(result.pdfReviewCode==="INTAKE_PDF_MISSING"||!result.pdfReviewCode?(pdf?result.pdfReviewCode:pdfInputIssue):result.pdfReviewCode);const counts=j.pdfPendingCodes??(j.pdfPendingCodes={});counts[code]=(counts[code]||0)+1;}delete j.lastFailure}
  catch(e){const code=String((e as {code?:string})?.code||(e as Error).message||"INTAKE_DOCUMENT_REVIEW");fail(j,code)}
  advance(j);
  if(!await save(db,lease,{raw,job:j},Date.now()))throw Error("INTAKE_RESULT_UNCERTAIN");

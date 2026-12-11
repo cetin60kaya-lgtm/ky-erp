@@ -8,6 +8,7 @@ import { getAuthenticatedUser } from "./auth-cloud";
 import { verifyIsnetReadOnlySession } from "./isnet-runtime-v2";
 import { processCloudArchiveJobs } from "./accounting-document-archive";
 import { readFileHubAssetForMail } from "./file-hub-cloud-oauth";
+import { verifyOfficeIntakePdfReadback, officePdfPendingCode } from "./isnet-office-intake-pdf.ts";
 import { requiredLotCoverageComplete, resolveAllocatedLotEvidence, sourceDocumentLot } from "./accounting-lot-allocation";
 import { resolveProductLotPolicy, normalizeLotNo } from "./accounting-lot-reconciliation-core";
 import { recordBoyahanePhysicalReceipt, recordGenericPhysicalReceipt } from "./accounting-physical-receipt";
@@ -348,21 +349,24 @@ export async function ingestVerifiedOfficeEBelge(c:Context<AppEnv>,slug:string,i
   const update=await c.env.DB.prepare("UPDATE accounting_documents SET raw_metadata=json_set(raw_metadata,'$.officeDirectIntakePending',json('false')),updated_at=? WHERE id=? AND main_company_slug=? AND updated_at=? AND posted_at IS NULL AND status NOT IN ('POSTED','FINALIZING','FINALIZE_RETRY','APPROVED')").bind(now(),id,slug,doc.updated_at).run();
   if(Number(update.meta.changes)!==1)throw Object.assign(Error("Canonical readback changed"),{code:"INTAKE_PARTIAL_REVIEW"});
  }
- let pdfReady=Boolean(doc.pdf_file_asset_id&& (await c.env.DB.prepare("SELECT 1 ok FROM accounting_documents d WHERE d.id=? AND d.main_company_slug=? AND "+originalPresentSql("PDF")).bind(id,slug).first<Row>())?.ok);
- if(!pdfReady&&!doc.pdf_file_asset_id&&pdf){
-  try{const a=await stageOfficeOriginal(c,slug,identity.ettn,identity.no,"PDF",pdf);await attachDuplicateFile(c,slug,doc,a);
-   pdfReady=Boolean((await c.env.DB.prepare("SELECT 1 ok FROM accounting_documents d WHERE d.id=? AND d.main_company_slug=? AND d.pdf_file_asset_id=? AND "+originalPresentSql("PDF")).bind(id,slug,a.id).first<Row>())?.ok);
-  }catch(e){if(input.strictPdf)throw Object.assign(Error("Verified PDF intake result needs review"),{code:"INTAKE_PDF_RESULT_UNCERTAIN"});/* XML is already canonical; PDF remains pending for a later verified retry. */}
+ let pdfReady=false,pdfReviewCode=pdf?"INTAKE_PDF_LINK_REVIEW":"INTAKE_PDF_MISSING";
+ // Never overwrite an established pointer. Link a missing PDF only, then read
+ // both the relation and actual original bytes back before reporting success.
+ if(!doc.pdf_file_asset_id&&pdf){
+  try{const a=await stageOfficeOriginal(c,slug,identity.ettn,identity.no,"PDF",pdf);await attachDuplicateFile(c,slug,doc,a);}
+  catch{pdfReviewCode="INTAKE_PDF_RESULT_UNCERTAIN";if(input.strictPdf)throw Object.assign(Error(pdfReviewCode),{code:pdfReviewCode});}
  }
- if(input.strictPdf&&pdf){
-  if(!pdfReady)throw Object.assign(Error("Verified PDF link missing"),{code:"INTAKE_PDF_LINK_REVIEW"});
-  const linked=await c.env.DB.prepare("SELECT pdf_file_asset_id FROM accounting_documents WHERE id=? AND main_company_slug=? AND deleted_at IS NULL").bind(id,slug).first<Row>();
-  if(!text(linked?.pdf_file_asset_id))throw Object.assign(Error("Verified PDF link missing"),{code:"INTAKE_PDF_LINK_REVIEW"});
-  const actual=await readFileHubAssetForMail(c,slug,text(linked!.pdf_file_asset_id),8*1024*1024);
-  const digest=async(v:ArrayBuffer|Uint8Array)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",v)),b=>b.toString(16).padStart(2,"0")).join("");
-  if(await digest(actual.bytes)!==await digest(pdf))throw Object.assign(Error("Existing original PDF differs"),{code:"INTAKE_PDF_ORIGINAL_CONFLICT"});
+ if(pdfReviewCode!=="INTAKE_PDF_RESULT_UNCERTAIN"){
+  try{
+   const linked=await c.env.DB.prepare("SELECT d.pdf_file_asset_id FROM accounting_documents d WHERE d.id=? AND d.main_company_slug=? AND d.deleted_at IS NULL AND "+originalPresentSql("PDF")).bind(id,slug).first<Row>();
+   if(text(linked?.pdf_file_asset_id)){
+    await verifyOfficeIntakePdfReadback(()=>readFileHubAssetForMail(c,slug,text(linked!.pdf_file_asset_id),8*1024*1024),pdf);
+    pdfReady=true;
+   }else if(doc.pdf_file_asset_id||pdf)pdfReviewCode="INTAKE_PDF_LINK_REVIEW";
+  }catch(e){pdfReviewCode=officePdfPendingCode(e?.code||"INTAKE_PDF_READBACK_FAILED")}
  }
- return {existing,pdf:pdfReady,documentId:id};
+ if(input.strictPdf&&pdf&&!pdfReady)throw Object.assign(Error(pdfReviewCode),{code:pdfReviewCode});
+ return {existing,pdf:pdfReady,documentId:id,...(!pdfReady?{pdfReviewCode:officePdfPendingCode(pdfReviewCode)}:{})};
 }
 
 async function stageProviderR2Asset(c:Context<AppEnv>,slug:string,input:Row){const providerType=upper(input.providerType)||"ISNET",providerDocumentId=text(input.providerDocumentId||input.sourceId||input.documentNo),storageKey=text(input.storageKey),ext=upper(input.ext),fileName=text(input.fileName)||`${text(input.documentNo)||providerDocumentId||crypto.randomUUID()}.${ext.toLowerCase()}`,logicalKey=`e-belge-provider:${providerType}:${providerDocumentId||normalize(fileName)}:${ext}`;const existing=await c.env.DB.prepare(`SELECT id,main_company_slug,logical_key,file_name,extension,mime_type,size_bytes,status,source_type,preview_status,preview_storage_key FROM file_hub_assets WHERE main_company_slug=? AND logical_key=? LIMIT 1`).bind(slug,logicalKey).first<Row>();if(existing)return{...existing,ext};let sizeBytes=0;try{const head=storageKey?await c.env.FILES.head(storageKey):null;sizeBytes=Number(head?.size||0)}catch{}const id=crypto.randomUUID(),ts=now(),mimeType=text(input.mimeType)||(ext==="XML"?"application/xml":ext==="PDF"?"application/pdf":"application/octet-stream");await c.env.DB.prepare(`INSERT INTO file_hub_assets(id,main_company_slug,logical_key,file_name,extension,mime_type,size_bytes,status,source_type,preview_status,preview_storage_key,metadata,first_seen_at,last_seen_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'AVAILABLE','E_DOCUMENT_PROVIDER','READY',?,?,?,?,?,?)`).bind(id,slug,logicalKey,fileName,ext,mimeType,sizeBytes,storageKey||null,JSON.stringify({providerType,providerDocumentId,providerManaged:true,sourceKey:storageKey||null}),ts,ts,ts,ts).run();return{id,ext,fileName,preview_storage_key:storageKey,mime_type:mimeType,size_bytes:sizeBytes}}

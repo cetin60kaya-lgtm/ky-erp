@@ -320,6 +320,7 @@ test("isolated real intake queue plus actual canonical parser: XML/PDF accepted 
    const done=await acceptOfficeIntakeDocument(db,lease,form,callback,now);
    assert.equal(done?.registered,mode==="bad-tax"?0:1);assert.equal(accepted,mode==="bad-tax"?0:1);
    assert.equal(done?.pdf,mode==="pdf"?1:0);assert.equal(done?.pdfPending,mode==="missing"||mode==="html"?1:0);
+   assert.deepEqual(done?.pdfPendingCodes,mode==="missing"?{INTAKE_PDF_MISSING:1}:mode==="html"?{INTAKE_PDF_FORMAT_REVIEW:1}:{});
    assert.equal(done?.state,mode==="pdf"?"COMPLETE":"REVIEW_REQUIRED");
    assert.equal(done?.autoPaused,mode!=="pdf");
    if(mode==="bad-tax")assert.equal(done?.haltReason,"INTAKE_XML_SUPPLIER_TAX_MISSING");

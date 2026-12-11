@@ -72,6 +72,13 @@ const intakeFailureLabels={
  INTAKE_XML_CUSTOMER_TAX_INVALID:"XML alıcı VKN/TCKN biçimi geçersiz.",
  INTAKE_XML_BOTH_TAX_REVIEW:"XML gönderen ve alıcı vergi kimlikleri inceleme gerektiriyor.",
  INTAKE_ORIGINAL_CONFLICT:"Özgün dosyanın bütünlük kontrolü uyuşmadı.",
+ INTAKE_PDF_MISSING:"Özgün PDF sağlayıcıdan alınamadı.",
+ INTAKE_PDF_FORMAT_REVIEW:"PDF biçimi doğrulanamadı.",
+ INTAKE_PDF_INPUT_LIMIT:"XML ve PDF toplam boyutu sınırı aşıyor.",
+ INTAKE_PDF_LINK_REVIEW:"PDF dosyası ve belge ilişkisi doğrulanamadı.",
+ INTAKE_PDF_READBACK_FAILED:"Bağlı PDF tekrar okunamadı.",
+ INTAKE_PDF_ORIGINAL_CONFLICT:"Bağlı PDF ile gelen PDF içeriği farklı; mevcut dosya korundu.",
+ INTAKE_PDF_RESULT_UNCERTAIN:"PDF bağlantı işlemi kesinleşmedi; inceleme gerekli.",
  INTAKE_EXISTING_REVIEW:"Mevcut belge kimliği inceleme gerektiriyor.",
  INTAKE_PARTIAL_REVIEW:"ERP belge veya kalem bağlantısı yeniden doğrulanmalı.",
  INTAKE_RESULT_UNCERTAIN:"İşlem sonucu kesinleşmedi; kayıt kontrolü gerekli.",
@@ -280,6 +287,7 @@ function OfficeWorkspace({slug,openModule,quick=false,disabled=false,onVerifiedR
   <div className="io-daily-status" role="status" aria-live="polite"><strong>{dailyStatus}</strong>
    {running(intake)&&<><progress aria-label="ERP belge aktarımı" max={Math.max(1,intake.total)} value={intake.processed}/><span>{intake.processed} / {intake.total} belge</span></>}
    {intake&&!priorIntake&&<span>{intake.registered} yeni ERP kaydı · {intake.existing} mevcut · {intake.pdf} PDF doğrulandı · {intake.pdfPending} PDF bekliyor · {intake.failed} belge kontrolü</span>}
+   {intake&&!priorIntake&&intake.pdfPending>0&&<details><summary>PDF bekleme nedenleri</summary>{Object.entries(intake.pdfPendingCodes||{}).filter(([code,n])=>code.startsWith("INTAKE_PDF_")&&Number.isSafeInteger(n)&&n>0).map(([code,n])=><p key={code}>{n} belge · {intakeFailureLabels[code]||"PDF teknik inceleme gerekli."}</p>)}{!Object.keys(intake.pdfPendingCodes||{}).length&&<small>Önceki işlem ayrıntısı mevcut değil.</small>}</details>}
    {running(archive)&&<><progress aria-label="Belge aktarım ilerlemesi" max={Math.max(1,archive.total)} value={archive.processed}/><span>{archive.processed} / {archive.total} belge</span></>}
    {running(job)&&<span>{job.counts.filter(c=>c.complete).length} / {job.counts.length} belge türü tamamlandı · {job.counts.reduce((n,c)=>n+c.read,0)} belge okundu</span>}
    {intake&&<small>Son ERP aktarımı: {intake.from} – {intake.to} · {intake.processed} / {intake.total} · {showTime(intake.updatedAt)}</small>}
