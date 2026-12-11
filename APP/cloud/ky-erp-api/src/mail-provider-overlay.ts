@@ -59,6 +59,31 @@ export function registerMailProviderOverlayRoutes(app:any){
     return c.json({ok:true,data:{providers:mailProviderRegistry().map((row:any)=>({...row,...runtime(c,row.provider)})),schemaReady:ready,setupRequired:!ready,credentialVaultReady:Boolean(text(c.env.MAIL_CREDENTIAL_KEY||c.env.FILE_HUB_OAUTH_KEY)),rules:{providerIndependent:true,systemMailSeparate:true,aiMaySendAutomatically:false,plaintextCredentialsAllowed:false}}});
   });
 
+  // Read-only operational view. No subscription or permission is activated here.
+  app.get("/api/mail/live/status",async(c:any)=>{
+    const a:any=await access(c);if(a.error)return a.error;
+    if(!hasMailPermission(a.current))return c.json(err("MAIL_FORBIDDEN","Mail Merkezi görüntüleme yetkiniz yok."),403);
+    const {current,tenant}=a;
+    const userId=text(current?.id);
+    if(!userId)return c.json(err("UNAUTHORIZED","Oturum kimliği doğrulanamadı."),401);
+    const elevated=ownerRole(current?.role)||companyAdminRole(current?.role);
+    const accounts=(await c.env.DB.prepare(
+      "SELECT a.id,a.display_name,a.email_address,a.provider_type,a.status,a.approval_status,a.provider_connected, "+
+      "EXISTS(SELECT 1 FROM mail_account_scopes s WHERE s.main_company_slug=a.main_company_slug AND s.account_id=a.id AND s.scope_code='MAIL_LIVE_DOT_NOTIFY') AS notify_enabled "+
+      "FROM mail_accounts a WHERE a.main_company_slug=? AND a.provider_type IN ('GMAIL','MICROSOFT_365') "+
+      "AND (?=1 OR a.created_by=? OR EXISTS(SELECT 1 FROM mail_account_members m WHERE m.main_company_slug=a.main_company_slug AND m.account_id=a.id AND m.user_id=? AND m.can_view=1)) ORDER BY a.display_name,a.id"
+    ).bind(tenant,elevated?1:0,userId,userId).all<AnyRow>()).results||[];
+    const outboxReady=await tableExists(c,"mail_live_outbox");
+    const aggregates=outboxReady?(await c.env.DB.prepare(
+      "SELECT o.account_id,o.state,COUNT(*) AS total,MAX(o.updated_at) AS last_update FROM mail_live_outbox o JOIN mail_accounts a ON a.id=o.account_id AND a.main_company_slug=o.main_company_slug "+
+      "WHERE o.main_company_slug=? AND a.provider_type IN ('GMAIL','MICROSOFT_365') AND (?=1 OR a.created_by=? OR EXISTS(SELECT 1 FROM mail_account_members m WHERE m.main_company_slug=a.main_company_slug AND m.account_id=a.id AND m.user_id=? AND m.can_view=1)) GROUP BY o.account_id,o.state"
+    ).bind(tenant,elevated?1:0,userId,userId).all<AnyRow>()).results||[]:[];
+    return c.json({ok:true,data:{tenant,revision:"R01",outboxReady,providerEventsReady:false,dotBridgeReady:false,
+      accounts:accounts.map((row:AnyRow)=>({id:row.id,label:row.display_name||row.email_address,provider:row.provider_type,connected:Number(row.provider_connected)===1,status:row.status,approved:row.approval_status==="APPROVED",policyEnabled:Number(row.notify_enabled)===1,
+        delivery:outboxReady?aggregates.filter((item:AnyRow)=>item.account_id===row.id).map((item:AnyRow)=>({state:item.state,count:Number(item.total),lastUpdate:item.last_update})):null})),
+      blockers:["PROVIDER_EVENT_RUNTIME_PENDING","DOT_TARGET_ACCEPTANCE_PENDING",...(!outboxReady?["OUTBOX_SCHEMA_PENDING"]:[])]}});
+  });
+
   // Gmail request is intercepted here because the legacy core only knew Microsoft readiness.
   app.post("/api/mail/accounts/request",async(c:any,next:any)=>{
     const body=await bodyOf(c),provider=normalizeMailProvider(body.providerType||body.provider);
