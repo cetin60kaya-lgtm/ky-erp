@@ -23,6 +23,7 @@ export function publicOfficeReadJob(job:Job|null,now=Date.now()){if(!job)return 
 export async function getOfficeReadJob(db:DB,tenant:string,now=Date.now()){return publicOfficeReadJob((await current(db,tenant))?.job||null,now)}
 export async function queueOfficeReadJob(db:DB,tenant:string,input:{from:unknown;to:unknown;sources?:unknown;autoArchive?:boolean;directIntake?:boolean;scheduledSlot?:number;intakeCanary?:boolean},now=Date.now()){
  const range=validateOfficeReadRange(input.from,input.to),sources=input.sources??READ_SOURCES;
+ await assertOfficeStartBoundary(db,tenant,range.from);
  if(!Array.isArray(sources)||!sources.length||sources.length>READ_SOURCES.length||new Set(sources).size!==sources.length||sources.some(s=>!READ_SOURCES.includes(s)))throw Error("SOURCE_INVALID");
  if(input.intakeCanary===true&&(input.autoArchive!==true||input.directIntake!==true||sources.length!==1||!["INVOICE_IN","DISPATCH_IN"].includes(sources[0])))throw Error("INTAKE_CANARY_INVALID");
  const taxHash=await sha(await taxOf(db,tenant)),id=key(tenant),ts=new Date(now).toISOString();
@@ -76,7 +77,9 @@ export async function officeReadTick(db:DB,lease:OfficeFence,report:unknown,now=
  const job=stored.job,guard=officeFenceCondition(lease,tenant,now);let tax:string|null=null;
  try{tax=await taxOf(db,tenant)}catch(e){if(!(e instanceof Error)||e.message!=="COMPANY_TAX_REQUIRED")throw e}
  let validatedPage:{source:Source|"COMPANY";page:number;total:number;received:number;read:number}|undefined;
- if(tax===null||await sha(tax)!==job.taxHash){job.state="REVIEW_REQUIRED";job.error=tax===null?"COMPANY_TAX_REQUIRED":"COMPANY_IDENTITY_CHANGED";}
+ const config=await getOfficeAutomation(db,tenant);
+ if(config.startDate&&job.from<config.startDate){job.state="REVIEW_REQUIRED";job.error="DATE_BEFORE_SYSTEM_START";}
+ else if(tax===null||await sha(tax)!==job.taxHash){job.state="REVIEW_REQUIRED";job.error=tax===null?"COMPANY_TAX_REQUIRED":"COMPANY_IDENTITY_CHANGED";}
  else {
   // Backoff is durable. A replayed failure cannot consume another retry while
   // the page is waiting. At dispatch, ignore the old report entirely.
@@ -133,6 +136,7 @@ export async function officeReadTick(db:DB,lease:OfficeFence,report:unknown,now=
 export async function resumePartialOfficeRead(db:DB,lease:OfficeFence,now=Date.now()){
  const tenant=lease.tenant,stored=await current(db,tenant);if(!stored)return null;
  const j=stored.job;
+ const {startDate}=await getOfficeAutomation(db,tenant);if(startDate&&j.from<startDate)return null;
  if(j.state!=="REVIEW_REQUIRED"||j.autoArchive===true||j.resumedAt||!j.companyVerified||j.error||now-j.updatedAt>2*60*60*1000||now<j.updatedAt)return null;
  const incomplete=j.counts.filter(c=>!c.complete);
  if(!incomplete.length||!j.counts.some(c=>c.complete)||incomplete.some(c=>!retryableOfficeReadError(c.error)||c.retryExhausted!==undefined))return null;
@@ -149,6 +153,7 @@ export async function resumePartialOfficeRead(db:DB,lease:OfficeFence,now=Date.n
 
 export async function completedOfficeReadManifest(db:DB,tenant:string,jobId:string,now=Date.now()){
  const saved=await current(db,tenant),job=saved?.job;if(!job||job.id!==jobId||job.state!=="COMPLETE"||!job.companyVerified||job.resumeRequiresFreshManifest||now-job.updatedAt>30*60*1000||now<job.updatedAt)throw Error("READ_MANIFEST_REQUIRED");
+ await assertOfficeStartBoundary(db,tenant,job.from);
  if(await sha(await taxOf(db,tenant))!==job.taxHash)throw Error("COMPANY_IDENTITY_CHANGED");
  if(job.counts.some(c=>!c.complete||c.error||c.total!==c.seen.length||!Array.isArray(c.missingIds)||c.missingIds.length!==c.seen.length-c.matched||!Array.isArray(c.repairPdfIds)))throw Error("READ_MANIFEST_REQUIRED");
  const entries=job.counts.flatMap(c=>[...(c.missingIds||[]).map(ettn=>({source:c.source,ettn})),...(c.repairPdfIds||[]).map(ettn=>({source:c.source,ettn}))]);
@@ -182,22 +187,31 @@ export function officeAutomationWeekday(now:number){
  const day=new Intl.DateTimeFormat("en-US",{timeZone:OFFICE_AUTOMATION_POLICY.timeZone,weekday:"short"}).format(new Date(now));
  return !["Sat","Sun"].includes(day);
 }
-type Automation={enabled:boolean;autoArchive:boolean};
+type Automation={enabled:boolean;autoArchive:boolean;startDate?:string};
+export async function assertOfficeStartBoundary(db:DB,tenant:string,from:string){const {startDate}=await getOfficeAutomation(db,tenant);if(startDate&&from<startDate)throw Error("DATE_BEFORE_SYSTEM_START");}
+export function canResumeNewPeriod(config:Automation,prior:{from?:string;state?:string;registered?:number;existing?:number;failed?:number;total?:number;claimPending?:boolean;autoPaused?:boolean;error?:string|null}|null){return Boolean(config.startDate&&prior?.from&&prior.from<config.startDate&&prior.state==="REVIEW_REQUIRED"&&prior.autoPaused===true&&prior.claimPending===false&&prior.registered===0&&prior.existing===0&&prior.failed===prior.total&&Number(prior.failed)>0&&["WSDL_FIELD_ORDER_CHANGED","INTAKE_XML_REVIEW"].includes(prior.error||""));}
 export async function getOfficeAutomation(db:DB,tenant:string):Promise<Automation>{
  const row=await db.prepare("SELECT data FROM json_store WHERE id=? AND scope=? AND main_company_slug=?").bind(AUTO_SCOPE+":"+tenant,AUTO_SCOPE,tenant).first<{data:string}>();
  if(!row)return {enabled:false,autoArchive:false};
- const v=JSON.parse(row.data);return {enabled:v.enabled===true,autoArchive:v.enabled===true&&v.autoArchive===true};
+ const v=JSON.parse(row.data);if(v.startDate!==undefined)date(v.startDate);return {enabled:v.enabled===true,autoArchive:v.enabled===true&&v.autoArchive===true,...(v.startDate?{startDate:v.startDate}:{})};
 }
 export async function saveOfficeAutomation(db:DB,tenant:string,input:Automation,now=Date.now()){
  if(typeof input.enabled!=="boolean"||typeof input.autoArchive!=="boolean"||(!input.enabled&&input.autoArchive))throw Error("AUTOMATION_INVALID");
- const id=AUTO_SCOPE+":"+tenant,stamp=new Date(now).toISOString();
- await db.prepare("INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE scope=excluded.scope AND main_company_slug=excluded.main_company_slug").bind(id,AUTO_SCOPE,tenant,id,JSON.stringify(input),stamp,stamp).run();
+ const previous=await getOfficeAutomation(db,tenant),startDate=input.startDate===undefined?previous.startDate:input.startDate;
+ if(startDate!==undefined){date(startDate);if(startDate>officeAutomationRange(now).to)throw Error("DATE_INVALID");}
+ const changedBoundary=startDate!==previous.startDate;
+ const id=AUTO_SCOPE+":"+tenant,stamp=new Date(now).toISOString(),next={enabled:input.enabled,autoArchive:input.autoArchive,...(startDate?{startDate}:{})};
+ // Changing the cutoff never interrupts a claimed write, active read, or recovery.
+ const idle="NOT EXISTS(SELECT 1 FROM json_store j WHERE j.main_company_slug=? AND j.scope IN ('ISNET_OFFICE_READ_V1','ISNET_OFFICE_INTAKE_V1','ISNET_OFFICE_ARCHIVE_V1') AND (json_extract(j.data,'$.claim.id') IS NOT NULL OR (json_extract(j.data,'$.state') IN ('QUEUED','RUNNING') AND json_extract(j.data,'$.expiresAt')>?) OR (json_extract(j.data,'$.recovery.state') IN ('QUEUED','RUNNING') AND json_extract(j.data,'$.recovery.expiresAt')>?)))";
+ const result=await db.prepare("INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) SELECT ?,?,?,?,?,?,? WHERE "+(changedBoundary?idle:"1=1")+" ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE scope=excluded.scope AND main_company_slug=excluded.main_company_slug AND COALESCE(json_extract(data,'$.startDate'),'')=?").bind(id,AUTO_SCOPE,tenant,id,JSON.stringify(next),stamp,stamp,...(changedBoundary?[tenant,now,now]:[]),previous.startDate||"").run();
+ if(Number(result.meta.changes)!==1)throw Error("AUTOMATION_START_BUSY");
  return await getOfficeAutomation(db,tenant);
 }
-export function officeAutomationRange(now:number){
+export function officeAutomationRange(now:number,startDate?:string){
  const day=new Intl.DateTimeFormat("sv-SE",{timeZone:"Europe/Istanbul",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date(now));
- const from=new Date(Date.parse(day+"T00:00:00Z")-(OFFICE_AUTOMATION_POLICY.lookbackDays-1)*86400000).toISOString().slice(0,10);
- return {from,to:day};
+ const rolling=new Date(Date.parse(day+"T00:00:00Z")-(startDate?30:OFFICE_AUTOMATION_POLICY.lookbackDays-1)*86400000).toISOString().slice(0,10);
+ if(startDate){date(startDate);if(startDate>day)throw Error("DATE_INVALID");}
+ return {from:startDate&&startDate>rolling?startDate:rolling,to:day};
 }
 // Called only by the existing authorized leader heartbeat. A manual or scheduled
 // live job and its archive handoff cannot be overwritten. No send or ledger write.
@@ -205,7 +219,7 @@ export async function maybeQueueOfficeScheduledRead(db:DB,tenant:string,archive:
  const config=await getOfficeAutomation(db,tenant);if(!config.enabled||(!directIntake&&!officeAutomationWeekday(now)))return null;
  if(archive&&["QUEUED","RUNNING"].includes(archive.state||""))return null;
  const prior=await current(db,tenant);
- if(prior?.job.state==="REVIEW_REQUIRED"&&prior.job.autoArchive!==true&&prior.job.scheduledSlot===undefined&&prior.job.counts.some(c=>c.complete)&&prior.job.counts.some(c=>!c.complete)){
+ if(prior?.job.state==="REVIEW_REQUIRED"&&(!config.startDate||prior.job.from>=config.startDate)&&prior.job.autoArchive!==true&&prior.job.scheduledSlot===undefined&&prior.job.counts.some(c=>c.complete)&&prior.job.counts.some(c=>!c.complete)){
   if(lease){const resumed=await resumePartialOfficeRead(db,lease,now);if(resumed)return resumed;}
   return null; // Preserve partial receipts until explicit new query.
  }
@@ -216,7 +230,7 @@ export async function maybeQueueOfficeScheduledRead(db:DB,tenant:string,archive:
  if(prior?.job.state==="COMPLETE"&&prior.job.autoArchiveState==="WAITING"&&now-prior.job.updatedAt<=TTL&&now>=prior.job.updatedAt)return null;
  const archiveBlocked=archive?.state==="REVIEW_REQUIRED"||archive?.state==="EXPIRED";
  const slot=nextOfficeDirectSlot(prior?.job.scheduledSlot);
- try{return await queueOfficeReadJob(db,tenant,{...officeAutomationRange(now),...(directIntake?{sources:[DIRECT_ROTATION[slot]],scheduledSlot:slot}:{}),autoArchive:config.autoArchive&&(directIntake||!archiveBlocked)&&!intakePaused,directIntake},now)}
+ try{return await queueOfficeReadJob(db,tenant,{...officeAutomationRange(now,config.startDate),...(directIntake?{sources:[DIRECT_ROTATION[slot]],scheduledSlot:slot}:{}),autoArchive:config.autoArchive&&(directIntake||!archiveBlocked)&&!intakePaused,directIntake},now)}
  catch(e){
   // A competing heartbeat/manual query or an active recovery won the atomic guard.
   // Preserve it; propagate genuine storage/identity errors for diagnosis.
