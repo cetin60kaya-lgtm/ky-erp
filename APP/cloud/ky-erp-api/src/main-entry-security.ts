@@ -141,6 +141,22 @@ const loadMailLiveProvider=(env,account)=>account.provider==="GMAIL"||account.pr
 
 export default {
   async queue(batch,env){
+    if(batch.queue==="ky-mail-live-wakes-dlq"){
+      // Preserve exhausted work for operator review instead of silently dropping
+      // it or automatically replaying a potentially ambiguous provider result.
+      for(const item of batch.messages){
+        try{
+          const fileId=item.body?.fileWakeId,mailId=item.body?.wakeId;
+          if(typeof fileId==="string"&&/^[a-f0-9]{64}$/.test(fileId)){
+            await env.DB.prepare("UPDATE file_hub_live_wakes SET state='REVIEW' WHERE wake_id=? AND state='PENDING'").bind(fileId).run();
+          }else if(typeof mailId==="string"&&/^[a-f0-9]{64}$/.test(mailId)){
+            await env.DB.prepare("UPDATE mail_live_provider_wakes SET state='REVIEW' WHERE wake_id=? AND state='PENDING'").bind(mailId).run();
+          }
+          item.ack();
+        }catch{item.retry({delaySeconds:60});}
+      }
+      return;
+    }
     if(batch.queue!=="ky-mail-live-wakes")throw Error("LIVE_QUEUE_UNEXPECTED");
     for(const [i,item] of batch.messages.entries()){
       if(i>0){item.retry({delaySeconds:10});continue;}

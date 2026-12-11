@@ -1,0 +1,42 @@
+{
+  "description": "Onaylı mevcut Cloudflare hesabında Queue ve DLQ oluşturulup D1 0065 kabulü tamamlanmadan canonical wrangler.jsonc içine uygulanmaz. Bunlar örnek varsayılan kapalı release ayarlarıdır.",
+  "queues": {
+    "producers": [
+      {
+        "binding": "MAIL_LIVE_WAKE_QUEUE",
+        "queue": "ky-mail-live-wakes"
+      }
+    ],
+    "consumers": [
+      {
+        "queue": "ky-mail-live-wakes",
+        "max_batch_size": 1,
+        "max_batch_timeout": 1,
+        "max_retries": 5,
+        "dead_letter_queue": "ky-mail-live-wakes-dlq",
+        "max_concurrency": 1
+      },
+      {
+        "queue": "ky-mail-live-wakes-dlq",
+        "max_batch_size": 1,
+        "max_retries": 5,
+        "max_concurrency": 1
+      }
+    ]
+  },
+  "vars": {
+    "MAIL_LIVE_INGRESS_ENABLED": "0",
+    "MAIL_LIVE_PROCESSOR_ENABLED": "0",
+    "MAIL_LIVE_SETUP_ENABLED": "0",
+    "FILE_HUB_LIVE_ENABLED": "0",
+    "FILE_HUB_LIVE_SETUP_ENABLED": "0"
+  },
+  "required_private_configuration": [
+    "MAIL_LIVE_GOOGLE_TOPIC",
+    "MAIL_LIVE_GOOGLE_SUBSCRIPTION",
+    "MAIL_LIVE_GOOGLE_PUSH_AUDIENCE",
+    "MAIL_LIVE_GOOGLE_PUSH_EMAIL",
+    "MAIL_LIVE_GOOGLE_PUSH_SUBJECT"
+  ],
+  "productionActivation": false
+}
