@@ -15,8 +15,9 @@ export const MAIL_LIVE_PROCESSING_SCHEMA = `CREATE TABLE IF NOT EXISTS mail_live
 );
 CREATE TABLE IF NOT EXISTS mail_live_setup_journal (
  main_company_slug TEXT NOT NULL, account_id TEXT NOT NULL,
+ provider TEXT NOT NULL CHECK(provider IN ('GMAIL','MICROSOFT')), mailbox_key TEXT NOT NULL,
  operation_id TEXT NOT NULL UNIQUE, state TEXT NOT NULL CHECK(state IN ('PREPARING','ACTIVE','REVIEW')),
- updated_at TEXT NOT NULL, PRIMARY KEY(main_company_slug,account_id)
+ updated_at TEXT NOT NULL, PRIMARY KEY(main_company_slug,account_id), UNIQUE(provider,mailbox_key)
 );
 CREATE INDEX IF NOT EXISTS idx_mail_live_subscription_expiry ON mail_live_subscriptions(state,expires_at);`;
 

@@ -1,6 +1,7 @@
 // @ts-nocheck
 import { handleMailLiveIngress } from "./mail-live-ingress.ts";
 import { consumeMailLiveQueue, mailLiveRuntimeConfigured } from "./mail-live-engine.ts";
+import { renewDueMailLiveSubscriptions } from "./mail-live-subscriptions.ts";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import base from "./main-entry-mail";
@@ -134,6 +135,8 @@ export default {
       await runSecurityWorkspaceReminderSweep(env).catch(()=>console.error("SECURITY_REMINDER_CRON_FAILED"));
       await runMicrosoftMailScheduledSync(env).catch(()=>console.error("MICROSOFT_MAIL_SCHEDULED_SYNC_FAILED"));
       await runGmailMailScheduledSync(env).catch(()=>console.error("GMAIL_MAIL_SCHEDULED_SYNC_FAILED"));
+      // Subscription expiry maintenance only; no new mailbox polling.
+      await renewDueMailLiveSubscriptions(env,loadMailLiveProvider).catch(()=>console.error("MAIL_LIVE_RENEW_FAILED"));
       // Existing cron; accounting/mail get their turn first. Bounded advisory AI only.
       await runScheduledDesignAiReview(env,_controller.scheduledTime).catch(()=>console.error("DESEN_AI_REVIEW_FAILED"));
     })());
