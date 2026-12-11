@@ -23,7 +23,7 @@ async function fixture(hasRelation=true){
   CREATE TABLE json_store(id TEXT PRIMARY KEY,scope TEXT,main_company_slug TEXT,updated_at TEXT,data TEXT);
   CREATE TABLE main_companies(slug TEXT,tax_number TEXT,is_active INTEGER);
   CREATE TABLE accounting_documents(id TEXT PRIMARY KEY,main_company_slug TEXT,updated_at TEXT,status TEXT,record_scope TEXT,direction TEXT,document_type TEXT,document_no TEXT,uuid TEXT,issue_date TEXT,currency TEXT,party_tax_no TEXT,payable_total REAL,xml_file_asset_id TEXT,raw_metadata TEXT,deleted_at TEXT,duplicate_of_id TEXT);
-  CREATE TABLE file_hub_assets(id TEXT PRIMARY KEY,main_company_slug TEXT,updated_at TEXT,status TEXT,mime_type TEXT,size_bytes INTEGER,metadata TEXT,source_type TEXT,extension TEXT,preview_storage_key TEXT);
+  CREATE TABLE file_hub_assets(id TEXT PRIMARY KEY,main_company_slug TEXT,updated_at TEXT,status TEXT,mime_type TEXT,size_bytes INTEGER,metadata TEXT,source_type TEXT,extension TEXT,preview_storage_key TEXT,file_name TEXT);
   CREATE TABLE file_hub_locations(id TEXT PRIMARY KEY,main_company_slug TEXT,file_asset_id TEXT,updated_at TEXT,relative_path TEXT,storage_connection_id TEXT,provider_file_id TEXT,is_available INTEGER);
   CREATE TABLE file_hub_relations(id TEXT PRIMARY KEY,main_company_slug TEXT,file_asset_id TEXT,entity_type TEXT,entity_id TEXT,relation_type TEXT,updated_at TEXT,is_primary INTEGER,confidence REAL,source TEXT,metadata TEXT,created_at TEXT,UNIQUE(main_company_slug,file_asset_id,entity_type,entity_id,relation_type));
   CREATE TABLE file_hub_connections(id TEXT,main_company_slug TEXT,is_active INTEGER,provider_type TEXT,sync_mode TEXT,remote_root_id TEXT);
@@ -34,8 +34,8 @@ async function fixture(hasRelation=true){
  sql.prepare("INSERT INTO file_hub_cloud_connection_accounts VALUES(?,?,?)").run(scope.connectionId,tenant,scope.accountId);
  sql.prepare("INSERT INTO file_hub_bindings VALUES(?,?,?,'E_BELGE','E_DOCUMENT',1,1,1)").run(tenant,scope.connectionId,root);
  sql.prepare("INSERT INTO main_companies VALUES(?,?,1)").run(tenant,tenantTax);
- sql.prepare("INSERT INTO file_hub_assets VALUES('asset',?,'v1','AVAILABLE','application/xml',?,?,'CLOUD_API','XML',NULL)").run(tenant,len,JSON.stringify({providerSha256:sha}));
- sql.prepare("INSERT INTO file_hub_assets VALUES('staged',?,'v2','AVAILABLE','application/xml',?,'{}','ACCOUNTING_STAGING','XML',?)").run(tenant,len,stage);
+ sql.prepare("INSERT INTO file_hub_assets VALUES('asset',?,'v1','AVAILABLE','application/xml',?,?,'CLOUD_API','XML',NULL,'source.xml')").run(tenant,len,JSON.stringify({providerSha256:sha}));
+ sql.prepare("INSERT INTO file_hub_assets VALUES('staged',?,'v2','AVAILABLE','application/xml',?,'{}','ACCOUNTING_STAGING','XML',?,'source.xml')").run(tenant,len,stage);
  sql.prepare("INSERT INTO file_hub_locations VALUES('location',?,'asset','v3',?,?, 'drive',1)").run(tenant,path,scope.connectionId);
  sql.prepare("INSERT INTO accounting_documents VALUES('doc',?,'v4','REVIEW_REQUIRED','OFFICIAL','INCOMING','GELEN_FATURA',?,?,?,?,?,100.25,'staged','{\"untouched\":true}',NULL,NULL)").run(tenant,documentNo,ettn,date,"TRY",partyTax);
  if(hasRelation)sql.prepare("INSERT INTO file_hub_relations(id,main_company_slug,file_asset_id,entity_type,entity_id,relation_type,updated_at) VALUES('relation',?,'asset','DOCUMENT','doc','XML','v5')").run(tenant);

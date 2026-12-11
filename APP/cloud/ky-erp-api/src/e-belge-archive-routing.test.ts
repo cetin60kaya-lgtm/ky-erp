@@ -20,7 +20,7 @@ test("office job recognizes legacy and corporate directions, writes only selecte
  assert.equal(archiveDirectionFolder("MUHASEBE/e-Belgeler","ARCHIVE_OUT"),"Giden e-Arşiv");
  assert.equal(archiveDirectionFolder("custom","ARCHIVE_OUT"),"GIDEN-EARSIV");
  assert.equal(new Set(acceptedArchiveDirectionFolders).size,10);
- assert.match(office,/flatArchiveOriginalPath\(binding.root,entry.source,identity.no,entry.ettn,ext\)/);
+ assert.match(office,/flatArchiveOriginalPath\(binding.root,entry.source,identity.no,entry.ettn,ext,verifiedModelNames\)/);
  assert.match(office,/\.bind\(prefix.length\+1,tenant,connectionId,prefix.length,prefix,\.\.\.acceptedArchiveDirectionFolders\)/);
  assert.match(office,/\.bind\(tenant,connectionId,prefix.length,prefix,prefix.length\+1,prefix.length\+1,\.\.\.acceptedArchiveDirectionFolders\)/);
 });
@@ -28,7 +28,7 @@ test("cloud archive confirms exact original, retains staging until the fenced at
  const cloud=readFileSync(new URL("./file-hub-cloud-oauth.ts",import.meta.url),"utf8");
  assert.match(accounting,/verifyOriginal:upper\(target\.provider_type\)==="GOOGLE_DRIVE"/);
  assert.match(cloud,/if\(raw\.nextPageToken\|\|raw\.incompleteSearch\|\|found\.length>1/);
- assert.match(cloud,/if\(!found\)\{await googleUpload\(token,parent,parts\.fileName,mime,bytes,true\);found=await uniqueGoogleArchiveChild/);
+ assert.match(cloud,/if\(!found\)\{await assertGoogleOutgoingArchiveStem\([^;]+\);await googleUpload\(token,parent,parts\.fileName,mime,bytes,true\);found=await uniqueGoogleArchiveChild/);
  assert.match(cloud,/actualSha!==sha/);
  assert.match(accounting,/await c\.env\.DB\.batch\(\[loc,asset,receipt\]\)/);
  assert.match(accounting,/claimed_by='CLOUD_API' AND j\.claimed_at=\?/);

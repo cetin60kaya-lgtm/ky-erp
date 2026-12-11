@@ -714,6 +714,19 @@ async function uniqueGoogleArchiveChild(token:string,parent:string,name:string,f
  if(raw.nextPageToken||raw.incompleteSearch||found.length>1||found.some((x:Row)=>text(x.name)!==name||(x.mimeType==="application/vnd.google-apps.folder")!==folder))throw Error("ARCHIVE_NAME_COLLISION");
  return found[0]||null;
 }
+// A new human-readable HKN/DDM path must not create another original next
+// to an unindexed legacy name. Query the exact parent and official number.
+async function assertGoogleOutgoingArchiveStem(token:string,parent:string,parts:{folders:string[];fileName:string}){
+ const dir=parts.folders.join("/");
+ const m=parts.fileName.match(/^(HKN|DDM)([0-9]{13})(?: [^/]+)?\.(xml|pdf)$/i);
+ if(!m||!((m[1]==="HKN"&&dir==="MUHASEBE/e-Belgeler/Giden e-Fatura")||(m[1]==="DDM"&&dir==="MUHASEBE/e-Belgeler/Giden e-İrsaliye")))return;
+ const no=m[1]+m[2],stem=parts.fileName.slice(0,-4);
+ const q="'"+googleQueryValue(parent)+"' in parents and name contains '"+googleQueryValue(no)+"' and trashed=false";
+ const raw=await providerJson("https://www.googleapis.com/drive/v3/files?"+new URLSearchParams({q,fields:"nextPageToken,incompleteSearch,files(id,name,mimeType)",pageSize:"100",spaces:"drive",supportsAllDrives:"true",includeItemsFromAllDrives:"true"}),token);
+ if(raw.nextPageToken||raw.incompleteSearch||!Array.isArray(raw.files))throw Error("ARCHIVE_EXISTING_NUMBER_REVIEW");
+ const names=raw.files.map((x:Row)=>text(x.name)).filter((name:string)=>name.startsWith(no)&&/^[ ._]/.test(name.slice(no.length))&&/\.(xml|pdf)$/i.test(name));
+ if(new Set(names).size!==names.length||names.some((name:string)=>name.slice(0,-4)!==stem))throw Error("ARCHIVE_EXISTING_NUMBER_REVIEW");
+}
 async function verifiedGoogleAccountingOriginal(token:string,rootId:string,parts:{folders:string[];fileName:string},mime:string,bytes:ArrayBuffer){
  let parent=rootId;
  for(const name of parts.folders){
@@ -723,7 +736,7 @@ async function verifiedGoogleAccountingOriginal(token:string,rootId:string,parts
   parent=text(folder.id);
  }
  let found=await uniqueGoogleArchiveChild(token,parent,parts.fileName,false);
- if(!found){await googleUpload(token,parent,parts.fileName,mime,bytes,true);found=await uniqueGoogleArchiveChild(token,parent,parts.fileName,false)}
+ if(!found){await assertGoogleOutgoingArchiveStem(token,parent,parts);await googleUpload(token,parent,parts.fileName,mime,bytes,true);found=await uniqueGoogleArchiveChild(token,parent,parts.fileName,false)}
  if(!found?.id)throw Error("ARCHIVE_ORIGINAL_ID_MISSING");
  const sha=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),n=>n.toString(16).padStart(2,"0")).join("");
  const checks=originalChecks(found,mime,bytes.byteLength,sha);
@@ -2121,7 +2134,7 @@ export async function archiveVerifiedIsnetGoogleOriginal(c:Context<AppEnv>,slug:
   }
   let found=await unique(parent,parts.fileName,false);
   if(existingOriginal&&(!found||text(found.id)!==existingOriginal.providerFileId))throw Error("ARCHIVE_EXISTING_XML_ID_MISMATCH");
-  if(!found){await googleUpload(accessToken,parent,parts.fileName,mimeType,bytes,true);found=await unique(parent,parts.fileName,false)}
+  if(!found){await assertGoogleOutgoingArchiveStem(accessToken,parent,parts);await googleUpload(accessToken,parent,parts.fileName,mimeType,bytes,true);found=await unique(parent,parts.fileName,false)}
   const id=text(found?.id);if(!id)throw Error("ARCHIVE_ORIGINAL_ID_MISSING");
   const h=async(v:ArrayBuffer)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",v)),n=>n.toString(16).padStart(2,"0")).join("");
   const providerSha=text(found?.sha256Checksum).toLowerCase();
