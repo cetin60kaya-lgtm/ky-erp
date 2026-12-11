@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS file_hub_live_wakes (
 CREATE INDEX IF NOT EXISTS idx_file_hub_live_wakes ON file_hub_live_wakes(subscription_id,state);`;
 type Row=Record<string,any>;
 export type FileWake={fileWakeId:string};
-type Env={DB:D1Database;FILE_HUB_LIVE_ENABLED?:string;MAIL_LIVE_WAKE_QUEUE?:{send(value:FileWake):Promise<void>}};
+type Env={DB:D1Database;FILE_HUB_LIVE_ENABLED?:string;FILE_HUB_LIVE_SETUP_ENABLED?:string;MAIL_LIVE_WAKE_QUEUE?:{send(value:FileWake):Promise<void>}};
 export type FileHubPin={tenant:string;connectionId:string;oauthAccountId:string;provider:string;rootId:string;driveId:string};
 export type DeltaResult={busy?:boolean;hasMore?:boolean;requiresFullReconciliation?:boolean;skipped?:boolean;delta?:boolean};
 export type DeltaRunner=(env:Env,pin:FileHubPin)=>Promise<DeltaResult>;
@@ -70,7 +70,7 @@ export async function handleFileHubLiveIngress(request:Request,env:Env,now=Date.
    const row=await env.DB.prepare(`SELECT s.* ${binding} AND s.provider='GOOGLE_DRIVE' AND s.external_id=? AND s.resource_id=?`).bind(stamp,w.externalId,w.resourceId).first<Row>();
    if(!row||!equal(await sha(w.secret),row.secret_hash))return res(403);
    if(w.kind==="sync")return res(204);
-   await persistWake(env,row,w.message,stamp);return res(202);
+   await persistWake(env,row,w.externalId+":"+w.message,stamp);return res(202);
   }
   let payload:any;try{payload=await body(request);}catch{return res(400);}
   if(!Array.isArray(payload?.value)||!payload.value.length||payload.value.length>25)return res(400);
@@ -99,4 +99,71 @@ export async function processFileHubWake(env:Env,fileWakeId:string,run:DeltaRunn
  if(result.requiresFullReconciliation||result.skipped||!result.delta){await mark("REVIEW");return "REVIEW";}
  if(result.hasMore)return "CONTINUE";
  await mark("COMPLETE");return "COMPLETE";
+}
+
+// Only the owner-device route can invoke setup. The loader verifies the existing
+// authorized OAuth identity and bound root before making provider requests.
+export type FileHubSubscriptionLoader=(env:Env,tenant:string,connectionId:string)=>Promise<{pin:FileHubPin;create:(channel:string,secret:string,previous?:Row)=>Promise<{externalId:string;resourceId:string;expiresAt:string}>}>;
+const randomSecret=()=>Array.from(crypto.getRandomValues(new Uint8Array(32)),v=>v.toString(16).padStart(2,"0")).join("");
+const setupBinding=`FROM file_hub_connections c JOIN file_hub_cloud_connection_accounts x ON x.connection_id=c.id AND x.main_company_slug=c.main_company_slug
+ JOIN file_hub_oauth_accounts a ON a.id=x.oauth_account_id AND a.main_company_slug=x.main_company_slug
+ WHERE c.main_company_slug=? AND c.id=? AND c.is_active=1 AND c.sync_mode='CLOUD_API' AND c.provider_type=? AND c.remote_root_id=? AND x.oauth_account_id=? AND COALESCE(x.provider_drive_id,'')=?
+ AND EXISTS(SELECT 1 FROM file_hub_bindings b WHERE b.main_company_slug=c.main_company_slug AND b.storage_connection_id=c.id AND b.read_enabled=1 AND b.sync_enabled=1)`;
+export async function setupFileHubLiveSubscription(env:Env,tenant:string,connectionId:string,load:FileHubSubscriptionLoader,now=Date.now()){
+ if(!fileHubLiveConfigured(env)||env.FILE_HUB_LIVE_SETUP_ENABLED!=="1"||!valid(tenant,128)||!valid(connectionId,128))throw Error("FILE_LIVE_SETUP_DISABLED");
+ const {pin:p,create}=await load(env,tenant,connectionId);
+ if(p.tenant!==tenant||p.connectionId!==connectionId||!valid(p.rootId)||!valid(p.oauthAccountId)||!["GOOGLE_DRIVE","ONEDRIVE","SHAREPOINT"].includes(p.provider))throw Error("FILE_LIVE_PIN_INVALID");
+ const id=crypto.randomUUID(),channel=crypto.randomUUID(),secret=randomSecret(),hash=await sha(secret),stamp=new Date(now).toISOString();
+ const args=[tenant,connectionId,p.provider,p.rootId,p.oauthAccountId,p.driveId];
+ const begin=await env.DB.prepare(`INSERT INTO file_hub_live_subscriptions(id,main_company_slug,connection_id,oauth_account_id,provider,root_id,drive_id,external_id,resource_id,secret_hash,expires_at,state)
+ SELECT ?,c.main_company_slug,c.id,x.oauth_account_id,c.provider_type,c.remote_root_id,COALESCE(x.provider_drive_id,''),?,'',?,?,'PREPARING' ${setupBinding} ON CONFLICT DO NOTHING`).bind(id,channel,hash,stamp,...args).run();
+ if(Number(begin.meta?.changes||0)!==1)throw Error("FILE_LIVE_SETUP_EXISTS");
+ try{
+  const result=await create(channel,secret);
+  if(!valid(result.externalId)||!valid(result.resourceId)||!Number.isFinite(Date.parse(result.expiresAt))||Date.parse(result.expiresAt)<=now)throw Error("FILE_LIVE_SUBSCRIPTION_INVALID");
+  if(p.provider==="GOOGLE_DRIVE"&&result.externalId!==channel)throw Error("FILE_LIVE_CHANNEL_MISMATCH");
+  const saved=await env.DB.prepare(`UPDATE file_hub_live_subscriptions SET external_id=?,resource_id=?,expires_at=?,state='ACTIVE' WHERE id=? AND state='PREPARING' AND EXISTS(SELECT 1 ${setupBinding})`).bind(result.externalId,result.resourceId,result.expiresAt,id,...args).run();
+  if(Number(saved.meta?.changes||0)!==1)throw Error("FILE_LIVE_SETUP_COMMIT");
+  const row=await env.DB.prepare("SELECT * FROM file_hub_live_subscriptions WHERE id=? AND state='ACTIVE'").bind(id).first<Row>();
+  if(!row)throw Error("FILE_LIVE_SUBSCRIPTION_MISSING");
+  // Close the setup race: consume the existing delta cursor once after activation.
+  await persistWake(env,row,"INITIAL_CATCHUP",stamp);
+  return {state:"ACTIVE",provider:p.provider,expiresAt:result.expiresAt};
+ }catch{
+  await env.DB.prepare("UPDATE file_hub_live_subscriptions SET state='REVIEW',last_error='FILE_LIVE_SETUP_REVIEW' WHERE id=? AND state IN ('PREPARING','ACTIVE')").bind(id).run();
+  throw Error("FILE_LIVE_SETUP_REVIEW");
+ }
+}
+// Renewal is an expiration operation, not an inbox or file scan. Keep an
+// uncertain create in REVIEW rather than issue a second external POST.
+export async function renewDueFileHubLiveSubscription(env:Env,load:FileHubSubscriptionLoader,now=Date.now()){
+ if(!fileHubLiveConfigured(env)||env.FILE_HUB_LIVE_SETUP_ENABLED!=="1")return {processed:0};
+ const stamp=new Date(now).toISOString(),due=new Date(now+86400000).toISOString();
+ const row=await env.DB.prepare("SELECT * FROM file_hub_live_subscriptions WHERE state='ACTIVE' AND expires_at<=? ORDER BY expires_at LIMIT 1").bind(due).first<Row>();
+ if(!row)return {processed:0};
+ // The old provider channel remains valid until expiry. A new verified channel
+ // replaces it only after the provider returns its identity; catch-up uses the
+ // same persisted File Hub cursor. Existing scheduled File Hub remains intact.
+ const lock=await env.DB.prepare("UPDATE file_hub_live_subscriptions SET state='PREPARING' WHERE id=? AND state='ACTIVE' AND expires_at=?").bind(row.id,row.expires_at).run();
+ if(Number(lock.meta?.changes||0)!==1)return {processed:0};
+ try{
+  const {pin:p,create}=await load(env,row.main_company_slug,row.connection_id);
+  if(JSON.stringify(p)!==JSON.stringify(pin(row)))throw Error("FILE_LIVE_PIN_CHANGED");
+  const channel=crypto.randomUUID(),secret=randomSecret();
+  // Microsoft Graph has a subscription uniqueness rule. Do not create a
+  // duplicate root subscription; the loader uses PATCH on the known ID.
+  const result=await create(channel,secret,row);
+  const hash=p.provider==="GOOGLE_DRIVE"?await sha(secret):row.secret_hash;
+  if(!valid(result.externalId)||!valid(result.resourceId)||!Number.isFinite(Date.parse(result.expiresAt))||Date.parse(result.expiresAt)<=now||(p.provider==="GOOGLE_DRIVE"?result.externalId!==channel:result.externalId!==row.external_id))throw Error("FILE_LIVE_RENEW_UNVERIFIED");
+  const args=[p.tenant,p.connectionId,p.provider,p.rootId,p.oauthAccountId,p.driveId];
+  const saved=await env.DB.prepare(`UPDATE file_hub_live_subscriptions SET external_id=?,resource_id=?,secret_hash=?,expires_at=?,state='ACTIVE',last_error='' WHERE id=? AND state='PREPARING' AND EXISTS(SELECT 1 ${setupBinding})`).bind(result.externalId,result.resourceId,hash,result.expiresAt,row.id,...args).run();
+  if(Number(saved.meta?.changes||0)!==1)throw Error("FILE_LIVE_RENEW_COMMIT");
+  const updated=await env.DB.prepare("SELECT * FROM file_hub_live_subscriptions WHERE id=? AND state='ACTIVE'").bind(row.id).first<Row>();
+  if(!updated)throw Error("FILE_LIVE_SUBSCRIPTION_MISSING");
+  await persistWake(env,updated,"RENEW:"+result.expiresAt,stamp);
+  return {processed:1};
+ }catch{
+  await env.DB.prepare("UPDATE file_hub_live_subscriptions SET state='REVIEW',last_error='FILE_LIVE_RENEW_REVIEW' WHERE id=? AND state IN ('PREPARING','ACTIVE')").bind(row.id).run();
+  return {processed:0};
+ }
 }

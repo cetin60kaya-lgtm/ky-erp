@@ -13,8 +13,8 @@ import { registerErpCommandGatewayRoutes } from "./erp-command-gateway";
 import { registerAiPlatformAccessRoutes } from "./ai-platform-access";
 import { registerUiDialogLayoutRoutes } from "./ui-dialog-layout-cloud";
 import { runSecurityWorkspaceReminderSweep } from "./auth-security-mobile-control";
-import { runFileHubCloudScheduledSync, runFileHubLiveDelta } from "./file-hub-cloud-oauth";
-import { handleFileHubLiveIngress, processFileHubWake } from "./file-hub-live-events.ts";
+import { runFileHubCloudScheduledSync, runFileHubLiveDelta, loadFileHubLiveSubscription } from "./file-hub-cloud-oauth";
+import { handleFileHubLiveIngress, processFileHubWake, setupFileHubLiveSubscription, renewDueFileHubLiveSubscription, fileHubLiveConfigured } from "./file-hub-live-events.ts";
 import { runScheduledDesignAiReview } from "./desen-workflow";
 import { runMicrosoftMailScheduledSync, loadMicrosoftMailLiveRequest } from "./mail-microsoft-graph";
 import { runGmailMailScheduledSync, loadGmailMailLiveRequest } from "./mail-google-gmail";
@@ -121,6 +121,14 @@ security.post("/api/security-center/mail-live/setup",async c=>{
     return c.json({ok:false,error:{code:"LIVE_SETUP_REVIEW",message:"Kurulum doğrulanamadı. Abonelik kaydını inceleyin; otomatik tekrar oluşturulmadı."}},409);
   }
 });
+security.post("/api/security-center/file-hub-live/setup",async c=>{
+  if(c.env.FILE_HUB_LIVE_SETUP_ENABLED!=="1"||!fileHubLiveConfigured(c.env))return c.json({ok:false,error:{code:"FILE_LIVE_SETUP_DISABLED"}},503);
+  const gate=await requireOwnerSecurityApp(c);if(!gate.ok)return gate.response;
+  const body=await c.req.json().catch(()=>null);
+  if(!body||body.confirmation!=="APPROVED_STORAGE_LIVE_SUBSCRIPTION"||typeof body.mainCompanySlug!=="string"||typeof body.connectionId!=="string")return c.json({ok:false,error:{code:"FILE_LIVE_SETUP_INPUT_INVALID"}},422);
+  try{return c.json({ok:true,data:await setupFileHubLiveSubscription(c.env,body.mainCompanySlug,body.connectionId,loadFileHubLiveSubscription)},201);}
+  catch{return c.json({ok:false,error:{code:"FILE_LIVE_SETUP_REVIEW"}},409);}
+});
 registerSecurityCenterRoutes(security);
 registerSecurityCenterLoginRoutes(security);
 security.onError((error, c) => {
@@ -159,6 +167,7 @@ export default {
       await runGmailMailScheduledSync(env).catch(()=>console.error("GMAIL_MAIL_SCHEDULED_SYNC_FAILED"));
       // Subscription expiry maintenance only; no new mailbox polling.
       await renewDueMailLiveSubscriptions(env,loadMailLiveProvider).catch(()=>console.error("MAIL_LIVE_RENEW_FAILED"));
+      await renewDueFileHubLiveSubscription(env,loadFileHubLiveSubscription).catch(()=>console.error("FILE_HUB_LIVE_RENEW_FAILED"));
       // Existing cron; accounting/mail get their turn first. Bounded advisory AI only.
       await runScheduledDesignAiReview(env,_controller.scheduledTime).catch(()=>console.error("DESEN_AI_REVIEW_FAILED"));
     })());
