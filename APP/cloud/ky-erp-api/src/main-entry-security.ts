@@ -1,5 +1,6 @@
 // @ts-nocheck
 import { handleMailLiveIngress } from "./mail-live-ingress.ts";
+import { consumeMailLiveQueue, mailLiveRuntimeConfigured } from "./mail-live-engine.ts";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import base from "./main-entry-mail";
@@ -13,8 +14,8 @@ import { registerUiDialogLayoutRoutes } from "./ui-dialog-layout-cloud";
 import { runSecurityWorkspaceReminderSweep } from "./auth-security-mobile-control";
 import { runFileHubCloudScheduledSync } from "./file-hub-cloud-oauth";
 import { runScheduledDesignAiReview } from "./desen-workflow";
-import { runMicrosoftMailScheduledSync } from "./mail-microsoft-graph";
-import { runGmailMailScheduledSync } from "./mail-google-gmail";
+import { runMicrosoftMailScheduledSync, loadMicrosoftMailLiveRequest } from "./mail-microsoft-graph";
+import { runGmailMailScheduledSync, loadGmailMailLiveRequest } from "./mail-google-gmail";
 import { runFileHubAccountingDocumentIntake } from "./file-hub-accounting-intake.ts";
 import { retryPhysicalOperations } from "./accounting-physical-journal";
 
@@ -113,7 +114,10 @@ security.onError((error, c) => {
   return c.json({ ok: false, error: { code: "SECURITY_CENTER_REQUEST_FAILED", message: "Güvenlik Merkezi işlemi tamamlanamadı.", requestId } }, 500);
 });
 
+const loadMailLiveProvider=(env,account)=>account.provider==="GMAIL"||account.provider_type==="GMAIL"?loadGmailMailLiveRequest(env,account):loadMicrosoftMailLiveRequest(env,account);
+
 export default {
+  async queue(batch,env){return consumeMailLiveQueue(batch,env,loadMailLiveProvider);},
   async scheduled(_controller: ScheduledController, env: Cloudflare.Env, ctx: ExecutionContext) {
     // Single D1 resource window: never launch six competing maintenance jobs.
     // Each task still runs every existing cron tick and catches its own error.
@@ -136,7 +140,10 @@ export default {
   },
   async fetch(request: Request, env: Cloudflare.Env, ctx: ExecutionContext) {
     const path = new URL(request.url).pathname;
-    if(path==="/api/mail-live/webhooks/gmail"||path==="/api/mail-live/webhooks/microsoft")return handleMailLiveIngress(request,env);
+    if(path==="/api/mail-live/webhooks/gmail"||path==="/api/mail-live/webhooks/microsoft"){
+      if(!mailLiveRuntimeConfigured(env))return new Response(null,{status:404,headers:{"Cache-Control":"no-store"}});
+      return handleMailLiveIngress(request,env,Date.now(),fetch,wakeId=>env.MAIL_LIVE_WAKE_QUEUE.send({wakeId}));
+    }
     if (path === "/api/ai/command" || path.startsWith("/api/ai/command/") || path === "/api/ai/platform-access" || path.startsWith("/api/ai/platform-access/") || /^\/api\/admin\/users\/[^/]+\/ai-platform-access$/.test(path)) return command.fetch(request, env, ctx);
     if (path.startsWith("/api/ui/dialog-layouts/")) return ui.fetch(request, env, ctx);
     if (path === "/api/security-center" || path.startsWith("/api/security-center/")) {

@@ -53,8 +53,8 @@ async function finish(env:MailLiveWorkerEnv,row:Row,lease:string,plan:EventPlan,
   if(event)events.push(event);
   else if(Date.parse(observation.receivedAt)>=Date.parse(row.baseline_at))throw Error("LIVE_EVENT_CONTRACT_INVALID");
  }
- for(const event of events)statements.push(db.prepare(`INSERT INTO mail_live_outbox(event_id,main_company_slug,account_id,provider,account_label,received_at,updated_at)
- SELECT ?,?,?,?,?,?,? WHERE ${guard} ON CONFLICT(event_id) DO NOTHING`).bind(event.eventId,event.tenantId,event.accountId,event.provider,event.label,event.receivedAt,stamp,...conditions));
+ if(events.length)statements.push(db.prepare(`INSERT INTO mail_live_outbox(event_id,main_company_slug,account_id,provider,account_label,received_at,updated_at)
+ SELECT json_extract(value,'$.eventId'),json_extract(value,'$.tenantId'),json_extract(value,'$.accountId'),json_extract(value,'$.provider'),json_extract(value,'$.label'),json_extract(value,'$.receivedAt'),? FROM json_each(?) WHERE ${guard} ON CONFLICT(event_id) DO NOTHING`).bind(stamp,JSON.stringify(events),...conditions));
  // All event inserts, cursor and durable wake acknowledgement share one D1 transaction.
  statements.push(db.prepare(`UPDATE mail_live_processing_state SET cursor_value=?,state=?,last_error=?,last_processed_at=?,last_wake_id=?,lease_id=NULL,lease_until=NULL
  WHERE subscription_id=? AND ${guard}`).bind(plan.status==="COMPLETE"?plan.cursor:row.cursor_value,plan.status==="COMPLETE"?"READY":"REVIEW",plan.reason,stamp,row.wake_id,row.subscription_id,...conditions));
