@@ -8,6 +8,6 @@ export function compactDesenModel(row:Row):Row {
   mainImage:row.mainImage?pick(row.mainImage,["id","role","fileHubAssetId","fileName","previewUrl","thumbnailUrl"]):null,
   dtfImage:row.dtfImage?pick(row.dtfImage,["id","role","fileHubAssetId","fileName","previewUrl","thumbnailUrl"]):null,
   metadata:{analysis:pick(analysis,["pantoneCodes","characters","themes","shapes","analyzedAt"])},
-  files:(row.files||[]).map((f:Row)=>({role:f.role||f.fileRole,isDtf:f.isDtf===true,printType:f.printType,printTypeConfirmation:f.printTypeConfirmation})),
+  files:(row.files||[]).map((f:Row)=>({role:f.role||f.fileRole,...(f.isDtf===true?{isDtf:true}:{}),...pick(f,["printType","printTypeConfirmation"])})),
   operations:(row.operations||[]).map((op:Row)=>pick(op,["id","printAreaCode","printAreaName","placementEvidence","dyehouseStatus"]))};
 }
