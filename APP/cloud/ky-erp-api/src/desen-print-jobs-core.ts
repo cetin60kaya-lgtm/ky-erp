@@ -58,10 +58,18 @@ export function pantoneReferences(value:unknown,hasSheet:boolean){
  const codes=value.map(x=>{
   const slot=safe(x?.slot,40),code=upper(x?.code).replace(/\s+/g," ");
   if(!/^\d{2}-\d{4}(?: (?:TCX|TPX|TPG))?$/.test(code)&&!/^\d{3,4} [CU]$/.test(code))throw Error("PANTONE_CODE_INVALID");
-  return {slot,code};
+  // A color sample is a crop of the verified source sheet, never a guessed RGB/HEX.
+  let sample:number[]|null=null;
+  if(x?.sample!==undefined&&x.sample!==null){
+   if(!Array.isArray(x.sample)||x.sample.length!==4||!x.sample.every((n:unknown)=>typeof n==="number"&&Number.isFinite(n)))throw Error("PANTONE_SAMPLE_INVALID");
+   const [left,top,width,height]=x.sample;
+   if(left<0||top<0||width<=0||height<=0||left+width>1||top+height>1)throw Error("PANTONE_SAMPLE_INVALID");
+   sample=[left,top,width,height];
+  }
+  return {slot,code,sample};
  });
- const unique=[...new Map(codes.map(x=>[JSON.stringify([x.slot.toLocaleUpperCase("tr-TR"),x.code]),x])).values()];
- const groups=new Map<string,Set<string>>();for(const x of unique){const k=x.slot.toLocaleUpperCase("tr-TR");if(!groups.has(k))groups.set(k,new Set());groups.get(k)!.add(x.code);}
+ const unique=[...new Map(codes.map(x=>[JSON.stringify([x.slot.toLocaleUpperCase("tr-TR"),x.code,x.sample]),x])).values()];
+ const groups=new Map<string,Set<string>>();for(const x of unique){const k=x.slot.toLocaleUpperCase("tr-TR");if(!groups.has(k))groups.set(k,new Set());groups.get(k)!.add(JSON.stringify([x.code,x.sample]));}
  return {status:[...groups.values()].some(g=>g.size>1)?"CONFLICT":hasSheet&&unique.length?"OPERATOR_CONFIRMED":"PENDING",codes:unique};
 }
 export function prepareJobRevision(fields:Row,evidence:Row[],input:Row,actor:string,at:string){
@@ -69,6 +77,8 @@ export function prepareJobRevision(fields:Row,evidence:Row[],input:Row,actor:str
  const has=(kind:string)=>evidence.some(e=>e.kind===kind);
  if(!evidence.some(e=>e.kind!=="PANTONE_SHEET"))throw Error("JOB_SOURCE_REQUIRED");
  const pantone=pantoneReferences(input.pantone,has("PANTONE_SHEET"));
+ const sheet=evidence.find(e=>e.kind==="PANTONE_SHEET");
+ if(pantone.codes.some(c=>c.sample)&&(!sheet||!["JPG","JPEG","PNG"].includes(sheet.extension)))throw Error("PANTONE_SAMPLE_SOURCE_REQUIRED");
  // A human declaration is not a machine proof. No PDF/PRT/JPEG can mark printing complete.
  const checks={whiteSpot:fields.type==="DTF"&&has("PDF")&&input.whiteSpot===true, ripSettings:fields.type==="DTF"&&has("PDF")&&has("PRT")&&input.ripSettings===true&&input.ripPdfSha256===evidence.find(e=>e.kind==="PDF")?.sha256};
  const printed=input.printed===true;
