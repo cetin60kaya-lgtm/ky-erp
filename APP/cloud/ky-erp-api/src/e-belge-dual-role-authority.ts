@@ -2,6 +2,7 @@
  // This module never changes the company card or grants CHECKED/provider send.
 type Row=Record<string,any>;
 const text=(v:unknown)=>typeof v==="string"?v.trim():"";
+const snapshotToken=async(tenant:string,src:Row)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify([tenant,src.document_id,src.party_company_id,src.document_version,src.xml_asset_id,src.xml_sha256,src.party_tax_no,src.lines_json])))),b=>b.toString(16).padStart(2,"0")).join("");
 const linesSnapshot=`(SELECT json_group_array(json_array(z.id,z.line_no,z.description,z.unit_code,z.quantity,z.updated_at)) FROM (SELECT l.id,l.line_no,l.description,l.unit_code,l.quantity,l.updated_at FROM accounting_document_lines l WHERE l.main_company_slug=d.main_company_slug AND l.document_id=d.id ORDER BY l.line_no,l.id) z)`;
 const base=`d.direction='INCOMING' AND d.document_type='GELEN_IRSALIYE' AND d.deleted_at IS NULL
  AND d.record_scope='OFFICIAL' AND COALESCE(TRIM(d.duplicate_of_id),'')=''
@@ -25,12 +26,12 @@ export async function readDocumentRole(db:Pick<D1Database,"prepare"|"batch">,ten
  if(!c.success||!r.success||!Array.isArray(c.results)||!Array.isArray(r.results)||c.results.length>1||r.results.length>1)throw Error("ROLE_REVIEW_UNAVAILABLE");
  const src=c.results[0] as Row|undefined,review=r.results[0] as Row|undefined;
  const same=Boolean(src&&review&&["document_id","party_company_id","document_version","xml_asset_id","xml_sha256","party_tax_no","lines_json"].every(k=>src[k]===review[k]));
- return {schemaReady:true,state:review?same?review.role:"STALE_REVIEW":src?"REVIEW_REQUIRED":"SOURCE_BLOCKED",canReview:Boolean(src&&!review),canPrepare:Boolean(same&&review?.role==="CUSTOMER_WORK")};
+ return {schemaReady:true,state:review?same?review.role:"STALE_REVIEW":src?"REVIEW_REQUIRED":"SOURCE_BLOCKED",canReview:Boolean(src&&!review),reviewToken:src&&!review?await snapshotToken(tenant,src):null,canPrepare:Boolean(same&&review?.role==="CUSTOMER_WORK")};
 }
-export async function approveDocumentRole(db:D1Database,tenant:string,documentId:string,partyId:string,actor:string,role:string,note:string){
+export async function approveDocumentRole(db:D1Database,tenant:string,documentId:string,partyId:string,actor:string,role:string,note:string,expectedToken:string){
  if(!["CUSTOMER_WORK","SUPPLIER_PURCHASE"].includes(role)||!text(actor)||note.length<10||note.length>1000||!await roleSchemaReady(db))return false;
  const src=await db.prepare(roleCandidateSql).bind(tenant,documentId,partyId).first<Row>();
- if(!src)return false;
+ if(!src||!(/^[a-f0-9]{64}$/).test(expectedToken)||await snapshotToken(tenant,src)!==expectedToken)return false;
  const now=new Date().toISOString();
  const sql=`INSERT INTO ebelge_document_role_reviews(main_company_slug,document_id,party_company_id,role,document_version,xml_asset_id,xml_sha256,party_tax_no,lines_json,reviewed_by,reviewed_at,source_note)
  SELECT ?,x.document_id,x.party_company_id,?,x.document_version,x.xml_asset_id,x.xml_sha256,x.party_tax_no,x.lines_json,?,?,? FROM (${roleCandidateSql}) x

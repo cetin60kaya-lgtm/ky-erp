@@ -35,7 +35,7 @@ export default function EBelgeApprovedPriceReview({slug,partyId,currency,line,is
   try{
    const r=await apiPost("/muhasebe/pricing/source-line-reference/transfer",{...input,token:x.token,issueDate,scenario,confirmed:true}),d=r?.ok===true?r.data:r;
    if(!mounted.current)return;
-   if(d?.mainCompanySlug!==slug||d.documentId!==line.sourceDocumentId||d.lineId!==line.sourceLineId||d.partyId!==partyId||d.currency!==currency||Number(d.quantity)!==Number(line.quantity)||d.unit!==line.unit||d.issueDate!==issueDate||d.scenario!==scenario||d.token!==x.token||d.saveRequired!==true||d.sendAllowed!==false||d.pricePatch?.price!==x.price)throw Error();
+   if(d?.mainCompanySlug!==slug||d.documentId!==line.sourceDocumentId||d.lineId!==line.sourceLineId||d.partyId!==partyId||d.currency!==currency||Number(d.quantity)!==Number(line.quantity)||d.unit!==line.unit||d.issueDate!==issueDate||d.scenario!==scenario||d.token!==x.token||d.saveRequired!==true||d.sendAllowed!==false||d.pricePatch?.price!==x.price||d.pricePatch?.approvedPriceToken!==x.token)throw Error();
    onApplyPrice(d);
   }catch{if(mounted.current){setResult(null);setError("Fiyat aktarımı doğrulanamadı. Güncel fiyatı yeniden sorgulayın.");}}
   finally{inFlight.current=false;if(mounted.current)setBusy(false);}

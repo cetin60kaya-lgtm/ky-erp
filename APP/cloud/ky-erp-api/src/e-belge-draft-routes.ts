@@ -1,3 +1,4 @@
+import {verifyControlledDraftPrices} from "./company-contact-authority-routes.ts";
 import {roleSchemaReady,readDocumentRole,approveDocumentRole} from "./e-belge-dual-role-authority.ts";
 import {readIncomingSourceReview} from "./e-belge-incoming-source-review.ts";
 import {draftReviewPredicate,draftFamilyPredicate,safeDraftListRow} from "./e-belge-draft-review.ts";
@@ -65,6 +66,11 @@ async function verifiedDraft(c:Context<Env>,tenant:string,value:unknown,kind:Dra
       const h=await c.env.DB.prepare("SELECT d.party_company_id FROM accounting_document_lines l JOIN accounting_documents d ON d.main_company_slug=l.main_company_slug AND d.id=l.document_id AND d.deleted_at IS NULL WHERE l.main_company_slug=? AND l.id=?").bind(tenant,id.slice(8)).first<Row>();
       if(!h||h.party_company_id!==data.partyId)throw Error("Geçmiş fatura kalemi seçili cariye ait değil.");
     }
+  }
+  if(data.lines.some(l=>l.approvedPriceToken))await verifyControlledDraftPrices(c,tenant,data);
+  if(kind==="DISPATCH"&&data.lines.some(l=>l.sourceLineId)&&await roleSchemaReady(c.env.DB)){
+    const role=await c.env.DB.prepare("SELECT UPPER(COALESCE(NULLIF(company_type,''),type,'')) role FROM companies WHERE main_company_slug=? AND id=?").bind(tenant,data.partyId).first<Row>();
+    if(role?.role==="BOTH"){const warning="Belge bazlı müşteri işi yetkisi yalnız iç sevk taslağı içindir; belge CHECK ve resmî gönderim ayrı kabul gerektirir.";data.blockingWarnings.push(warning);data.warnings.push(warning);}
   }
   return data;
 }
@@ -377,11 +383,11 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
   });
   app.post("/api/e-belge/operator-incoming-source-review/approve",async c=>{
     const b=await c.req.json<Row>().catch(()=>null);
-    if(!b||b.confirmed!==true||typeof b.documentId!=="string"||typeof b.partyId!=="string"||!b.documentId.trim()||!b.partyId.trim()||b.documentId.length>100||b.partyId.length>100||!["CUSTOMER_WORK","SUPPLIER_PURCHASE"].includes(b.role)||typeof b.sourceNote!=="string"||b.sourceNote.trim().length<10||b.sourceNote.trim().length>1000)return c.json(err("ROLE_REVIEW_INPUT","Belge iş türü, açık onay ve kanıt açıklaması gerekli."),422);
+    if(!b||b.confirmed!==true||typeof b.documentId!=="string"||typeof b.partyId!=="string"||!b.documentId.trim()||!b.partyId.trim()||b.documentId.length>100||b.partyId.length>100||!["CUSTOMER_WORK","SUPPLIER_PURCHASE"].includes(b.role)||typeof b.expectedToken!=="string"||!/^[a-f0-9]{64}$/.test(b.expectedToken)||typeof b.sourceNote!=="string"||b.sourceNote.trim().length<10||b.sourceNote.trim().length>1000)return c.json(err("ROLE_REVIEW_INPUT","Belge iş türü, açık onay ve kanıt açıklaması gerekli."),422);
     const a=await operatorAccess(c,"POST",b);if(!a)return c.json(err("FORBIDDEN","Belge rolü onay yetkisi gerekli."),403);
     if(!await roleSchemaReady(c.env.DB))return c.json(err("ROLE_SCHEMA_REQUIRED","Belge rolü şeması hazır değil."),503);
     try{
-     const ok=await approveDocumentRole(c.env.DB,a.tenant,b.documentId,b.partyId,a.userId,b.role,b.sourceNote.trim());
+     const ok=await approveDocumentRole(c.env.DB,a.tenant,b.documentId,b.partyId,a.userId,b.role,b.sourceNote.trim(),b.expectedToken);
      if(!ok)return c.json(err("ROLE_REVIEW_CONFLICT","Kaynak, XML, cari veya mevcut belge rolü değişmiş."),409);
      const authorization=await readDocumentRole(c.env.DB,a.tenant,b.documentId,b.partyId);
      if(authorization.state!==b.role)return c.json(err("ROLE_REVIEW_CONFLICT","Belge rolü yeniden doğrulanamadı."),409);

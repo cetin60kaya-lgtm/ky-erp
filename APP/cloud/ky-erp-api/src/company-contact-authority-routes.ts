@@ -26,7 +26,7 @@ async function access(c:Ctx){
  if(!await c.env.DB.prepare("SELECT slug FROM main_companies WHERE slug=?").bind(tenant).first())return {failure:c.json(err("TENANT_NOT_FOUND","Ana firma bulunamadı."),404)} as const;
  const schema=await c.env.DB.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE type='table' AND name IN ('company_contact_authority_events','pricing_verbal_reviews')").first<{n:number}>();
  if(schema?.n!==2)return {failure:c.json(err("AUTHORITY_SCHEMA_NOT_READY","Yetki şeması hazır değil."),503)} as const;
- return {tenant,actor:text(user.id),canApprove:accountingAccess(user,"POST","/api/muhasebe/pricing/source-line-reference/approve"),canUpdate:accountingAccess(user,"PATCH","/api/e-belge/operator-drafts")} as const;
+ return {tenant,actor:text(user.id),canApprove:accountingAccess(user,"POST","/api/muhasebe/pricing/source-line-reference/approve"),canUpdate:accountingAccess(user,"PATCH","/api/e-belge/operator-drafts")&&accountingAccess(user,"POST","/api/muhasebe/pricing/source-line-reference/transfer")} as const;
 }
 async function body(c:Ctx,tenant:string){
  const raw=await c.req.text();if(raw.length>20000)throw Error("INPUT_INVALID");
@@ -82,7 +82,6 @@ async function loadCaseReferences(c:Ctx,tenant:string,caseId:string,now:string){
   }
   return {job,model,canonical,data:{items,written,...persistedPriceReferences(job,r.results,confirmed,now,canonical),source:"VERBAL_REVIEW_HISTORY"}};
 }
-export function registerCompanyContactAuthorityRoutes(app:Hono<Env>){
  // Source projection shared by GET and explicit approver route; no browser-supplied price authority.
  const sourceRoute="/api/muhasebe/pricing/source-line-reference";
  const sourceInput=(v:Row)=>{
@@ -122,6 +121,27 @@ export function registerCompanyContactAuthorityRoutes(app:Hono<Env>){
  }
  const schemaReady=async(c:Ctx)=>Boolean(await c.env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='ebelge_source_price_scope_reviews'").first());
  const readReviews=async(c:Ctx,tenant:string,sourceKey:string)=>(await c.env.DB.prepare("SELECT token,scope_key,reviewed_at FROM ebelge_source_price_scope_reviews WHERE main_company_slug=? AND source_key=? LIMIT 101").bind(tenant,sourceKey).all<{token:string;scope_key:string;reviewed_at:string}>()).results;
+
+// Reuse the existing reviewed #848 projection. Nothing here writes accounting records.
+export async function resolveControlledSourcePrice(c:Ctx,tenant:string,input:Input,token:string,day:string,scenario:string){
+ const today=new Date().toLocaleDateString("sv-SE",{timeZone:"Europe/Istanbul"});
+ if(!/^\d{4}-\d{2}-\d{2}$/.test(day)||!Number.isFinite(Date.parse(day+"T00:00:00Z"))||new Date(day+"T00:00:00Z").toISOString().slice(0,10)!==day||day>today||!["TEMELFATURA","TICARIFATURA"].includes(scenario)||!await schemaReady(c))return null;
+ const result=await loadSource(c,{tenant},input),source=result.source;
+ const rows=source&&result.candidates.length?await readReviews(c,tenant,result.candidates[0].sourceKey):[];
+ const candidate=reviewedSourceCandidate(result.candidates,rows,rows.length<=100);
+ if(!source||!candidate||candidate.token!==token||source.issueDate>day||new Date(candidate.approvedAt).toLocaleDateString("sv-SE",{timeZone:"Europe/Istanbul"})>day||!/^(?:0|[1-9]\d{0,6})\.\d{4}$/.test(candidate.price)||Number(candidate.price)<=0)return null;
+ return {source,candidate};
+}
+export async function verifyControlledDraftPrices(c:Ctx,tenant:string,data:ReturnType<typeof import("./e-belge-draft-core.ts").normalizeDraft>){
+ const lines=data.lines.filter(l=>l.approvedPriceToken);
+ if(lines.length>20)throw Error("Onaylı fiyat bağlantısı en çok 20 kalem için tek işlemde doğrulanabilir.");
+ for(const l of lines){
+  const input=sourceInput({documentId:l.sourceDocumentId,lineId:l.sourceLineId,partyId:data.partyId,currency:data.currency,quantity:l.quantity,unit:l.unit});
+  const current=input?await resolveControlledSourcePrice(c,tenant,input,l.approvedPriceToken!,data.issueDate,data.scenario):null;
+  if(!current||current.candidate.price!==l.price)throw Error("Onaylı fiyat veya ticari kapsam değişti. Fiyatı yeniden sorgulayın.");
+ }
+}
+export function registerCompanyContactAuthorityRoutes(app:Hono<Env>){
  app.get(sourceRoute,async c=>{
   const a=await access(c);if(a.failure)return a.failure;
   const input=sourceInput(c.req.query());if(!input)return c.json(err("PRICE_SOURCE_INVALID","Kaynak kimliği ve para birimi gerekli."),400);
@@ -160,11 +180,10 @@ export function registerCompanyContactAuthorityRoutes(app:Hono<Env>){
   const input=sourceInput(b),token=text(b.token),day=text(b.issueDate),today=new Date().toLocaleDateString("sv-SE",{timeZone:"Europe/Istanbul"});
   if(Object.keys(b).length!==keys.length||keys.some(k=>!Object.prototype.hasOwnProperty.call(b,k))||!input||b.confirmed!==true||!/^[a-f0-9]{64}$/.test(token)||!["TEMELFATURA","TICARIFATURA"].includes(text(b.scenario))||day!==today)return c.json(err("PRICE_TRANSFER_INPUT","Yalnız bugünkü normal fatura taslağına açık fiyat aktarımı yapılabilir."),422);
   if(!await schemaReady(c))return c.json(err("PRICE_SCOPE_SCHEMA_REQUIRED","Kapsam onay şeması hazır değil."),503);
-  const result=await loadSource(c,a,input),source=result.source;
-  const rows=source&&result.candidates.length?await readReviews(c,a.tenant,result.candidates[0].sourceKey):[];
-  const candidate=reviewedSourceCandidate(result.candidates,rows,rows.length<=100);
-  if(!source||!candidate||candidate.token!==token||source.issueDate>day||!/^(?:0|[1-9]\d{0,6})\.\d{4}$/.test(candidate.price)||Number(candidate.price)<=0)return c.json(err("PRICE_TRANSFER_STALE","Güncel kapsam, kaynak veya müşteri fiyat onayı değişmiş."),409);
-  return c.json({ok:true,data:{mainCompanySlug:a.tenant,documentId:source.documentId,lineId:source.lineId,partyId:source.partyId,currency:source.currency,quantity:source.quantity,unit:source.unit,issueDate:day,scenario:b.scenario,token,pricePatch:{price:candidate.price},evidenceId:candidate.evidenceId,approvedAt:candidate.approvedAt,saveRequired:true,sendAllowed:false}});
+  const resolved=await resolveControlledSourcePrice(c,a.tenant,input,token,day,text(b.scenario));
+  if(!resolved)return c.json(err("PRICE_TRANSFER_STALE","Güncel kapsam, kaynak veya müşteri fiyat onayı değişmiş."),409);
+  const {source,candidate}=resolved;
+  return c.json({ok:true,data:{mainCompanySlug:a.tenant,documentId:source.documentId,lineId:source.lineId,partyId:source.partyId,currency:source.currency,quantity:source.quantity,unit:source.unit,issueDate:day,scenario:b.scenario,token,pricePatch:{price:candidate.price,approvedPriceToken:token},evidenceId:candidate.evidenceId,approvedAt:candidate.approvedAt,saveRequired:true,sendAllowed:false}});
  });
 
  app.get("/api/muhasebe/pricing/cases/:caseId/verbal-reviews",async c=>{
