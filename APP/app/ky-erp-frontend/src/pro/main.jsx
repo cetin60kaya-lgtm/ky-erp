@@ -52,7 +52,7 @@ function ModuleChooser({opened,onClose,allowed}){
  useEffect(()=>{
    const dialog=ref.current;
    if(!dialog)return;
-   if(opened&&!dialog.open)dialog.showModal();
+   if(opened&&!dialog.open){dialog.showModal();dialog.scrollTop=0;}
    if(!opened&&dialog.open)dialog.close();
  },[opened]);
  const groups=useMemo(()=>allowed.map(module=>({
@@ -146,7 +146,7 @@ function ProWorkspaceToolbar({allowed}){
  </nav>;
 }
 
-function ProDock({onSecurity,securityActive,securityPending,onCompanies,companiesActive,onHomeSelected,allowed}){
+function ProDock({onSecurity,securityActive,securityPending,onCompanies,companiesActive,onHomeSelected,allowed,homeActive}){
  const {user}=useAuth();
  const [menuOpen,setMenuOpen]=useState(false);
  const [currentPath,setCurrentPath]=useState(location.pathname);
@@ -168,16 +168,17 @@ function ProDock({onSecurity,securityActive,securityPending,onCompanies,companie
    if(module&&first)goModule(module.key,first[0]);
  },[allowed]);
  const security=onSecurity;
- const isAnalytic=/ozet|dashboard|rapor|analiz/i.test(currentPath);
+ const isAnalytic=!homeActive&&!securityActive&&!companiesActive&&/ozet|dashboard|rapor|analiz/i.test(currentPath);
+ const modulesActive=menuOpen||(!homeActive&&!securityActive&&!companiesActive&&!isAnalytic);
  return <>
    <header className="ky-pro-header"><div className="ky-pro-brand"><span className="ky-pro-mark">KY</span><div><strong>KY ERP <em>PRO</em></strong><small>{owner?"Sistem Sahibi · Tam Yönetim":String(user?.role||"").toUpperCase()==="COMPANY_ADMIN"?"Firma Sahibi · Kendi Firması":"Yetkili ERP Kullanıcısı"} · {PRO_REVISION}</small></div></div>
     <button type="button" className="ky-pro-header-action" onClick={security}><ShieldCheck size={18}/>Güvenlik</button></header>
    <nav className="ky-pro-dock" aria-label="KY ERP PRO ana gezinmesi">
-     <button type="button" onClick={onHome}><House size={23}/><span>Ana Sayfa</span></button>
-     <button type="button" className={securityActive?"is-active":""} onClick={security}><ShieldCheck size={23}/><span>Güvenlik</span>{securityPending?<i className="ky-pro-security-wake" aria-label="Yeni güvenlik bildirimi">Yeni</i>:null}</button>
-     <button type="button" className="ky-pro-dock-main" onClick={()=>setMenuOpen(true)} aria-haspopup="dialog"><LayoutGrid size={24}/><span>Modüller</span></button>
-     <button type="button" className={isAnalytic?"is-active":""} onClick={onAnalysis}><ChartNoAxesCombined size={23}/><span>Analiz</span></button>
-     {owner?<button type="button" className={companiesActive?"is-active":""} onClick={onCompanies}><Building2 size={23}/><span>Firmalar</span></button>
+     <button type="button" className={homeActive?"is-active":""} aria-current={homeActive?"page":undefined} onClick={onHome}><House size={23}/><span>Ana Sayfa</span></button>
+     <button type="button" className={securityActive?"is-active":""} aria-current={securityActive?"page":undefined} onClick={security}><ShieldCheck size={23}/><span>Güvenlik</span>{securityPending?<i className="ky-pro-security-wake" aria-label="Yeni güvenlik bildirimi">Yeni</i>:null}</button>
+     <button type="button" className={`ky-pro-dock-main${modulesActive?" is-active":""}`} onClick={()=>setMenuOpen(true)} aria-haspopup="dialog" aria-expanded={menuOpen}><LayoutGrid size={24}/><span>Modüller</span></button>
+     <button type="button" className={isAnalytic?"is-active":""} aria-current={isAnalytic?"page":undefined} onClick={onAnalysis}><ChartNoAxesCombined size={23}/><span>Analiz</span></button>
+     {owner?<button type="button" className={companiesActive?"is-active":""} aria-current={companiesActive?"page":undefined} onClick={onCompanies}><Building2 size={23}/><span>Firmalar</span></button>
        :<button type="button" onClick={()=>setMenuOpen(true)}><UserRound size={23}/><span>Menü</span></button>}
    </nav>
    <ModuleChooser opened={menuOpen} onClose={()=>setMenuOpen(false)} allowed={allowed}/>
@@ -237,7 +238,7 @@ function ProApplicationContent(){
   <div className="ky-pro-content" hidden={securityOpen||companyOpen||!home}><ProHome allowed={allowed} onSecurity={openSecurity} onCompanies={openCompanies}/></div>
   {workspaceMounted?<div className="ky-pro-workspace-toolbar" hidden={securityOpen||companyOpen||home}><ProWorkspaceToolbar allowed={allowed}/></div>:null}
   {workspaceMounted?<div className="ky-pro-workspace-content" hidden={securityOpen||companyOpen||home}><Suspense fallback={<div className="ky-pro-loading"><strong>ERP modülleri yükleniyor...</strong></div>}><LazyWorkspace navigation={navigation}/></Suspense></div>:null}
-  <ProDock allowed={allowed} onSecurity={openSecurity} securityActive={securityOpen} securityPending={securityWakePending} onCompanies={openCompanies} companiesActive={companyOpen} onHomeSelected={()=>{setSecurityOpen(false);setCompanyOpen(false)}}/>
+  <ProDock allowed={allowed} homeActive={home&&!securityOpen&&!companyOpen} onSecurity={openSecurity} securityActive={securityOpen} securityPending={securityWakePending} onCompanies={openCompanies} companiesActive={companyOpen} onHomeSelected={()=>{setSecurityOpen(false);setCompanyOpen(false)}}/>
  </div>;
 }
 installAndroidRuntimeBridge();
