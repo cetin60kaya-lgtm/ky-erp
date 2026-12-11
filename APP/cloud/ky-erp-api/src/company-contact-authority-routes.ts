@@ -10,7 +10,7 @@ import {persistedPriceReferences} from "./pricing-persisted-reference.ts";
 import {loadModel360DocumentAudit} from "./model-360-identity";
 import {calculateInvoiceReview} from "./pricing-invoice-review.ts";
 import {summarizeInvoiceReviews,documentPaymentPlans} from "./pricing-invoice-reconciliation.ts";
-import {writtenAuthority} from "./pricing-written-decision.ts";
+import {writtenAuthority,writtenReceiptCurrencyValid} from "./pricing-written-decision.ts";
 type Env={Bindings:Cloudflare.Env;Variables:{requestId:string}};
 type Row=Record<string,unknown>;
 type Ctx=Context<Env>;
@@ -76,7 +76,7 @@ async function loadCaseReferences(c:Ctx,tenant:string,caseId:string,now:string){
       const roles=cache.get(key);
       let ok=false;try{ok=Boolean(canonical&&roles&&writtenAuthority({...receipt,customer_id:job.customer_id},roles,now)===receipt.authority_event_id);}catch{}
       const event=r.results.find(e=>e.id===receipt.id&&e.source_kind==="MAIL"&&e.evidence_digest===receipt.source_digest);
-      if(ok&&event&&event.authority_status==="CONFIRMED"&&event.outcome===receipt.outcome&&event.amount_scaled===receipt.amount_scaled)confirmed.add(text(receipt.id));
+      if(ok&&writtenReceiptCurrencyValid(receipt)&&event&&event.authority_status==="CONFIRMED"&&event.outcome===receipt.outcome&&event.amount_scaled===receipt.amount_scaled)confirmed.add(text(receipt.id));
       written.push({id:receipt.id,outcome:receipt.outcome,amount:receipt.amount_scaled,quantity:receipt.quantity,occurredAt:receipt.occurred_at,personId:receipt.customer_person_id,department:receipt.department_code,status:ok&&(receipt.outcome==="ASSIGNED_UNPRICED"||confirmed.has(text(receipt.id)))?"ROLE_REVIEW_CONFIRMED":"ROLE_REVIEW_REQUIRED"});
     }
   }

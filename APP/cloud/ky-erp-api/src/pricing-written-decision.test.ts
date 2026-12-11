@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {writtenDecisionScope,writtenAuthority} from "./pricing-written-decision.ts";
+import {writtenDecisionScope,writtenAuthority,writtenReceiptCurrencyValid} from "./pricing-written-decision.ts";
 import {selectPricingMailCell} from "./pricing-mail-candidate.ts";
 const job={id:"c",main_company_slug:"t",customer_id:"co",model_id:"m",variant_key:"EKRU",operation_key:"PRINT"};
 const draft={kind:"DRAFT",source_kind:"USER",main_company_slug:"t",case_id:"c",scope_key:JSON.stringify(["t","co","m","EKRU","PRINT","front","S1",2027,"PIECE","TRY","EXCLUDED",100,100]),currency:"TRY",unit:"PIECE",tax:"EXCLUDED",min_qty:100,max_qty:100,round_number:2,amount_scaled:"90000"};
@@ -11,3 +11,5 @@ test("wrong round or quantity, target and ambiguous money rejected",()=>{const c
 const source={main_company_slug:"t",customer_id:"co",customer_person_id:"p",department_code:"150",sender_email:"p@example.invalid",outcome:"PRICE_APPROVED",occurred_at:"2026-12-03T00:00:00Z"};
 const role={id:"r1",main_company_slug:"t",company_id:"co",contact_id:"p",department_code:"150",contact_email:"p@example.invalid",role:"PRICE_APPROVER",action:"GRANT",effective_at:"2026-12-01T00:00:00Z",recorded_at:"2026-12-01T00:00:00Z",verified_by:"u"};
 test("mail sender and dated exact role, including revocation",()=>{const now="2026-12-09T00:00:00Z";assert.equal(writtenAuthority(source,[role],now),"r1");assert.equal(writtenAuthority({...source,sender_email:"other@example.invalid"},[role],now),null);assert.equal(writtenAuthority({...source,outcome:"ASSIGNED_UNPRICED"},[role],now),null);assert.equal(writtenAuthority(source,[role,{...role,id:"r2",action:"REVOKE",effective_at:"2026-12-02T00:00:00Z"}],now),null);});
+
+test("explicit source TL cannot be reinterpreted as EUR; cached incompatible receipt also fails closed",()=>{const c=selectPricingMailCell(html("8,50 TL"),1,1,3),eur={...draft,currency:"EUR",scope_key:draft.scope_key.replace('"TRY"','"EUR"')};assert.equal(writtenDecisionScope(job,c,draft,"PRICE_APPROVED").amount,"85000");assert.throws(()=>writtenDecisionScope(job,c,eur,"PRICE_APPROVED"),/WRITTEN_CURRENCY_REVIEW/);const receipt={outcome:"PRICE_APPROVED",amount_scaled:"85000",scope_key:draft.scope_key,snapshot_json:JSON.stringify({candidate:c,scope:{currency:"TRY"}})};assert.equal(writtenReceiptCurrencyValid(receipt),true);assert.equal(writtenReceiptCurrencyValid({...receipt,scope_key:eur.scope_key,snapshot_json:JSON.stringify({candidate:c,scope:{currency:"EUR"}})}),false);assert.equal(writtenReceiptCurrencyValid({...receipt,snapshot_json:"{}"}),false)});

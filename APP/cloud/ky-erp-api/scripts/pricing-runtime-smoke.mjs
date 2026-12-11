@@ -7,7 +7,7 @@ import {fileURLToPath} from "node:url";
 import {randomUUID} from "node:crypto";
 import {hash} from "bcryptjs";
 import assert from "node:assert/strict";
-import {incomingReviewedSourceBrowseSql} from "../src/e-belge-source-reservation.ts";
+import {incomingReviewedSourceBrowseSql,sourceReservationGuard} from "../src/e-belge-source-reservation.ts";
 const root=fileURLToPath(new URL("../",import.meta.url));
 const cli=join(root,"node_modules/wrangler/bin/wrangler.js"),config="wrangler.production-local.jsonc",database="ky-erp-production-local";
 const dir=mkdtempSync(join(tmpdir(),"ky-pricing-local-")),port=8791,base=`http://127.0.0.1:${port}`;
@@ -153,6 +153,9 @@ try{
  const sourceRows=expect(await request(browseRole("incoming-new-work"),token),200,"approved dual source browse").data.items;assert.equal(sourceRows.length,1);assert.equal(sourceRows[0].internalRemaining,100);
  const workId="00000000-0000-4000-8000-000000000011";
  const workPayload={issueDate:today,partyId:"c1",scenario:"TEMELIRSALIYE",currency:"TRY",dispatchDate:today,dispatchTime:"10:00",deliveryAddress:"Synthetic address",driver:"Synthetic driver",plate:"TEST",lines:[{sourceDocumentId:"incoming-new-work",sourceLineId:"new-work-line",description:"Synthetic new work",unit:"C62",quantity:"60"}]};
+ const testGuard=sourceReservationGuard(t,workId,"c1",JSON.stringify(workPayload),"DISPATCH",true);
+ let guardIndex=0;const compiledGuard=("SELECT 1 AS allowed WHERE 1=1"+testGuard.sql).replace(/\?/g,()=>quote(testGuard.args[guardIndex++]));
+ assert.equal(guardIndex,testGuard.args.length);sql(["--command",compiledGuard]);
  const workDraft=expect(await request(draftUrl,token,{mainCompanySlug:t,id:workId,kind:"DISPATCH",payload:workPayload}),201,"dual work internal draft").data.draft;assert.equal(workDraft.state,"DRAFT");
  expect(await request(draftUrl,token,{mainCompanySlug:t,id:"00000000-0000-4000-8000-000000000012",kind:"DISPATCH",payload:{...workPayload,lines:[{...workPayload.lines[0],quantity:"41"}]}}),409,"dual role cannot exceed reservation");
  const workSave=expect(await request("/api/e-belge/operator-drafts/"+workId+"?mainCompanySlug="+t,token,{mainCompanySlug:t,version:workDraft.version,action:"SAVE",payload:{...workPayload,lines:[{...workPayload.lines[0],quantity:"50"}]}},"PATCH"),200,"dual work draft edit").data.draft;assert.equal(workSave.payload.lines[0].quantity,"50.000");
