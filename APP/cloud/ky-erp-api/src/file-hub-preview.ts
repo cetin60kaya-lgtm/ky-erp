@@ -1,3 +1,5 @@
+import {smallPreviewExtensionAllowed,smallPreviewSizeAllowed} from "./file-hub-small-preview-policy.ts";
+import {verifiedDesignImageSignature} from "./desen-source-health-core.ts";
 // @ts-nocheck
 import type { Hono } from "hono";
 import { getAuthenticatedUser } from "./auth-cloud";
@@ -134,6 +136,10 @@ export function registerFileHubPreviewRoutes(app: Hono<AppEnv>) {
     // This fast path uses the already-verified document relation and exactly
     // the same viewer permissions checked above. Never rewrite the archive.
     const ext = upper(asset.extension);
+    const smallOnly=c.req.query("variant")==="small";
+    if(smallOnly && (!smallPreviewExtensionAllowed(ext)||upper(asset.status)!=="AVAILABLE")){
+      return c.json({ok:false,error:{code:"SMALL_PREVIEW_NOT_AVAILABLE",message:"Küçük görsel için doğrulanmış kaynak gerekli."}},404);
+    }
     if (["PDF","XML"].includes(ext)) {
       const originalLink = await c.env.DB.prepare(
         "SELECT 1 ok FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='DOCUMENT' LIMIT 1"
@@ -199,6 +205,13 @@ export function registerFileHubPreviewRoutes(app: Hono<AppEnv>) {
       } catch {
         // Sağlayıcı önizlemesi geçici erişilemiyorsa ana model kaydı ve dosya ilişkisi korunur.
       }
+    }
+    if(smallOnly){
+      if(!object||!smallPreviewSizeAllowed(object.size))return c.json({ok:false,error:{code:"SMALL_PREVIEW_PENDING",message:"Küçük görsel henüz hazır değil; orijinal yalnız detayda açılır."}},404);
+      const mime=text(object.httpMetadata?.contentType).split(";")[0].toLowerCase();
+      const bytes=new Uint8Array(await object.arrayBuffer());
+      if(!smallPreviewSizeAllowed(bytes.byteLength)||!verifiedDesignImageSignature(bytes,mime))return c.json({ok:false,error:{code:"SMALL_PREVIEW_INVALID",message:"Küçük görsel doğrulanamadı."}},404);
+      return new Response(bytes,{headers:{"content-type":mime,"cache-control":"private, no-store","x-content-type-options":"nosniff","etag":object.httpEtag}});
     }
     if (!object && upper(asset.source_type)==="CLOUD_API" && ["JPG","JPEG","PNG","WEBP"].includes(ext)) {
       try {
