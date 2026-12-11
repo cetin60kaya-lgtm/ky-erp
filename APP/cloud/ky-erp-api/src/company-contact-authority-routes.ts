@@ -1,4 +1,4 @@
-import {sourceScopeKeys,reviewedSourceCandidate,insertScopeReviewSql,type ScopeSource,type ScopeCandidate} from "./pricing-source-scope-review.ts";
+import {sourceScopeKeys,reviewedSourceCandidate,selectControlledSourcePrice,insertScopeReviewSql,type ScopeSource,type ScopeCandidate} from "./pricing-source-scope-review.ts";
 import {reviewDraftPriceCandidates} from "./pricing-draft-reference-adapter.ts";
 import type {Hono,Context} from "hono";
 import {getAuthenticatedUser} from "./auth-cloud";
@@ -128,9 +128,7 @@ export async function resolveControlledSourcePrice(c:Ctx,tenant:string,input:Inp
  if(!/^\d{4}-\d{2}-\d{2}$/.test(day)||!Number.isFinite(Date.parse(day+"T00:00:00Z"))||new Date(day+"T00:00:00Z").toISOString().slice(0,10)!==day||day>today||!["TEMELFATURA","TICARIFATURA"].includes(scenario)||!await schemaReady(c))return null;
  const result=await loadSource(c,{tenant},input),source=result.source;
  const rows=source&&result.candidates.length?await readReviews(c,tenant,result.candidates[0].sourceKey):[];
- const candidate=reviewedSourceCandidate(result.candidates,rows,rows.length<=100);
- if(!source||!candidate||candidate.token!==token||source.issueDate>day||new Date(candidate.approvedAt).toLocaleDateString("sv-SE",{timeZone:"Europe/Istanbul"})>day||!/^(?:0|[1-9]\d{0,6})\.\d{4}$/.test(candidate.price)||Number(candidate.price)<=0)return null;
- return {source,candidate};
+ return selectControlledSourcePrice(source,result.candidates,rows,token,day,scenario,today);
 }
 export async function verifyControlledDraftPrices(c:Ctx,tenant:string,data:ReturnType<typeof import("./e-belge-draft-core.ts").normalizeDraft>){
  const lines=data.lines.filter(l=>l.approvedPriceToken);

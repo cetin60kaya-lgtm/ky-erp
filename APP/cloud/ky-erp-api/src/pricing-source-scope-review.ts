@@ -33,3 +33,11 @@ export const insertScopeReviewSql=`INSERT INTO ebelge_source_price_scope_reviews
  AND NOT EXISTS(SELECT 1 FROM accounting_document_model_links y WHERE y.main_company_slug=x.main_company_slug AND y.document_id=x.document_id AND y.document_line_id=x.document_line_id AND (y.model_id IS NULL OR y.model_id<>x.model_id)))
  AND NOT EXISTS(SELECT 1 FROM ebelge_source_price_scope_reviews r WHERE r.main_company_slug=? AND r.source_key=? AND r.scope_key<>?)
  ON CONFLICT(main_company_slug,token) DO NOTHING`;
+
+// Price transfer and SAVE/CHECK share the same current scope/evidence decision.
+export function selectControlledSourcePrice<T extends ScopeCandidate & {token:string;scopeKey:string}>(source:ScopeSource|null,candidates:readonly T[],rows:readonly RecordRow[],token:string,day:string,scenario:string,today:string){
+ if(!source||!/^\d{4}-\d{2}-\d{2}$/.test(day)||!Number.isFinite(Date.parse(day+"T00:00:00Z"))||new Date(day+"T00:00:00Z").toISOString().slice(0,10)!==day||day>today||!["TEMELFATURA","TICARIFATURA"].includes(scenario)||source.issueDate>day)return null;
+ const candidate=reviewedSourceCandidate(candidates,rows,rows.length<=100);
+ if(!candidate||candidate.token!==token||!Number.isFinite(Date.parse(candidate.approvedAt))||new Date(candidate.approvedAt).toLocaleDateString("sv-SE",{timeZone:"Europe/Istanbul"})>day||!/^(?:0|[1-9]\d{0,6})\.\d{4}$/.test(candidate.price)||Number(candidate.price)<=0)return null;
+ return {source,candidate};
+}
