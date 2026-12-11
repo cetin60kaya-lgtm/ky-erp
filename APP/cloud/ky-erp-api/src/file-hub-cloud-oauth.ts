@@ -1,4 +1,4 @@
-import {hasDtfImageSuffix,assertLegacyDesignImageAllowed} from "./desen-dtf-image-hint.ts";
+import {hasDtfImageSuffix,assertLegacyDesignImageAllowed,resolveDtfImageModel} from "./desen-dtf-image-hint.ts";
 // @ts-nocheck
 import {DESIGN_PREVIEW_FOLDER,designPreviewName,type ReadyDrivePreview} from "./desen-drive-ready-preview.ts";
 import {pngCanvasInfo,psdSha256,PSD_PREVIEW_MAX_BYTES} from "./file-hub-psd-proof.ts";
@@ -450,8 +450,26 @@ async function syncCloudDesignBinding(c:Context<AppEnv>,slug:string,connectionId
      ORDER BY LENGTH(root_path) DESC`).bind(slug,connectionId).all<Row>();
   const binding=selectCloudModelBinding(result.results||[],relativePath,text(item.name));
   if(!binding)return null;
-  // Keep the provider asset indexed, but do not create/overwrite a model from an untyped DTF JPG.
-  if(upper(binding.purpose_code)==="MODEL_IMAGE"&&hasDtfImageSuffix(item.name))return null;
+  // An incoming DTF JPEG is a separate, unpublished evidence candidate on an
+  // exact existing customer model. Never let it enter the generic cover path.
+  if(upper(binding.purpose_code)==="MODEL_IMAGE"&&hasDtfImageSuffix(item.name)){
+    if(upper(binding.module_code)!=="DESEN"||provider!=="GOOGLE_DRIVE"||
+      text(item.mimeType).toLowerCase()!=="image/jpeg"||!(/^[a-f0-9]{64}$/i.test(text(item.sha256)))||!text(item.modifiedAt))return null;
+    const models=(await c.env.DB.prepare("SELECT id,model_name,model_code,company_id,customer_id,status,deleted_at FROM model_records WHERE main_company_slug=? AND deleted_at IS NULL LIMIT 10001").bind(slug).all<Row>()).results||[];
+    if(models.length>10000)return null;
+    const prior=(await c.env.DB.prepare("SELECT entity_id,relation_type,metadata FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='MODEL' LIMIT 2").bind(slug,fileAssetId).all<Row>()).results||[];
+    if(prior.length>1||prior.some(r=>r.relation_type!=="DTF_IMAGE"||["DETACHED","HISTORY"].includes(text(json(r.metadata).designRevision?.state))))return null;
+    const target=resolveDtfImageModel(models,item.name,prior[0]?.entity_id);
+    if(!target)return null;
+    const synced=await syncFileHubDesignModel(c,{slug,fileAssetId,modelName:target.modelName,canonicalModelId:target.id,companyId:target.companyId,purposeCode:"DTF_IMAGE",extension:upper(text(item.name).split(".").pop()),isDtf:true,
+      fileName:text(item.name),mimeType:text(item.mimeType),sizeBytes:Number(item.size||0),sha256:text(item.sha256),sourceModifiedAt:text(item.modifiedAt),createdAt:text(item.createdAt),
+      relativePath,providerType:provider,storageConnectionId:connectionId});
+    if(!synced?.modelId||synced.modelId!==target.id||synced.role!=="DTF_IMAGE")return null;
+    await insertCloudDesignRelation(c,slug,fileAssetId,target.id,"DTF_IMAGE",{moduleCode:"DESEN",purposeCode:"MODEL_IMAGE",relativePath,provider,isDtf:true,printTypeHint:"DTF",printTypeConfirmation:"REVIEW_REQUIRED",viewerPublished:0});
+    const readback=(await c.env.DB.prepare("SELECT entity_id,relation_type FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='MODEL' LIMIT 2").bind(slug,fileAssetId).all<Row>()).results||[];
+    if(readback.length!==1||readback[0].entity_id!==target.id||readback[0].relation_type!=="DTF_IMAGE")throw Error("DTF_IMAGE_LINK_UNVERIFIED");
+    return {...synced,matchedCount:1};
+  }
   const extension=upper(text(item.name).split(".").pop());
   const classified=classifyDesignSourcePath(binding,relativePath);
   const purposeCode=classified.isDtf && extension!=="PDF" ? "MODEL_SOURCE" : classified.purposeCode;
