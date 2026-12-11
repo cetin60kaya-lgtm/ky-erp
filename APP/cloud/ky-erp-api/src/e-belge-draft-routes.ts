@@ -382,8 +382,8 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
     c.header("Cache-Control","private, no-store");
     const row=await c.env.DB.prepare("SELECT "+select+" FROM accounting_document_drafts a WHERE a.main_company_slug=? AND a.id=? AND a.kind='DISPATCH' AND a.party_company_id=? AND EXISTS(SELECT 1 FROM accounting_documents d WHERE d.main_company_slug=a.main_company_slug AND d.id=? AND d.party_company_id=a.party_company_id AND d.direction='INCOMING' AND d.document_type='GELEN_IRSALIYE' AND d.deleted_at IS NULL)").bind(a.tenant,id,partyId,documentId).first<Row>();
     if(!row)return c.json(err("NOT_FOUND","Kaynakla ilişkili taslak bulunamadı."),404);
-    const draft=safeDraftListRow(row);
-    if(draft.unreadable||!("payload" in draft)||!["DRAFT","CHECKED"].includes(draft.state)||draft.version!==version||draft.payload?.partyId!==partyId||draft.payload?.scenario!=="TEMELIRSALIYE"||!draft.payload?.lines.some((l:Row)=>l.sourceDocumentId===documentId&&clean(l.sourceLineId)))return c.json(err("SOURCE_DRAFT_CHANGED","Taslak veya kaynak ilişkisi değişmiş. Kaynak kontrolünü yenileyin."),409);
+    const draft:Row=safeDraftListRow(row);
+    if(draft.unreadable||!Array.isArray(draft.payload?.lines)||!["DRAFT","CHECKED"].includes(draft.state)||draft.version!==version||draft.payload?.partyId!==partyId||draft.payload?.scenario!=="TEMELIRSALIYE"||!draft.payload?.lines.some((l:Row)=>l.sourceDocumentId===documentId&&clean(l.sourceLineId)))return c.json(err("SOURCE_DRAFT_CHANGED","Taslak veya kaynak ilişkisi değişmiş. Kaynak kontrolünü yenileyin."),409);
     return c.json({ok:true,data:{mainCompanySlug:a.tenant,documentId,partyId,draft}});
   });
   app.get("/api/e-belge/operator-dispatch-sources",async c=>{
