@@ -1,7 +1,7 @@
 // @ts-nocheck
 import type { Hono } from "hono";
 import { getAuthenticatedUser } from "./auth-cloud";
-import { ensureCloudModelImagePreview, readFileHubAssetForMail, readVerifiedCloudDesignImage } from "./file-hub-cloud-oauth";
+import { ensureCloudModelImagePreview, readFileHubAssetForMail, readVerifiedCloudDesignImage, readOrBuildDesenSmallImage } from "./file-hub-cloud-oauth";
 import {parsePsdProof,psdMetadata,fullCanvasKey} from "./file-hub-psd-proof.ts";
 
 type Bindings = Cloudflare.Env;
@@ -134,6 +134,16 @@ export function registerFileHubPreviewRoutes(app: Hono<AppEnv>) {
     // This fast path uses the already-verified document relation and exactly
     // the same viewer permissions checked above. Never rewrite the archive.
     const ext = upper(asset.extension);
+    // Google cloud covers use the bounded D1 index. Agent/local sources keep
+    // their existing private R2 previews (never a provider original download).
+    const smallOnly=c.req.query("variant")==="small";
+    if(smallOnly&&(!["JPG","JPEG","PNG","WEBP"].includes(ext)||upper(asset.status)!=="AVAILABLE"))return c.json({ok:false,error:{code:"SMALL_PREVIEW_NOT_AVAILABLE",message:"Küçük model görseli yok."}},404);
+    if(smallOnly&&upper(asset.source_type)==="CLOUD_API"){
+      try{const small=await readOrBuildDesenSmallImage(c,slug,id);
+        if(small)return new Response(small.bytes,{headers:{"content-type":small.mime,"cache-control":"private, no-store","x-content-type-options":"nosniff"}});
+      }catch{/* Do not substitute the original. */}
+      return c.json({ok:false,error:{code:"SMALL_PREVIEW_PENDING",message:"Küçük görsel henüz indekslenmedi."}},404);
+    }
     if (["PDF","XML"].includes(ext)) {
       const originalLink = await c.env.DB.prepare(
         "SELECT 1 ok FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='DOCUMENT' LIMIT 1"
@@ -182,6 +192,7 @@ export function registerFileHubPreviewRoutes(app: Hono<AppEnv>) {
         }
       }
     }
+
     let key = text(asset.preview_storage_key);
     let status = upper(asset.preview_status);
     let object = key && status==="READY" ? await c.env.FILES.get(key) : null;

@@ -1,7 +1,7 @@
 // KY ERP personel oz servis: firma-personel-cihaz anahtari IndexedDB'de tutulur.
 // Ozel anahtar disariya aktarilmaz; personel portal istegi sunucuda imza ve nonce ile dogrulanir.
 import { API_BASE, apiFetch } from "../utils/api";
-import {getStaffSession} from "../mobile/personnelSession";
+import {getStaffSession,saveStaffSession} from "../mobile/personnelSession";
 
 const API = String(API_BASE).replace(/\/+$/, "");
 function token() { return getStaffSession()?.token || ""; }
@@ -43,7 +43,24 @@ async function sha256Hex(value) {
   const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value));
   return Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,"0")).join("");
 }
-export async function personnelRequest(path,{method="GET",body,device,responseType="json",signal}={}) {
+let desenResume=null;
+async function resumeDesenSession(oldToken){
+  const current=getStaffSession(),user=current?.user;
+  if(!user?.id||!user?.mainCompanySlug||!String(user.username||"").endsWith("--desen"))return false;
+  if(current.token!==oldToken)return true;
+  if(desenResume)return desenResume;
+  desenResume=(async()=>{
+    const local=await trustedPersonnelDevice({companySlug:user.mainCompanySlug,userId:user.id});if(!local?.deviceId||!local.privateKey)return false;
+    const result=await personnelRequest("employee-portal/design-viewer/resume",{method:"POST",body:{},device:local,allowResume:false});
+    const after=getStaffSession();
+    if(!after||after.user?.id!==user.id||after.user?.mainCompanySlug!==user.mainCompanySlug)return false;
+    if(after.token!==oldToken)return true;
+    if(!result?.token||result.user?.id!==user.id||result.user?.mainCompanySlug!==user.mainCompanySlug)return false;
+    saveStaffSession(result.token,result.user);return true;
+  })().catch(e=>{if(e?.status===401||e?.status===403)return Boolean(getStaffSession()?.token&&getStaffSession()?.token!==oldToken);throw e;}).finally(()=>{desenResume=null;});
+  return desenResume;
+}
+export async function personnelRequest(path,{method="GET",body,device,responseType="json",signal,allowResume=true}={}) {
   const clean=path.replace(/^\/+/, "");
   let url=API+"/"+clean;const pathname="/api/"+clean;
   if(clean==="employee-portal/account"){
@@ -51,7 +68,8 @@ export async function personnelRequest(path,{method="GET",body,device,responseTy
     if(user?.id&&user?.mainCompanySlug){const local=await trustedPersonnelDevice({companySlug:user.mainCompanySlug,userId:user.id});if(local?.deviceId)url+="?deviceId="+encodeURIComponent(local.deviceId);}
   }
   const raw=body===undefined?"":JSON.stringify(body);
-  const headers={"Authorization":"Bearer "+token(),"Content-Type":"application/json"};
+  const requestToken=token();
+  const headers={"Authorization":"Bearer "+requestToken,"Content-Type":"application/json"};
   if(device) {
     const timestamp=String(Date.now()),nonce=bytes64url(crypto.getRandomValues(new Uint8Array(24)));
     const bodyHash=await sha256Hex(raw);
@@ -66,6 +84,7 @@ export async function personnelRequest(path,{method="GET",body,device,responseTy
   const timer=setTimeout(()=>{timedOut=true;controller.abort();},limit);
   try{
     const response=await fetch(url,{method,headers,cache:"no-store",signal:controller.signal,...(body!==undefined?{body:raw}:{})});
+    if(response.status===401&&allowResume&&!signal?.aborted&&clean!=="employee-portal/design-viewer/resume"&&(clean==="employee-portal/account"||clean.startsWith("employee-portal/design-viewer/"))&&await resumeDesenSession(requestToken))return personnelRequest(path,{method,body,device,responseType,signal,allowResume:false});
     if(response.ok&&responseType==="blob")return await response.blob();
     const payload=await response.json().catch(error=>{if(controller.signal.aborted)throw error;return {ok:false,error:{message:"Sunucu yanıtı okunamadı."}};});
     if(!response.ok||payload.ok===false)throw Object.assign(new Error(payload?.error?.message||"İşlem başarısız."),{status:response.status,code:payload?.error?.code,requestId:response.headers.get("X-Request-Id")||""});

@@ -1,0 +1,2 @@
+import test from "node:test";import assert from "node:assert/strict";import {readFileSync} from "node:fs";
+test("DESEN index drives suggestions; catalogue never downloads original images and transient failures keep approval",()=>{const s=readFileSync(new URL("DesignViewer.jsx",import.meta.url),"utf8");assert.match(s,/indexOnly:true/);assert.match(s,/kd-suggestions/);assert.match(s,/prefix\(item.modelId\)\+"\/thumbnail\//);assert.doesNotMatch(s,/const focus=\(\)=>\{setAccessBlocked/);assert.match(s,/authorized\?60000:10000/);});
