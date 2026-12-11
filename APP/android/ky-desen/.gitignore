@@ -1,9 +1,0 @@
-.gradle/
-**/build/
-local.properties
-*.jks
-*.keystore
-*.p12
-*.apk
-*.aab
-signing.properties

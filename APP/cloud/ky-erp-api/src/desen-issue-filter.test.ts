@@ -1,7 +1,0 @@
-import test from "node:test";
-import assert from "node:assert/strict";
-import {matchesDesenIssue} from "./desen-issue-filter.ts";
-import {modelTechnicalEvidence} from "./desen-source-health-core.ts";
-test("archive is not live channel or AI backlog; missing image remains visible",()=>{const r={mainImage:{id:"a"},aiReviewStatus:"PENDING",technicalEvidence:{placement:"ARCHIVE_CLOSED",hasChannels:false}};assert.equal(matchesDesenIssue(r,"ARCHIVE"),true);assert.equal(matchesDesenIssue(r,"AI_PENDING"),false);assert.equal(matchesDesenIssue(r,"NO_CHANNELS"),false);assert.equal(matchesDesenIssue({...r,mainImage:null},"NO_IMAGE"),true);});
-test("pending and review queues are distinct",()=>{const r={mainImage:{id:"a"},aiReviewStatus:"REVIEW",technicalEvidence:{placement:"WAITING"}};assert.equal(matchesDesenIssue(r,"AI_PENDING"),false);assert.equal(matchesDesenIssue(r,"AI_REVIEW"),true);assert.equal(matchesDesenIssue(r,"TECH_WAITING"),true);assert.equal(matchesDesenIssue(r,"UNKNOWN"),false);});
-test("mixed archived and ready regions are not a closed archive or production-ready",()=>{const archive={placementStatus:"ARCHIVE_CLOSED",placementArchive:{policy:"2026_LEGACY",closedAt:"2026-12-05T00:00:00Z",technicalApproval:false}},ready={placementStatus:"READY",placementFileId:"p",moldType:"K_BOY",moldWidth:10,moldHeight:10};const r=modelTechnicalEvidence([archive,ready],[{id:"p",role:"PLACEMENT_PDF"}]);assert.equal(r.placement,"REVIEW");assert.equal(r.productionPrepared,false);});

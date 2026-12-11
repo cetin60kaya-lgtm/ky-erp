@@ -1,0 +1,212 @@
+{
+  "repository": "cetin60kaya-lgtm/ky-erp",
+  "created": "2026-12-11",
+  "purpose": "Kapatılmış ve birleştirilmemiş eski dalların kayıpsız arşivi; production dalına birleştirilmez.",
+  "restore": "Orijinal dalı listedeki SHA üzerinden yeniden oluştur.",
+  "production": "cf087cb8350d526dfe56a4adf7718a9db304f416",
+  "entries": [
+    {
+      "name": "agent/cloudflare-online-v1",
+      "sha": "9886df0418cd4a02bc4c3b58087e47e0b62a9d67",
+      "pr": 14,
+      "closed": "2026-09-02T20:20:20Z",
+      "updated": "2026-09-02T20:20:21Z"
+    },
+    {
+      "name": "agent/uretim-ci-validation",
+      "sha": "cec3809ee0da63c0efcddbd9eda90671b296347b",
+      "pr": 10,
+      "closed": "2026-09-02T20:20:10Z",
+      "updated": "2026-09-02T20:20:10Z"
+    },
+    {
+      "name": "agent/uretim-tek-merkez",
+      "sha": "ca8e7f79570fc70e2fdd737853f085948fce9e70",
+      "pr": 9,
+      "closed": "2026-09-02T20:20:15Z",
+      "updated": "2026-09-02T20:20:15Z"
+    },
+    {
+      "name": "codex/admin-billing-pdks-revamp-20260903",
+      "sha": "8094bb5152f3c2ffda4bb9ebd3f30a0720fbacff",
+      "pr": 51,
+      "closed": "2026-09-03T03:01:01Z",
+      "updated": "2026-09-03T03:01:01Z"
+    },
+    {
+      "name": "codex/cloudflare-pro-security-rollout-20260906",
+      "sha": "0c512b1b600ce1aed49b0888131c37f3c7842a35",
+      "pr": 76,
+      "closed": "2026-09-06T08:02:52Z",
+      "updated": "2026-09-06T08:02:52Z"
+    },
+    {
+      "name": "codex/desktop-dual-product-final-20260906",
+      "sha": "22130c0bef641213aa2df1ca210b5039ba60a57a",
+      "pr": 85,
+      "closed": "2026-09-06T07:59:29Z",
+      "updated": "2026-09-06T07:59:29Z"
+    },
+    {
+      "name": "codex/desktop-dual-product-sync-20260906",
+      "sha": "089c7a31a72a592090156f87426de94919f761ef",
+      "pr": 95,
+      "closed": "2026-09-06T07:59:27Z",
+      "updated": "2026-09-06T07:59:27Z"
+    },
+    {
+      "name": "codex/e-belge-ci-run",
+      "sha": "5281b11d27f0e2e35eadcff1c917fdfc9d807e37",
+      "pr": 54,
+      "closed": "2026-09-06T08:03:04Z",
+      "updated": "2026-09-06T08:03:04Z"
+    },
+    {
+      "name": "codex/e-belge-merkezi-v1",
+      "sha": "267a2b3544960f311a746b36105f23d18056f079",
+      "pr": 53,
+      "closed": "2026-09-06T08:03:07Z",
+      "updated": "2026-09-06T08:03:07Z"
+    },
+    {
+      "name": "codex/filehub-oauth-secret-order-hotfix-20260904",
+      "sha": "aa1adbb945bfb83c3c74cb4d0fbad8bfd0e9433f",
+      "pr": 71,
+      "closed": "2026-09-06T08:02:54Z",
+      "updated": "2026-09-06T08:02:54Z"
+    },
+    {
+      "name": "codex/hakan-operasyon-bridge-20260904",
+      "sha": "eb895a458ae9fccabe4b086e463ea4c47adfcbf0",
+      "pr": 64,
+      "closed": "2026-09-06T08:57:37Z",
+      "updated": "2026-09-06T08:57:38Z"
+    },
+    {
+      "name": "codex/ik-pdks-ayrim-final-20260904",
+      "sha": "3397f4305bc41d2eb033d97a89e24477feb25d98",
+      "pr": 69,
+      "closed": "2026-09-06T08:02:57Z",
+      "updated": "2026-09-06T08:02:57Z"
+    },
+    {
+      "name": "codex/ky-erp-desktop-1-7-2-login-fix",
+      "sha": "076bf304f8408a319271af1c8ecbf9d7848fea68",
+      "pr": 59,
+      "closed": "2026-09-06T08:03:01Z",
+      "updated": "2026-09-06T08:03:01Z"
+    },
+    {
+      "name": "codex/ky-erp-desktop-final-20260903",
+      "sha": "c2ff95a63c9bbe0d88a046e1a1879053e81ddd00",
+      "pr": 56,
+      "closed": "2026-09-06T08:03:03Z",
+      "updated": "2026-09-06T08:03:03Z"
+    },
+    {
+      "name": "codex/muhasebe-fibe-quick-tab-20260906",
+      "sha": "d685669f674990e5a25c95b05568c63681b591a2",
+      "pr": 100,
+      "closed": "2026-09-06T07:59:22Z",
+      "updated": "2026-09-06T07:59:22Z"
+    },
+    {
+      "name": "codex/pdks-agent-sgk-independent-20260906",
+      "sha": "82331a7ef43c06e352c7fe81bfe4555fc583908c",
+      "pr": 97,
+      "closed": "2026-09-06T03:57:40Z",
+      "updated": "2026-09-06T03:57:40Z"
+    },
+    {
+      "name": "codex/pdks-agent-sgk-independent-current-20260906",
+      "sha": "bf800e209bd129d9e5ffef7f2934a9e91617f8da",
+      "pr": 101,
+      "closed": "2026-09-06T07:59:23Z",
+      "updated": "2026-09-06T07:59:23Z"
+    },
+    {
+      "name": "codex/pdks-agent-sgk-independent-sync-20260906",
+      "sha": "e0840ca0dc79de7f49260c4908806c497ebcd0d0",
+      "pr": 98,
+      "closed": "2026-09-06T04:08:20Z",
+      "updated": "2026-09-06T04:08:20Z"
+    },
+    {
+      "name": "codex/pdks-web-menu-compact-20260902",
+      "sha": "73d508fc4638c0662ab5c98b8d05ae4b753093cc",
+      "pr": 45,
+      "closed": "2026-09-02T19:53:36Z",
+      "updated": "2026-09-02T19:53:36Z"
+    },
+    {
+      "name": "codex/security-backup-code-admin-password-final-20260923",
+      "sha": "17e4837825e740f686117a925e53dd549fdb1e49",
+      "pr": 324,
+      "closed": "2026-09-23T11:32:59Z",
+      "updated": "2026-09-23T11:36:14Z"
+    },
+    {
+      "name": "codex/storage-cloud-oauth-ebbelge-nav-final-20260903",
+      "sha": "466b271891c232502697caa3cd147d334d6e1a56",
+      "pr": 60,
+      "closed": "2026-09-06T08:02:59Z",
+      "updated": "2026-09-06T08:02:59Z"
+    },
+    {
+      "name": "diag/cloudflare-worker-build-20260906",
+      "sha": "9db264da9038ec21e66ac407d564836cad881b06",
+      "pr": 121,
+      "closed": "2026-09-06T10:21:12Z",
+      "updated": "2026-09-06T10:21:12Z"
+    },
+    {
+      "name": "diag/cloudflare-worker-build-current-20260906",
+      "sha": "d0f1ed50fe43fcc51aebcd83b6e7f260b7c35df5",
+      "pr": 122,
+      "closed": "2026-09-06T10:21:14Z",
+      "updated": "2026-09-06T10:21:14Z"
+    },
+    {
+      "name": "feature/imalat-gercek-sol-menu-4-ekran-20261108",
+      "sha": "1ef32cada7865e59882fc1553a19fa2ab8bfc01c",
+      "pr": 527,
+      "closed": "2026-11-07T23:22:50Z",
+      "updated": "2026-11-07T23:22:59Z"
+    },
+    {
+      "name": "fix/android-all-sections-interaction-20260908",
+      "sha": "62b1aadff11fa4cf8f96c93b1478ede82b5af631",
+      "pr": 251,
+      "closed": "2026-09-08T18:19:01Z",
+      "updated": "2026-09-08T18:19:11Z"
+    },
+    {
+      "name": "fix/filehub-sync-automatic-progress-20261101",
+      "sha": "220f9bbe34f5d654ba7e75579a844b93f10404cf",
+      "pr": 507,
+      "closed": "2026-11-01T20:45:06Z",
+      "updated": "2026-11-01T20:45:07Z"
+    },
+    {
+      "name": "fix/ky-guvenlik-v410-stabilite-denetimi-20261026",
+      "sha": "d8d0459765977b608661332cff47e6f713718580",
+      "pr": 470,
+      "closed": "2026-10-26T00:13:08Z",
+      "updated": "2026-10-26T00:13:09Z"
+    },
+    {
+      "name": "fix/mail-center-production-final-20260906",
+      "sha": "49a41bbe8bb9b8456180e1f8630761bcf94f4e84",
+      "pr": 214,
+      "closed": "2026-09-08T16:58:45Z",
+      "updated": "2026-09-08T16:58:45Z"
+    },
+    {
+      "name": "ops/0046-accounting-canonical-20260906",
+      "sha": "ce3ce7246c95fdded3e233b7337b3a9d969b7f46",
+      "pr": 102,
+      "closed": "2026-09-06T07:59:25Z",
+      "updated": "2026-09-06T07:59:25Z"
+    }
+  ]
+}

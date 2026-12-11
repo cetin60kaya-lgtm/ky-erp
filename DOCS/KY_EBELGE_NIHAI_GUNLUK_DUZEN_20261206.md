@@ -1,3 +1,0 @@
-# 06.12.2026 — e-Belge günlük merkez son arayüz düzeni
-
-Dört belge türü ve tüm belgeler üstte görünür, durum seçimi bağımsızdır. Sunucu documentFamily parametresini allowlist ile doğrular ve sayfalama öncesi mevcut durum, tarih, arama ve tenant koşullarıyla birleştirir. Sayaçlar firma geneli ve dört ayrı belge türü içindir. Eski URL ve API filtreleri korunur. Seçili satırlar mevcut sayfanın doğrulanan kayıtlarından; tüm hazırları muhasebeleştir firma geneli, onayda kapsam açık. Gelen fatura çıktı kontrolü ve mevcut taslak pencereleri korunur. İstek kapsamı doğrulanmazsa önceki satırlar seçilemez. Mali kayıt/Drive şeması değiştirilmedi. Test, merge, yayın ve gerçek kullanıcı kabulü ayrı kanıt gerektirir.

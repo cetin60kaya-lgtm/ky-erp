@@ -1,9 +1,0 @@
-# KYERP — Muhasebe ve İşNet tek paket test kaydı (29.11.2026)
-
-Durum: feature branch, production merge/yayın yok. Temel production SHA 8a47b28b2d653036052ec5b296301da3321c8595. 
-
-Kod: 30 dakikalık İşNet otomatik arşiv handoff süresi dolduğunda UI REVIEW; geçerli bekleyen işin üzerine yeni sorgu atomik SQL engeli. Gerçek cihaz bağlantısı ile sorgu durumu ayrıldı; 31 gün aralık doğrulandı. İstanbul iş günü/ay sınırı rapor, cari, gider ve KDV ekranında; KDV tam takvim ayı, seçili karşı taraf alış/satış satırları, ana firmanın vergi yükümlülüğüyle karıştırılmıyor. Gecikmeli KDV ve rapor yanıtları korunuyor. Fatura raporları 500'er kayıt sayfalı ve 10.000 üst sınırda açık hata; kaynak kimliği/toplam/sayfalama tutarsızlığı reddediliyor. CSV formül koruması, yazdırma popup geri bildirimi. Ödeme günü gerçek takvim doğrulaması ve Istanbul varsayılanı. Yeni resmi gönderim, schema migration, finansal canlı yazma, Drive dosya değişikliği yok.
-
-İzole Node 22.16.0, test kaynağı Git blob SHA karşılaştırması: 34/34 PASS. 4 rapor güvenliği, 1 İşNet tarih aralığı, 6 Worker ofis read/manifest/lease, 1 arşiv hata kodu, 2 e-Belge taslak tutarı, 3 File Hub indeks gösterimi, 5 mail hesap hazır olma, 7 ödeme planı/defter gerçek SQLite, 5 cari bakiye denetimi. Kaynaklar izole kopya, gerçek production D1 değil. Tam repo npm ci/lint/typecheck/build çalıştırılmadı: konteyner GitHub ağ erişimi yok, Actions güncel bütçe doğrulanmadı. Yeni CI veya deploy başlatılmadı. Yeni production head ve diğer sohbet değişiklikleri birleştirme öncesi yeniden teyit edilmeli.
-
-Açık P0: gerçek yarım İşNet XML/PDF/ERP kabulü, güncel arşiv/ERP mutabakatı. Günlük otomatik sorgu planlayıcısı ayrı geliştirme ve gerçek kabul gerektiriyor. Resmi gönderim kilidi korunur. Canlı taslak, çoklu/kısmi irsaliye, cari/KDV/mali tutar, provider/OAuth ve PC/tablet/mobil tarayıcı testi yapılmadı. Mevcut kabul prosedürü ve canonical File Hub korunur.
