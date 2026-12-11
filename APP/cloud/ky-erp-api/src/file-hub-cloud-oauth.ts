@@ -1,3 +1,4 @@
+import {hasDtfImageSuffix,assertLegacyDesignImageAllowed} from "./desen-dtf-image-hint.ts";
 // @ts-nocheck
 import {DESIGN_PREVIEW_FOLDER,designPreviewName,type ReadyDrivePreview} from "./desen-drive-ready-preview.ts";
 import {pngCanvasInfo,psdSha256,PSD_PREVIEW_MAX_BYTES} from "./file-hub-psd-proof.ts";
@@ -449,6 +450,8 @@ async function syncCloudDesignBinding(c:Context<AppEnv>,slug:string,connectionId
      ORDER BY LENGTH(root_path) DESC`).bind(slug,connectionId).all<Row>();
   const binding=selectCloudModelBinding(result.results||[],relativePath,text(item.name));
   if(!binding)return null;
+  // Keep the provider asset indexed, but do not create/overwrite a model from an untyped DTF JPG.
+  if(upper(binding.purpose_code)==="MODEL_IMAGE"&&hasDtfImageSuffix(item.name))return null;
   const extension=upper(text(item.name).split(".").pop());
   const classified=classifyDesignSourcePath(binding,relativePath);
   const purposeCode=classified.isDtf && extension!=="PDF" ? "MODEL_SOURCE" : classified.purposeCode;
@@ -545,6 +548,7 @@ export async function indexStd02DriveFile(c:Context<AppEnv>,slug:string,input:Ro
   if(!binding||upper(binding.purpose_code)!==purposeCode||!sourceBinding||upper(sourceBinding.purpose_code)!=="MODEL_SOURCE")throw fail("DESEN_BINDING_MISMATCH");
   const extension=upper(text(meta.name).split(".").pop());
   if(purposeCode==="MODEL_IMAGE"){
+    assertLegacyDesignImageAllowed(meta.name);
     if(!["JPG","JPEG","PNG","WEBP"].includes(extension)||!["image/jpeg","image/png","image/webp"].includes(text(meta.mimeType)))throw fail("CARD_IMAGE_INVALID");
   }else if(purposeCode==="MODEL_SOURCE" && !(base===modelFolder||base.startsWith(modelFolder+"/")))throw fail("MODEL_FOLDER_FILE_MISMATCH");
   const oldLinks=await c.env.DB.prepare("SELECT DISTINCT r.entity_id FROM file_hub_locations l JOIN file_hub_relations r ON r.file_asset_id=l.file_asset_id AND r.main_company_slug=l.main_company_slug WHERE l.main_company_slug=? AND l.storage_connection_id=? AND l.provider_file_id=? AND r.entity_type='MODEL'").bind(slug,connectionId,fileId).all<Row>();
