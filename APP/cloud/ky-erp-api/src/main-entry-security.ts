@@ -1,7 +1,7 @@
 // @ts-nocheck
 import { handleMailLiveIngress } from "./mail-live-ingress.ts";
 import { consumeMailLiveQueue, mailLiveRuntimeConfigured } from "./mail-live-engine.ts";
-import { renewDueMailLiveSubscriptions } from "./mail-live-subscriptions.ts";
+import { renewDueMailLiveSubscriptions, setupMailLiveSubscription } from "./mail-live-subscriptions.ts";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import base from "./main-entry-mail";
@@ -107,6 +107,19 @@ security.use("/api/security-center/*", async (c, next) => {
   return next();
 });
 
+// Explicit owner-device setup only; this route never grants account scope.
+security.post("/api/security-center/mail-live/setup",async c=>{
+  if(c.env.MAIL_LIVE_SETUP_ENABLED!=="1"||!mailLiveRuntimeConfigured(c.env))return c.json({ok:false,error:{code:"LIVE_SETUP_DISABLED",message:"Mail Live kurulum kapısı kapalı."}},503);
+  const gate=await requireOwnerSecurityApp(c);if(!gate.ok)return gate.response;
+  const body=await c.req.json().catch(()=>null);
+  if(!body||typeof body!=="object"||body.confirmation!=="APPROVED_ACCOUNT_LIVE_SUBSCRIPTION"||typeof body.mainCompanySlug!=="string"||typeof body.accountId!=="string"||typeof body.accountLabel!=="string"||body.mainCompanySlug.length>128||body.accountId.length>128)return c.json({ok:false,error:{code:"LIVE_SETUP_INPUT_INVALID",message:"Firma, hesap ve açık kurulum onayı gereklidir."}},422);
+  try{
+    const result=await setupMailLiveSubscription(c.env,body.mainCompanySlug,body.accountId,body.accountLabel,loadMailLiveProvider);
+    return c.json({ok:true,data:result},201);
+  }catch{
+    return c.json({ok:false,error:{code:"LIVE_SETUP_REVIEW",message:"Kurulum doğrulanamadı. Abonelik kaydını inceleyin; otomatik tekrar oluşturulmadı."}},409);
+  }
+});
 registerSecurityCenterRoutes(security);
 registerSecurityCenterLoginRoutes(security);
 security.onError((error, c) => {

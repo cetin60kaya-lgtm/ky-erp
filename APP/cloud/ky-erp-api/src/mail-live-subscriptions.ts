@@ -86,13 +86,19 @@ export async function renewDueMailLiveSubscriptions(env:MailLiveWorkerEnv,load:P
     expiry=(await renewGraphSubscription(identity,request,row.external_id,clock())).expiresAt;
    }
    const end=stamp(clock());
-   const guard=`EXISTS(SELECT 1 FROM mail_live_processing_state p JOIN mail_accounts a ON a.main_company_slug=p.main_company_slug AND a.id=p.account_id WHERE p.subscription_id=mail_live_subscriptions.id AND p.lease_id=? AND p.lease_until>? AND a.provider_account_id=mail_live_subscriptions.provider_account_id AND LOWER(a.email_address)=mail_live_subscriptions.mailbox_key AND ${allowed})`;
-   const update=await db.prepare(`UPDATE mail_live_subscriptions SET expires_at=? WHERE id=? AND state='ACTIVE' AND expires_at=? AND ${guard}`).bind(expiry,row.subscription_id,row.expires_at,lease,end).run();
-   if(changed(update)!==1)throw Error("LIVE_RENEW_LEASE_LOST");
+   const guard=`EXISTS(SELECT 1 FROM mail_live_processing_state p JOIN mail_accounts a ON a.main_company_slug=p.main_company_slug AND a.id=p.account_id WHERE p.subscription_id=mail_live_subscriptions.id AND p.lease_id=? AND p.lease_until>? AND a.provider_account_id=mail_live_subscriptions.provider_account_id AND LOWER(a.email_address)=mail_live_subscriptions.mailbox_key AND a.provider_type=CASE mail_live_subscriptions.provider WHEN 'GMAIL' THEN 'GMAIL' ELSE 'MICROSOFT_365' END AND ${allowed})`;
+   const operations=[db.prepare(`UPDATE mail_live_subscriptions SET expires_at=? WHERE id=? AND state='ACTIVE' AND expires_at=? AND ${guard}`).bind(expiry,row.subscription_id,row.expires_at,lease,end)];
+   let wakeId="";
    if(history){
-    const wakeId=await sha(JSON.stringify([row.subscription_id,"HISTORY",history]));
-    await db.prepare(`INSERT INTO mail_live_provider_wakes(wake_id,subscription_id,main_company_slug,account_id,provider,resource_key,kind,received_at)
-     SELECT ?,id,main_company_slug,account_id,provider,?,'HISTORY',? FROM mail_live_subscriptions WHERE id=? AND state='ACTIVE' AND ${guard} ON CONFLICT(wake_id) DO NOTHING`).bind(wakeId,history,end,row.subscription_id,lease,end).run();
+    wakeId=await sha(JSON.stringify([row.subscription_id,"HISTORY",history]));
+    operations.push(db.prepare(`INSERT INTO mail_live_provider_wakes(wake_id,subscription_id,main_company_slug,account_id,provider,resource_key,kind,received_at)
+     SELECT ?,id,main_company_slug,account_id,provider,?,'HISTORY',? FROM mail_live_subscriptions WHERE id=? AND state='ACTIVE' AND expires_at=? AND ${guard} ON CONFLICT(wake_id) DO NOTHING`).bind(wakeId,history,end,row.subscription_id,expiry,lease,end));
+   }
+   const committed=await db.batch(operations);
+   if(changed(committed[0])!==1)throw Error("LIVE_RENEW_LEASE_LOST");
+   if(wakeId){
+    const persisted=await db.prepare("SELECT wake_id FROM mail_live_provider_wakes WHERE wake_id=? AND subscription_id=?").bind(wakeId,row.subscription_id).first<Row>();
+    if(!persisted)throw Error("LIVE_RENEW_WAKE_NOT_PERSISTED");
     await env.MAIL_LIVE_WAKE_QUEUE!.send({wakeId});
    }
    await db.prepare("UPDATE mail_live_processing_state SET lease_id=NULL,lease_until=NULL,last_error='' WHERE subscription_id=? AND lease_id=?").bind(row.subscription_id,lease).run();

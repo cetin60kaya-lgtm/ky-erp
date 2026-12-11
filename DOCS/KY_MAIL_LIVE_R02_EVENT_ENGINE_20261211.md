@@ -1,0 +1,20 @@
+# KYERP Mail Live R02 — Olay motoru ve kabul kapıları (11.12.2026)
+
+R01 #882 production 79e6ed463627dbee39fadc55d4f87e2edb802c9d korunur. R02 mevcut mail adaptörlerine eklenen tek provider-agnostic motor. Yeni posta tarama cron'u yok; mevcut iş cron'u, DESEN, fiyat, evrak ve File Hub işleyişi korunur. Yalnız mevcut cron'da, flag açılırsa süresi yaklaşan abonelik yenilenir. Bu işlem Inbox taramaz.
+
+## Gerçek kod
+- Gmail watch + ayrı History cursor, yalnız messagesAdded, 20 mesajlık tam history-record partileri, kalıcı continuation, gap REVIEW. Microsoft kişisel OAuth hesabı, mailbox-wide created + immutable id, gerçek Inbox/metadata ve eski teslim kontrolü. Graph canlı negatif kabulü olmadan yeni teslimi otomatik kabul etmez.
+- Authenticated webhook -> durable wake -> Cloudflare Queue -> scope/account/identity + lease -> atomic D1 outbox/cursor. Kuyruk tekrarları ve out-of-order wake dedup. Lifecycle olayları REVIEW, otomatik yeniden kurulum yok.
+- İzinli ve bağlı kişisel sağlayıcı hesabı + açık MAIL_LIVE_DOT_NOTIFY scope + mevcut asıl owner imzalı cihazı + ayrı kurulum flag'i. Setup intent tekil; belirsiz provider POST sonucu REVIEW; mevcut credentials kasası tekrar kullanılır. Normal mail ekranı salt okunur sağlık.
+- 0065 migration yalnız eklemeli tablolar; üretime uygulanmadı. R01 schema sözleşmesiyle uyumlu yeni kurulum hedefi; önceden farklı manuel schema varsa pragma ile doğrula, CREATE IF NOT EXISTS eski eksik kolonları onarmaz.
+- UI gerçek abonelik, süresi, işleme zamanı, pending/review sayıları; provider kabulü ve Dot kabulü hâlâ false. Dot endpoint varsayılmadı. Dosya filtreleri/ortak File Hub mevcut R01'den korunur; Drive/OneDrive değişiklik webhook motoru bu revde tamamlanmadı.
+
+## Açmadan önce zorunlu
+1. Canonical CI + hedefli SQLite testleri. Canlı D1 yedeği ve ayrı migration onayı; 0065 tablo/kolon/indeks kontrolü.
+2. Mevcut Cloudflare hesabında yetkili queue ve dead-letter queue oluşturma/kota teyidi; canonical Worker config producer binding MAIL_LIVE_WAKE_QUEUE, queue ky-mail-live-wakes, consumer max_batch_size=1, retry/dlq; ayrı ödeme/plan değişikliği yok. Config bu dalda bilinçli olarak aktif edilmedi; kaynağı olmayan queue deploy'u kırmaz.
+3. Google Cloud Pub/Sub topic, authenticated push subscription, service-account email/subject/audience, Gmail API publish rolü; config MAIL_LIVE_GOOGLE_TOPIC / MAIL_LIVE_GOOGLE_SUBSCRIPTION ve mevcut JWT doğrulama ayarları. Microsoft Graph kişisel hesap grant mevcut; shared/delegated abonelik desteklenmez. Canlı abonelik oluşturma için hesap-specific scope/onay, owner cihazı ve setup gate. Hiçbir token/log mail içeriği repoya yazılmaz.
+4. MAIL_LIVE_INGRESS_ENABLED ve MAIL_LIVE_PROCESSOR_ENABLED ancak tüm kaynaklar doğrulanınca; MAIL_LIVE_SETUP_ENABLED ayrı onayla. Queue hata/lease testleri ve kurtarma; provider expiry/gap/review operasyonu. Graph gerçek yeni teslim, eski mail move, okundu/silindi, duplicate, diğer klasör ve hesap negatif kabulü; graph_delivery_accepted elle/otomatik kanıtsız açılmaz. Gmail test A önceki SMTP AS(130) engeli nedeniyle FAIL, Hotmail test B sağlayıcı posta teslimi 4 sn PASS; ikisi de webhook veya Dot kabulü değildir.
+5. Kişisel Dot için desteklenen gerçek olay alıcısı ve ACK hâlâ yok; platform event sources 404. Slack/Work job kabulü kişisel Dot'un uyandığının kanıtı değil. Outbox PENDING kaydı teslim değildir. Gerçek endpoint ve yetki kanıtlanınca mevcut teslim SQL protokolüne bağlanır. Mevcut görevler kapatılmaz; yeni periyodik mail taraması eklenmez.
+6. Canlı kaynak yayını, oturumlu UI, iki gerçek provider->Worker->D1->Dot ACK ve mevcut iş zinciri ayrı kapılardır. R02 kodu bu kapıları geçmiş sayılmaz.
+
+Resmi API: https://developers.google.com/workspace/gmail/api/guides/push ; https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.history/list ; https://learn.microsoft.com/en-us/graph/outlook-change-notifications-overview ; https://learn.microsoft.com/en-us/graph/outlook-immutable-id ; https://learn.microsoft.com/en-us/graph/change-notifications-lifecycle-events ; https://developers.cloudflare.com/queues/configuration/batching-retries/
