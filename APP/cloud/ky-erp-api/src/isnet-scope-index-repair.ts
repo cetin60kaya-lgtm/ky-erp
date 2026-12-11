@@ -7,7 +7,7 @@ import {officeFenceCondition,type OfficeFence} from "./isnet-office-coordinator.
 type DB=Cloudflare.Env["DB"];
 type Row=Record<string,any>;
 export type RepairSource=ScopeSource&{file:(id:string)=>Promise<Row>;bytes:(id:string,size:number)=>Promise<ArrayBuffer>};
-const EXACT_ROOT="MUHASEBE/e-Belgeler",PROOF_SCOPE="ISNET_EBELGE_ROOT_PROOF_V1",MAX_REPAIRS=100;
+const EXACT_ROOT="MUHASEBE/e-Belgeler",PROOF_SCOPE="ISNET_EBELGE_ROOT_PROOF_V1",MAX_REPAIRS=12000,INLINE_REPAIRS=100;
 const str=(x:unknown)=>String(x??"");
 const hex=(x:unknown,n:number)=>typeof x==="string"&&new RegExp("^[0-9a-f]{"+n+"}$","i").test(x);
 const sha=async(b:ArrayBuffer)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",b)),x=>x.toString(16).padStart(2,"0")).join("");
@@ -86,6 +86,11 @@ async function applyOne(db:DB,tenant:string,p:ScopeProof,source:RepairSource,ite
 // relation, move a Drive original, or silently mark the proof READY.
 export type ScopeRepairRequest={proofId:string;expectedMissingPdf?:number;expectedPathDiff?:number;resumeOnly?:boolean;lease?:OfficeFence};
 const sameItem=(a:ScopeCandidate,b:ScopeCandidate)=>a.kind===b.kind&&a.oldPath===b.oldPath&&JSON.stringify(a.node)===JSON.stringify(b.node);
+// Compact fingerprints retain the exact approved identity and old/new paths.
+export async function scopeRepairCandidateKey(x:ScopeCandidate){
+ const bytes=new TextEncoder().encode(JSON.stringify([x.kind,x.node,x.oldPath??null]));
+ return sha(bytes.buffer as ArrayBuffer);
+}
 export async function repairScopeIndexStep(db:DB,tenant:string,sourceOrFactory:RepairSource|(()=>Promise<RepairSource>),input:ScopeRepairRequest){
  let record=await loadScopeRecord(db,tenant);
  if(!record)throw Error("DRIVE_SCOPE_NOT_READY");
@@ -105,12 +110,16 @@ export async function repairScopeIndexStep(db:DB,tenant:string,sourceOrFactory:R
   // D1 change may block the plan; it cannot expand it without a new proof.
   if(!Number.isSafeInteger(input.expectedMissingPdf)||!Number.isSafeInteger(input.expectedPathDiff)||input.expectedMissingPdf!==plan.diff.missingPdf||input.expectedPathDiff!==plan.diff.pathDiff||plan.candidates.length<1)throw Error("DRIVE_SCOPE_REPAIR_CONFIRM_REQUIRED");
   if(plan.candidates.length>MAX_REPAIRS)throw Error("DRIVE_SCOPE_LIMIT");
-  p.repair={id:crypto.randomUUID(),state:"ACTIVE",items:plan.candidates,authorizedAt:Date.now(),lastProgressAt:Date.now(),remaining:plan.candidates.length};
+  const compact=plan.candidates.length>INLINE_REPAIRS?await Promise.all(plan.candidates.map(scopeRepairCandidateKey)):undefined;
+  p.repair={id:crypto.randomUUID(),state:"ACTIVE",items:compact?[]:plan.candidates,...(compact?{approvedKeys:compact}:{}),authorizedAt:Date.now(),lastProgressAt:Date.now(),remaining:plan.candidates.length};
   if(!await replaceScopeRecord(db,tenant,record.data,p,record.updated_at))throw Error("DRIVE_SCOPE_REPAIR_RACE");
   record={data:JSON.stringify(p),updated_at:""};
  }
  if(!input.resumeOnly)return {scope:scopeView(p),remaining:plan.candidates.length,repaired:0};
-  if(plan.candidates.some(x=>!p.repair!.items.some(y=>sameItem(x,y))))throw Error("DRIVE_SCOPE_REPAIR_PLAN_CHANGED");
+  if(p.repair.approvedKeys){
+   const allowed=new Set(p.repair.approvedKeys),current=await Promise.all(plan.candidates.map(scopeRepairCandidateKey));
+   if(current.some(x=>!allowed.has(x)))throw Error("DRIVE_SCOPE_REPAIR_PLAN_CHANGED");
+  }else if(plan.candidates.some(x=>!p.repair!.items.some(y=>sameItem(x,y))))throw Error("DRIVE_SCOPE_REPAIR_PLAN_CHANGED");
   const item=plan.candidates[0];
   if(!item){
    // Only a brand-new complete traversal is allowed to establish READY.
