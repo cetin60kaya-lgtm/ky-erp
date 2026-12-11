@@ -1,3 +1,4 @@
+import {hasDtfImageSuffix,dtfImageNameCandidate,assertLegacyDesignImageAllowed} from "./desen-dtf-image-hint.ts";
 import {compactDesenModel} from "./desen-list-summary.ts";
 import {selectDesignCover,isDesignCover,latestDesignFile,technicalPreviewName,modelSourceCreation} from "./desen-cover-policy.ts";
 import {projectRevisionFiles,readRevisionRelations} from "./desen-model-file-revisions";
@@ -689,7 +690,8 @@ async function scanInbox(c: Context<AppEnv>, slug: string) {
         suggestedRole: inferRole(fileName),
         suggestedPrintAreaCode: area[0],
         suggestedPrintAreaName: area[1],
-        modelName: modelRoot(fileName),
+        modelName: dtfImageNameCandidate(fileName) || modelRoot(fileName),
+        printTypeHint: hasDtfImageSuffix(fileName) ? "DTF" : "UNKNOWN",
         status: previous?.status && previous.status !== "MISSING" ? previous.status : "READY",
         metadata: {
           ...(object.customMetadata || {}),
@@ -712,7 +714,8 @@ async function scanInbox(c: Context<AppEnv>, slug: string) {
 function inboxPayload(rows: Row[], folderPath: string) {
   const groupsMap = new Map<string, Row[]>();
   rows.forEach((row) => {
-    const key = normalize(row.modelName) || text(row.id);
+    const nameKey = normalize(row.modelName) || text(row.id);
+    const key = hasDtfImageSuffix(row.fileName) ? `DTF_REVIEW:${nameKey}` : nameKey;
     const current = groupsMap.get(key) || [];
     current.push(row);
     groupsMap.set(key, current);
@@ -720,7 +723,9 @@ function inboxPayload(rows: Row[], folderPath: string) {
   const groups = [...groupsMap.entries()].map(([key, files]) => {
     const roles = new Set(files.map((file) => file.suggestedRole));
     const statuses = new Set(files.map((file) => file.status));
-    const status = statuses.has("ERROR")
+    const status = files.some(file=>hasDtfImageSuffix(file.fileName))
+      ? "INCOMPLETE"
+      : statuses.has("ERROR")
       ? "ERROR"
       : roles.has("MODEL_IMAGE") && roles.has("CHANNEL_IMAGE")
         ? "READY"
@@ -799,10 +804,12 @@ function mergeModelFiles(currentFiles: Row[], incomingFiles: Row[]) {
 async function processInboxModel(c: Context<AppEnv>, body: Row, slug: string) {
   const modelName = text(body.modelName || body.modelCode);
   if (!modelName) throw new Error("Model adı zorunludur.");
-  const id = await resolveInboxModelId(c, body, slug);
   const queueIds = Array.isArray(body.queueIds) ? body.queueIds.map(text) : [];
   const inboxRows = await storeList(c, INBOX_SCOPE, slug);
   const selected = inboxRows.filter((row) => queueIds.includes(text(row.id)));
+  // Validate the actual stored names before resolving a model or moving any object.
+  for(const item of selected) assertLegacyDesignImageAllowed(item.fileName);
+  const id = await resolveInboxModelId(c, body, slug);
   const files: Row[] = [];
   for (const item of selected) {
     const targetKey = `desen/models/${slug}/${id}/${safeName(item.fileName)}`;
