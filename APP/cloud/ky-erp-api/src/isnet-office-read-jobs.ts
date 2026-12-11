@@ -136,7 +136,7 @@ export async function officeReadTick(db:DB,lease:OfficeFence,report:unknown,now=
 export async function resumePartialOfficeRead(db:DB,lease:OfficeFence,now=Date.now()){
  const tenant=lease.tenant,stored=await current(db,tenant);if(!stored)return null;
  const j=stored.job;
- if((await getOfficeAutomation(db,tenant)).startDate&&j.from<(await getOfficeAutomation(db,tenant)).startDate!)return null;
+ const {startDate}=await getOfficeAutomation(db,tenant);if(startDate&&j.from<startDate)return null;
  if(j.state!=="REVIEW_REQUIRED"||j.autoArchive===true||j.resumedAt||!j.companyVerified||j.error||now-j.updatedAt>2*60*60*1000||now<j.updatedAt)return null;
  const incomplete=j.counts.filter(c=>!c.complete);
  if(!incomplete.length||!j.counts.some(c=>c.complete)||incomplete.some(c=>!retryableOfficeReadError(c.error)||c.retryExhausted!==undefined))return null;
@@ -203,7 +203,7 @@ export async function saveOfficeAutomation(db:DB,tenant:string,input:Automation,
  const id=AUTO_SCOPE+":"+tenant,stamp=new Date(now).toISOString(),next={enabled:input.enabled,autoArchive:input.autoArchive,...(startDate?{startDate}:{})};
  // Changing the cutoff never interrupts a claimed write, active read, or recovery.
  const idle="NOT EXISTS(SELECT 1 FROM json_store j WHERE j.main_company_slug=? AND j.scope IN ('ISNET_OFFICE_READ_V1','ISNET_OFFICE_INTAKE_V1','ISNET_OFFICE_ARCHIVE_V1') AND (json_extract(j.data,'$.claim.id') IS NOT NULL OR (json_extract(j.data,'$.state') IN ('QUEUED','RUNNING') AND json_extract(j.data,'$.expiresAt')>?) OR json_extract(j.data,'$.recovery.state') IN ('QUEUED','RUNNING')))";
- const result=await db.prepare("INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) SELECT ?,?,?,?,?,? WHERE "+(changedBoundary?idle:"1=1")+" ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE scope=excluded.scope AND main_company_slug=excluded.main_company_slug").bind(id,AUTO_SCOPE,tenant,id,JSON.stringify(next),stamp,stamp,...(changedBoundary?[tenant,now]:[])).run();
+ const result=await db.prepare("INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) SELECT ?,?,?,?,?,?,? WHERE "+(changedBoundary?idle:"1=1")+" ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE scope=excluded.scope AND main_company_slug=excluded.main_company_slug AND COALESCE(json_extract(data,'$.startDate'),'')=?").bind(id,AUTO_SCOPE,tenant,id,JSON.stringify(next),stamp,stamp,...(changedBoundary?[tenant,now]:[]),previous.startDate||"").run();
  if(Number(result.meta.changes)!==1)throw Error("AUTOMATION_START_BUSY");
  return await getOfficeAutomation(db,tenant);
 }
