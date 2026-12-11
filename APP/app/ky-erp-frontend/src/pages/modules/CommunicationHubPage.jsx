@@ -16,6 +16,7 @@ import {
   syncMailFolder,
 } from "../../services/mailApi";
 import "./CommunicationHubPage.css";
+import MailLiveWorkspace from "./MailLiveWorkspace.jsx";
 import MailTemplatesWorkspace from "./MailTemplatesWorkspace.jsx";
 import CommunicationFilesWorkspace from "./CommunicationFilesWorkspace.jsx";
 
@@ -311,7 +312,13 @@ function flattenFolders(rows) {
   return result;
 }
 
-export default function CommunicationHubPage({ activeTab, activeMainCompany, openModule }) {
+export default function CommunicationHubPage(props) {
+  const tenant=String(props.activeMainCompany?.slug||"no-company");
+  if (props.activeTab==="mail-live"||props.activeTab==="mail-dot-isler") return <MailLiveWorkspace key={tenant} {...props}/>;
+  return <CommunicationHubMailbox key={tenant} {...props}/>;
+}
+
+function CommunicationHubMailbox({ activeTab, activeMainCompany, openModule }) {
   const isMail = MAIL_TABS.has(activeTab);
   const [overview, setOverview] = useState(null);
   const [accounts, setAccounts] = useState([]);
