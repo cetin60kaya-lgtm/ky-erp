@@ -616,9 +616,10 @@ export function registerGoogleMailRoutes(app:any){
     };
     if(providerError)return fail(providerDescription||providerError,"GOOGLE_OAUTH_DENIED");
     if(!state||!code)return fail("OAuth state veya code eksik.");
-    const stateHash=await sha256Hex(state),row=await c.env.DB.prepare("SELECT s.*,a.email_address,a.account_type,a.approval_status,a.provider_type FROM mail_oauth_states s JOIN mail_accounts a ON a.id=s.account_id AND a.main_company_slug=s.main_company_slug WHERE s.state_hash=? LIMIT 1").bind(stateHash).first<AnyRow>();
+    const stateHash=await sha256Hex(state),row=await c.env.DB.prepare("SELECT s.*,a.email_address,a.account_type,a.approval_status,a.provider_type FROM mail_oauth_states s JOIN mail_accounts a ON a.id=s.account_id AND a.main_company_slug=s.main_company_slug WHERE s.state_hash=? AND s.provider_type=? AND a.provider_type=? LIMIT 1").bind(stateHash,"GMAIL","GMAIL").first<AnyRow>();
     if(!row||Date.parse(text(row.expires_at))<=Date.now())return fail("OAuth state geçersiz veya süresi dolmuş.","GOOGLE_OAUTH_STATE_INVALID");
-    await c.env.DB.prepare("DELETE FROM mail_oauth_states WHERE state_hash=?").bind(stateHash).run();
+    const consumed=await c.env.DB.prepare("DELETE FROM mail_oauth_states WHERE state_hash=? AND provider_type=? AND expires_at>?").bind(stateHash,"GMAIL",nowIso()).run();
+    if(Number(consumed.meta?.changes||0)!==1)return fail("OAuth state kullanılmış veya süresi dolmuş.","GOOGLE_OAUTH_STATE_INVALID");
     let stage="CODE_EXCHANGE";
     try{
       const verifier=await openMailCredential(c,{ciphertext:text(row.code_verifier_ciphertext),nonce:text(row.code_verifier_nonce)}),cfg=clientConfig(c);
