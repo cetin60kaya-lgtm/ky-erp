@@ -2,7 +2,7 @@
 // KY ERP: Firma + IK Aylik personeli + vasif + kriptografik cihaz yetkisi.
 // Bu modül bordro, maas, avans ve mesai verisini ASLA sorgulamaz/dondurmez.
 import { hash } from "bcryptjs";
-import {viewerProofConditionSql,viewerPublicationShaSql,viewerPublicationModifiedSql,viewerCatalogModelsSql,realModelScopeSql,viewerRealModelSql} from "./desen-viewer-catalog-scope.ts";
+import {viewerProofConditionSql,viewerPublicationShaSql,viewerPublicationModifiedSql,viewerCatalogModelsSql,realModelScopeSql,viewerCoverFileSql} from "./desen-viewer-catalog-scope.ts";
 import {readSmallImages} from "./desen-small-image-index.ts";
 import { getAuthenticatedUser,expiredDesenDeviceSession,renewExpiredDesenDeviceSession } from "./auth-cloud";
 import { calculateStatutoryAnnualLeave, calculateAnnualLeaveBalance } from "./ik-relational-cloud";
@@ -277,7 +277,7 @@ function registerDesignViewerRoutes(app:any){
       WHERE m.main_company_slug=? AND m.deleted_at IS NULL
         ${fastPage?"AND m.id IN (SELECT id FROM selected_models)":""}
         AND UPPER(COALESCE(m.status,'')) NOT IN ('ARCHIVE','ARCHIVED','CANCELLED','IPTAL')
-        AND ((r.relation_type='MODEL_IMAGE' AND UPPER(a.extension) IN ('JPG','JPEG','PNG','WEBP') AND ${viewerRealModelSql('a.file_name')} AND (m.image_url='/api/file-hub/files/'||a.id||'/preview' OR ${reviewedArchiveImageSql}))
+        AND ((r.relation_type='MODEL_IMAGE' AND UPPER(a.extension) IN ('JPG','JPEG','PNG','WEBP') AND ${viewerCoverFileSql('a.file_name')} AND (m.image_url='/api/file-hub/files/'||a.id||'/preview' OR ${reviewedArchiveImageSql}))
           OR (r.relation_type='PLACEMENT' AND UPPER(a.extension) IN ('PDF','AI','PSD','PSB','EPS'))
           OR (r.relation_type IN ('MODEL_SOURCE','OUTGOING_DESIGN','RIP_PDF') AND UPPER(a.extension) IN ('PDF','PSD','PSB','AI','EPS','TIF','TIFF','JPG','JPEG','PNG','WEBP')
             AND UPPER(a.file_name) NOT IN ('MODEL.JPG','MODEL.JPEG','MODEL.PNG','MODEL.WEBP')))

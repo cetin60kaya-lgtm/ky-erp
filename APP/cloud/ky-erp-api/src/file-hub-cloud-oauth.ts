@@ -2,7 +2,7 @@
 import {DESIGN_PREVIEW_FOLDER,designPreviewName,type ReadyDrivePreview} from "./desen-drive-ready-preview.ts";
 import {pngCanvasInfo,psdSha256,PSD_PREVIEW_MAX_BYTES} from "./file-hub-psd-proof.ts";
 import {currentSmallImageSource,readSmallImage,writeSmallImage,markSmallImageRetry,SMALL_IMAGE_LIMIT,SMALL_IMAGE_SCOPE} from "./desen-small-image-index.ts";
-import {viewerRealModelSql} from "./desen-viewer-catalog-scope.ts";
+import {viewerCoverFileSql} from "./desen-viewer-catalog-scope.ts";
 import {hasDtfImageSuffix} from "./desen-dtf-image-hint.ts";
 import {technicalPreviewName} from "./desen-cover-policy.ts";
 import {verifiedDesignImageSignature} from "./desen-source-health-core.ts";
@@ -862,7 +862,7 @@ async function warmDesenSmallImages(c:Context<AppEnv>,slug:string,connectionId:s
  JOIN model_records m ON m.id=r.entity_id AND m.main_company_slug=r.main_company_slug AND m.deleted_at IS NULL AND m.image_url='/api/file-hub/files/'||a.id||'/preview'
  LEFT JOIN json_store j ON j.scope=? AND j.main_company_slug=a.main_company_slug AND j.file_name=a.id
  WHERE a.main_company_slug=? AND l.storage_connection_id=? AND a.status='AVAILABLE' AND UPPER(a.extension) IN ('JPG','JPEG','PNG','WEBP')
- AND ${viewerRealModelSql("a.file_name")}
+ AND ${viewerCoverFileSql("a.file_name")}
  AND length(json_extract(CASE WHEN json_valid(a.metadata) THEN a.metadata ELSE '{}' END,'$.providerSha256'))=64
  AND (j.id IS NULL OR json_extract(j.data,'$.version')<>json_array(l.provider_file_id,l.provider_modified_at,json_extract(a.metadata,'$.providerSha256'),l.storage_connection_id)
  OR (json_extract(j.data,'$.base64') IS NULL AND COALESCE(json_extract(j.data,'$.retryAfter'),'')<=?))

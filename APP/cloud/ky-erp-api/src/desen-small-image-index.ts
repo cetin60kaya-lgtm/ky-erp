@@ -1,7 +1,7 @@
 import {hasDtfImageSuffix} from "./desen-dtf-image-hint.ts";
 import {verifiedDesignImageSignature} from "./desen-source-health-core.ts";
 import {selectCloudModelBinding} from "./file-hub-cloud-model-binding.ts";
-import {viewerRealModelSql} from "./desen-viewer-catalog-scope.ts";
+import {viewerCoverFileSql} from "./desen-viewer-catalog-scope.ts";
 export const SMALL_IMAGE_SCOPE="DESEN_SMALL_IMAGE_V1";
 export const SMALL_IMAGE_LIMIT=160000;
 const text=(x:unknown)=>String(x??"");
@@ -19,7 +19,7 @@ export function smallImageEncode(bytes:Uint8Array,mime:string,version:string){
 const sourceFrom=` FROM file_hub_assets a JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1
  JOIN file_hub_connections s ON s.id=l.storage_connection_id AND s.main_company_slug=l.main_company_slug AND s.is_active=1 AND s.provider_type='GOOGLE_DRIVE'`;
 const sourceWhere=` WHERE a.main_company_slug=? AND a.status='AVAILABLE' AND a.source_type='CLOUD_API'
- AND UPPER(a.extension) IN ('JPG','JPEG','PNG','WEBP') AND ${viewerRealModelSql("a.file_name")}
+ AND UPPER(a.extension) IN ('JPG','JPEG','PNG','WEBP') AND ${viewerCoverFileSql("a.file_name")}
  AND EXISTS(SELECT 1 FROM file_hub_relations r JOIN model_records m ON m.id=r.entity_id AND m.main_company_slug=r.main_company_slug AND m.deleted_at IS NULL
  WHERE r.main_company_slug=a.main_company_slug AND r.file_asset_id=a.id AND r.entity_type='MODEL' AND r.relation_type='MODEL_IMAGE' AND m.image_url='/api/file-hub/files/'||a.id||'/preview')
  AND NOT EXISTS(SELECT 1 FROM file_hub_locations v WHERE v.main_company_slug=a.main_company_slug AND v.file_asset_id=a.id AND v.is_available=1 AND v.id<>l.id)`;

@@ -16,6 +16,13 @@ export function viewerRealModelSql(expr:string){
  n="' '||trim("+n+")||' '";
  return "("+["K BOY","B BOY","K B BOY","B K BOY","KBOY","BBOY","KUCUK BOY","BUYUK BOY","PSD","PSB","KALIP","YERLESIM","RIP","KANAL","SEPARATION","SPOT"].map(t=>"instr("+n+",' "+t+" ')=0").join(" AND ")+")";
 }
+// A DTF suffix is a technique hint; it must not become the legacy cover.
+export function viewerCoverFileSql(expr:string){
+ const n="upper(trim(replace(replace(replace(COALESCE("+expr+",''),'_',' '),'-',' '),char(9),' ')))";
+ // Match the extension and the trimmed stem separately, including bare DTF.
+ const exclusions=["JPG","JPEG","PNG","WEBP"].map(e=>"(' '||rtrim(substr("+n+",1,length("+n+")-"+(e.length+1)+")) LIKE '% DTF' AND "+n+" LIKE '%."+e+"')");
+ return "("+viewerRealModelSql(expr)+" AND NOT ("+exclusions.join(" OR ")+"))";
+}
 export const realModelScopeSql="m.main_company_slug=? AND m.deleted_at IS NULL AND UPPER(COALESCE(m.status,'')) NOT IN ('ARCHIVE','ARCHIVED','CANCELLED','IPTAL') AND (COALESCE(m.company_id,'')='' OR COALESCE(m.customer_id,'')='' OR m.company_id=m.customer_id) AND "+viewerRealModelSql("m.model_name");
 const canonicalCover="r.relation_type='MODEL_IMAGE' AND m.image_url='/api/file-hub/files/'||a.id||'/preview'";
 export const viewerExplicitProofSql=`(${value("$.viewerPublished")}=1

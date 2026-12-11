@@ -1,4 +1,5 @@
 import test from "node:test";
+import {setImmediate} from "node:timers";
 import assert from "node:assert/strict";
 import {createDesenPreviewQueue} from "./desenPreviewQueue.js";
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
