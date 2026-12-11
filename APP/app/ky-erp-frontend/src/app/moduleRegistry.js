@@ -117,7 +117,10 @@ const ILETISIM_MODULE = {
     {
       label: "Dosyalar",
       tabs: [
-        ["drive-dosyalar", "Dosyalar", "dosya"],
+        ["drive-dosyalar", "Tüm Dosyalar", "dosya"],
+        ["drive-google", "Google Drive", "dosya"],
+        ["drive-onedrive", "OneDrive", "dosya"],
+        ["drive-sharepoint", "SharePoint", "dosya"],
         ["drive-son-kullanilanlar", "Son Kullanılanlar", "takvim"],
         ["drive-firma-dosyalari", "Firma Dosyaları", "dosya"],
       ],
@@ -336,6 +339,9 @@ export const MODULE_ROUTE_ALIASES = {
     live: "mail-live",
     dot: "mail-dot-isler",
     drive: "drive-dosyalar",
+    google: "drive-google",
+    onedrive: "drive-onedrive",
+    sharepoint: "drive-sharepoint",
     dosyalar: "drive-dosyalar",
     "son-kullanilanlar": "drive-son-kullanilanlar",
     "firma-dosyalari": "drive-firma-dosyalari",
