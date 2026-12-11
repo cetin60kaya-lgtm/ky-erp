@@ -35,3 +35,18 @@ test('supplier purchase cannot reserve; conflicting attestation cannot overwrite
 test('snapshot cannot be replayed after XML, source line or tenant changes',async()=>{const f=fixture();try{const r=await f.read();assert.equal(await f.approve(r.reviewToken!,'work','CUSTOMER_WORK','other'),false);f.db.exec("UPDATE accounting_document_lines SET quantity=101 WHERE main_company_slug='t' AND document_id='work'");assert.equal(await f.approve(r.reviewToken!),false);const fresh=await f.read();assert.notEqual(fresh.reviewToken,r.reviewToken);assert.equal(await f.approve(fresh.reviewToken!),true);f.db.exec("UPDATE file_hub_assets SET sha256='"+'b'.repeat(64)+"' WHERE main_company_slug='t' AND id='xml-work'");assert.equal((await f.read()).state,'STALE_REVIEW');assert.equal(f.browse().length,0);assert.equal(f.insert('stale','1'),0)}finally{f.db.close()}});
 test('atomic remaining quantity, same draft cannot exceed source, cancellation releases',async()=>{const f=fixture();try{assert.equal(await f.approve((await f.read()).reviewToken!),true);assert.equal(f.insert('first','60'),1);assert.equal(f.browse()[0].reservedMilli,60000);assert.equal(f.insert('excess','41'),0);assert.equal(f.insert('second','40'),1);assert.equal(f.insert('third','0.001'),0);f.db.exec("UPDATE accounting_document_drafts SET state='CANCELLED' WHERE id='first'");assert.equal(f.insert('third','60'),1);assert.equal(f.browse()[0].reservedMilli,100000)}finally{f.db.close()}});
 test('official links, tax mismatch, inactive company and invalid source fail closed',async()=>{for(const sql of ["INSERT INTO accounting_document_relations VALUES('t','work','peer','DISPATCH_OF')","UPDATE companies SET tax_no='9876543210' WHERE main_company_slug='t' AND id='c'","UPDATE companies SET is_active=0 WHERE main_company_slug='t' AND id='c'","UPDATE accounting_document_lines SET quantity=0 WHERE main_company_slug='t' AND document_id='work'"]){const f=fixture();try{const r=await f.read();f.db.exec(sql);assert.equal(await f.approve(r.reviewToken!),false);assert.equal(f.browse().length,0)}finally{f.db.close()}}});
+test('malformed same-tenant active reservation blocks dual-role capacity, foreign tenant does not',async()=>{const f=fixture();try{
+ assert.equal(await f.approve((await f.read()).reviewToken!),true);
+ const stmt=f.db.prepare("INSERT INTO accounting_document_drafts VALUES(?,?,'DISPATCH','DRAFT',?,1,'c')");
+ const malformed=JSON.stringify({lines:[{sourceDocumentId:'work',sourceLineId:'line-work',quantity:'-60'}]});
+ stmt.run('foreign-bad','other',malformed);assert.equal(f.browse().length,1);
+ for(const [i,p] of ['not-json',JSON.stringify({lines:[null]}),JSON.stringify({lines:[{sourceDocumentId:'work',sourceLineId:'line-work',quantity:'12junk'}]}),malformed].entries()){
+  stmt.run('bad'+i,'t',p);
+  assert.equal((await f.read()).canPrepare,false);
+  // Old browse may reject malformed JSON before evaluating the eligibility predicate: either rejection or no rows is fail-closed.
+  try{assert.equal(f.browse().length,0)}catch(e){if(e instanceof assert.AssertionError)throw e}
+  try{assert.equal(f.insert('blocked'+i,'100'),0)}catch(e){if(e instanceof assert.AssertionError)throw e}
+  f.db.prepare("UPDATE accounting_document_drafts SET state='CANCELLED' WHERE id=? AND main_company_slug='t'").run('bad'+i);
+ }
+ assert.equal(f.browse().length,1);assert.equal(f.insert('valid','100'),1);
+}finally{f.db.close()}});
