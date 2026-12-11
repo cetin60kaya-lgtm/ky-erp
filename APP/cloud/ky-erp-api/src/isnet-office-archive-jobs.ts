@@ -19,7 +19,8 @@ type DB=Cloudflare.Env["DB"];
 const SCOPE="ISNET_OFFICE_ARCHIVE_V1",MAX_DOCS=500,TTL=3*60*60*1000,CLAIM_TIMEOUT=5*60*1000;
 const UUID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 import { acceptedArchiveDirectionFolders } from "./e-belge-archive-folders.ts";
-import { flatArchiveOriginalPath } from "./e-belge-model-archive-path.ts";
+import { flatArchiveOriginalPath,usesOutgoingModelArchiveName } from "./e-belge-model-archive-path.ts";
+import {assertOutgoingArchiveNumberAvailable,outgoingNamesFromVerifiedXml} from "./e-belge-outgoing-archive-names.ts";
 const directionPlaceholders=acceptedArchiveDirectionFolders.map(()=>"?").join(",");
 type Entry={source:Source;ettn:string};
 type Binding={connectionId:string;root:string;companyFolder:string};
@@ -206,9 +207,16 @@ export async function acceptOfficeArchiveDocument(c:Context<Env>,lease:OfficeFen
   existingXmlPath=txt(locations[0]?.relative_path);existingXmlProviderId=txt(locations[0]?.provider_file_id);
   if(locations.length!==1||!existingXmlProviderId||!existingXmlPath.toLowerCase().endsWith(".xml")||(binding.root&&!existingXmlPath.startsWith(binding.root+"/"))){noteFailure(j,"PDF_XML_LOCATION_REVIEW","XML_ARCHIVE_INDEX");j.state="REVIEW_REQUIRED";j.error="ARCHIVE_RESULT_UNCERTAIN";if(!await save(db,lease,s,now))throw Error("ARCHIVE_CLAIM_UNAVAILABLE");return view(j)}
  }
+ let verifiedModelNames:unknown[]|undefined;
+ if(!prior&&usesOutgoingModelArchiveName(binding.root,entry.source,identity.no)){
+  try{
+   await assertOutgoingArchiveNumberAvailable(db,tenant,binding.connectionId,binding.root,entry.source,identity.no,entry.ettn);
+   verifiedModelNames=await outgoingNamesFromVerifiedXml(db,tenant,xb,identity.no,entry.ettn);
+  }catch(e){noteFailure(j,e,"VALIDATE_SOURCE");j.state="REVIEW_REQUIRED";j.error="ARCHIVE_NAME_REVIEW";if(!await save(db,lease,s,now))throw Error("ARCHIVE_CLAIM_UNAVAILABLE");return view(j)}
+ }
  // Claim before any external side effect. No automatic replay after uncertain response.
  j.claim={id:crypto.randomUUID(),fence:lease.fence,at:now};if(!await save(db,lease,s,now))throw Error("ARCHIVE_CLAIM_UNAVAILABLE");
- const claimRaw=JSON.stringify(j),originalPath=(ext:string)=>flatArchiveOriginalPath(binding.root,entry.source,identity.no,entry.ettn,ext);
+ const claimRaw=JSON.stringify(j),originalPath=(ext:string)=>flatArchiveOriginalPath(binding.root,entry.source,identity.no,entry.ettn,ext,verifiedModelNames);
  let stage="XML_ARCHIVE_INDEX";
  try{
   const xa=await archiveVerifiedIsnetGoogleOriginal(c,tenant,binding.connectionId,binding.root,existingXmlPath||originalPath("xml"),"application/xml",xb,prior?{assetId:txt(prior.xml_file_asset_id),providerFileId:existingXmlProviderId}:undefined);
