@@ -59,7 +59,7 @@ export function assertScopeIndex(p:ScopeProof,rows:Row[]){
  for(const row of rows){
   const expected=byPath.get(fold(String(row.relative_path||""))),identity=byId.get(String(row.provider_file_id||""));
   if(Number(row.is_available)!==1){if(expected||identity||allPaths.has(fold(String(row.relative_path||""))))throw Error("DRIVE_SCOPE_PATH_IDENTITY_CONFLICT");continue}
-  if(!expected||expected!==identity||expected[1]!==row.relative_path||found.has(expected[0])||row.status!=="AVAILABLE"||!row.file_asset_id||row.asset_id!==row.file_asset_id)throw Error("DRIVE_SCOPE_INDEX_MISMATCH");
+  if(!expected||expected!==identity||expected[1]!==row.relative_path||("asset_file_name" in row&&String(row.asset_file_name||"")!==expected[1].split("/").at(-1))||found.has(expected[0])||row.status!=="AVAILABLE"||!row.file_asset_id||row.asset_id!==row.file_asset_id)throw Error("DRIVE_SCOPE_INDEX_MISMATCH");
   found.add(expected[0]);
   const rest=expected[1].slice(p.config.root.length+1);
   const officialXml=(/\.xml$/i.test(expected[1])||String(row.extension||"").toUpperCase()==="XML")&&!/(?:^|\/)(?:_inceleme|_durum|_uygulama)(?:\/|$)/i.test(rest);
@@ -98,7 +98,7 @@ export function classifyScopeIndex(p:ScopeProof,rows:Row[],includeConflictDetail
    const old=sameId[0]!;
    if(Number(old.is_available)!==1||old.status!=="AVAILABLE"){conflict("INDEX_UNAVAILABLE",path);continue}
    if(!old.file_asset_id||old.asset_id!==old.file_asset_id){conflict("INDEX_ASSET_MISMATCH",path);continue}
-   if(old.relative_path===path)continue;
+   if(old.relative_path===path&&(!("asset_file_name" in old)||String(old.asset_file_name||"")===path.split("/").at(-1)))continue;
    const other=pathNodes.get(fold(String(old.relative_path||"")));
    if(!String(old.relative_path||"").startsWith(p.config.root+"/")){conflict("INDEX_PATH_OUTSIDE_SCOPE",path);continue}
    if(other&&other[0]!==id){conflict("INDEX_PATH_OCCUPIED",path);continue}
@@ -113,7 +113,7 @@ export function classifyScopeIndex(p:ScopeProof,rows:Row[],includeConflictDetail
 }
 export async function readScopeIndexRows(db:DB,tenant:string,p:ScopeProof){
  const prefix=p.config.root+"/";
- const rows=await db.prepare("SELECT l.relative_path,l.provider_file_id,l.file_asset_id,l.is_available,a.id asset_id,a.status,a.extension, CASE WHEN UPPER(a.extension)='XML' OR LOWER(l.relative_path) LIKE '%.xml' THEN (SELECT COUNT(*) FROM file_hub_relations r JOIN accounting_documents d ON d.main_company_slug=r.main_company_slug AND d.id=r.entity_id AND d.deleted_at IS NULL AND d.xml_file_asset_id=l.file_asset_id WHERE r.main_company_slug=l.main_company_slug AND r.file_asset_id=l.file_asset_id AND r.entity_type='DOCUMENT' AND r.relation_type='XML') ELSE 0 END xml_links FROM file_hub_locations l LEFT JOIN file_hub_assets a ON a.id=l.file_asset_id AND a.main_company_slug=l.main_company_slug WHERE l.main_company_slug=? AND l.storage_connection_id=? AND substr(l.relative_path,1,?)=? LIMIT 24001").bind(tenant,p.config.connectionId,prefix.length,prefix).all<Row>();
+ const rows=await db.prepare("SELECT l.relative_path,l.provider_file_id,l.file_asset_id,l.is_available,a.id asset_id,a.status,a.extension,a.file_name asset_file_name, CASE WHEN UPPER(a.extension)='XML' OR LOWER(l.relative_path) LIKE '%.xml' THEN (SELECT COUNT(*) FROM file_hub_relations r JOIN accounting_documents d ON d.main_company_slug=r.main_company_slug AND d.id=r.entity_id AND d.deleted_at IS NULL AND d.xml_file_asset_id=l.file_asset_id WHERE r.main_company_slug=l.main_company_slug AND r.file_asset_id=l.file_asset_id AND r.entity_type='DOCUMENT' AND r.relation_type='XML') ELSE 0 END xml_links FROM file_hub_locations l LEFT JOIN file_hub_assets a ON a.id=l.file_asset_id AND a.main_company_slug=l.main_company_slug WHERE l.main_company_slug=? AND l.storage_connection_id=? AND l.relative_path>=? AND l.relative_path<? LIMIT 24001").bind(tenant,p.config.connectionId,prefix,p.config.root+"0").all<Row>();
  if(rows.results.length>=24001)throw Error("DRIVE_SCOPE_LIMIT");
  return rows.results;
 }
