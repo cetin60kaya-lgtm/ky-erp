@@ -319,8 +319,8 @@ async function revokeUserSessions(c: any, userId: string, actorId: string) {
   const timestamp = nowIso();
   await c.env.DB.prepare(
     `UPDATE auth_sessions SET revoked_at=?,revoked_by=?
-      WHERE user_id=? AND revoked_at IS NULL AND expires_at>?`,
-  ).bind(timestamp, actorId || userId, userId, timestamp).run();
+      WHERE user_id=? AND revoked_at IS NULL`,
+  ).bind(timestamp, actorId || userId, userId).run();
 }
 async function invalidateUserLoginArtifacts(c: any, userId: string, actorId: string) {
   const timestamp = nowIso();

@@ -30,3 +30,6 @@ test("cached D1 thumbnails follow current DESEN read binding and tenant",async()
  }finally{d.close();}
 });
 test("DTF and technical covers are excluded from warm index and catalogue SQL",()=>{const d=new DatabaseSync(":memory:");try{const sql=d.prepare("SELECT "+viewerCoverFileSql("x")+" ok FROM (SELECT ? x)");for(const n of ["PAWAT DTF.jpg","PAWAT_DTF.jpg","PAWAT-DTF.jpeg","PAWAT DTF  .png","DTF.webp","GIRL KIT KÜÇÜK BOY.jpg"])assert.equal(sql.get(n)?.ok,0,n);assert.equal(sql.get("PAWAT.jpg")?.ok,1);assert.equal(sql.get("DTF STYLE.jpg")?.ok,1);}finally{d.close();}});
+
+import {readFileSync} from "node:fs";
+test("agent preview compatibility stays on existing private R2 route; cloud small route never fetches original",()=>{const s=readFileSync(new URL("file-hub-preview.ts",import.meta.url),"utf8");assert.match(s,/if\(smallOnly&&upper\(asset.source_type\)==="CLOUD_API"\)\{/);const branch=s.slice(s.indexOf('if(smallOnly&&upper(asset.source_type)'),s.indexOf('if (["PDF","XML"].includes(ext))'));assert.match(branch,/readOrBuildDesenSmallImage/);assert.match(branch,/SMALL_PREVIEW_PENDING/);assert.doesNotMatch(branch,/readVerifiedCloudDesignImage|FILES.get/);assert.match(s,/let object = key && status==="READY" \? await c.env.FILES.get\(key\) : null/);});
