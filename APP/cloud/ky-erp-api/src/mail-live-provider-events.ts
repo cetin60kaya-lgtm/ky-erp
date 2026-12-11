@@ -8,7 +8,7 @@ const idOk=(v:unknown)=>typeof v==="string"&&v.length>0&&v.length<=2048&&v===v.t
 const numericId=(v:unknown)=>typeof v==="string"&&/^[0-9]{1,30}$/.test(v);
 export type ProviderRequest=(path:string,init?:RequestInit)=>Promise<Row>;
 export type ProviderIdentity={provider:"GMAIL"|"MICROSOFT";providerAccountId:string;mailboxKey:string;baselineAt:string};
-export type EventPlan={status:"COMPLETE"|"CONTINUE"|"REVIEW";cursor:string;observations:VerifiedMailObservation[];reason:string};
+export type EventPlan={status:"COMPLETE"|"CONTINUE"|"REVIEW";cursor:string;observations:VerifiedMailObservation[];reason:string;targetCursor?:string};
 const review=(cursor:string,reason:string):EventPlan=>({status:"REVIEW",cursor,observations:[],reason});
 const complete=(cursor:string,observations:VerifiedMailObservation[]=[]):EventPlan=>({status:"COMPLETE",cursor,observations,reason:""});
 export function liveProviderRequest(provider:ProviderIdentity["provider"],token:string,fetcher=fetch):ProviderRequest{
@@ -57,7 +57,7 @@ export async function gmailHistoryPlan(identity:ProviderIdentity,cursor:string,w
    if(observation)observations.push(observation);
    else if(message.labelIds.includes("INBOX")&&!message.labelIds.some(x=>["SENT","DRAFT","SPAM","TRASH"].includes(str(x))))return review(cursor,"GMAIL_INBOX_METADATA_INVALID");
   }
-  return {status:more?"CONTINUE":"COMPLETE",cursor:nextCursor,observations,reason:""};
+  return {status:more?"CONTINUE":"COMPLETE",cursor:nextCursor,observations,reason:"",...(more?{targetCursor:high}:{})};
  };
  // Process whole history records only. Persist a prefix cursor and queue the same
  // wake again when necessary; never issue a periodic mailbox scan.
