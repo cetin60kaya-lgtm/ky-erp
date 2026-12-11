@@ -2329,7 +2329,7 @@ export async function loadFileHubLiveSubscription(env:Cloudflare.Env,tenant:stri
   const pin={tenant,connectionId,oauthAccountId,provider,rootId,driveId};
   const create=async(channel:string,secret:string,previous?:Row)=>{
     const tick=Date.now();
-    const safeJson=(url:string,init:RequestInit={})=>providerJson(url,accessToken,{...init,redirect:"error",headers:{"Content-Type":"application/json",...Object.fromEntries(new Headers(init.headers||{}))}});
+    const safeJson=(url:string,init:RequestInit={})=>providerJson(url,accessToken,{...init,redirect:"manual",headers:{"Content-Type":"application/json",...Object.fromEntries(new Headers(init.headers||{}))}});
     if(provider==="GOOGLE_DRIVE"){
       const cursor=text(metadata.cloudDeltaPageToken||metadata.cloudDeltaToken);
       if(!cursor)throw Error("FILE_LIVE_BASELINE_REQUIRED");

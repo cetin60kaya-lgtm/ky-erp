@@ -22,7 +22,7 @@ export function liveProviderRequest(provider:ProviderIdentity["provider"],token:
   const headers=new Headers(init.headers);headers.set("Authorization","Bearer "+token);headers.set("Accept","application/json");
   if(init.body)headers.set("Content-Type","application/json");
   if(provider==="MICROSOFT")headers.set("Prefer",'IdType="ImmutableId"');
-  const response=await fetcher(url.toString(),{...init,headers,redirect:"error"});
+  const response=await fetcher(url.toString(),{...init,headers,redirect:"manual"});
   if(!response.ok)throw Object.assign(Error("LIVE_PROVIDER_HTTP"),{status:response.status});
   if(response.status===204)return {};
   const value=await response.json();

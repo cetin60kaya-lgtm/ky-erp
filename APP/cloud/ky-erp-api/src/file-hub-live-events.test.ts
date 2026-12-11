@@ -19,7 +19,16 @@ function fixture(){
  INSERT INTO file_hub_oauth_accounts VALUES('oauth','tenant'),('oauth-ms','tenant');
  INSERT INTO file_hub_bindings VALUES('tenant','drive',1,1),('tenant','ms',1,1);`);
  sqlite.exec(readFileSync(new URL("../migrations/0065_mail_live_events.sql",import.meta.url),"utf8"));
- const db={prepare(sql:string){return{bind(...args:any[]){return{first:async()=>sqlite.prepare(sql).get(...args)||null,run:async()=>({meta:{changes:Number(sqlite.prepare(sql).run(...args).changes)}})}}}};
+ const db={
+  prepare(sql:string){
+   return {bind(...args:any[]){
+    return {
+     first:async()=>sqlite.prepare(sql).get(...args)||null,
+     run:async()=>({meta:{changes:Number(sqlite.prepare(sql).run(...args).changes)}})
+    };
+   }};
+  }
+ };
  const queued:{fileWakeId:string}[]=[];
  const env={DB:db,FILE_HUB_LIVE_ENABLED:"1",FILE_HUB_LIVE_SETUP_ENABLED:"1",MAIL_LIVE_WAKE_QUEUE:{send:async(v:{fileWakeId:string})=>{queued.push(v)}}} as any;
  const add=()=>sqlite.prepare("INSERT INTO file_hub_live_subscriptions(id,main_company_slug,connection_id,oauth_account_id,provider,root_id,drive_id,external_id,resource_id,secret_hash,expires_at,state) VALUES(?,?,?,?,?,?,?,?,?,?,?,'ACTIVE')").run("sub","tenant","drive","oauth","GOOGLE_DRIVE","root-a","","channel","resource",hash("secret"),expiry);

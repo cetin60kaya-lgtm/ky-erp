@@ -33,7 +33,7 @@ export async function verifyGooglePush(authorization:string,env:IngressEnvironme
   try{
     const [head,body,sig]=token.split("."),h=parse64(head),p=parse64(body),seconds=now/1000;
     if(h.alg!=="RS256"||!clean(h.kid,256)||!["accounts.google.com","https://accounts.google.com"].includes(str(p.iss))||p.aud!==env.MAIL_LIVE_GOOGLE_PUSH_AUDIENCE||p.email!==env.MAIL_LIVE_GOOGLE_PUSH_EMAIL||p.sub!==env.MAIL_LIVE_GOOGLE_PUSH_SUBJECT||p.email_verified!==true||typeof p.exp!=="number"||typeof p.iat!=="number"||p.exp<=seconds||p.iat>seconds+60||p.exp<=p.iat)return false;
-    let keys:Response;try{keys=await fetcher("https://www.googleapis.com/oauth2/v3/certs",{redirect:"error"});}catch{throw Error("GOOGLE_KEYS_UNAVAILABLE");}
+    let keys:Response;try{keys=await fetcher("https://www.googleapis.com/oauth2/v3/certs",{redirect:"manual"});}catch{throw Error("GOOGLE_KEYS_UNAVAILABLE");}
     if(!keys.ok)throw Error("GOOGLE_KEYS_UNAVAILABLE");
     const jwks=asObject(await keys.json()),matches=Array.isArray(jwks.keys)?jwks.keys.map(asObject).filter(k=>k.kid===h.kid&&k.kty==="RSA"&&(!k.alg||k.alg==="RS256")):[];
     if(matches.length!==1)return false;

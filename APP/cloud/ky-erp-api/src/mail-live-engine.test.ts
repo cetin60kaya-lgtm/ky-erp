@@ -76,7 +76,7 @@ test("Graph lifecycle requires reconciliation and never sends notification",asyn
 });
 test("provider network boundary pins origin and immutable Graph header",async()=>{
  const seen:any[]=[];const request=liveProviderRequest("MICROSOFT","synthetic",async(url,init)=>{seen.push({url,init});return new Response("{}");});
- await request("/me");assert.equal(new URL(seen[0].url).hostname,"graph.microsoft.com");assert.equal(seen[0].init.redirect,"error");assert.equal(new Headers(seen[0].init.headers).get("Prefer"),'IdType="ImmutableId"');
+ await request("/me");assert.equal(new URL(seen[0].url).hostname,"graph.microsoft.com");assert.equal(seen[0].init.redirect,"manual");assert.equal(new Headers(seen[0].init.headers).get("Prefer"),'IdType="ImmutableId"');
  await assert.rejects(request("//example.test"),/LIVE_PROVIDER_PATH_INVALID/);assert.equal(seen.length,1);
 });
 test("Gmail setup journal is single-use; renewal keeps cursor, queues only history wake",async()=>{
@@ -106,3 +106,5 @@ test("queue acknowledges only after completion and retries provider failure",asy
  await consumeMailLiveQueue(batch,{...f.env,MAIL_LIVE_PROCESSOR_ENABLED:undefined},async()=>{throw Error("not allowed")});
  assert.equal(acks,0);assert.equal(retries,1);f.sqlite.close();
 });
+
+test("provider 302 is rejected without following or disclosing OAuth token",async()=>{let calls=0;const request=liveProviderRequest("GMAIL","synthetic",async(_url,init)=>{calls++;assert.equal(init?.redirect,"manual");return new Response(null,{status:302,headers:{Location:"https://untrusted.invalid"}})});await assert.rejects(request("/profile"),/LIVE_PROVIDER_HTTP/);assert.equal(calls,1);});

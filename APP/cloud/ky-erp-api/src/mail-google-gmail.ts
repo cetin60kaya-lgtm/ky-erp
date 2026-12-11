@@ -848,7 +848,7 @@ export async function loadGmailMailLiveRequest(env:Cloudflare.Env,account:AnyRow
   const tenant=text(account.main_company_slug),ctx={env,req:{header:()=>""}};
   if(account.provider_type!=="GMAIL"||account.account_type!=="PERSONAL"||!tenant||!text(account.provider_account_id))throw Error("LIVE_MAILBOX_MISMATCH");
   const token=(await usableToken(ctx,tenant,account)).text;
-  const profile=(await googleJson(USERINFO,token,{redirect:"error"})).payload;
+  const profile=(await googleJson(USERINFO,token,{redirect:"manual"})).payload;
   if(text(profile.sub)!==text(account.provider_account_id)||text(profile.email).toLowerCase()!==text(account.email_address).toLowerCase()||profile.email_verified!==true)throw Error("LIVE_MAILBOX_MISMATCH");
   return liveProviderRequest("GMAIL",token);
 }
