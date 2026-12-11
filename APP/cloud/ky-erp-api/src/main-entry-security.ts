@@ -1,3 +1,4 @@
+import { handleMailLiveIngress } from "./mail-live-ingress.ts";
 // @ts-nocheck
 import { Hono } from "hono";
 import { cors } from "hono/cors";
@@ -135,6 +136,7 @@ export default {
   },
   async fetch(request: Request, env: Cloudflare.Env, ctx: ExecutionContext) {
     const path = new URL(request.url).pathname;
+    if(path==="/api/mail-live/webhooks/gmail"||path==="/api/mail-live/webhooks/microsoft")return handleMailLiveIngress(request,env);
     if (path === "/api/ai/command" || path.startsWith("/api/ai/command/") || path === "/api/ai/platform-access" || path.startsWith("/api/ai/platform-access/") || /^\/api\/admin\/users\/[^/]+\/ai-platform-access$/.test(path)) return command.fetch(request, env, ctx);
     if (path.startsWith("/api/ui/dialog-layouts/")) return ui.fetch(request, env, ctx);
     if (path === "/api/security-center" || path.startsWith("/api/security-center/")) {
