@@ -148,7 +148,7 @@ export async function renewDueFileHubLiveSubscription(env:Env,load:FileHubSubscr
  if(Number(lock.meta?.changes||0)!==1)return {processed:0};
  try{
   const {pin:p,create}=await load(env,row.main_company_slug,row.connection_id);
-  if(JSON.stringify(p)!==JSON.stringify(pin(row)))throw Error("FILE_LIVE_PIN_CHANGED");
+  const old=pin(row);if(p.tenant!==old.tenant||p.connectionId!==old.connectionId||p.oauthAccountId!==old.oauthAccountId||p.provider!==old.provider||p.rootId!==old.rootId||p.driveId!==old.driveId)throw Error("FILE_LIVE_PIN_CHANGED");
   const channel=crypto.randomUUID(),secret=randomSecret();
   // Microsoft Graph has a subscription uniqueness rule. Do not create a
   // duplicate root subscription; the loader uses PATCH on the known ID.

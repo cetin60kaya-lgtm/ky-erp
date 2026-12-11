@@ -81,7 +81,7 @@ test("provider network boundary pins origin and immutable Graph header",async()=
 });
 test("Gmail setup journal is single-use; renewal keeps cursor, queues only history wake",async()=>{
  const f=fixture();let creates=0;
- const request:ProviderRequest=async(path,init)=>{if(path==="/profile")return {emailAddress:g.mailboxKey};if(path==="/watch"){creates++;const payload=JSON.parse(String(init?.body));assert.deepEqual(payload.labelIds,["INBOX"]);return {historyId:creates===1?"100":"101",expiration:String(now+6*86400000)};}throw Error("no inbox listing allowed");};
+ const request:ProviderRequest=async(path,init)=>{if(path==="/profile")return {emailAddress:g.mailboxKey,historyId:creates>1?"101":"100"};if(path==="/watch"){creates++;const payload=JSON.parse(String(init?.body));assert.deepEqual(payload.labelIds,["INBOX"]);return {historyId:creates===1?"100":"101",expiration:String(now+6*86400000)};}throw Error("no inbox listing allowed");};
  assert.equal((await setupMailLiveSubscription(f.env,"t","g","DESEN",async()=>request,clock)).state,"ACTIVE");
  await assert.rejects(setupMailLiveSubscription(f.env,"t","g","DESEN",async()=>request,clock),/LIVE_SETUP_INTENT_EXISTS/);assert.equal(creates,1);
  const sub=String(f.sqlite.prepare("SELECT id FROM mail_live_subscriptions").get()?.id);

@@ -52,6 +52,24 @@ export async function setupMailLiveSubscription(env:MailLiveWorkerEnv,tenant:str
    db.prepare(`UPDATE mail_live_setup_journal SET state='ACTIVE',updated_at=? WHERE main_company_slug=? AND account_id=? AND operation_id=? AND state='PREPARING' AND EXISTS(SELECT 1 FROM mail_live_processing_state WHERE subscription_id=? AND main_company_slug=? AND account_id=?)`).bind(ts,tenant,accountId,operationId,subscriptionId,tenant,accountId)
   ]);
   if(results.some(x=>changed(x)!==1))throw Error("LIVE_SETUP_COMMIT_UNVERIFIED");
+  if(google){
+   // The initial Pub/Sub wake can arrive before the subscription row commits.
+   // Read the current history marker once, without listing messages, then queue
+   // the already established baseline range for normal event processing.
+   try{
+    const profile=await request("/profile");
+    const latest=typeof profile.historyId==="string"?profile.historyId:"";
+    if(typeof profile.emailAddress!=="string"||profile.emailAddress.toLowerCase()!==mailboxKey||!/^[0-9]{1,30}$/.test(latest)||BigInt(latest)<BigInt(cursor))throw Error("GMAIL_SETUP_HISTORY_UNVERIFIED");
+    if(BigInt(latest)>BigInt(cursor)){
+     const wakeId=await sha(JSON.stringify([subscriptionId,"HISTORY",latest]));
+     await db.prepare("INSERT INTO mail_live_provider_wakes(wake_id,subscription_id,main_company_slug,account_id,provider,resource_key,kind,received_at) SELECT ?,id,main_company_slug,account_id,provider,?,'HISTORY',? FROM mail_live_subscriptions WHERE id=? AND state='ACTIVE' ON CONFLICT(wake_id) DO NOTHING").bind(wakeId,latest,stamp(clock()),subscriptionId).run();
+     await env.MAIL_LIVE_WAKE_QUEUE!.send({wakeId});
+    }
+   }catch{
+    await db.batch([db.prepare("UPDATE mail_live_processing_state SET state='REVIEW',last_error='GMAIL_SETUP_CATCHUP_REVIEW' WHERE subscription_id=?").bind(subscriptionId),db.prepare("UPDATE mail_live_setup_journal SET state='REVIEW',updated_at=? WHERE main_company_slug=? AND account_id=? AND operation_id=?").bind(stamp(clock()),tenant,accountId,operationId)]);
+    throw Error("LIVE_SETUP_CATCHUP_REVIEW");
+   }
+  }
   return {state:"ACTIVE",provider,expiresAt,deliveryAcceptanceRequired:provider==="MICROSOFT"};
  }catch{
   await db.prepare("UPDATE mail_live_setup_journal SET state='REVIEW',updated_at=? WHERE main_company_slug=? AND account_id=? AND operation_id=? AND state='PREPARING'").bind(stamp(clock()),tenant,accountId,operationId).run();
