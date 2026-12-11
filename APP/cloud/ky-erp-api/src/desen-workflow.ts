@@ -508,6 +508,8 @@ function modelView(model: Row): Row {
     }));
   const files = (Array.isArray(model.files) ? model.files : []).map(fileView);
   const mainImage = selectDesignCover({...model,files});
+  const dtfImages=files.filter(file=>file.role==="DTF_IMAGE"&&file.isDtf===true&&file.previewUrl&&!["DETACHED","HISTORY"].includes(text(file.revisionState)));
+  const dtfImage=dtfImages[0]||null;
   const lastFile=latestDesignFile(model,files);
   const analysisFiles=files.filter(file=>file.role!=="MODEL_IMAGE"||isDesignCover(file));
   const technicalEvidence=modelTechnicalEvidence(operations,files);
@@ -530,6 +532,7 @@ function modelView(model: Row): Row {
     operations:operationsWithEvidence,
     files,
     mainImage,
+    dtfImage,
     lastFileAddedAt:lastFile.addedAt,lastFileName:lastFile.fileName,lastFileRole:lastFile.role,lastFileSourceModifiedAt:lastFile.sourceModifiedAt,
     technicalEvidence,
     sourceModifiedAt,
@@ -1086,6 +1089,7 @@ function filterModelRows(c: Context<AppEnv>, rows: Row[]) {
   const companyId = text(c.req.query("companyId"));
   const status = text(c.req.query("status"));
   const printAreaCode = text(c.req.query("printAreaCode"));
+  const printType=text(c.req.query("printType"));
   const placementStatus = text(c.req.query("placementStatus"));
   const dyehouseStatus = text(c.req.query("dyehouseStatus"));
   const dateField = text(c.req.query("dateField") || "modelSourceCreatedAt");
@@ -1103,6 +1107,7 @@ function filterModelRows(c: Context<AppEnv>, rows: Row[]) {
         ).includes(q),
     )
     .filter((row) => !companyId || row.companyId === companyId)
+    .filter(row=>!printType||(printType==="DTF"?!!row.dtfImage||row.files?.some((f:Row)=>["DTF_SOURCE","RIP_PDF"].includes(f.role)&&f.isDtf===true):printType==="EMP"?row.files?.some((f:Row)=>f.printType==="EMP"&&f.printTypeConfirmation==="CONFIRMED"):printType==="UNKNOWN"?!row.files?.some((f:Row)=>["EMP","DTF"].includes(f.printType)&&f.printTypeConfirmation==="CONFIRMED"):false))
     .filter(row=>matchesDesenIssue(row,text(c.req.query("issue"))))
     .filter((row) => !status || row.status === status)
     .filter(
