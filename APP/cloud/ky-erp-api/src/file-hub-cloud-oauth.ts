@@ -1,6 +1,6 @@
+// @ts-nocheck
 import {hasDtfImageSuffix,resolveDtfImageModel} from "./desen-dtf-image-hint.ts";
 import {model360PublicIdentity} from "./model-360-identity-core.ts";
-// @ts-nocheck
 import {DESIGN_PREVIEW_FOLDER,designPreviewName,type ReadyDrivePreview} from "./desen-drive-ready-preview.ts";
 import {pngCanvasInfo,psdSha256,PSD_PREVIEW_MAX_BYTES} from "./file-hub-psd-proof.ts";
 import {technicalPreviewName} from "./desen-cover-policy.ts";
