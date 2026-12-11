@@ -16,7 +16,7 @@ import { readReconciliationCandidates } from "./e-belge-reconciliation-candidate
 import { readMatchJob,startMatchJob,stepMatchJob,closeReviewedMatchJob } from "./e-belge-reconciliation-job.ts";
 import { canManageOwnCompanyStorage } from "./file-hub-company-owner-access.ts";
 import { chooseCanonicalDocumentModels, archiveDocumentIdentity } from "./e-belge-document-automation.ts";
-import { parseCanonicalEBelgeUbl } from "./e-belge-ubl";
+import { parseCanonicalEBelgeUbl, officeUblTaxReviewCode } from "./e-belge-ubl";
 import { explicitEBelgeDirection, resolveManualEBelgeDirection } from "./e-belge-direction";
 import { eBelgeProductRouting, getEBelgeProduct, getEBelgeSupplierProfile, matchEBelgeProduct, resolveEBelgeExpenseCategory, validateEBelgeChemicalReceipt } from "./e-belge-product-store";
 import { chooseExactCompanyByTax, verifiedContactEmail, verifiedContactPhone } from "./e-belge-company-identity.ts";
@@ -325,7 +325,9 @@ async function stageOfficeOriginal(c:Context<AppEnv>,slug:string,ettn:string,no:
 export async function ingestVerifiedOfficeEBelge(c:Context<AppEnv>,slug:string,input:{entry:{source:string;ettn:string};identity:{no:string;date:string;ettn:string;direction:string};xml:ArrayBuffer;pdf:ArrayBuffer|null;strictPdf?:boolean}){
  const {identity,entry,xml,pdf}=input;
  const parsed=parseCanonicalEBelgeUbl(new TextDecoder("utf-8",{fatal:true}).decode(xml),identity.direction);
- if(normalizedEttn(parsed.uuid)!==identity.ettn||parsed.documentNo!==identity.no||parsed.issueDate!==identity.date||!safeJson(parsed.rawMetadata).ublVerified||!parsed.lines.length)throw Object.assign(Error("UBL identity or lines not verified"),{code:"INTAKE_XML_REVIEW"});
+ if(normalizedEttn(parsed.uuid)!==identity.ettn||parsed.documentNo!==identity.no||parsed.issueDate!==identity.date||!parsed.lines.length)throw Object.assign(Error("UBL identity or lines not verified"),{code:"INTAKE_XML_IDENTITY_REVIEW"});
+ const taxReview=officeUblTaxReviewCode(parsed);
+ if(taxReview)throw Object.assign(Error("UBL tax identity needs review"),{code:taxReview});
  const p={...parsed,uuid:identity.ettn,documentType:entry.source==="ARCHIVE_OUT"?"GIDEN_E_ARSIV":parsed.documentType,direction:identity.direction,providerType:"ISNET",providerDocumentId:identity.ettn,sourceType:"ISNET_DIRECT",status:"REVIEW_REQUIRED",extractionConfidence:1,rawMetadata:{...parsed.rawMetadata,officeDirectIntake:true,officeDirectIntakePending:true}};
  let doc=await findExistingDocument(c.env.DB,slug,p),existing=Boolean(doc);
  if(doc){

@@ -48,7 +48,10 @@ export async function maybeQueueOfficeDirectIntake(db:DB,lease:OfficeFence,now=D
 function fail(j:Job,code:string){
  const safe=/^[A-Z][A-Z0-9_]{1,79}$/.test(code)?code:"INTAKE_DOCUMENT_REVIEW";
  j.failed++;j.failureCodes[safe]=(j.failureCodes[safe]||0)+1;j.error=safe;
- j.lastFailure={code:safe,count:j.lastFailure?.code===safe?j.lastFailure.count+1:1};
+ // All XML review subtypes retain the old consecutive-failure safety threshold.
+ const group=safe.startsWith("INTAKE_XML_")?"INTAKE_XML_REVIEW":safe;
+ const priorGroup=j.lastFailure?.code.startsWith("INTAKE_XML_")?"INTAKE_XML_REVIEW":j.lastFailure?.code;
+ j.lastFailure={code:safe,count:priorGroup===group?(j.lastFailure?.count??0)+1:1};
  if(j.canary||["INTAKE_RESULT_UNCERTAIN","INTAKE_ERP_WRITE_FAILED","INTAKE_PARTIAL_REVIEW","INTAKE_DOCUMENT_REVIEW"].includes(safe)||j.lastFailure.count>=3)j.haltReason=safe;
 }
 function advance(j:Job){if(j.canary&&j.pdfPending>0)j.haltReason="INTAKE_CANARY_PDF_PENDING";j.cursor++;delete j.claim;j.state=j.haltReason?"REVIEW_REQUIRED":j.cursor>=j.entries.length?(j.failed||j.pdfPending?"REVIEW_REQUIRED":"COMPLETE"):"RUNNING"}
