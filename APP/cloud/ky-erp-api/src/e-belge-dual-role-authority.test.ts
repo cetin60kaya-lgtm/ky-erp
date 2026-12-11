@@ -52,3 +52,5 @@ test('malformed same-tenant active reservation blocks dual-role capacity, foreig
 }finally{f.db.close()}});
 
 test('reviewed browse path is BOTH-only; legacy CUSTOMER uses original path',()=>{const f=fixture();try{assert.equal(f.browse('legacy-doc','t','legacy',true).length,0);assert.equal(f.browse('legacy-doc','t','legacy',false).length,1)}finally{f.db.close()}});
+
+test("dual reservation rejects malformed, mixed-source and duplicate lines before SQL",()=>{const l={sourceDocumentId:"work",sourceLineId:"line-work",description:"Print",unit:"C62",quantity:"60"};for(const lines of [[l,l],[l,{...l,sourceDocumentId:"buy",sourceLineId:"line-buy"}],[{...l,quantity:"-60"}],[{...l,quantity:"2.0001"}],[]]){const g=sourceReservationGuard("t","d","c",JSON.stringify({lines}),"DISPATCH",true);assert.equal(g.sql," AND 0");assert.deepEqual(g.args,[])}});
