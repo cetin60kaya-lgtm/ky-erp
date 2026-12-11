@@ -373,6 +373,19 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
     c.header("Cache-Control","private, no-store");
     try{const result=await readIncomingSourceReview(c.env.DB,a.tenant,partyId,documentId);return result?c.json({ok:true,data:{mainCompanySlug:a.tenant,...result}}):c.json(err("SOURCE_NOT_FOUND","Gelen kaynak bu firmada bulunamadı."),404);}catch{return c.json(err("SOURCE_REVIEW_UNAVAILABLE","Kaynak veya rezervasyon doğrulanamadı."),503);}
   });
+  // Open only the existing draft referenced by an exact source diagnostic; no create/update.
+  app.get("/api/e-belge/operator-existing-dispatch-draft",async c=>{
+    const a=await operatorAccess(c,"GET");if(!a)return c.json(err("FORBIDDEN","Firma erişimi gerekli."),403);
+    const id=clean(c.req.query("draftId")),documentId=clean(c.req.query("documentId")),partyId=clean(c.req.query("partyId")),version=Number(c.req.query("version"));
+    if(!idOk(id)||!documentId||documentId.length>100||!partyId||partyId.length>100||!Number.isSafeInteger(version)||version<1)return c.json(err("INVALID_SOURCE","Geçerli taslak, kaynak ve sürüm gerekli."),400);
+    if(!await readiness(c))return c.json(err("DRAFT_SCHEMA_REQUIRED","Taslak şeması hazır değil."),503);
+    c.header("Cache-Control","private, no-store");
+    const row=await c.env.DB.prepare("SELECT "+select+" FROM accounting_document_drafts a WHERE a.main_company_slug=? AND a.id=? AND a.kind='DISPATCH' AND a.party_company_id=? AND EXISTS(SELECT 1 FROM accounting_documents d WHERE d.main_company_slug=a.main_company_slug AND d.id=? AND d.party_company_id=a.party_company_id AND d.direction='INCOMING' AND d.document_type='GELEN_IRSALIYE' AND d.deleted_at IS NULL)").bind(a.tenant,id,partyId,documentId).first<Row>();
+    if(!row)return c.json(err("NOT_FOUND","Kaynakla ilişkili taslak bulunamadı."),404);
+    const draft=safeDraftListRow(row);
+    if(draft.unreadable||!["DRAFT","CHECKED"].includes(draft.state)||draft.version!==version||draft.payload?.partyId!==partyId||draft.payload?.scenario!=="TEMELIRSALIYE"||!draft.payload?.lines.some((l:Row)=>l.sourceDocumentId===documentId&&clean(l.sourceLineId)))return c.json(err("SOURCE_DRAFT_CHANGED","Taslak veya kaynak ilişkisi değişmiş. Kaynak kontrolünü yenileyin."),409);
+    return c.json({ok:true,data:{mainCompanySlug:a.tenant,documentId,partyId,draft}});
+  });
   app.get("/api/e-belge/operator-dispatch-sources",async c=>{
     const a=await operatorAccess(c,"GET");if(!a)return c.json(err("FORBIDDEN","Firma erişimi gerekli."),403);
     if(!await readiness(c))return c.json(err("DRAFT_SCHEMA_REQUIRED","Taslak şeması üretim onayı bekliyor."),503);

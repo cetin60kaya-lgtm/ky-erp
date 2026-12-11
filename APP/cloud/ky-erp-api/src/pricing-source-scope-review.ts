@@ -4,7 +4,7 @@ const sha=async (value:unknown)=>Array.from(new Uint8Array(await crypto.subtle.d
 export type ScopeSource={tenant:string;documentId:string;lineId:string;partyId:string;modelId:string;documentVersion:string;lineVersion:string;xmlAssetId:string;xmlSha256:string;quantity:number;unit:string;currency:string;issueDate:string};
 export type ScopeCandidate={caseId:string;workKey:string;scope:PriceScope;price:string;evidenceId:string;approvedAt:string};
 export async function sourceScopeKeys(source:ScopeSource,candidate:ScopeCandidate){
- const sourceKey=await sha([source.tenant,source.documentId,source.lineId,source.partyId,source.modelId,source.documentVersion,source.lineVersion,source.xmlAssetId,source.xmlSha256,source.quantity,source.unit,source.currency,source.issueDate]);
+ const sourceKey=await sha([source.tenant,source.documentId,source.lineId,source.partyId,source.modelId,source.documentVersion,source.lineVersion,source.xmlAssetId,source.xmlSha256,source.quantity,source.unit,source.issueDate]);
  const s=candidate.scope;
  const scopeKey=await sha([candidate.caseId,candidate.workKey,s.tenant,s.customer,s.model,s.variant,s.technique,s.specification,s.season,s.productionYear,s.unit,s.currency,s.tax,s.minQty,s.maxQty]);
  const token=await sha([sourceKey,scopeKey,candidate.evidenceId,candidate.price,candidate.approvedAt]);

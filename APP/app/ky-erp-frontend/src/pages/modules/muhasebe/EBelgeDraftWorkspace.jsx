@@ -98,7 +98,7 @@ export default function EBelgeDraftWorkspace({activeMainCompany,kind,family="ALL
  const changeLine=(i,key,value)=>{setForm(f=>({...f,lines:f.lines.map((l,j)=>j===i?{...l,[key]:value,...(key==="description"?{catalogId:""}:{}),...(key==="freeKind"&&value?{price:"0",vatRate:"0",discountRate:"0",withholdingTenths:0}:key==="freeKind"&&!value&&l.freeKind?{vatRate:defaultVat}:{})}:l)}));setDirty(true);setPreview(false)};
  const start=(fromDispatch=false,directSource=null)=>{copiedDraftId.current="";resetCatalog();resetSources();setSourceOpen(invoice&&fromDispatch===true);setForm({...blank(kind),...(family==="ARCHIVE"?{scenario:"EARSIVFATURA"}:{})});setSaved(null);setDraftId(crypto.randomUUID());setProvider(null);setPartyQuery(null);setCompanies([]);setDirty(true);setPreview(false);setNotice("");setError("");if(directSource?.partyId&&directSource?.documentId)void loadDirectSource(directSource)};
  const consumedAction=useRef("");
- useEffect(()=>{const nonce=actionContext?.nonce;if(!slug||!nonce||actionContext?.targetModule!=="e-belge"||actionContext.targetTab!==(family==="ARCHIVE"?"earchive-drafts":invoice?"fatura-taslaklari":"irsaliye-taslaklari")||consumedAction.current===nonce||busy||form)return;consumedAction.current=nonce;if(actionContext.createDraft)start(actionContext.fromDispatch===true,actionContext.dispatchSource);else if(["ACTIVE","CHECKED","CANCELLED","REVIEW_REQUIRED"].includes(actionContext.draftState)){setStateFilter(actionContext.draftState);setPage(1)}},[slug,actionContext?.nonce,busy,form]); // eslint-disable-line react-hooks/exhaustive-deps
+ useEffect(()=>{const nonce=actionContext?.nonce;if(!slug||!nonce||actionContext?.targetModule!=="e-belge"||actionContext.targetTab!==(family==="ARCHIVE"?"earchive-drafts":invoice?"fatura-taslaklari":"irsaliye-taslaklari")||consumedAction.current===nonce||busy||form)return;consumedAction.current=nonce;if(!invoice&&actionContext.existingDraftSource)void loadExistingSourceDraft(actionContext.existingDraftSource);else if(actionContext.createDraft)start(actionContext.fromDispatch===true,actionContext.dispatchSource);else if(["ACTIVE","CHECKED","CANCELLED","REVIEW_REQUIRED"].includes(actionContext.draftState)){setStateFilter(actionContext.draftState);setPage(1)}},[slug,actionContext?.nonce,busy,form]); // eslint-disable-line react-hooks/exhaustive-deps
  const edit=d=>{if(d.state==="CANCELLED")return;copiedDraftId.current="";resetCatalog();resetSources();setSourceOpen(false);setForm(d.payload);setSaved(d);setDraftId(d.id);setProvider(d.provider_key||"");setDirty(false);setPreview(false);setPartyQuery(null);setCompanies([]);setNotice("");setError("")};
  const duplicate=d=>{if(d.payload.lines.some(l=>l.sourceLineId))return;resetCatalog();resetSources();setSourceOpen(false);setForm({...d.payload,issueDate:localDate(),...(invoice?{dueDate:""}:{dispatchDate:istanbulDispatchClock().date,dispatchTime:istanbulDispatchClock().time})});setSaved(null);const copyId=crypto.randomUUID();copiedDraftId.current=copyId;setDraftId(copyId);setProvider(d.provider_key||"");setPartyQuery(null);setCompanies([]);setDirty(true);setPreview(false);setNotice("Yeni taslak · kaynak kayıt değişmedi.");setError("")};
  const close=()=>{if(dirty&&!window.confirm("Kaydedilmemiş değişikliklerden vazgeçilsin mi?"))return;resetCatalog();setForm(null);setSaved(null);setDirty(false);setPreview(false);setNotice("");};
@@ -133,6 +133,17 @@ export default function EBelgeDraftWorkspace({activeMainCompany,kind,family="ALL
    setForm(f=>f?.partyId===partyId?{...f,lines:r.items.map(sourceLine)}:f);
    setDirty(true);setPreview(false);setSourceOpen(false);setNotice("İrsaliyenin tüm kalemleri aktarıldı. Birim fiyat ve KDV'yi tamamlayın; resmî kaynak doğrulaması ayrıca yapılır.");
   }catch(e){if(scopeRef.current===tenant)setSourceError(e.message||"İrsaliye aktarımı başarısız.");}finally{lock.current=false;setBusy(false)}
+ }
+ async function loadExistingSourceDraft(s){
+  if(lock.current||!slug||invoice||form)return;
+  const tenant=slug;lock.current=true;setBusy(true);setError("");setNotice("");
+  try{
+   const r=unwrap(await apiGet("/e-belge/operator-existing-dispatch-draft",{mainCompanySlug:tenant,draftId:s.draftId,documentId:s.documentId,partyId:s.partyId,version:s.version},{forceFresh:true,timeoutMs:OPERATOR_READ_TIMEOUT_MS}));
+   if(scopeRef.current!==tenant)return;
+   const row=r?.draft;
+   if(!validScope(r)||r.documentId!==s.documentId||r.partyId!==s.partyId||row?.id!==s.draftId||row?.version!==s.version||row?.kind!=="DISPATCH"||row?.party_company_id!==s.partyId||row.unreadable||!["DRAFT","CHECKED"].includes(row.state)||row.payload?.partyId!==s.partyId||row.payload?.scenario!=="TEMELIRSALIYE"||!row.payload?.lines?.some(l=>l.sourceDocumentId===s.documentId&&l.sourceLineId))throw Error("Mevcut taslak ve kaynak ilişkisi doğrulanamadı.");
+   edit(row);setNotice("Mevcut sevk taslağı açıldı. Yeni taslak oluşturulmadı.");
+  }catch(e){if(scopeRef.current===tenant)setError((e.message||"Mevcut taslak açılamadı.")+" Kaynak kontrolünü yenileyin. Yeni taslak oluşturulmadı.");}finally{lock.current=false;setBusy(false)}
  }
  async function loadDirectSource(s){
   if(lock.current||!slug)return;const tenant=slug;lock.current=true;setBusy(true);
