@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {hasDtfImageSuffix,dtfImageNameCandidate,assertLegacyDesignImageAllowed} from "./desen-dtf-image-hint.ts";
+import {hasDtfImageSuffix,dtfImageNameCandidate,assertLegacyDesignImageAllowed,resolveDtfImageModel} from "./desen-dtf-image-hint.ts";
 test("canonical suffix is removed exactly once without guessing model parts",()=>{
   assert.equal(dtfImageNameCandidate("MODEL A DTF.jpg"),"MODEL A");
   assert.equal(dtfImageNameCandidate("MODEL A ÖN 43 DTF.JPG"),"MODEL A ÖN 43");
@@ -23,4 +23,16 @@ test("ordinary image and nonimage are not classified as EMP or blocked",()=>{
 test("path-like names cannot provide model identity",()=>{
   assert.equal(dtfImageNameCandidate("../MODEL A DTF.jpg"),null);
   assert.equal(dtfImageNameCandidate("folder\\MODEL A DTF.jpg"),null);
+});
+
+test("DTF JPEG resolves one existing customer model; ambiguity never creates a card",()=>{
+ const row={id:"model-0001",model_name:"MODEL A",model_code:"CODE A",company_id:"customer-1",status:"NEW_ARRIVAL"};
+ assert.equal(resolveDtfImageModel([row],"MODEL A DTF.jpg")?.id,row.id);
+ assert.equal(resolveDtfImageModel([row],"CODE A DTF.jpg")?.id,row.id);
+ assert.equal(resolveDtfImageModel([row],"MODEL A ÖN DTF.jpg"),null);
+ assert.equal(resolveDtfImageModel([row],"MODEL A DTF.jpg","other-0001"),null);
+ assert.equal(resolveDtfImageModel([row,{...row,id:"model-0002",company_id:"customer-2"}],"MODEL A DTF.jpg"),null);
+ assert.equal(resolveDtfImageModel([{...row,company_id:""}],"MODEL A DTF.jpg"),null);
+ assert.equal(resolveDtfImageModel([{...row,status:"ARCHIVE"}],"MODEL A DTF.jpg"),null);
+ assert.equal(resolveDtfImageModel([],"MODEL A DTF.jpg"),null);
 });
