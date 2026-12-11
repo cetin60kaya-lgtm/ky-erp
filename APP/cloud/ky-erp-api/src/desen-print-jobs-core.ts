@@ -77,6 +77,7 @@ export function prepareJobRevision(fields:Row,evidence:Row[],input:Row,actor:str
  return {fields,evidence,pantone,checks,printRecord,actor,at};
 }
 export function revisionStatus(revision:Row,options:Row[]){
+ if(revision.withdrawn===true)return "WITHDRAWN";
  const current=(revision.evidence||[]).every((e:Row)=>options.some(p=>p.relationId===e.relationId&&p.assetId===e.assetId&&p.sha256===e.sha256&&p.locationId===e.locationId&&p.providerFileId===e.providerFileId&&p.modifiedAt===e.modifiedAt&&p.connectionId===e.connectionId&&p.role===e.role));
  if(!current)return "SOURCE_CHANGED_REVIEW";
  const has=(kind:string)=>revision.evidence?.some((e:Row)=>e.kind===kind);
