@@ -1,3 +1,4 @@
+import {approvedDualRolePredicate} from "./e-belge-dual-role-authority.ts";
 // Common operator-draft source reservation. Internal only, never proof of official remaining quantity.
 // Draft payload is the reservation ledger: one SQLite/D1 write guards all source lines.
 export const sourceEligible = `d.direction='OUTGOING' AND d.document_type='GIDEN_IRSALIYE'
@@ -51,6 +52,8 @@ export const incomingSourceEligible = `d.direction='INCOMING' AND d.document_typ
  WHERE r.main_company_slug=d.main_company_slug AND (r.document_id=d.id OR r.related_document_id=d.id)
  AND peer.deleted_at IS NULL AND r.relation_type IN ('INVOICE_OF','DESPATCH_OF','DISPATCH_OF')
  AND (peer.document_type LIKE '%IRSALIYE%' OR peer.document_type LIKE '%DISPATCH%' OR peer.document_type LIKE '%DESPATCH%' OR peer.document_type LIKE '%FATURA%' OR peer.document_type LIKE '%INVOICE%' OR peer.document_type LIKE '%ARSIV%') AND NOT COALESCE((${provenOutgoingAllocation}),0))`;
+// Only draft routes opt into this predicate. Official preparation and CHECK retain the original CUSTOMER-only predicate.
+export const reviewedIncomingSourceEligible=incomingSourceEligible.replace("UPPER(COALESCE(NULLIF(c.company_type,''),c.type,''))='CUSTOMER'","(UPPER(COALESCE(NULLIF(c.company_type,''),c.type,''))='CUSTOMER' OR "+approvedDualRolePredicate+")");
 const sourceQuantity = `l.quantity>0 AND l.quantity<=9999999.999
  AND ABS(l.quantity*1000-ROUND(l.quantity*1000))<0.00001`;
 export const sourceLookupSql = `SELECT d.id AS documentId,d.document_no AS documentNo,l.id AS lineId,l.description,l.unit_code AS unit,l.quantity, CASE WHEN ${invoiceDraftOwner(false)} THEN 1 ELSE 0 END AS invoiceDraftReserved,
@@ -67,9 +70,10 @@ export const sourceBrowseSql=sourceLookupSql
  .replace("d.document_no=?","(?='' OR d.document_no=?) AND (?='' OR d.id=?)")
  .replace("ORDER BY d.id,l.line_no LIMIT 201","ORDER BY date(d.issue_date) DESC,d.id,l.line_no,l.id LIMIT ? OFFSET ?");
 export const incomingSourceBrowseSql=sourceBrowseSql.replace(sourceEligible,incomingSourceEligible).replace("CASE WHEN "+invoiceDraftOwner(false)+" THEN 1 ELSE 0 END AS invoiceDraftReserved","0 AS invoiceDraftReserved").replace("a.kind='INVOICE'","a.kind='DISPATCH'");
+export const incomingReviewedSourceBrowseSql=incomingSourceBrowseSql.replace(incomingSourceEligible,reviewedIncomingSourceEligible);
 // All source references are validated again inside the same INSERT/UPDATE that persists
 // the reservation. The current draft is excluded for edits; cancelled drafts release capacity.
-export function sourceReservationGuard(tenant:string,draftId:string,partyId:string,payload:string,kind:"INVOICE"|"DISPATCH"="INVOICE"){
+export function sourceReservationGuard(tenant:string,draftId:string,partyId:string,payload:string,kind:"INVOICE"|"DISPATCH"="INVOICE",allowReviewedDual=false){
  const sql=` AND NOT EXISTS (
  SELECT 1 FROM json_each(?,'$.lines') requested
  WHERE COALESCE(json_extract(requested.value,'$.sourceLineId'),'')<>''
@@ -79,7 +83,7 @@ export function sourceReservationGuard(tenant:string,draftId:string,partyId:stri
  WHERE d.main_company_slug=? AND d.party_company_id=?
  AND d.id=json_extract(requested.value,'$.sourceDocumentId') AND l.id=json_extract(requested.value,'$.sourceLineId')
  AND l.description=json_extract(requested.value,'$.description') AND l.unit_code=json_extract(requested.value,'$.unit')
- AND ${kind==="DISPATCH"?incomingSourceEligible:sourceEligible} AND ${sourceQuantity}
+ AND ${kind==="DISPATCH"?(allowReviewedDual?reviewedIncomingSourceEligible:incomingSourceEligible):sourceEligible} AND ${sourceQuantity}
  ${kind==="INVOICE"?"AND NOT "+invoiceDraftOwner(true):""}
  AND CAST(ROUND(CAST(json_extract(requested.value,'$.quantity') AS REAL)*1000) AS INTEGER)
  + COALESCE((SELECT SUM(CAST(ROUND(CAST(json_extract(j.value,'$.quantity') AS REAL)*1000) AS INTEGER))
