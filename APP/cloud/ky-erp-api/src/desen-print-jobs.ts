@@ -39,7 +39,7 @@ async function revisionsFor(c:Context<Env>,slug:string,modelId:string){
  return rows.map(r=>parse(r.data));
 }
 export async function readPrintJobTypes(c:Context<Env>,slug:string){
- const rows=(await c.env.DB.prepare("SELECT DISTINCT json_extract(data,'$.modelId') model_id,json_extract(data,'$.fields.type') type FROM json_store WHERE scope=? AND main_company_slug=? AND json_valid(data)").bind(JOB_SCOPE,slug).all<Row>()).results||[];
+ const rows=(await c.env.DB.prepare("WITH latest AS (SELECT data,ROW_NUMBER() OVER(PARTITION BY json_extract(data,'$.jobId') ORDER BY CAST(json_extract(data,'$.revision') AS INTEGER) DESC) rn FROM json_store WHERE scope=? AND main_company_slug=? AND json_valid(data)) SELECT DISTINCT json_extract(data,'$.modelId') model_id,json_extract(data,'$.fields.type') type FROM latest WHERE rn=1 AND COALESCE(json_extract(data,'$.withdrawn'),0)=0").bind(JOB_SCOPE,slug).all<Row>()).results||[];
  return jobTypesByModel(rows);
 }
 export function registerDesenPrintJobRoutes(app:Hono<Env>){
@@ -60,10 +60,14 @@ export function registerDesenPrintJobRoutes(app:Hono<Env>){
    const fields=printJobFields(body),jobId=await printJobId(g.slug,g.modelId,fields);
    const expected=body.expectedRevision;
    if(!Number.isInteger(expected)||expected<0||expected>=1000)throw failure("JOB_REVISION_INVALID",400);
-   const options=await optionsFor(c,g.slug,g.modelId);
-   const evidence=selectJobEvidence(fields.type,body.evidence,options);
+   const prior=expected>0?await c.env.DB.prepare("SELECT data FROM json_store WHERE id=? AND scope=? AND main_company_slug=?").bind(jobId+":"+expected,JOB_SCOPE,g.slug).first<Row>():null;
+   if(expected>0&&(!prior||parse(prior.data).companyId!==g.companyId))throw failure("JOB_REVISION_OR_CUSTOMER_CHANGED");
+   const withdraw=body.action==="WITHDRAW";
+   if(withdraw&&(!prior||parse(prior.data).withdrawn===true||body.confirmed!==true||!t(body.reason)||t(body.reason).length>500))throw failure("JOB_WITHDRAW_REASON_REQUIRED");
+   const options=withdraw?[]:await optionsFor(c,g.slug,g.modelId);
+   const evidence=withdraw?[]:selectJobEvidence(fields.type,body.evidence,options);
    const at=new Date().toISOString();
-   const revision={...prepareJobRevision(fields,evidence,body,g.actor,at),modelId:g.modelId,companyId:g.companyId,jobId,revision:expected+1};
+   const revision={...(withdraw?{fields,evidence,pantone:{status:"PENDING",codes:[]},checks:{},printRecord:null,actor:g.actor,at,withdrawn:true,reason:t(body.reason)}:prepareJobRevision(fields,evidence,body,g.actor,at)),modelId:g.modelId,companyId:g.companyId,jobId,revision:expected+1};
    const result=await c.env.DB.prepare(INSERT_REVISION_SQL).bind(...revisionInsertArgs(g.slug,g.modelId,g.companyId,revision,expected)).run();
    if(Number(result.meta?.changes||0)!==1)throw failure("JOB_REVISION_OR_SOURCE_CHANGED");
    const read=await c.env.DB.prepare("SELECT data FROM json_store WHERE id=? AND scope=? AND main_company_slug=?").bind(jobId+":"+revision.revision,JOB_SCOPE,g.slug).first<Row>();
