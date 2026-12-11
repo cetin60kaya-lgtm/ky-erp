@@ -8,7 +8,7 @@ const idOk=(v:unknown)=>typeof v==="string"&&v.length>0&&v.length<=2048&&v===v.t
 const numericId=(v:unknown)=>typeof v==="string"&&/^[0-9]{1,30}$/.test(v);
 export type ProviderRequest=(path:string,init?:RequestInit)=>Promise<Row>;
 export type ProviderIdentity={provider:"GMAIL"|"MICROSOFT";providerAccountId:string;mailboxKey:string;baselineAt:string};
-export type EventPlan={status:"COMPLETE"|"REVIEW";cursor:string;observations:VerifiedMailObservation[];reason:string};
+export type EventPlan={status:"COMPLETE"|"CONTINUE"|"REVIEW";cursor:string;observations:VerifiedMailObservation[];reason:string};
 const review=(cursor:string,reason:string):EventPlan=>({status:"REVIEW",cursor,observations:[],reason});
 const complete=(cursor:string,observations:VerifiedMailObservation[]=[]):EventPlan=>({status:"COMPLETE",cursor,observations,reason:""});
 export function liveProviderRequest(provider:ProviderIdentity["provider"],token:string,fetcher=fetch):ProviderRequest{
@@ -46,8 +46,22 @@ export async function gmailHistoryPlan(identity:ProviderIdentity,cursor:string,w
  if(identity.provider!=="GMAIL"||!numericId(cursor)||!numericId(wakeHistoryId))return review(cursor,"GMAIL_CURSOR_INVALID");
  if(BigInt(wakeHistoryId)<=BigInt(cursor))return complete(cursor);
  await verifyLiveMailbox(identity,request);
- const candidates=new Set<string>();let page="",high=cursor;const visited=new Set<string>();
- for(let i=0;i<10;i++){
+ const candidates=new Set<string>();let page="",high=cursor,processed=cursor;const visited=new Set<string>();
+ const resolve=async(nextCursor:string,more:boolean):Promise<EventPlan>=>{
+  const observations:VerifiedMailObservation[]=[];
+  for(const id of candidates){
+   let message:Row;
+   try{message=await request("/messages/"+encodeURIComponent(id)+"?format=metadata&fields=id%2ClabelIds%2CinternalDate");}catch(error){if((error as {status?:number})?.status===404)return review(cursor,"GMAIL_MESSAGE_NO_LONGER_AVAILABLE");throw error;}
+   if(message.id!==id||!Array.isArray(message.labelIds))return review(cursor,"GMAIL_METADATA_MISMATCH");
+   const observation=gmailDeliveryObservation(identity.providerAccountId,message);
+   if(observation)observations.push(observation);
+   else if(message.labelIds.includes("INBOX")&&!message.labelIds.some(x=>["SENT","DRAFT","SPAM","TRASH"].includes(str(x))))return review(cursor,"GMAIL_INBOX_METADATA_INVALID");
+  }
+  return {status:more?"CONTINUE":"COMPLETE",cursor:nextCursor,observations,reason:""};
+ };
+ // Process whole history records only. Persist a prefix cursor and queue the same
+ // wake again when necessary; never issue a periodic mailbox scan.
+ for(let i=0;i<5;i++){
   const q=new URLSearchParams({startHistoryId:cursor,historyTypes:"messageAdded",maxResults:"100"});
   if(page)q.set("pageToken",page);
   let result:Row;
@@ -55,26 +69,26 @@ export async function gmailHistoryPlan(identity:ProviderIdentity,cursor:string,w
   if(!numericId(result.historyId)||BigInt(str(result.historyId))<BigInt(high))return review(cursor,"GMAIL_HISTORY_REGRESSION");
   high=str(result.historyId);
   if(result.history!==undefined&&!Array.isArray(result.history))return review(cursor,"GMAIL_HISTORY_INVALID");
-  for(const id of gmailNewMessageCandidates(result.history))candidates.add(id);
-  if(candidates.size>100)return review(cursor,"GMAIL_HISTORY_BATCH_LIMIT");
+  for(const entry of Array.isArray(result.history)?result.history:[]){
+   const record=obj(entry);
+   if(!numericId(record.id)||BigInt(str(record.id))<=BigInt(processed)||BigInt(str(record.id))>BigInt(high))return review(cursor,"GMAIL_HISTORY_RECORD_INVALID");
+   const next=new Set([...candidates,...gmailNewMessageCandidates([record])]);
+   if(next.size>20){
+    if(processed===cursor)return review(cursor,"GMAIL_SINGLE_HISTORY_RECORD_TOO_LARGE");
+    return resolve(processed,true);
+   }
+   for(const id of next)candidates.add(id);
+   processed=str(record.id);
+  }
   page=str(result.nextPageToken);
   if(!page){
    if(BigInt(high)<BigInt(wakeHistoryId))throw Error("GMAIL_HISTORY_NOT_VISIBLE");
-   const observations:VerifiedMailObservation[]=[];
-   for(const id of candidates){
-    let message:Row;
-    try{message=await request("/messages/"+encodeURIComponent(id)+"?format=metadata&fields=id%2ClabelIds%2CinternalDate");}catch(error){if((error as {status?:number})?.status===404)return review(cursor,"GMAIL_MESSAGE_NO_LONGER_AVAILABLE");throw error;}
-    if(message.id!==id||!Array.isArray(message.labelIds))return review(cursor,"GMAIL_METADATA_MISMATCH");
-    const observation=gmailDeliveryObservation(identity.providerAccountId,message);
-    if(observation)observations.push(observation);
-    else if(message.labelIds.includes("INBOX")&&!message.labelIds.some(x=>["SENT","DRAFT","SPAM","TRASH"].includes(str(x))))return review(cursor,"GMAIL_INBOX_METADATA_INVALID");
-   }
-   return complete(high,observations);
+   return resolve(high,false);
   }
   if(!idOk(page)||visited.has(page))return review(cursor,"GMAIL_HISTORY_PAGE_INVALID");
   visited.add(page);
  }
- return review(cursor,"GMAIL_HISTORY_PAGE_LIMIT");
+ return processed!==cursor?resolve(processed,true):review(cursor,"GMAIL_HISTORY_PAGE_LIMIT");
 }
 
 export async function graphCreatedPlan(identity:ProviderIdentity,messageId:string,request:ProviderRequest,mailboxWideCreatedAccepted:boolean,now=Date.now()):Promise<EventPlan>{
