@@ -111,7 +111,7 @@ export default function IncomingDispatchBillingWorkspace({ activeMainCompany, on
           {shown.map(row => <tr key={row.id}>
             <td><strong>{row.dispatchNo || "No bekliyor"}</strong><small>{day(row.issueDate)}</small>{row.xmlPending&&<small>Resmî XML bekleniyor</small>}</td>
             <td>{row.companyName || "Cari eşleşmesi bekliyor"}</td>
-            <td>{roleName(row.companyType)}{row.roleSource==="VERIFIED_SALES_HISTORY"&&<small> · Satış faturası geçmişi</small>}{row.roleSource==="VERIFIED_PURCHASE_HISTORY"&&<small> · Alış faturası geçmişi</small>}{row.roleSource==="ROLE_CONFLICT_REVIEW"&&<small> · Cari kontrolü</small>}</td>
+            <td>{roleName(row.companyType)}{row.roleSource==="VERIFIED_SALES_HISTORY"&&<small> · Satış faturası geçmişi</small>}{row.roleSource==="VERIFIED_PURCHASE_HISTORY"&&<small> · Alış faturası geçmişi</small>}{row.roleSource==="ROLE_CONFLICT_REVIEW"&&<small> · Cari kontrolü</small>}{row.documentRoleReview&&<small>{({CUSTOMER_WORK_EVIDENCE:"Belge bazında müşteri işi kanıtı",SUPPLIER_PURCHASE_EVIDENCE:"Belge bazında tedarikçi alımı kanıtı",REVIEW_REQUIRED:"Belge rolü doğrulanamadı"})[row.documentRoleReview.state]||"Belge rolü incelemede"} · İşlem yetkisi kapalı{row.documentRoleReview.evidenceIds?.length?" · "+row.documentRoleReview.evidenceIds.length+" doğrulanmış bağlantı":""}</small>}</td>
             <td>{row.companyType!=="CUSTOMER"?"—":row.dispatchLinkStatus==="DISPATCH_LINKED"?<span className="idb-linked">{row.outgoingDispatchNumbers?.join(", ")||"Sevk bağı mevcut"}</span>:<span className="idb-pending">Sevk bağı bulunamadı</span>}</td>
             <td>{row.status === "ROLE_REVIEW" ?
               <span className="idb-note"><AlertTriangle size={14}/> Cari türünü doğrula</span> :
