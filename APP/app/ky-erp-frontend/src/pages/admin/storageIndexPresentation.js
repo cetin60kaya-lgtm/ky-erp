@@ -18,5 +18,6 @@ export function mergeStorageIndexStatus(row,value){
  const sync=value.sync,delta=value.changeTracking;
  return {...row,connection_status:value.connectionStatus,last_error:value.lastError,last_sync_at:value.lastSyncAt,
   metadata:{...metadata,indexStatusUnavailable:false,cloudIndexAutoStart:value.autoIndexEnabled??metadata.cloudIndexAutoStart,cloudSyncProgress:sync,cloudSyncCursor:sync.inProgress?(metadata.cloudSyncCursor||{queue:[]}):null,
+   ...(value.folderReview?{cloudFolderReviewSummary:value.folderReview}:{}),
    ...(delta?{cloudDeltaCheckedAt:delta.checkedAt,cloudDeltaChanges:delta.changes,cloudDeltaUnavailable:delta.unavailable,cloudNeedsFullRescan:delta.needsFullRescan,cloudChangeTrackingEnabled:delta.enabled}:{})}};
 }

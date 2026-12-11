@@ -5,6 +5,10 @@ import { getAuthenticatedUser } from "./auth-cloud";
 import { canManageOwnCompanyStorage, canReadOwnCompanyStorage } from "./file-hub-company-owner-access";
 import { verifyFileHubAgentCredential } from "./file-hub-agent-auth";
 import { buildFileHubSmartDiagnostics } from "./file-hub-smart-diagnostics";
+import {storeSnapshot,storeGuard,storeAbsentGuard,storeUpdate,storeInsert,stableStoreId,commitStoreBatch} from "./atomic-json-store";
+import {TEMPLATE_SCOPE,normalizeFolderTemplate,renderFolderTemplate} from "./file-hub-folder-templates";
+import {bindingFolderReview} from "./file-hub-folder-review";
+import { inspectSelectedGoogleBindingFolder, inspectSelectedMicrosoftBindingFolder, verifySelectedGoogleBindingFolder } from "./file-hub-cloud-oauth";
 
 type Bindings = Cloudflare.Env & { FILE_HUB_AGENT_KEY?: string };
 type Variables = { requestId: string };
@@ -40,7 +44,58 @@ const restrictedPurposes = new Set([
   "SYSTEM_LOG","BACKUP_MANIFEST","SYSTEM_REPORT","PERIODIC_MAINTENANCE",
 ]);
 
+// A binding proof is tied to the exact tenant, binding id, connection, path
+// and saved version. Older path-only bindings are never guessed from names.
+// The existing append-only audit table avoids a live schema migration.
+async function currentBindingFolderProof(c:Context<AppEnv>,slug:string,row:Row){
+  const rows=await c.env.DB.prepare(`SELECT details FROM file_hub_events
+    WHERE main_company_slug=? AND storage_connection_id=? AND event_type='BINDING_SAVED'
+      AND created_at=? AND json_extract(CASE WHEN json_valid(details) THEN details ELSE '{}' END,'$.bindingId')=?
+    LIMIT 2`).bind(slug,row.storage_connection_id,row.updated_at,row.id).all<Row>();
+  if(rows.results?.length!==1)return "";
+  const proof=json(rows.results[0].details);
+  return proof.moduleCode===row.module_code&&proof.purposeCode===row.purpose_code&&proof.rootPath===row.root_path
+    ?text(proof.verifiedFolderId):"";
+}
 export function registerFileHubRoutes(app: Hono<AppEnv>) {
+  // Reuse the existing transactional, tenant-scoped configuration store. No migration.
+  const templateKey=(slug:string)=>stableStoreId("fh_tpl_",[TEMPLATE_SCOPE,slug]);
+  const templateView=(snapshot:any)=>({version:text(snapshot?.value?.version),templates:Array.isArray(snapshot?.value?.templates)?snapshot.value.templates:[]});
+  app.get("/api/file-hub/cloud/folder-templates",async c=>{
+    if(!await requireCompanyOwner(c))return c.json(err("COMPANY_OWNER_ONLY","Klasör şablonları firma sahibine açıktır."),403);
+    const slug=slugOf(c);
+    try{return c.json({ok:true,data:templateView(await storeSnapshot(c.env.DB,TEMPLATE_SCOPE,slug,await templateKey(slug)))})}
+    catch{return c.json(err("TEMPLATE_STORE_UNVERIFIED","Şablon kayıtları doğrulanamadı."),503)}
+  });
+  app.put("/api/file-hub/cloud/folder-templates",async c=>{
+    const b=await bodyOf(c),owner=await requireCompanyOwner(c,b);
+    if(!owner)return c.json(err("COMPANY_OWNER_ONLY","Klasör şablonunu yalnız firma sahibi yönetebilir."),403);
+    const slug=slugOf(c,b),db=c.env.DB;
+    if(typeof b.expectedVersion!=="string"||!["SAVE","ARCHIVE","RESTORE"].includes(b.action))return c.json(err("TEMPLATE_INVALID","Geçerli işlem ve kayıt sürümü gerekli."),422);
+    let normalized;
+    if(b.action==="SAVE"){try{normalized=normalizeFolderTemplate(b)}catch{return c.json(err("TEMPLATE_INVALID","Şablon adı, yolu veya değişkenleri geçersiz."),422)}}
+    try{
+      const key=await templateKey(slug),snapshot=await storeSnapshot(db,TEMPLATE_SCOPE,slug,key),current=templateView(snapshot);
+      if(b.expectedVersion!==current.version)return c.json(err("TEMPLATE_VERSION_CHANGED","Şablon listesi değişti. Yenileyin."),409);
+      const supplied=text(b.id),existing=current.templates.find(row=>row.id===supplied);
+      if(supplied&&!existing||b.action!=="SAVE"&&!existing)return c.json(err("TEMPLATE_NOT_FOUND","Şablon bulunamadı."),404);
+      if(!existing&&current.templates.length>=50)return c.json(err("TEMPLATE_LIMIT","Firma başına 50 şablon sınırı."),422);
+      const id=existing?.id||crypto.randomUUID(),at=now();
+      const entry=b.action==="SAVE"?{id,...normalized,active:existing?.active!==false,updatedAt:at}: {...existing,active:b.action==="RESTORE",updatedAt:at};
+      const templates=existing?current.templates.map(row=>row.id===id?entry:row):[...current.templates,entry];
+      const version=crypto.randomUUID(),value={version,templates};
+      const audit=db.prepare(`INSERT INTO file_hub_events(id,main_company_slug,event_type,actor_type,actor_id,details,created_at) VALUES(?,?,?,?,?,?,?)`).bind(crypto.randomUUID(),slug,"FOLDER_TEMPLATE_"+b.action,"USER",text(owner.id)||null,JSON.stringify({templateId:id,action:b.action,version}),at);
+      await commitStoreBatch(db,[snapshot?storeGuard(db,snapshot):storeAbsentGuard(db,TEMPLATE_SCOPE,slug,key)],[snapshot?storeUpdate(db,snapshot,value,at):storeInsert(db,TEMPLATE_SCOPE,slug,key,value,at),audit]);
+      const verified=templateView(await storeSnapshot(db,TEMPLATE_SCOPE,slug,key));
+      if(verified.version!==version)return c.json(err("TEMPLATE_SAVE_UNVERIFIED","Son sürüm değişti; listeyi yenileyin."),409);
+      return c.json({ok:true,data:verified});
+    }catch{return c.json(err("TEMPLATE_SAVE_UNVERIFIED","Şablon yazımı doğrulanamadı. Tekrar kaydetmeden yenileyin."),409)}
+  });
+  app.post("/api/file-hub/cloud/folder-templates/preview",async c=>{
+    const b=await bodyOf(c);if(!await requireCompanyOwner(c,b))return c.json(err("COMPANY_OWNER_ONLY","Şablon önizleme firma sahibine açıktır."),403);
+    try{return c.json({ok:true,data:{path:renderFolderTemplate(b.pattern,b.values||{})}})}
+    catch{return c.json(err("TEMPLATE_PREVIEW_INVALID","Değişkenleri doldurun; yıl dört, ay 01–12 olmalı. Tek klasör adına yol ayırıcı girmeyin."),422)}
+  });
   app.get("/api/file-hub/diagnostics", async c => {
     if (!await requireUser(c)) return c.json(err("UNAUTHORIZED","Oturum gerekli."),401);
     const slug=slugOf(c);
@@ -99,18 +154,78 @@ export function registerFileHubRoutes(app: Hono<AppEnv>) {
 
   app.put("/api/file-hub/bindings", async c => {
     const b=await bodyOf(c),owner=await requireCompanyOwner(c,b); if(!owner) return c.json(err("COMPANY_OWNER_ONLY","Bölüm / dosya depolama yönlendirmesini yalnız firma sahibi veya kendi firmasında uygulama sahibi değiştirebilir."),403);
-    const slug=slugOf(c,b),moduleCode=upper(b.moduleCode),purposeCode=upper(b.purposeCode),connectionId=text(b.storageConnectionId),ts=now();
+    const slug=slugOf(c,b),moduleCode=upper(b.moduleCode),purposeCode=upper(b.purposeCode),connectionId=text(b.storageConnectionId),rootPath=text(b.rootPath);
     if(!moduleCode||!purposeCode||!connectionId) return c.json(err("REQUIRED","Modül, amaç ve depolama bağlantısı zorunludur."),422);
-    const conn=await c.env.DB.prepare(`SELECT id FROM file_hub_connections WHERE id=? AND main_company_slug=? AND is_active=1`).bind(connectionId,slug).first<Row>(); if(!conn) return c.json(err("INVALID_CONNECTION","Aktif depolama bağlantısı bulunamadı."),422);
     try{
-      const old=await c.env.DB.prepare(`SELECT id,is_default FROM file_hub_bindings WHERE main_company_slug=? AND module_code=? AND purpose_code=?`).bind(slug,moduleCode,purposeCode).first<Row>(); const id=text(old?.id)||crypto.randomUUID();
+      const conn=await c.env.DB.prepare(`SELECT id,provider_type,sync_mode,remote_root_id FROM file_hub_connections WHERE id=? AND main_company_slug=? AND is_active=1`).bind(connectionId,slug).first<Row>();
+      if(!conn)return c.json(err("INVALID_CONNECTION","Aktif depolama bağlantısı bulunamadı."),422);
+      const old=await c.env.DB.prepare(`SELECT * FROM file_hub_bindings WHERE main_company_slug=? AND module_code=? AND purpose_code=?`).bind(slug,moduleCode,purposeCode).first<Row>();
+      if(b.expectedUpdatedAt!==undefined&&text(b.expectedUpdatedAt)!==text(old?.updated_at))
+        return c.json(err("BINDING_VERSION_CHANGED","Atama başka bir işlemde değişti. Yenileyip mevcut kaydı yeniden seçin."),409);
+      const targetChanged=!old||old.storage_connection_id!==connectionId||old.root_path!==rootPath;
+      let verifiedFolderId="";
+      if(["GOOGLE_DRIVE","ONEDRIVE","SHAREPOINT"].includes(upper(conn.provider_type))&&upper(conn.sync_mode)==="CLOUD_API"){
+        const folderId=text(b.selectedFolderId)||(!targetChanged&&old?await currentBindingFolderProof(c,slug,old):"");
+        if(!folderId&&targetChanged)return c.json(err("FOLDER_SELECTION_REQUIRED","Yeni bulut hedefi için gerçek klasörü yeniden seçin."),422);
+        if(folderId){
+          try{if(upper(conn.provider_type)==="GOOGLE_DRIVE")verifiedFolderId=await verifySelectedGoogleBindingFolder(c,slug,connectionId,folderId,rootPath);else verifiedFolderId=(await inspectSelectedMicrosoftBindingFolder(c,slug,connectionId,folderId,rootPath)).folderId}catch{return c.json(err("FOLDER_SELECTION_CHANGED","Seçilen bulut klasörü artık aynı konumda veya tekil değil. Klasör Seç ile yeniden doğrulayın."),409)}
+        }
+      }
+      const id=text(old?.id)||crypto.randomUUID();
+      // Strictly advance the saved version even for two edits within one millisecond.
+      const ts=new Date(Math.max(Date.now(),(Date.parse(text(old?.updated_at))||0)+1)).toISOString();
       const isDefault=b.isDefault==null?Number(old?.is_default||0):bool(b.isDefault,false)?1:0;
-      const change=old?c.env.DB.prepare(`UPDATE file_hub_bindings SET storage_connection_id=?,root_path=?,read_enabled=?,write_enabled=?,sync_enabled=?,is_default=?,updated_at=? WHERE id=? AND main_company_slug=?`).bind(connectionId,text(b.rootPath),bool(b.readEnabled,true)?1:0,bool(b.writeEnabled,true)?1:0,bool(b.syncEnabled,true)?1:0,isDefault,ts,id,slug)
-        :c.env.DB.prepare(`INSERT INTO file_hub_bindings(id,main_company_slug,module_code,purpose_code,storage_connection_id,root_path,read_enabled,write_enabled,sync_enabled,is_default,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).bind(id,slug,moduleCode,purposeCode,connectionId,text(b.rootPath),bool(b.readEnabled,true)?1:0,bool(b.writeEnabled,true)?1:0,bool(b.syncEnabled,true)?1:0,isDefault,ts,ts);
-      const audit=c.env.DB.prepare(`INSERT INTO file_hub_events(id,main_company_slug,storage_connection_id,file_asset_id,event_type,actor_type,actor_id,device_name,details,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)`).bind(crypto.randomUUID(),slug,connectionId,null,"BINDING_SAVED","USER",text(owner.id)||null,null,JSON.stringify({moduleCode,purposeCode,rootPath:text(b.rootPath)}),ts);
-      await c.env.DB.batch([change,audit]);
-      return c.json({ok:true,data:{id}});
+      const flags=[bool(b.readEnabled,true)?1:0,bool(b.writeEnabled,true)?1:0,bool(b.syncEnabled,true)?1:0,isDefault];
+      const currentConnection="EXISTS(SELECT 1 FROM file_hub_connections WHERE id=? AND main_company_slug=? AND is_active=1 AND provider_type=? AND sync_mode=? AND COALESCE(remote_root_id,'')=?)";
+      const guard=[connectionId,slug,conn.provider_type,conn.sync_mode,text(conn.remote_root_id)];
+      const change=old?c.env.DB.prepare(`UPDATE file_hub_bindings SET storage_connection_id=?,root_path=?,read_enabled=?,write_enabled=?,sync_enabled=?,is_default=?,updated_at=? WHERE id=? AND main_company_slug=? AND updated_at=? AND ${currentConnection}`).bind(connectionId,rootPath,...flags,ts,id,slug,old.updated_at,...guard)
+        :c.env.DB.prepare(`INSERT INTO file_hub_bindings(id,main_company_slug,module_code,purpose_code,storage_connection_id,root_path,read_enabled,write_enabled,sync_enabled,is_default,created_at,updated_at) SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE ${currentConnection} ON CONFLICT(main_company_slug,module_code,purpose_code) DO NOTHING`).bind(id,slug,moduleCode,purposeCode,connectionId,rootPath,...flags,ts,ts,...guard);
+      // The audit row is inserted only when the preceding write affected one
+      // row, within the same atomic D1 batch. A stale writer leaves no proof.
+      const audit=c.env.DB.prepare(`INSERT INTO file_hub_events(id,main_company_slug,storage_connection_id,file_asset_id,event_type,actor_type,actor_id,device_name,details,created_at) SELECT ?,?,?,?,?,?,?,?,?,? WHERE changes()=1`).bind(crypto.randomUUID(),slug,connectionId,null,"BINDING_SAVED","USER",text(owner.id)||null,null,JSON.stringify({bindingId:id,moduleCode,purposeCode,rootPath,previous:old?{storageConnectionId:old.storage_connection_id,rootPath:old.root_path,updatedAt:old.updated_at}:null,...(verifiedFolderId?{verifiedFolderId}:{})}),ts);
+      const result=await c.env.DB.batch([change,audit]);
+      if(Number(result[0]?.meta?.changes||0)!==1)return c.json(err("BINDING_VERSION_CHANGED","Atama veya servis değişti. Yenileyip mevcut kaydı yeniden seçin."),409);
+      if(Number(result[1]?.meta?.changes||0)!==1)return c.json(err("BINDING_SAVE_UNVERIFIED","Atama geçmişi doğrulanamadı. Tekrar yazmadan mevcut kaydı kontrol edin."),503);
+      return c.json({ok:true,data:{id,updatedAt:ts}});
     }catch{return c.json(err("BINDING_SAVE_UNVERIFIED","Atama kaydı sunucuda doğrulanamadı. Yenile ile mevcut kaydı kontrol edin; tekrar kaydetmeden önce sonucu doğrulayın."),503)}
+  });
+
+  // Only recorded delta observations. No provider calls or changes to the binding.
+  app.get("/api/file-hub/cloud/folder-review",async c=>{
+    if(!await requireCompanyOwner(c))return c.json(err("COMPANY_OWNER_ONLY","Klasör incelemesi firma sahibine açıktır."),403);
+    const slug=slugOf(c),offset=Math.max(0,Math.min(100000,Math.floor(Number(c.req.query("offset"))||0)));
+    const result=await c.env.DB.prepare(`SELECT b.*,s.metadata connection_metadata,
+      (SELECT CASE WHEN COUNT(*)=1 THEN MAX(json_extract(CASE WHEN json_valid(e.details) THEN e.details ELSE '{}' END,'$.verifiedFolderId')) ELSE NULL END
+       FROM file_hub_events e WHERE e.main_company_slug=b.main_company_slug AND e.storage_connection_id=b.storage_connection_id
+       AND e.event_type='BINDING_SAVED' AND e.created_at=b.updated_at
+       AND json_extract(CASE WHEN json_valid(e.details) THEN e.details ELSE '{}' END,'$.bindingId')=b.id
+       AND json_extract(CASE WHEN json_valid(e.details) THEN e.details ELSE '{}' END,'$.rootPath')=b.root_path
+       AND json_extract(CASE WHEN json_valid(e.details) THEN e.details ELSE '{}' END,'$.moduleCode')=b.module_code
+       AND json_extract(CASE WHEN json_valid(e.details) THEN e.details ELSE '{}' END,'$.purposeCode')=b.purpose_code) folder_id
+      FROM file_hub_bindings b JOIN file_hub_connections s ON s.id=b.storage_connection_id AND s.main_company_slug=b.main_company_slug
+      WHERE b.main_company_slug=? AND s.is_active=1 AND s.sync_mode='CLOUD_API'
+      AND s.provider_type IN ('GOOGLE_DRIVE','ONEDRIVE','SHAREPOINT')
+      ORDER BY b.module_code,b.purpose_code,b.id LIMIT 51 OFFSET ?`).bind(slug,offset).all<Row>();
+    const rows=result.results||[];
+    return c.json({ok:true,data:rows.slice(0,50).map(row=>bindingFolderReview(row,text(row.folder_id),json(row.connection_metadata).cloudFolderReview)),page:{offset,hasMore:rows.length>50}});
+  });
+  // On-demand, read-only provider check. Never rewrites a binding or moves files.
+  app.get("/api/file-hub/cloud/bindings/:id/folder-status",async c=>{
+    if(!await requireCompanyOwner(c))return c.json(err("COMPANY_OWNER_ONLY","Klasör doğrulaması firma sahibine açıktır."),403);
+    const slug=slugOf(c),id=c.req.param("id");
+    const row=await c.env.DB.prepare(`SELECT b.*,s.provider_type,s.sync_mode,s.is_active FROM file_hub_bindings b JOIN file_hub_connections s ON s.id=b.storage_connection_id AND s.main_company_slug=b.main_company_slug WHERE b.id=? AND b.main_company_slug=?`).bind(id,slug).first<Row>();
+    if(!row)return c.json(err("NOT_FOUND","Klasör ataması bulunamadı."),404);
+    const base={bindingId:id,rootPath:row.root_path,updatedAt:row.updated_at};
+    if(Number(row.is_active)!==1)return c.json({ok:true,data:{...base,state:"SERVICE_INACTIVE"}});
+    if(!["GOOGLE_DRIVE","ONEDRIVE","SHAREPOINT"].includes(upper(row.provider_type))||upper(row.sync_mode)!=="CLOUD_API")return c.json({ok:true,data:{...base,state:"PROVIDER_CHECK_UNSUPPORTED"}});
+    const folderId=await currentBindingFolderProof(c,slug,row);
+    if(!folderId)return c.json({ok:true,data:{...base,state:"FOLDER_IDENTITY_NOT_VERIFIED"}});
+    try{
+      const inspected=upper(row.provider_type)==="GOOGLE_DRIVE"?await inspectSelectedGoogleBindingFolder(c,slug,row.storage_connection_id,folderId):await inspectSelectedMicrosoftBindingFolder(c,slug,row.storage_connection_id,folderId);
+      const current=await c.env.DB.prepare("SELECT updated_at FROM file_hub_bindings WHERE id=? AND main_company_slug=?").bind(id,slug).first<Row>();
+      if(current?.updated_at!==row.updated_at)return c.json(err("BINDING_VERSION_CHANGED","Atama değişti, yeniden doğrulayın."),409);
+      return c.json({ok:true,data:{...base,state:inspected.path===row.root_path?"VERIFIED":"MOVED_OR_RENAMED",currentPath:inspected.path}});
+    }catch{return c.json({ok:true,data:{...base,state:"PROVIDER_UNVERIFIED"}})}
   });
 
   app.get("/api/file-hub/resolve-storage", async c => {
@@ -124,12 +239,21 @@ export function registerFileHubRoutes(app: Hono<AppEnv>) {
 
   app.get("/api/file-hub/files", async c => {
     if(!await requireUser(c)) return c.json(err("UNAUTHORIZED","Oturum gerekli."),401); const slug=slugOf(c),q=text(c.req.query("q")),status=upper(c.req.query("status")),take=Math.min(500,Math.max(1,Number(c.req.query("take")||100))),offset=Math.min(1000000,Math.max(0,Math.floor(Number(c.req.query("offset")||0)||0)));
-    const where=["a.main_company_slug=?",currentIndexAssetPredicate],args:any[]=[slug]; if(q){where.push("(a.file_name LIKE ? OR a.logical_key LIKE ? OR l.relative_path LIKE ?)"); const like=`%${q}%`; args.push(like,like,like);} if(status){where.push("a.status=?");args.push(status);}
+    const connectionId=text(c.req.query("connectionId")),relation=upper(c.req.query("relation")),extension=upper(c.req.query("extension"));
+    if(extension&&!/^[A-Z0-9]{1,12}$/.test(extension))return c.json(err("INVALID_EXTENSION_FILTER","Geçersiz dosya türü."),422);
+    if(relation&&!["LINKED","UNLINKED"].includes(relation))return c.json(err("INVALID_RELATION_FILTER","Geçersiz ilişki filtresi."),422);
+    const where=["a.main_company_slug=?",currentIndexAssetPredicate],args:any[]=[slug];
+    if(connectionId){where.push("l.storage_connection_id=?");args.push(connectionId);}
+    if(extension){where.push("upper(a.extension)=?");args.push(extension);}
+    if(relation)where.push((relation==="UNLINKED"?"NOT ":"")+"EXISTS(SELECT 1 FROM file_hub_relations rf WHERE rf.main_company_slug=a.main_company_slug AND rf.file_asset_id=a.id)");
+    if(q){where.push("(a.file_name LIKE ? OR a.logical_key LIKE ? OR l.relative_path LIKE ?)"); const like=`%${q}%`; args.push(like,like,like);} if(status){where.push("a.status=?");args.push(status);}
     const whereSql=where.join(" AND ");
-    const totalRow=await c.env.DB.prepare(`SELECT COUNT(DISTINCT a.id) total FROM file_hub_assets a ${preferredIndexLocationJoin} WHERE ${whereSql}`).bind(...args).first<Row>();
+    // Count only the canonical asset set; preferred location is needed only for path/service filters.
+    const countJoin=q||connectionId?preferredIndexLocationJoin:"";
+    const totalRow=await c.env.DB.prepare(`SELECT COUNT(DISTINCT a.id) total FROM file_hub_assets a ${countJoin} WHERE ${whereSql}`).bind(...args).first<Row>();
     const total=Number(totalRow?.total||0);
     args.push(take,offset);
-    const r=await c.env.DB.prepare(`SELECT a.*,l.id location_id,l.storage_connection_id,l.relative_path,l.location_role,l.is_available,c.provider_type,c.name connection_name,(SELECT COUNT(*) FROM file_hub_relations x WHERE x.file_asset_id=a.id AND x.main_company_slug=a.main_company_slug) relation_count FROM file_hub_assets a ${preferredIndexLocationJoin} LEFT JOIN file_hub_connections c ON c.id=l.storage_connection_id AND c.main_company_slug=l.main_company_slug WHERE ${where.join(" AND ")} ORDER BY a.updated_at DESC LIMIT ? OFFSET ?`).bind(...args).all<Row>();
+    const r=await c.env.DB.prepare(`SELECT a.*,l.id location_id,l.storage_connection_id,l.relative_path,l.location_role,l.is_available,c.provider_type,c.name connection_name,(SELECT COUNT(*) FROM file_hub_relations x WHERE x.file_asset_id=a.id AND x.main_company_slug=a.main_company_slug) relation_count FROM file_hub_assets a ${preferredIndexLocationJoin} LEFT JOIN file_hub_connections c ON c.id=l.storage_connection_id AND c.main_company_slug=l.main_company_slug WHERE ${where.join(" AND ")} ORDER BY a.updated_at DESC,a.id ASC LIMIT ? OFFSET ?`).bind(...args).all<Row>();
     return c.json({ok:true,data:(r.results||[]).map(rowView),page:{total,offset,take,hasMore:offset+(r.results||[]).length<total}});
   });
 
