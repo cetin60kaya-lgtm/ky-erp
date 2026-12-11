@@ -33,7 +33,7 @@ export async function verifyGooglePush(authorization:string,env:IngressEnvironme
   try{
     const [head,body,sig]=token.split("."),h=parse64(head),p=parse64(body),seconds=now/1000;
     if(h.alg!=="RS256"||!clean(h.kid,256)||!["accounts.google.com","https://accounts.google.com"].includes(str(p.iss))||p.aud!==env.MAIL_LIVE_GOOGLE_PUSH_AUDIENCE||p.email!==env.MAIL_LIVE_GOOGLE_PUSH_EMAIL||p.sub!==env.MAIL_LIVE_GOOGLE_PUSH_SUBJECT||p.email_verified!==true||typeof p.exp!=="number"||typeof p.iat!=="number"||p.exp<=seconds||p.iat>seconds+60||p.exp<=p.iat)return false;
-    const keys=await fetcher("https://www.googleapis.com/oauth2/v3/certs",{redirect:"error"});
+    let keys:Response;try{keys=await fetcher("https://www.googleapis.com/oauth2/v3/certs",{redirect:"error"});}catch{throw Error("GOOGLE_KEYS_UNAVAILABLE");}
     if(!keys.ok)throw Error("GOOGLE_KEYS_UNAVAILABLE");
     const jwks=asObject(await keys.json()),matches=Array.isArray(jwks.keys)?jwks.keys.map(asObject).filter(k=>k.kid===h.kid&&k.kty==="RSA"&&(!k.alg||k.alg==="RS256")):[];
     if(matches.length!==1)return false;
@@ -79,9 +79,9 @@ async function storeWake(env:IngressEnvironment,s:Row,resourceKey:string,kind:st
   const wakeId=await digest(JSON.stringify([s.id,kind,resourceKey]));
   await env.DB.prepare(`INSERT INTO mail_live_provider_wakes(wake_id,subscription_id,main_company_slug,account_id,provider,resource_key,kind,received_at)
     SELECT ?,s.id,s.main_company_slug,s.account_id,s.provider,?,?,? FROM mail_live_subscriptions s
-    JOIN mail_accounts a ON a.id=s.account_id AND a.main_company_slug=s.main_company_slug WHERE s.id=? AND s.state='ACTIVE' AND s.expires_at>? AND a.status='ACTIVE' AND a.approval_status='APPROVED' AND a.provider_connected=1 AND a.provider_account_id=s.provider_account_id AND LOWER(a.email_address)=s.mailbox_key
+    JOIN mail_accounts a ON a.id=s.account_id AND a.main_company_slug=s.main_company_slug WHERE s.id=? AND s.state='ACTIVE' AND s.expires_at>? AND s.main_company_slug=? AND s.account_id=? AND s.provider=? AND s.external_id=? AND s.provider_account_id=? AND s.mailbox_key=? AND COALESCE(s.client_state_hash,'')=? AND a.status='ACTIVE' AND a.approval_status='APPROVED' AND a.provider_connected=1 AND a.provider_account_id=s.provider_account_id AND LOWER(a.email_address)=s.mailbox_key
     AND a.provider_type=CASE s.provider WHEN 'GMAIL' THEN 'GMAIL' ELSE 'MICROSOFT_365' END AND EXISTS(SELECT 1 FROM mail_account_scopes m WHERE m.main_company_slug=a.main_company_slug AND m.account_id=a.id AND m.scope_code='MAIL_LIVE_DOT_NOTIFY')
-    ON CONFLICT(wake_id) DO NOTHING`).bind(wakeId,resourceKey,kind,stamp,s.id,stamp).run();
+    ON CONFLICT(wake_id) DO NOTHING`).bind(wakeId,resourceKey,kind,stamp,s.id,stamp,s.main_company_slug,s.account_id,s.provider,s.external_id,s.provider_account_id,s.mailbox_key,str(s.client_state_hash)).run();
 }
 
 export async function handleMailLiveIngress(request:Request,env:IngressEnvironment,now=Date.now(),fetcher=fetch):Promise<Response>{
