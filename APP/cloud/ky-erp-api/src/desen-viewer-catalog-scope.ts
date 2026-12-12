@@ -10,13 +10,10 @@ export const viewerPublicationModifiedSql="CASE WHEN "+value("$.viewerPublished"
 const state=value("$.designRevision.state");
 // Historical technical pseudo-models are hidden, never deleted.
 export function viewerRealModelSql(expr:string){
- let n="upper(COALESCE("+expr+",''))";
- for(const [a,b] of [["ı","I"],["İ","I"],["ş","S"],["Ş","S"],["ğ","G"],["Ğ","G"],["ç","C"],["Ç","C"],["ö","O"],["Ö","O"],["ü","U"],["Ü","U"],["_"," "],["-"," "],["."," "],["/"," "],["("," "],[")"," "]])n="replace("+n+",'"+a+"','"+b+"')";
- for(let i=0;i<3;i++)n="replace("+n+",'  ',' ')";
- n="' '||trim("+n+")||' '";
- // One correlated token scan avoids D1's expression tree depth limit (100).
+ // Keep the normalization pipeline shallow for Cloudflare D1's limit.
+ const replacements=JSON.stringify([["ı","I"],["İ","I"],["ş","S"],["Ş","S"],["ğ","G"],["Ğ","G"],["ç","C"],["Ç","C"],["ö","O"],["Ö","O"],["ü","U"],["Ü","U"],["_"," "],["-"," "],["."," "],["/"," "],["("," "],[")"," "],["  "," "],["  "," "],["  "," "]]);
  const tokens=JSON.stringify(["K BOY","B BOY","K B BOY","B K BOY","KBOY","BBOY","KUCUK BOY","BUYUK BOY","PSD","PSB","KALIP","YERLESIM","RIP","KANAL","SEPARATION","SPOT","PANTONE ONIZLEME"]);
- return "(NOT EXISTS(SELECT 1 FROM json_each('"+tokens+"') AS technical_token WHERE instr("+n+",' '||technical_token.value||' ')>0))";
+ return "(NOT EXISTS(WITH RECURSIVE folded(i,n) AS (SELECT 0,upper(COALESCE("+expr+",'')) UNION ALL SELECT i+1,replace(n,json_extract('"+replacements+"','$['||i||'][0]'),json_extract('"+replacements+"','$['||i||'][1]')) FROM folded WHERE i<21) SELECT 1 FROM folded,json_each('"+tokens+"') AS technical_token WHERE i=21 AND instr(' '||trim(n)||' ',' '||technical_token.value||' ')>0))";
 }
 // A DTF suffix is a technique hint; it must not become the legacy cover.
 export function viewerCoverFileSql(expr:string){

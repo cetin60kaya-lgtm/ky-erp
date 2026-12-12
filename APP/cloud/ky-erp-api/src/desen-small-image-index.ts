@@ -1,7 +1,7 @@
 import {hasDtfImageSuffix} from "./desen-dtf-image-hint.ts";
 import {verifiedDesignImageSignature} from "./desen-source-health-core.ts";
 import {selectCloudModelBinding} from "./file-hub-cloud-model-binding.ts";
-import {viewerCoverFileSql} from "./desen-viewer-catalog-scope.ts";
+import {technicalPreviewName} from "./desen-cover-policy.ts";
 export const SMALL_IMAGE_SCOPE="DESEN_SMALL_IMAGE_V1";
 export const SMALL_IMAGE_LIMIT=160000;
 const text=(x:unknown)=>String(x??"");
@@ -24,7 +24,7 @@ const sourceWhere=` WHERE a.main_company_slug=? AND a.status='AVAILABLE' AND a.s
  WHERE r.main_company_slug=a.main_company_slug AND r.file_asset_id=a.id AND r.entity_type='MODEL'
  AND UPPER(COALESCE(m.status,'')) NOT IN ('ARCHIVE','ARCHIVED','CANCELLED','IPTAL')
  AND COALESCE(json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.designRevision.state'),'') NOT IN ('HISTORY','DETACHED')
- AND ((r.relation_type='MODEL_IMAGE' AND m.image_url='/api/file-hub/files/'||a.id||'/preview' AND ${viewerCoverFileSql("a.file_name")})
+ AND ((r.relation_type='MODEL_IMAGE' AND m.image_url='/api/file-hub/files/'||a.id||'/preview')
  OR (r.relation_type='DTF_IMAGE' AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.isDtf')=1 AND COALESCE(NULLIF(m.company_id,''),m.customer_id,'')<>'' AND (COALESCE(m.company_id,'')='' OR COALESCE(m.customer_id,'')='' OR m.company_id=m.customer_id))))
  AND (SELECT COUNT(*) FROM file_hub_relations rr WHERE rr.main_company_slug=a.main_company_slug AND rr.file_asset_id=a.id AND rr.entity_type='MODEL')=1
  AND NOT EXISTS(SELECT 1 FROM file_hub_locations v WHERE v.main_company_slug=a.main_company_slug AND v.file_asset_id=a.id AND v.is_available=1 AND v.id<>l.id)`;
@@ -32,7 +32,7 @@ const fields="a.id,a.file_name,a.extension,l.provider_file_id,l.provider_modifie
 async function allowedSmallImageSources(db:any,slug:string,rows:any[]){
  const ids=[...new Set(rows.map(r=>r.storage_connection_id).filter(Boolean))];if(!ids.length)return [];
  const bindings=(await db.prepare("SELECT storage_connection_id,module_code,purpose_code,root_path FROM file_hub_bindings WHERE main_company_slug=? AND module_code='DESEN' AND read_enabled=1 AND sync_enabled=1 AND storage_connection_id IN ("+ids.map(()=>"?").join(",")+")").bind(slug,...ids).all()).results||[];
- return rows.filter(r=>(hasDtfImageSuffix(r.file_name)===(Number(r.is_dtf)===1))&&selectCloudModelBinding(bindings.filter((b:any)=>b.storage_connection_id===r.storage_connection_id),r.relative_path,r.file_name)?.purpose_code==="MODEL_IMAGE");
+ return rows.filter(r=>!technicalPreviewName(r.file_name)&&(hasDtfImageSuffix(r.file_name)===(Number(r.is_dtf)===1))&&selectCloudModelBinding(bindings.filter((b:any)=>b.storage_connection_id===r.storage_connection_id),r.relative_path,r.file_name)?.purpose_code==="MODEL_IMAGE");
 }
 export async function currentSmallImageSource(db:any,slug:string,id:string){
  const rows=(await db.prepare("SELECT "+fields+sourceFrom+sourceWhere+" AND a.id=? LIMIT 2").bind(slug,id).all()).results||[];const r=rows[0];
