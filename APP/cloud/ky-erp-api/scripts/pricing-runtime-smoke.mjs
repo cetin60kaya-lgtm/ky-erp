@@ -146,7 +146,7 @@ try{
  const manualSaved=expect(await saveInvoice(createdInvoice.version,manualPayload),200,"separate manual discount save").data.draft;
  assert.equal(manualSaved.payload.currency,"TRY");assert.equal(manualSaved.payload.lines[0].quantity,"100.000");assert.equal(manualSaved.payload.lines[0].discountRate,"10.00");assert.equal(manualSaved.payload.lines[0].vatRate,"20.00");assert.equal(manualSaved.payload.lines[0].sourceLineId,"dispatch-line");assert.equal(manualSaved.payload.lines[0].approvedPriceToken,undefined);
  assert.equal(manualSaved.payload.net,"765.00");assert.equal(manualSaved.payload.vat,"153.00");assert.equal(manualSaved.payload.total,"918.00");
- const savedInvoice=expect(await saveInvoice(manualSaved.version,approvedPayload),200,"explicit price-only draft save").data.draft;
+ let savedInvoice=expect(await saveInvoice(manualSaved.version,approvedPayload),200,"explicit price-only draft save").data.draft;
  assert.equal(savedInvoice.payload.currency,"TRY");assert.equal(savedInvoice.payload.lines[0].discountRate,"0.00");assert.equal(savedInvoice.payload.net,"850.00");assert.equal(savedInvoice.payload.vat,"170.00");assert.equal(savedInvoice.payload.total,"1020.00");
  expect(await saveInvoice(manualSaved.version,approvedPayload),409,"stale repeat save cannot overwrite");
  expect(await request(draftUrl,token,{mainCompanySlug:t,id:invoiceDraftId,kind:"INVOICE",payload:approvedPayload}),409,"duplicate draft identity rejected");
@@ -178,6 +178,17 @@ try{
  const workSave=expect(await request("/api/e-belge/operator-drafts/"+workId+"?mainCompanySlug="+t,token,{mainCompanySlug:t,version:workDraft.version,action:"SAVE",payload:{...workPayload,lines:[{...workPayload.lines[0],quantity:"50"}]}},"PATCH"),200,"dual work draft edit").data.draft;assert.equal(workSave.payload.lines[0].quantity,"50.000");
  expect(await request("/api/e-belge/operator-drafts/"+workId+"?mainCompanySlug="+t,approver,{mainCompanySlug:t,version:workSave.version,action:"CHECK"},"PATCH"),409,"dual role CHECK remains locked");
  console.log("EBELGE_CONTROLLED_PRICE_TRANSFER_AND_DUAL_ROLE_DRAFT_LOCAL_PASS");
+ if(process.env.KYERP_EBELGE_LIVE_BROWSER_QA==="1"||(process.env.CI==="true"&&String(process.env.GITHUB_HEAD_REF||"").startsWith("codex/ebelge-fiyat-cift-cari-"))){
+  // Same disposable Worker, actual React workspace and HTTP transport; never production.
+  const frontend=fileURLToPath(new URL("../../../app/ky-erp-frontend/",import.meta.url));
+  const deps=spawnSync(process.platform==="win32"?"npm.cmd":"npm",["ci","--no-audit","--no-fund"],{cwd:frontend,env,stdio:"inherit",timeout:180000,shell:process.platform==="win32"});if(deps.error||deps.status!==0)throw Error("Frontend QA dependencies unavailable");
+  const proof=await new Promise((resolve,reject)=>{const p=spawn(process.execPath,["scripts/ebelge-real-http-browser-qa.mjs"],{cwd:frontend,env:{...env,KY_QA_WORKER_ORIGIN:base,KY_QA_SESSION:token,KY_QA_TENANT:t,KY_QA_DRAFT:invoiceDraftId,KY_QA_VERSION:String(savedInvoice.version)},stdio:["ignore","pipe","pipe"]});let output="";p.stdout.on("data",b=>{output+=b;});p.stderr.on("data",b=>{output+=b;});p.on("error",reject);p.on("exit",code=>code===0?resolve(output):reject(Error("Browser QA failed: "+output.slice(-5000))));});
+  assert.match(proof,/EBELGE_REAL_BROWSER_HTTP_PASS/);console.log(proof.trim());
+  const list=expect(await request(draftUrl+"&kind=INVOICE&state=ACTIVE",readOnly),200,"browser persisted invoice readback").data;
+  assert.equal(list.items.filter(d=>d.id===invoiceDraftId).length,1);
+  const actual=list.items.find(d=>d.id===invoiceDraftId);assert.equal(actual.version,savedInvoice.version+1);assert.equal(actual.state,"DRAFT");assert.deepEqual(actual.payload.lines,savedInvoice.payload.lines);assert.equal(actual.payload.total,"1020.00");savedInvoice=actual;
+ }
+
  const diagnostics="/api/e-belge/operator-incoming-source-review?mainCompanySlug="+t+"&documentId=incoming-customer&partyId=c1";
  expect(await request(diagnostics,foreign),403,"foreign diagnostic forbidden");
  const diagnostic=expect(await request(diagnostics,readOnly),200,"exact dual role source diagnostics").data;
