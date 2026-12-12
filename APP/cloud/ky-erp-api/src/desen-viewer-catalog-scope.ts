@@ -14,7 +14,9 @@ export function viewerRealModelSql(expr:string){
  for(const [a,b] of [["ı","I"],["İ","I"],["ş","S"],["Ş","S"],["ğ","G"],["Ğ","G"],["ç","C"],["Ç","C"],["ö","O"],["Ö","O"],["ü","U"],["Ü","U"],["_"," "],["-"," "],["."," "],["/"," "],["("," "],[")"," "]])n="replace("+n+",'"+a+"','"+b+"')";
  for(let i=0;i<3;i++)n="replace("+n+",'  ',' ')";
  n="' '||trim("+n+")||' '";
- return "("+["K BOY","B BOY","K B BOY","B K BOY","KBOY","BBOY","KUCUK BOY","BUYUK BOY","PSD","PSB","KALIP","YERLESIM","RIP","KANAL","SEPARATION","SPOT","PANTONE ONIZLEME"].map(t=>"instr("+n+",' "+t+" ')=0").join(" AND ")+")";
+ // One correlated token scan avoids D1's expression tree depth limit (100).
+ const tokens=JSON.stringify(["K BOY","B BOY","K B BOY","B K BOY","KBOY","BBOY","KUCUK BOY","BUYUK BOY","PSD","PSB","KALIP","YERLESIM","RIP","KANAL","SEPARATION","SPOT","PANTONE ONIZLEME"]);
+ return "(NOT EXISTS(SELECT 1 FROM json_each('"+tokens+"') AS technical_token WHERE instr("+n+",' '||technical_token.value||' ')>0))";
 }
 // A DTF suffix is a technique hint; it must not become the legacy cover.
 export function viewerCoverFileSql(expr:string){
