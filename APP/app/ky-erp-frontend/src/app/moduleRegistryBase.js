@@ -12,6 +12,7 @@ export const MODULES = [
         ["firma-kartlari", "Firmalar & Cari", "firma-kartlari"],
         ["tedarikci-faturalar", "Alış & Tedarikçi", "tedarikci-fatura"],
         ["musteri-belgeleri", "Satış & Müşteri", "file-check"],
+        ["fiyatlandirma", "Fiyatlandırma", "file-check"],
         ["finans-islemleri", "Finans İşlemleri", "odemeler"],
         ["mail-ekstre", "Ekstre & Mail", "eposta"],
         ["mali-kontrol", "Mali Kontrol & Raporlar", "raporlar"],

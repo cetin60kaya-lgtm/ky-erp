@@ -1,0 +1,9 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {selectPricingMailCell,matchPricingMailCases,pricingMailCandidateDigest} from "./pricing-mail-candidate.ts";
+const html="<table><tr><th>MODEL</th><th>PLM</th><th>RENK</th><th>ADET</th><th>1 BASKI TUR</th><th>1 TAŞ FİYAT</th></tr><tr><td>MODEL A</td><td>123</td><td>EKRU</td><td>1000</td><td>8,50</td><td>4,00</td></tr></table>";
+const job={id:"c",customer_id:"co",model_name:"MODEL A",model_code:"123",variant_key:"EKRU",operation_key:"PRINT"};
+test("exact row and cell, price remains candidate",()=>{const r=selectPricingMailCell(html,1,1,4);assert.equal(r.cell.amount,"85000");assert.equal(r.quantity,1000);assert.equal(r.authoritative,false);assert.deepEqual(matchPricingMailCases(r,[job],["co"]),[job]);});
+test("different customer, PLM, variant or operation is not matched",()=>{const r=selectPricingMailCell(html,1,1,4);for(const change of [{customer_id:"other"},{model_code:"124"},{variant_key:"BLUE"},{operation_key:"STONE"}])assert.equal(matchPricingMailCases(r,[{...job,...change}],["co"]).length,0);assert.equal(matchPricingMailCases(r,[job],["co","other"]).length,0);});
+test("missing variant or quantity and wrong cell cannot be linked",()=>{assert.throws(()=>selectPricingMailCell(html.replace("<td>EKRU</td>","<td></td>"),1,1,4));assert.throws(()=>selectPricingMailCell(html.replace("<td>1000</td>","<td></td>"),1,1,4));assert.throws(()=>selectPricingMailCell(html,1,1,0));});
+test("digest changes with row content and mailbox",async()=>{const r=selectPricingMailCell(html,1,1,4),a=await pricingMailCandidateDigest("t","a","m",r);assert.equal(a.length,64);assert.notEqual(a,await pricingMailCandidateDigest("t","b","m",r));assert.notEqual(a,await pricingMailCandidateDigest("t","a","m",selectPricingMailCell(html.replace("8,50","9,50"),1,1,4)));});

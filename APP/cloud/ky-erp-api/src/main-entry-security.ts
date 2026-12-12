@@ -14,6 +14,7 @@ import { runSecurityWorkspaceReminderSweep } from "./auth-security-mobile-contro
 import { runFileHubCloudScheduledSync } from "./file-hub-cloud-oauth";
 import { runScheduledDesignAiReview } from "./desen-workflow";
 import { runMicrosoftMailScheduledSync } from "./mail-microsoft-graph";
+import {runPricingMailCacheSweep} from "./pricing-mail-cache-review.ts";
 import { runGmailMailScheduledSync } from "./mail-google-gmail";
 import { runFileHubAccountingDocumentIntake } from "./file-hub-accounting-intake.ts";
 import { retryPhysicalOperations } from "./accounting-physical-journal";
@@ -130,6 +131,7 @@ export default {
       await runSecurityWorkspaceReminderSweep(env).catch(()=>console.error("SECURITY_REMINDER_CRON_FAILED"));
       await runMicrosoftMailScheduledSync(env).catch(()=>console.error("MICROSOFT_MAIL_SCHEDULED_SYNC_FAILED"));
       await runGmailMailScheduledSync(env).catch(()=>console.error("GMAIL_MAIL_SCHEDULED_SYNC_FAILED"));
+      await runPricingMailCacheSweep(env).catch(()=>console.error("PRICING_CACHE_REVIEW_FAILED"));
       // Existing cron; accounting/mail get their turn first. Bounded advisory AI only.
       await runScheduledDesignAiReview(env,_controller.scheduledTime).catch(()=>console.error("DESEN_AI_REVIEW_FAILED"));
     })());

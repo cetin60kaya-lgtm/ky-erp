@@ -1,3 +1,4 @@
+import {dualRoleDocumentReview,type RoleDocument} from "./e-belge-document-role-review.ts";
 import {readInvoiceDraftReservations} from "./e-belge-invoice-reservation-view.ts";
 import {searchRegisteredItems,resolveRegisteredItems} from "./isnet-registered-items.ts";
 import {testProductCatalog,resolveTestProductAction} from "./isnet-test-product-catalog.ts";
@@ -81,10 +82,11 @@ export async function buildIncomingDispatchBilling(c:Context<AppEnv>){
   const slug=await assertAccountingScope(c);
   const records=(await c.env.DB.prepare(`
     SELECT d.id,d.document_no,d.issue_date,d.party_name,d.party_tax_no,
-      d.party_company_id,d.created_at,d.xml_file_asset_id,d.raw_metadata,c.company_type,c.type AS company_legacy_type
+      d.party_company_id,d.created_at,d.xml_file_asset_id,d.raw_metadata,d.status AS document_status,d.document_type,d.duplicate_of_id,fa.status AS xml_status,fa.sha256 AS xml_sha,c.company_type,c.type AS company_legacy_type
     FROM accounting_documents d
     LEFT JOIN companies c ON c.id=d.party_company_id AND c.main_company_slug=d.main_company_slug
       AND c.deleted_at IS NULL
+    LEFT JOIN file_hub_assets fa ON fa.id=d.xml_file_asset_id AND fa.main_company_slug=d.main_company_slug
     WHERE d.main_company_slug=? AND d.deleted_at IS NULL AND COALESCE(d.record_scope,'OFFICIAL')='OFFICIAL' AND d.direction='INCOMING'
       AND (d.document_type LIKE '%IRSALIYE%' OR d.document_type LIKE '%DISPATCH%'
         OR d.document_type LIKE '%DESPATCH%')
@@ -121,14 +123,16 @@ export async function buildIncomingDispatchBilling(c:Context<AppEnv>){
       const rows=await c.env.DB.prepare(`
         SELECT r.document_id,r.related_document_id,r.relation_type,
           a.id AS a_id,a.document_no AS a_no,a.document_type AS a_type,
-          a.direction AS a_direction,a.party_company_id AS a_party,a.party_tax_no AS a_tax,
+          a.direction AS a_direction,a.party_company_id AS a_party,a.party_tax_no AS a_tax,a.xml_file_asset_id AS a_xml,a.raw_metadata AS a_meta,a.status AS a_status,a.duplicate_of_id AS a_duplicate,ax.status AS a_xml_status,ax.sha256 AS a_xml_sha,
           b.id AS b_id,b.document_no AS b_no,b.document_type AS b_type,
-          b.direction AS b_direction,b.party_company_id AS b_party,b.party_tax_no AS b_tax
+          b.direction AS b_direction,b.party_company_id AS b_party,b.party_tax_no AS b_tax,b.xml_file_asset_id AS b_xml,b.raw_metadata AS b_meta,b.status AS b_status,b.duplicate_of_id AS b_duplicate,bx.status AS b_xml_status,bx.sha256 AS b_xml_sha
         FROM accounting_document_relations r
         JOIN accounting_documents a ON a.id=r.document_id AND a.main_company_slug=r.main_company_slug
           AND a.deleted_at IS NULL AND COALESCE(a.record_scope,'OFFICIAL')='OFFICIAL'
         JOIN accounting_documents b ON b.id=r.related_document_id AND b.main_company_slug=r.main_company_slug
           AND b.deleted_at IS NULL AND COALESCE(b.record_scope,'OFFICIAL')='OFFICIAL'
+        LEFT JOIN file_hub_assets ax ON ax.main_company_slug=a.main_company_slug AND ax.id=a.xml_file_asset_id
+        LEFT JOIN file_hub_assets bx ON bx.main_company_slug=b.main_company_slug AND bx.id=b.xml_file_asset_id
         WHERE r.main_company_slug=? AND r.relation_type IN ('INVOICE_OF','DESPATCH_OF','DISPATCH_OF')
         AND (r.document_id IN (SELECT value FROM json_each(?)) OR r.related_document_id IN (SELECT value FROM json_each(?)))
       `).bind(slug,part,part).all<Row>();
@@ -153,11 +157,23 @@ export async function buildIncomingDispatchBilling(c:Context<AppEnv>){
     if(!byDocument.has(id))byDocument.set(id,[]);
     byDocument.get(id)!.push(rel);
   }
+  // Read-only: retain the existing company classification and every action gate.
+  const validRoleDoc=(status:unknown,type:unknown,metadata:unknown)=>Boolean(upper(status))&&!["CANCELLED","CANCELED","REJECTED","IPTAL","REDDEDILDI","DRAFT","PENDING","FAILED","UNKNOWN_REVIEW_REQUIRED"].includes(upper(status))&&!/(IADE|RETURN)/.test(upper(type))&&(!isInvoice(type)||["SATIS","ISTISNA","TEVKIFAT","OZELMATRAH","IHRACKAYITLI"].includes(upper(json(metadata).invoiceTypeCode)));
+  const roleXml=(id:unknown,status:unknown,sha:unknown,metadata:unknown)=>Boolean(text(id))&&upper(status)==="AVAILABLE"&&/^[a-f0-9]{64}$/i.test(text(sha))&&json(metadata).ublVerified===true;
   const result=selected.map(doc=>{
     const role=upper(doc.company_type||doc.company_legacy_type);
     const history=evidence.get(normalizedTax(doc.party_tax_no));
     const classification=dispatchPartyRole(role,history?.sales,history?.purchases);
     const group=classification.group;
+    const roleSourceDoc:RoleDocument={tenant:slug,id:text(doc.id),partyId:text(doc.party_company_id),tax:normalizedTax(doc.party_tax_no),direction:"INCOMING",kind:"DISPATCH",official:true,xmlVerified:roleXml(doc.xml_file_asset_id,doc.xml_status,doc.xml_sha,doc.raw_metadata),valid:!text(doc.duplicate_of_id)&&validRoleDoc(doc.document_status,doc.document_type,doc.raw_metadata)};
+    const roleRelations=(byDocument.get(text(doc.id))||[]).filter(r=>text(r.a_id)===text(doc.id)||text(r.b_id)===text(doc.id));
+    const rolePeers=new Map<string,RoleDocument>();
+    for(const r of roleRelations){
+      const p=text(r.a_id)===text(doc.id)?"b":"a",id=text(r[p+"_id"]),type=r[p+"_type"],direction=upper(r[p+"_direction"]);
+      if(!id||(!isDispatch(type)&&!isInvoice(type))||!["INCOMING","OUTGOING"].includes(direction))continue;
+      rolePeers.set(id,{tenant:slug,id,partyId:text(r[p+"_party"]),tax:normalizedTax(r[p+"_tax"]),direction:direction as RoleDocument["direction"],kind:isDispatch(type)?"DISPATCH":"INVOICE",official:true,xmlVerified:roleXml(r[p+"_xml"],r[p+"_xml_status"],r[p+"_xml_sha"],r[p+"_meta"]),valid:!text(r[p+"_duplicate"])&&validRoleDoc(r[p+"_status"],type,r[p+"_meta"])});
+    }
+    const documentRoleReview=group==="BOTH"?dualRoleDocumentReview(roleSourceDoc,[...rolePeers.values()],roleRelations.map(r=>({a:text(r.a_id),b:text(r.b_id),type:upper(r.relation_type)})),!truncated):null;
     const expectedDirection=group==="CUSTOMER"?"OUTGOING":group==="SUPPLIER"?"INCOMING":"";
     const sameParty=(d:ReturnType<typeof candidate>)=>{
       const company=text(doc.party_company_id),tax=text(doc.party_tax_no);
@@ -177,7 +193,7 @@ export async function buildIncomingDispatchBilling(c:Context<AppEnv>){
       unique.length?"INVOICE_LINKED":"INVOICE_LINK_MISSING";
     return{id:text(doc.id),dispatchNo:text(doc.document_no),issueDate:text(doc.issue_date||doc.created_at),
       companyName:text(doc.party_name),companyId:text(doc.party_company_id),
-      xmlPending:!doc.xml_file_asset_id||json(json(doc.raw_metadata).earlySource).state==="XML_PENDING",companyType:group,companyCardRole:role,roleSource:classification.source,salesEvidence:history?.sales||0,purchaseEvidence:history?.purchases||0,status,invoiceIds:unique.map(v=>v.id),
+      xmlPending:!doc.xml_file_asset_id||json(json(doc.raw_metadata).earlySource).state==="XML_PENDING",companyType:group,companyCardRole:role,roleSource:classification.source,documentRoleReview,salesEvidence:history?.sales||0,purchaseEvidence:history?.purchases||0,status,invoiceIds:unique.map(v=>v.id),
       invoiceNumbers:unique.map(v=>v.no).filter(Boolean),dispatchLinkStatus:group!=="CUSTOMER"?"NOT_APPLICABLE":dispatches.length?"DISPATCH_LINKED":"DISPATCH_LINK_MISSING",outgoingDispatchIds:dispatches.map(v=>v.id),outgoingDispatchNumbers:dispatches.map(v=>v.no).filter(Boolean)};
   });
   // Preserve the existing relationship flags for dashboard and supplier consumers.

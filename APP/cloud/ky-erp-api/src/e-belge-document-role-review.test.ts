@@ -1,0 +1,11 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {dualRoleDocumentReview,type RoleDocument} from "./e-belge-document-role-review.ts";
+const s:RoleDocument={tenant:"t",id:"s",partyId:"c",tax:"1234567890",direction:"INCOMING",kind:"DISPATCH",official:true,xmlVerified:true,valid:true};
+const d:RoleDocument={...s,id:"d",direction:"OUTGOING"},i:RoleDocument={...s,id:"i",kind:"INVOICE"};
+const sale={a:"s",b:"d",type:"DISPATCH_OF"},buy={a:"i",b:"s",type:"INVOICE_OF"};
+test("same party distinct roles, never action",()=>{for(const [r,state] of [[dualRoleDocumentReview(s,[d],[sale],true),"CUSTOMER_WORK_EVIDENCE"],[dualRoleDocumentReview(s,[i],[buy],true),"SUPPLIER_PURCHASE_EVIDENCE"]] as const){assert.equal(r.state,state);assert.equal(r.canPrepareDispatch,false);assert.equal(r.canPrepareInvoice,false);assert.equal(r.companyRoleChange,false)}});
+test("missing and incomplete relation",()=>{assert.equal(dualRoleDocumentReview(s,[d],[],true).state,"REVIEW_REQUIRED");assert.equal(dualRoleDocumentReview(s,[d],[sale],false).state,"REVIEW_REQUIRED")});
+test("conflicting document role",()=>assert.ok(dualRoleDocumentReview(s,[d,i],[sale,buy],true).issues.includes("CONFLICTING_DOCUMENT_ROLE")));
+test("identity and XML gates",()=>{for(const p of [{tenant:"other"},{partyId:"other"},{tax:"9876543210"},{official:false},{xmlVerified:false},{valid:false}])assert.equal(dualRoleDocumentReview(s,[{...d,...p}],[sale],true).state,"REVIEW_REQUIRED")});
+test("duplicate and wrong relation",()=>{assert.equal(dualRoleDocumentReview(s,[d,d],[sale],true).state,"REVIEW_REQUIRED");assert.equal(dualRoleDocumentReview(s,[d],[{...sale,type:"INVOICE_OF"}],true).state,"REVIEW_REQUIRED")});

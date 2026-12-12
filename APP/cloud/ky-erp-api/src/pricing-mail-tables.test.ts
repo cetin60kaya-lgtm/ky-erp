@@ -1,0 +1,10 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {extractPricingMailTables} from './pricing-mail-tables.ts';
+const table='<table><tr><th>MODEL</th><th>ADET</th><th>1. BASKI TURU</th></tr><tr><td>Model &amp; A</td><td>3.000</td><td><b>8,50</b> TL</td></tr></table>';
+test('extract cells exactly, no interpreted markup, never verified',()=>{const x=extractPricingMailTables(table);assert.equal(x.segment,'UNVERIFIED');assert.deepEqual(x.tables[0].rows,[['Model & A','3.000','8,50 TL']]);assert.equal(x.tables[0].header[2],'1. BASKI TURU');});
+test('blank cells preserved and separate tables retained',()=>{const x=extractPricingMailTables(table+table.replace('8,50',''));assert.equal(x.tables.length,2);assert.equal(x.tables[1].index,2);});
+test('quote history flagged and not authoritative',()=>{const x=extractPricingMailTables('<blockquote>'+table+'</blockquote>');assert.ok(x.issues.includes('QUOTED_HISTORY_POSSIBLE'));assert.equal(x.segment,'UNVERIFIED');});
+test('comments and script/style cannot create fake rows',()=>{const x=extractPricingMailTables('<!--'+table+'--><script>'+table+'</script><style>'+table+'</style>'+table);assert.equal(x.tables.length,1);});
+test('merged, nested and incomplete table fails closed',()=>{for(const v of [table.replace('<td>','<td colspan="2">'),table.replace('Model &amp; A',table),table.slice(0,-8)])assert.equal(extractPricingMailTables(v).tables.length,0);});
+test('bounded source and missing HTML fails without rows',()=>{assert.equal(extractPricingMailTables('x'.repeat(350001)).issues[0],'HTML_TABLE_SOURCE_TOO_LARGE');assert.equal(extractPricingMailTables(null).tables.length,0);});

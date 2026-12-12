@@ -17,6 +17,8 @@ import {
 } from "../../services/mailApi";
 import "./CommunicationHubPage.css";
 import MailLiveWorkspace from "./MailLiveWorkspace.jsx";
+import CompanyContactPicker from "./CompanyContactPicker.jsx";
+import { addDirectoryRecipient } from "../../utils/companyContactRecipients";
 import MailTemplatesWorkspace from "./MailTemplatesWorkspace.jsx";
 import CommunicationFilesWorkspace from "./CommunicationFilesWorkspace.jsx";
 
@@ -1044,6 +1046,7 @@ function CommunicationHubMailbox({ activeTab, activeMainCompany, openModule }) {
           <div className="comm-section-title"><div><h2>Yeni Mail</h2><p>Maili doğrudan gönderebilir veya taslak olarak kaydedebilirsiniz. Otomatik gönderim yapılmaz.</p></div><button type="button" className="secondary" onClick={() => setComposeOpen(false)}>Kapat</button></div>
           <form onSubmit={submitDraft}>
             <label>Kimden<select value={selectedAccountId} onChange={(e) => setSelectedAccountId(e.target.value)}>{accounts.map((row) => <option key={row.id} value={row.id}>{row.display_name || row.displayName || row.email_address || row.emailAddress}</option>)}</select></label>
+            <CompanyContactPicker key={String(activeMainCompany?.slug||"")+":"+selectedAccountId} tenant={String(activeMainCompany?.slug||"")} disabled={loading||!selectedAccountId} onAdd={(email,target)=>setDraftForm(v=>addDirectoryRecipient(v,email,target))}/>
             <label>Kime<input value={draftForm.to} onChange={(e) => setDraftForm((v) => ({ ...v, to: e.target.value }))} placeholder="mail@firma.com"/></label>
             <label>CC<input value={draftForm.cc} onChange={(e) => setDraftForm((v) => ({ ...v, cc: e.target.value }))} placeholder="opsiyonel"/></label>
             <label>BCC<input value={draftForm.bcc} onChange={(e) => setDraftForm((v) => ({ ...v, bcc: e.target.value }))} placeholder="opsiyonel"/></label>

@@ -58,7 +58,9 @@ export function normalizeDraft(value:unknown,kind:DraftKind) {
       if(sources.has(key))throw Error("Aynı kaynak kalemi bir taslakta iki kez kullanılamaz.");
       sources.add(key);
     }
-    return {...(sourceLineId?{sourceDocumentId,sourceLineId}:{}),catalogId,description,unit,quantity:decimal(quantity,3),price:decimal(price,4),vatRate:decimal(rate,2),discountRate:decimal(discount,2),freeKind,note:clean(raw.note,500),net:decimal(lineNet,2),vat:decimal(lineVat,2),...(withholdingTenths?{withholdingTenths,withholdingEstimate:decimal(withheld,2)}:{}),...(taxReviewCode?{taxReviewCode}:{}),...(taxReviewNote?{taxReviewNote}:{})};
+    const approvedPriceToken=raw.approvedPriceToken===undefined||raw.approvedPriceToken===""?"":raw.approvedPriceToken;
+    if(approvedPriceToken!==""&&(typeof approvedPriceToken!=="string"||!(/^[a-f0-9]{64}$/).test(approvedPriceToken)||!invoice||scenario==="EARSIVFATURA"||!sourceLineId||freeKind||discount!==0n||price<=0n))throw Error("Onaylı fiyat kapsamı geçersiz.");
+    return {...(sourceLineId?{sourceDocumentId,sourceLineId}:{}),...(approvedPriceToken?{approvedPriceToken:approvedPriceToken as string}:{}),catalogId,description,unit,quantity:decimal(quantity,3),price:decimal(price,4),vatRate:decimal(rate,2),discountRate:decimal(discount,2),freeKind,note:clean(raw.note,500),net:decimal(lineNet,2),vat:decimal(lineVat,2),...(withholdingTenths?{withholdingTenths,withholdingEstimate:decimal(withheld,2)}:{}),...(taxReviewCode?{taxReviewCode}:{}),...(taxReviewNote?{taxReviewNote}:{})};
   });
   const deliveryAddress=clean(x.deliveryAddress,500),driver=clean(x.driver,160),plate=clean(x.plate,32),carrier=clean(x.carrier,160),dispatchDate=invoice?"":date(x.dispatchDate),dispatchTime=invoice?"":clean(x.dispatchTime,5);
   const transportMode=invoice?"":clean(x.transportMode,20)||"OWN",carrierTaxNo=invoice?"":clean(x.carrierTaxNo,20);
