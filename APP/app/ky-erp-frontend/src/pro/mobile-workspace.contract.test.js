@@ -86,3 +86,15 @@ test("R06 scroll ownership is bounded and portal dialogs are included",()=>{
  assert.match(sizing,/rawElement\.closest\?\.\("\.ky-pro-dialog"\)/);
  assert.match(read("./revision.js"),/PRO_REVISION = "R06"/);
 });
+
+test("R06 accounting actions stay in the phone scroll flow and retain real labels",()=>{
+ const css=read("./pro-phone-layout.css");
+ const accounting=read("../pages/modules/MuhasebePage.jsx");
+ assert.match(css,/\.accounting-page-header\.compact\{display:grid!important;grid-template-columns:minmax\(0,1fr\)!important/);
+ assert.match(css,/\.accounting-header-actions>\.accounting-refresh\{grid-row:2;min-height:44px!important/);
+ assert.match(css,/\.accounting-header-actions>\.accounting-refresh::after\{content:none!important\}/);
+ assert.match(css,/\.accounting-quick-wrap>\.accounting-quick-menu\{position:static!important/);
+ assert.match(css,/\.accounting-quick-menu>button\{min-height:44px/);
+ assert.match(accounting,/onClick=\{openEBelgeOverview\}/);
+ assert.match(accounting,/aria-expanded=\{quickOpen\}/);
+});
