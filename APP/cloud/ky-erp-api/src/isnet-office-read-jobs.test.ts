@@ -1,4 +1,7 @@
 import test from "node:test";import assert from "node:assert/strict";import {DatabaseSync} from "node:sqlite";
+import {parseVerifiedOfficeIntakeUbl,sameOfficeIntakeEttn} from "./e-belge-ubl.ts";
+import {normalizedEttn} from "./e-belge-incoming-dispatch-identity.ts";
+import {validateOfficeArchiveXml} from "./isnet-office-archive-identity.ts";
 import {canResumeNewPeriod,queueOfficeReadJob,getOfficeReadJob,officeReadTick,validateOfficeReadRange,completedOfficeReadManifest,getOfficeAutoArchiveCandidate,settleOfficeAutoArchive,getOfficeAutomation,saveOfficeAutomation,maybeQueueOfficeScheduledRead,officeAutomationRange,resumePartialOfficeRead,officeAutomationWeekday,OFFICE_AUTOMATION_POLICY} from "./isnet-office-read-jobs.ts";
 import {getOfficeIntakeJob,queueOfficeIntakeJob,officeIntakeTick,acceptOfficeIntakeDocument,maybeQueueOfficeDirectIntake} from "./isnet-office-intake-jobs.ts";
 import {authorizeOfficeDevice,heartbeatOfficeDevice,officeRegistry} from "./isnet-office-coordinator.ts";
@@ -271,4 +274,61 @@ test("takeover date permits expired archive recovery but blocks active recovery 
  assert.equal((await saveOfficeAutomation(db,"firm-b",input,now)).startDate,"2026-12-01");
  set(expired);assert.equal((await saveOfficeAutomation(db,"firm-a",{...input,startDate:"2026-12-02"},now)).startDate,"2026-12-02");
  assert.equal(sql.prepare("SELECT data FROM json_store WHERE id=?").get(id)?.data,JSON.stringify(expired));
+});
+
+const qaEttn="abcdef12-abcd-4abc-8def-abcdef123456";
+const qaNo="QA12026000000001",qaDate="2026-12-01";
+const qaUbl=(ettn=qaEttn,supplier="2345678901",customer="1234567890")=>{
+ const u="urn:oasis:names:specification:ubl:schema:xsd:";
+ const party=(tag:string,tax:string)=>'<cac:'+tag+'><cac:Party><cac:PartyIdentification><cbc:ID schemeID="VKN">'+tax+'</cbc:ID></cac:PartyIdentification></cac:Party></cac:'+tag+'>';
+ return '<DespatchAdvice xmlns="'+u+'DespatchAdvice-2" xmlns:cac="'+u+'CommonAggregateComponents-2" xmlns:cbc="'+u+'CommonBasicComponents-2"><cbc:ID>'+qaNo+'</cbc:ID><cbc:UUID>'+ettn+'</cbc:UUID><cbc:IssueDate>'+qaDate+'</cbc:IssueDate>'+party("DespatchSupplierParty",supplier)+party("DeliveryCustomerParty",customer)+'<cac:DespatchLine><cbc:ID>1</cbc:ID><cbc:DeliveredQuantity unitCode="NIU">2</cbc:DeliveredQuantity><cac:Item><cbc:Name>QA sample</cbc:Name></cac:Item></cac:DespatchLine></DespatchAdvice>';
+};
+const qaBytes=(xml:string)=>new TextEncoder().encode(xml).buffer as ArrayBuffer;
+test("INTAKE_XML_REVIEW regression: strict original lower UUID versus canonical upper UUID; both sides now normalized",()=>{
+ for(const ettn of [qaEttn,qaEttn.toUpperCase(),"abcdef12-ABCD-4abc-8DEF-abcdef123456"]){
+  const xml=qaBytes(qaUbl(ettn)),identity=validateOfficeArchiveXml(xml,{source:"DISPATCH_IN",ettn:qaEttn},"1234567890",qaDate,qaDate);
+  assert.equal(identity.ettn,qaEttn);
+  assert.notEqual(normalizedEttn(ettn),identity.ettn,"legacy comparator rejects valid letter-containing UUID");
+  const parsed=parseVerifiedOfficeIntakeUbl(xml,identity);assert.equal(parsed.lines.length,1);assert.equal(parsed.rawMetadata.ublVerified,true);
+  assert.equal(sameOfficeIntakeEttn(ettn,identity.ettn),true);
+  assert.throws(()=>parseVerifiedOfficeIntakeUbl(xml,{...identity,ettn:"abcdef12-abcd-4abc-8def-abcdef123457"}),(e:any)=>e.code==="INTAKE_XML_IDENTITY_REVIEW");
+ }
+ assert.equal(sameOfficeIntakeEttn("",""),false);assert.equal(sameOfficeIntakeEttn("invalid","invalid"),false);
+ const bad=qaBytes(qaUbl(qaEttn,""));const identity=validateOfficeArchiveXml(bad,{source:"DISPATCH_IN",ettn:qaEttn},"1234567890",qaDate,qaDate);
+ assert.throws(()=>parseVerifiedOfficeIntakeUbl(bad,identity),(e:any)=>e.code==="INTAKE_XML_SUPPLIER_TAX_MISSING");
+ assert.throws(()=>validateOfficeArchiveXml(qaBytes(qaUbl(qaEttn,"2345678901","9999999999")),{source:"DISPATCH_IN",ettn:qaEttn},"1234567890",qaDate,qaDate),/UBL_TENANT_MISMATCH/);
+});
+test("isolated real intake queue plus actual canonical parser: XML/PDF accepted or pending, independent archive receipt preserved",async()=>{
+ for(const mode of ["pdf","missing","html","bad-tax"]){
+  const {db,sql,lease,now}=await fixture();
+  try{
+   const archive=JSON.stringify({state:"REVIEW_REQUIRED",error:"ARCHIVE_RESULT_UNCERTAIN"});
+   sql.prepare("INSERT INTO json_store VALUES(?,?,?,?,?,?,?)").run("ISNET_OFFICE_ARCHIVE_V1:firm-a","ISNET_OFFICE_ARCHIVE_V1","firm-a","old",archive,"old","old");
+   await saveOfficeAutomation(db,"firm-a",{enabled:false,autoArchive:false,startDate:qaDate},now);
+   await queueOfficeReadJob(db,"firm-a",{from:qaDate,to:qaDate,sources:["DISPATCH_IN"],autoArchive:true,directIntake:true,intakeCanary:true},now);
+   const company=(await officeReadTick(db,lease,null,now))!,page=(await officeReadTick(db,lease,{...company,ok:true,companyVerified:true},now))!;
+   await officeReadTick(db,lease,{...page,ok:true,total:1,ids:[qaEttn]},now);await maybeQueueOfficeDirectIntake(db,lease,now);
+   const task=(await officeIntakeTick(db,lease,now)).task!,form=new FormData();
+   for(const k of ["jobId","source","ettn","fence"] as const)form.set(k,task[k]);form.set("result","OK");
+   form.set("xml",new Blob([qaUbl(qaEttn,mode==="bad-tax"?"":"2345678901")],{type:"application/xml"}),"qa.xml");
+   if(mode==="pdf"||mode==="html")form.set("pdf",new Blob([mode==="pdf"?"%PDF-1.4\nsynthetic format fixture\n%%EOF\n":"<html>login</html>"],{type:"application/pdf"}),"qa.pdf");
+   let accepted=0;
+   const callback=async(input:Parameters<Parameters<typeof acceptOfficeIntakeDocument>[3]>[0])=>{
+    const parsed=parseVerifiedOfficeIntakeUbl(input.xml,input.identity);assert.equal(parsed.lines[0].quantity,2);accepted++;
+    assert.equal(Boolean(input.pdf),mode==="pdf");return {existing:false,pdf:Boolean(input.pdf)};
+   };
+   const done=await acceptOfficeIntakeDocument(db,lease,form,callback,now);
+   assert.equal(done?.registered,mode==="bad-tax"?0:1);assert.equal(accepted,mode==="bad-tax"?0:1);
+   assert.equal(done?.pdf,mode==="pdf"?1:0);assert.equal(done?.pdfPending,mode==="missing"||mode==="html"?1:0);
+   assert.deepEqual(done?.pdfPendingCodes,mode==="missing"?{INTAKE_PDF_MISSING:1}:mode==="html"?{INTAKE_PDF_FORMAT_REVIEW:1}:{});
+   assert.equal(done?.state,mode==="pdf"?"COMPLETE":"REVIEW_REQUIRED");
+   assert.equal(done?.autoPaused,mode!=="pdf");
+   if(mode==="bad-tax")assert.equal(done?.haltReason,"INTAKE_XML_SUPPLIER_TAX_MISSING");
+   await assert.rejects(()=>acceptOfficeIntakeDocument(db,lease,form,callback,Date.now()),/INTAKE_CLAIM_UNAVAILABLE/);
+   assert.equal(sql.prepare("SELECT data FROM json_store WHERE scope='ISNET_OFFICE_ARCHIVE_V1'").get()!.data,archive);
+   assert.deepEqual(await getOfficeAutomation(db,"firm-a"),{enabled:false,autoArchive:false,startDate:qaDate});
+   assert.equal(sql.prepare("SELECT COUNT(*) n FROM accounting_documents").get()!.n,0);
+   assert.equal(await getOfficeIntakeJob(db,"firm-b",now),null);
+  }finally{sql.close()}
+ }
 });

@@ -1,4 +1,5 @@
 import {parseSoapXml} from "./isnet-soap-read.ts";
+import {normalizedEttn} from "./e-belge-incoming-dispatch-identity.ts";
 import { packageWeightFromItem } from "./e-belge-document-automation.ts";
 
 type Row = Record<string, any>;
@@ -163,7 +164,19 @@ export function parseCanonicalEBelgeUbl(xml: string, directionInput: string): Ro
   const invoice = root.local==="Invoice"&&(root.uri===u+"Invoice-2"||root.uri==="");
   const dispatch = root.local==="DespatchAdvice"&&(root.uri===u+"DespatchAdvice-2"||root.uri==="");
   const rootValue=(name:string)=>{const ns=root.children.filter((n:Row)=>n.local===name&&(n.uri===b||(root.uri===""&&n.uri==="")));return ns.length===1&&!ns[0].children.length?text(ns[0].text):""};
-  const taxIdentity=(name:string)=>{const ps=root.children.filter((n:Row)=>n.uri===a&&n.local===name).flatMap((n:Row)=>n.children.filter((p:Row)=>p.uri===a&&p.local==="Party"));if(ps.length!==1)return "";const ids=ps[0].children.filter((n:Row)=>n.uri===a&&n.local==="PartyIdentification").flatMap((n:Row)=>n.children.filter((v:Row)=>v.uri===b&&v.local==="ID"));const typed=ids.filter((v:Row)=>["VKN","TCKN"].includes(v.attrs.schemeID));const selected=typed.length?typed:ids.filter((v:Row)=>!v.attrs.schemeID);if(selected.length!==1||selected[0].children.length)return "";const id=text(selected[0].text),scheme=selected[0].attrs.schemeID;return (scheme==="TCKN"?/^\d{11}$/:scheme==="VKN"?/^\d{10}$/:/^\d{10,11}$/).test(id)?id:""};
+  type TaxCheck = { value: string; reason: "OK" | "MISSING" | "AMBIGUOUS" | "INVALID" };
+  const taxIdentity=(name:string):TaxCheck=>{
+    const ps=root.children.filter((n:Row)=>n.uri===a&&n.local===name).flatMap((n:Row)=>n.children.filter((p:Row)=>p.uri===a&&p.local==="Party"));
+    if(ps.length!==1)return {value:"",reason:ps.length?"AMBIGUOUS":"MISSING"};
+    const ids=ps[0].children.filter((n:Row)=>n.uri===a&&n.local==="PartyIdentification").flatMap((n:Row)=>n.children.filter((v:Row)=>v.uri===b&&v.local==="ID"));
+    const typed=ids.filter((v:Row)=>["VKN","TCKN"].includes(v.attrs.schemeID));
+    const selected=typed.length?typed:ids.filter((v:Row)=>!v.attrs.schemeID);
+    if(selected.length!==1)return {value:"",reason:selected.length?"AMBIGUOUS":"MISSING"};
+    if(selected[0].children.length)return {value:"",reason:"INVALID"};
+    const id=text(selected[0].text),scheme=selected[0].attrs.schemeID;
+    const valid=(scheme==="TCKN"?/^\d{11}$/:scheme==="VKN"?/^\d{10}$/:/^\d{10,11}$/).test(id);
+    return valid?{value:id,reason:"OK"}:{value:"",reason:id?"INVALID":"MISSING"};
+  };
   if (!invoice && !dispatch) {
     throw Object.assign(new Error("Dosya UBL-TR fatura/irsaliye olarak tanınmadı."), {
       code: "UBL_TR_NOT_RECOGNIZED",
@@ -184,9 +197,11 @@ export function parseCanonicalEBelgeUbl(xml: string, directionInput: string): Ro
   const customerDetails=partyDetails(customer);
   const counterpartyDetails=direction==="INCOMING"?supplierDetails:customerDetails;
   const supplierName = xmlTag(supplier, ["RegistrationName", "Name"]);
-  const supplierTaxNo = taxIdentity(invoice?"AccountingSupplierParty":"DespatchSupplierParty");
+  const supplierTax = taxIdentity(invoice?"AccountingSupplierParty":"DespatchSupplierParty");
+  const supplierTaxNo = supplierTax.value;
   const customerName = xmlTag(customer, ["RegistrationName", "Name"]);
-  const customerTaxNo = taxIdentity(invoice?"AccountingCustomerParty":"DeliveryCustomerParty");
+  const customerTax = taxIdentity(invoice?"AccountingCustomerParty":"DeliveryCustomerParty");
+  const customerTaxNo = customerTax.value;
   const documentNo = rootValue("ID");
   const issueDate = rootValue("IssueDate");
   const legal = xmlBlocks(xml, "LegalMonetaryTotal")[0] || "";
@@ -304,6 +319,36 @@ export function parseCanonicalEBelgeUbl(xml: string, directionInput: string): Ro
       invoiceAmountsPresent,
       ublVerified:qualityIssues.length === 0,
       ublQualityIssues:qualityIssues,
+      // Fixed diagnostic vocabulary only; never copy XML, identifiers or names into intake errors.
+      ublTaxIdentityDiagnostics:{supplier:supplierTax.reason,customer:customerTax.reason},
     },
   };
+}
+
+/** Safe, finite reason codes for office intake. Does not change acceptance. */
+export function officeUblTaxReviewCode(parsed: Row): string | null {
+  const meta=parsed.rawMetadata;
+  if(meta?.ublVerified===true)return null;
+  const issues=Array.isArray(meta?.ublQualityIssues)?meta.ublQualityIssues:[];
+  const supplier=issues.includes("SUPPLIER_TAX_REVIEW"),customer=issues.includes("CUSTOMER_TAX_REVIEW");
+  if(supplier&&customer)return "INTAKE_XML_BOTH_TAX_REVIEW";
+  if(supplier||customer){
+    const side=supplier?"SUPPLIER":"CUSTOMER";
+    const reason=meta?.ublTaxIdentityDiagnostics?.[supplier?"supplier":"customer"];
+    if(["MISSING","AMBIGUOUS","INVALID"].includes(reason))return "INTAKE_XML_"+side+"_TAX_"+reason;
+  }
+  return "INTAKE_XML_REVIEW";
+}
+
+/** Provider originals use lowercase UUIDs; the shared accounting identity uses uppercase. Normalize BOTH values, and never equate two invalid IDs. */
+export function sameOfficeIntakeEttn(left:unknown,right:unknown):boolean {
+  const a=normalizedEttn(left),b=normalizedEttn(right);
+  return Boolean(a&&b&&a===b);
+}
+export function parseVerifiedOfficeIntakeUbl(xml:ArrayBuffer,identity:{no:string;date:string;ettn:string;direction:string}):Row {
+  const parsed=parseCanonicalEBelgeUbl(new TextDecoder("utf-8",{fatal:true}).decode(xml),identity.direction);
+  if(!sameOfficeIntakeEttn(parsed.uuid,identity.ettn)||parsed.documentNo!==identity.no||parsed.issueDate!==identity.date||!parsed.lines.length)throw Object.assign(Error("UBL identity or lines not verified"),{code:"INTAKE_XML_IDENTITY_REVIEW"});
+  const taxReview=officeUblTaxReviewCode(parsed);
+  if(taxReview)throw Object.assign(Error("UBL tax identity needs review"),{code:taxReview});
+  return parsed;
 }

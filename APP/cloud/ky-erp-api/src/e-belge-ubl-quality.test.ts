@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseCanonicalEBelgeUbl } from "./e-belge-ubl.ts";
+import { parseCanonicalEBelgeUbl, officeUblTaxReviewCode } from "./e-belge-ubl.ts";
 
 const fixture=(extra="",customerTax="9876543210")=>`<?xml version="1.0"?>
 <Invoice xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"
@@ -45,3 +45,21 @@ test("LOT etiketi numara değildir; kalem LOT numarası okunur",()=>{const withN
 
 test("official root UUID and typed party IDs are not taken from nested references or other identifiers",()=>{const xml=fixture('<cac:AdditionalDocumentReference><cbc:UUID>OLD</cbc:UUID></cac:AdditionalDocumentReference>').replace('<cbc:IssueDate>','<cbc:UUID>NEW</cbc:UUID><cbc:IssueDate>').replace('<cbc:ID>1234567890</cbc:ID>','<cbc:ID schemeID="OTHER">777</cbc:ID></cac:PartyIdentification><cac:PartyIdentification><cbc:ID schemeID="VKN">1234567890</cbc:ID>');const v=parseCanonicalEBelgeUbl(xml,"INCOMING");assert.equal(v.uuid,"NEW");assert.equal(v.supplierTaxNo,"1234567890");assert.equal(v.rawMetadata.ublVerified,true);const ambiguous=xml.replace('schemeID="OTHER">777','schemeID="VKN">1111111111');assert.equal(parseCanonicalEBelgeUbl(ambiguous,"INCOMING").rawMetadata.ublVerified,false);});
 test("dispatch root with nested invoice line remains a dispatch",()=>{const xml=fixture().replace("<Invoice ","<DespatchAdvice ").replace("</Invoice>","</DespatchAdvice>").replace(/AccountingSupplierParty/g,"DespatchSupplierParty").replace(/AccountingCustomerParty/g,"DeliveryCustomerParty").replace(/InvoiceLine/g,"DespatchLine").replace(/InvoicedQuantity/g,"DeliveredQuantity").replace("</cac:DespatchLine>","<cac:Shipment><cac:GoodsItem><cac:InvoiceLine><cbc:ID>1</cbc:ID><cbc:InvoicedQuantity>999</cbc:InvoicedQuantity></cac:InvoiceLine></cac:GoodsItem></cac:Shipment></cac:DespatchLine>");const v=parseCanonicalEBelgeUbl(xml,"OUTGOING");assert.equal(v.documentType,"GIDEN_IRSALIYE");assert.equal(v.lines.length,1);assert.equal(v.lines[0].quantity,2);});
+
+test("office intake XML diagnostics retain exact tax acceptance and expose only fixed reasons",()=>{
+ const supplier="<cbc:ID>1234567890</cbc:ID>";
+ const cases:[string,string|null][]=[
+  [fixture(),null],
+  [fixture().replace(supplier,"<cbc:ID schemeID=\"VKN\">1234567890</cbc:ID>"),null],
+  [fixture().replace(supplier,"<cbc:ID schemeID=\"TCKN\">12345678901</cbc:ID>"),null],
+  [fixture().replace(supplier,"<cbc:ID schemeID=\"OTHER\">1234567890</cbc:ID>"),"INTAKE_XML_SUPPLIER_TAX_MISSING"],
+  [fixture().replace(supplier,"<cbc:ID schemeID=\"VKN\">12345678901</cbc:ID>"),"INTAKE_XML_SUPPLIER_TAX_INVALID"],
+  [fixture().replace(supplier,supplier+"</cac:PartyIdentification><cac:PartyIdentification>"+supplier),"INTAKE_XML_SUPPLIER_TAX_AMBIGUOUS"],
+  [fixture("",""),"INTAKE_XML_CUSTOMER_TAX_MISSING"],
+  [fixture("","123"),"INTAKE_XML_CUSTOMER_TAX_INVALID"],
+  [fixture().replace("<cbc:ID>9876543210</cbc:ID>","<cbc:ID>9876543210</cbc:ID></cac:PartyIdentification><cac:PartyIdentification><cbc:ID>9876543210</cbc:ID>"),"INTAKE_XML_CUSTOMER_TAX_AMBIGUOUS"],
+  [fixture("","").replace(supplier,"<cbc:ID/>"),"INTAKE_XML_BOTH_TAX_REVIEW"],
+ ];
+ for(const [xml,expected] of cases){const parsed=parseCanonicalEBelgeUbl(xml,"INCOMING");assert.equal(officeUblTaxReviewCode(parsed),expected);assert.equal(parsed.rawMetadata.ublVerified,expected===null);}
+ assert.equal(officeUblTaxReviewCode({rawMetadata:{ublVerified:false,ublQualityIssues:["SUPPLIER_TAX_REVIEW"],ublTaxIdentityDiagnostics:{supplier:"unexpected"}}}),"INTAKE_XML_REVIEW");
+});
