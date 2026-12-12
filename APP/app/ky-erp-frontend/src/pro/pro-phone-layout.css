@@ -121,3 +121,18 @@
  .ky-pro-dialog .ky-pro-module-tabs>button[aria-current="page"]{background:#e9f2ff}
 }
 @media(max-width:350px){.ky-pro-app>.ky-pro-content .ky-pro-home-tools{grid-template-columns:minmax(0,1fr)}}
+
+/* R06: phone accounting actions use the workspace flow, not a clipped absolute popup. */
+@media(max-width:760px), (max-width:1024px) and (max-height:540px) and (pointer:coarse){
+ .ky-pro-app .shell-v3-workspace .muhasebe-module-page{width:100%;max-width:100%;min-width:0;padding:0!important}
+ .ky-pro-app .shell-v3-workspace .accounting-page-header.compact{display:grid!important;grid-template-columns:minmax(0,1fr)!important;align-items:stretch!important;gap:8px;padding:12px!important;min-width:0}
+ .ky-pro-app .shell-v3-workspace .accounting-header-actions{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;width:100%;min-width:0;align-items:stretch}
+ .ky-pro-app .accounting-header-actions>.accounting-live-state{grid-column:1/-1;min-height:28px;white-space:normal}
+ .ky-pro-app .accounting-header-actions>.accounting-refresh{grid-row:2;min-height:44px!important;height:auto!important;min-width:0;max-width:100%;font-size:13px!important;line-height:1.3;white-space:normal;padding:8px!important}
+ .ky-pro-app .accounting-header-actions>.accounting-refresh::after{content:none!important}
+ .ky-pro-app .accounting-header-actions>.accounting-quick-wrap{grid-column:1/-1;min-width:0;width:100%}
+ .ky-pro-app .accounting-quick-wrap>.accounting-primary{width:100%;min-height:44px!important;height:auto!important;white-space:normal}
+ .ky-pro-app .accounting-quick-wrap>.accounting-quick-menu{position:static!important;inset:auto!important;transform:none!important;box-sizing:border-box;width:100%!important;max-width:100%;min-width:0;grid-template-columns:minmax(0,1fr);margin-top:6px}
+ .ky-pro-app .accounting-quick-menu>button{min-height:44px;white-space:normal;overflow-wrap:anywhere}
+ .ky-pro-app .shell-v3-workspace .management-table-wrap{max-width:100%;min-width:0;overflow-x:auto;scrollbar-width:thin}
+}
