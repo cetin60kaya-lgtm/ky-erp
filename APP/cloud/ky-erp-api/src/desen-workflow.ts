@@ -1,3 +1,6 @@
+import {registerDesenPrintJobRoutes,readPrintJobTypes} from "./desen-print-jobs.ts";
+import {model360PublicIdentity} from "./model-360-identity-core.ts";
+import {hasDtfImageSuffix,dtfImageNameCandidate,assertLegacyDesignImageAllowed} from "./desen-dtf-image-hint.ts";
 import {compactDesenModel} from "./desen-list-summary.ts";
 import {selectDesignCover,isDesignCover,latestDesignFile,technicalPreviewName,modelSourceCreation} from "./desen-cover-policy.ts";
 import {projectRevisionFiles,readRevisionRelations} from "./desen-model-file-revisions";
@@ -363,7 +366,8 @@ async function listWorkflowModels(c: Context<AppEnv>, slug: string): Promise<Row
     AND json_valid(a.metadata) AND julianday(json_extract(a.metadata,'$.providerCreatedAt')) IS NOT NULL
     GROUP BY r.entity_id`).bind(slug).all<Row>();
   const byId=new Map((facts.results||[]).map(f=>[text(f.entity_id),modelSourceCreation(f)]));
-  return rows.map(row=>({...row,modelSourceCreatedAt:byId.get(text(row.id))||""}));
+  const types=await readPrintJobTypes(c,slug);
+  return rows.map(row=>({...row,printJobTypes:[...(types.get(text(row.id))||[])],modelSourceCreatedAt:byId.get(text(row.id))||""}));
 }
 function inferArea(fileName: string) {
   const value = normalize(fileName);
@@ -506,6 +510,8 @@ function modelView(model: Row): Row {
     }));
   const files = (Array.isArray(model.files) ? model.files : []).map(fileView);
   const mainImage = selectDesignCover({...model,files});
+  const dtfImages=files.filter(file=>file.role==="DTF_IMAGE"&&file.isDtf===true&&file.previewUrl&&!["DETACHED","HISTORY"].includes(text(file.revisionState)));
+  const dtfImage=dtfImages[0]||null;
   const lastFile=latestDesignFile(model,files);
   const analysisFiles=files.filter(file=>file.role!=="MODEL_IMAGE"||isDesignCover(file));
   const technicalEvidence=modelTechnicalEvidence(operations,files);
@@ -528,6 +534,7 @@ function modelView(model: Row): Row {
     operations:operationsWithEvidence,
     files,
     mainImage,
+    dtfImage,
     lastFileAddedAt:lastFile.addedAt,lastFileName:lastFile.fileName,lastFileRole:lastFile.role,lastFileSourceModifiedAt:lastFile.sourceModifiedAt,
     technicalEvidence,
     sourceModifiedAt,
@@ -689,7 +696,8 @@ async function scanInbox(c: Context<AppEnv>, slug: string) {
         suggestedRole: inferRole(fileName),
         suggestedPrintAreaCode: area[0],
         suggestedPrintAreaName: area[1],
-        modelName: modelRoot(fileName),
+        modelName: dtfImageNameCandidate(fileName) || modelRoot(fileName),
+        printTypeHint: hasDtfImageSuffix(fileName) ? "DTF" : "UNKNOWN",
         status: previous?.status && previous.status !== "MISSING" ? previous.status : "READY",
         metadata: {
           ...(object.customMetadata || {}),
@@ -712,7 +720,8 @@ async function scanInbox(c: Context<AppEnv>, slug: string) {
 function inboxPayload(rows: Row[], folderPath: string) {
   const groupsMap = new Map<string, Row[]>();
   rows.forEach((row) => {
-    const key = normalize(row.modelName) || text(row.id);
+    const nameKey = normalize(row.modelName) || text(row.id);
+    const key = hasDtfImageSuffix(row.fileName) ? `DTF_REVIEW:${nameKey}` : nameKey;
     const current = groupsMap.get(key) || [];
     current.push(row);
     groupsMap.set(key, current);
@@ -720,7 +729,9 @@ function inboxPayload(rows: Row[], folderPath: string) {
   const groups = [...groupsMap.entries()].map(([key, files]) => {
     const roles = new Set(files.map((file) => file.suggestedRole));
     const statuses = new Set(files.map((file) => file.status));
-    const status = statuses.has("ERROR")
+    const status = files.some(file=>hasDtfImageSuffix(file.fileName))
+      ? "INCOMPLETE"
+      : statuses.has("ERROR")
       ? "ERROR"
       : roles.has("MODEL_IMAGE") && roles.has("CHANNEL_IMAGE")
         ? "READY"
@@ -799,10 +810,12 @@ function mergeModelFiles(currentFiles: Row[], incomingFiles: Row[]) {
 async function processInboxModel(c: Context<AppEnv>, body: Row, slug: string) {
   const modelName = text(body.modelName || body.modelCode);
   if (!modelName) throw new Error("Model adı zorunludur.");
-  const id = await resolveInboxModelId(c, body, slug);
   const queueIds = Array.isArray(body.queueIds) ? body.queueIds.map(text) : [];
   const inboxRows = await storeList(c, INBOX_SCOPE, slug);
   const selected = inboxRows.filter((row) => queueIds.includes(text(row.id)));
+  // Validate the actual stored names before resolving a model or moving any object.
+  for(const item of selected) assertLegacyDesignImageAllowed(item.fileName);
+  const id = await resolveInboxModelId(c, body, slug);
   const files: Row[] = [];
   for (const item of selected) {
     const targetKey = `desen/models/${slug}/${id}/${safeName(item.fileName)}`;
@@ -1078,6 +1091,7 @@ function filterModelRows(c: Context<AppEnv>, rows: Row[]) {
   const companyId = text(c.req.query("companyId"));
   const status = text(c.req.query("status"));
   const printAreaCode = text(c.req.query("printAreaCode"));
+  const printType=text(c.req.query("printType"));
   const placementStatus = text(c.req.query("placementStatus"));
   const dyehouseStatus = text(c.req.query("dyehouseStatus"));
   const dateField = text(c.req.query("dateField") || "modelSourceCreatedAt");
@@ -1095,6 +1109,7 @@ function filterModelRows(c: Context<AppEnv>, rows: Row[]) {
         ).includes(q),
     )
     .filter((row) => !companyId || row.companyId === companyId)
+    .filter(row=>!printType||(printType==="UNKNOWN"?!row.printJobTypes?.length:["EMP","DTF"].includes(printType)&&row.printJobTypes?.includes(printType)))
     .filter(row=>matchesDesenIssue(row,text(c.req.query("issue"))))
     .filter((row) => !status || row.status === status)
     .filter(
@@ -1196,6 +1211,45 @@ function designSummary(rows: Row[]) {
 }
 
 export function registerDesenWorkflowRoutes(app: Hono<AppEnv>) {
+  registerDesenPrintJobRoutes(app);
+  // Lightweight receipt feed: only newly linked JPEGs from the existing Drive
+  // delta/STD02 flow. No write, new model, public link or archive scan here.
+  app.get("/api/desen/workflow/image-arrivals", async(c)=>{
+    const user=await getAuthenticatedUser(c) as Row|null;
+    const tenants=accountingTenantCandidates(text(c.req.query("mainCompanySlug")),text(c.req.header("X-KYERP-Tenant-Slug")),{});
+    const permission=(Array.isArray(user?.permissions)?user.permissions:[]).find((p:Row)=>upper(p.moduleKey||p.module_key)==="DESEN");
+    if(!user||tenants.length!==1||!accountingTenantReadAllowed(user,tenants[0])||(!["SUPER_ADMIN","ADMIN","COMPANY_ADMIN"].includes(upper(user.role))&&permission?.canView!==true&&Number(permission?.can_view||0)!==1))
+      return c.json(errorBody("DESEN_FORBIDDEN","Desen görüntüleme yetkisi gerekli."),403);
+    const slug=tenants[0],after=text(c.req.query("after")),afterId=text(c.req.query("afterId"));
+    c.header("Cache-Control","private, no-store");
+    if(!after)return c.json({ok:true,data:{rows:[],cursor:{at:nowIso(),id:""}}});
+    if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(after)||!Number.isFinite(Date.parse(after))||afterId.length>100)
+      return c.json(errorBody("ARRIVAL_CURSOR_INVALID","Gelen görsel imleci geçersiz."),400);
+    const rows=(await c.env.DB.prepare(`
+      SELECT m.id,m.model_name,m.model_code,m.company_id,m.customer_id,m.customer_name,m.status,m.raw,m.image_url,
+      r.id arrival_id,r.created_at arrival_at,a.id asset_id,a.file_name,r.relation_type
+      FROM file_hub_relations r
+      JOIN file_hub_assets a ON a.id=r.file_asset_id AND a.main_company_slug=r.main_company_slug AND a.status='AVAILABLE'
+      JOIN model_records m ON m.id=r.entity_id AND m.main_company_slug=r.main_company_slug AND m.deleted_at IS NULL
+      WHERE r.main_company_slug=? AND r.entity_type='MODEL'
+      AND (r.created_at>? OR (r.created_at=? AND r.id>?))
+      AND r.relation_type IN ('MODEL_IMAGE','REVISION_IMAGE','DTF_IMAGE') AND UPPER(a.extension) IN ('JPG','JPEG')
+      AND a.source_type='CLOUD_API' AND a.mime_type='image/jpeg'
+      AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.imageArrival')=1
+      AND COALESCE(json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.designRevision.state'),'') NOT IN ('DETACHED','HISTORY')
+      AND UPPER(COALESCE(m.status,'')) NOT IN ('ARCHIVE','ARCHIVED','CANCELLED','IPTAL')
+      AND EXISTS(SELECT 1 FROM file_hub_locations l JOIN file_hub_connections sc ON sc.id=l.storage_connection_id AND sc.main_company_slug=l.main_company_slug
+        WHERE l.main_company_slug=r.main_company_slug AND l.file_asset_id=a.id AND l.is_available=1 AND sc.is_active=1 AND sc.provider_type='GOOGLE_DRIVE')
+      AND EXISTS(SELECT 1 FROM json_store j,json_each(CASE WHEN json_valid(j.data) THEN j.data ELSE '{}' END,'$.files') f
+        WHERE j.main_company_slug=r.main_company_slug AND j.scope='DESEN_WORKFLOW_MODEL' AND j.file_name=m.id
+        AND COALESCE(json_extract(f.value,'$.fileHubAssetId'),json_extract(f.value,'$.id'))=a.id
+        AND json_extract(f.value,'$.role')=r.relation_type)
+      ORDER BY r.created_at ASC,r.id ASC LIMIT 50
+    `).bind(slug,after,after,afterId).all<Row>()).results||[];
+    const last=rows[rows.length-1];
+    return c.json({ok:true,data:{rows:rows.map(row=>({id:row.arrival_id,at:row.arrival_at,fileName:row.file_name,assetId:row.asset_id,role:row.relation_type,identity:model360PublicIdentity(row)})),cursor:last?{at:last.arrival_at,id:last.arrival_id}:{at:after,id:afterId}}});
+  });
+
   app.get("/api/desen/workflow/inbox", async (c) => {
     const slug = slugOf(c);
     const rows = (await storeList(c, INBOX_SCOPE, slug)).filter(

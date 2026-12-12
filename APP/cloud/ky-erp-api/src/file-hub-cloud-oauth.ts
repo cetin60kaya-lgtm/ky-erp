@@ -1,4 +1,10 @@
 // @ts-nocheck
+import {pantoneRootPath} from "./desen-job-pantone-archive.ts";
+import {currentSmallImageSource,readSmallImage,writeSmallImage,markSmallImageRetry,SMALL_IMAGE_LIMIT,SMALL_IMAGE_SCOPE} from "./desen-small-image-index.ts";
+import {viewerCoverFileSql} from "./desen-viewer-catalog-scope.ts";
+import {CLOUD_RGB_PREVIEW_SOURCE_SQL,CLOUD_RGB_PREVIEW_PUBLISH_SQL,cloudRgbPreviewSource,cloudRgbPreviewProof,cloudRgbPreviewPublishArgs,providerMatchesRgbSource,verifyCloudRgbPreview} from "./file-hub-preview-revision.ts";
+import {hasDtfImageSuffix,resolveDtfImageModel} from "./desen-dtf-image-hint.ts";
+import {model360PublicIdentity} from "./model-360-identity-core.ts";
 import {DESIGN_PREVIEW_FOLDER,designPreviewName,type ReadyDrivePreview} from "./desen-drive-ready-preview.ts";
 import {pngCanvasInfo,psdSha256,PSD_PREVIEW_MAX_BYTES} from "./file-hub-psd-proof.ts";
 import {technicalPreviewName} from "./desen-cover-policy.ts";
@@ -424,8 +430,8 @@ async function insertCloudDesignRelation(c:Context<AppEnv>,slug:string,fileAsset
     .bind(slug,fileAssetId,entityId,relationType).first<Row>();
   if(existing?.id)return;
   const ts=now();
-  await c.env.DB.prepare(`INSERT OR IGNORE INTO file_hub_relations(id,main_company_slug,file_asset_id,entity_type,entity_id,relation_type,is_primary,confidence,source,metadata,created_at,updated_at) VALUES(?,?,?,?,?,?,0,1,'CLOUD_RULE',?,?,?)`)
-    .bind(crypto.randomUUID(),slug,fileAssetId,"MODEL",entityId,relationType,JSON.stringify(metadata),ts,ts).run();
+  await c.env.DB.prepare(`INSERT OR IGNORE INTO file_hub_relations(id,main_company_slug,file_asset_id,entity_type,entity_id,relation_type,is_primary,confidence,source,metadata,created_at,updated_at) SELECT ?,?,?,?,?,?,0,1,'CLOUD_RULE',?,?,? WHERE NOT EXISTS(SELECT 1 FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='MODEL' AND entity_id=? AND relation_type=?)`)
+    .bind(crypto.randomUUID(),slug,fileAssetId,"MODEL",entityId,relationType,JSON.stringify(metadata),ts,ts,slug,fileAssetId,entityId,relationType).run();
 }
 // Tek HTTP/scheduled batch boyunca model adlarını yalnız bir defa oku.
 const knownModelsByRequest=new WeakMap<object,Map<string,Promise<string[]>>>();
@@ -449,6 +455,26 @@ async function syncCloudDesignBinding(c:Context<AppEnv>,slug:string,connectionId
      ORDER BY LENGTH(root_path) DESC`).bind(slug,connectionId).all<Row>();
   const binding=selectCloudModelBinding(result.results||[],relativePath,text(item.name));
   if(!binding)return null;
+  // An incoming DTF JPEG is a separate, unpublished evidence candidate on an
+  // exact existing customer model. Never let it enter the generic cover path.
+  if(upper(binding.purpose_code)==="MODEL_IMAGE"&&hasDtfImageSuffix(item.name)){
+    if(upper(binding.module_code)!=="DESEN"||provider!=="GOOGLE_DRIVE"||
+      text(item.mimeType).toLowerCase()!=="image/jpeg"||!(/^[a-f0-9]{64}$/i.test(text(item.sha256)))||!text(item.modifiedAt))return null;
+    const models=(await c.env.DB.prepare("SELECT id,model_name,model_code,company_id,customer_id,status,deleted_at FROM model_records WHERE main_company_slug=? AND deleted_at IS NULL LIMIT 10001").bind(slug).all<Row>()).results||[];
+    if(models.length>10000)return null;
+    const prior=(await c.env.DB.prepare("SELECT entity_id,relation_type,metadata FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='MODEL' LIMIT 2").bind(slug,fileAssetId).all<Row>()).results||[];
+    if(prior.length>1||prior.some(r=>r.relation_type!=="DTF_IMAGE"||["DETACHED","HISTORY"].includes(text(json(r.metadata).designRevision?.state))))return null;
+    const target=resolveDtfImageModel(models,item.name,prior[0]?.entity_id);
+    if(!target)return null;
+    const synced=await syncFileHubDesignModel(c,{slug,fileAssetId,modelName:target.modelName,canonicalModelId:target.id,companyId:target.companyId,purposeCode:"DTF_IMAGE",extension:upper(text(item.name).split(".").pop()),isDtf:true,
+      fileName:text(item.name),mimeType:text(item.mimeType),sizeBytes:Number(item.size||0),sha256:text(item.sha256),sourceModifiedAt:text(item.modifiedAt),createdAt:text(item.createdAt),
+      relativePath,providerType:provider,storageConnectionId:connectionId});
+    if(!synced?.modelId||synced.modelId!==target.id||synced.role!=="DTF_IMAGE")return null;
+    await insertCloudDesignRelation(c,slug,fileAssetId,target.id,"DTF_IMAGE",{moduleCode:"DESEN",purposeCode:"MODEL_IMAGE",relativePath,provider,isDtf:true,printTypeHint:"DTF",printTypeConfirmation:"REVIEW_REQUIRED",viewerPublished:0,...(freshDriveDelta?{imageArrival:true}:{})});
+    const readback=(await c.env.DB.prepare("SELECT entity_id,relation_type FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='MODEL' LIMIT 2").bind(slug,fileAssetId).all<Row>()).results||[];
+    if(readback.length!==1||readback[0].entity_id!==target.id||readback[0].relation_type!=="DTF_IMAGE")throw Error("DTF_IMAGE_LINK_UNVERIFIED");
+    return {...synced,matchedCount:1};
+  }
   const extension=upper(text(item.name).split(".").pop());
   const classified=classifyDesignSourcePath(binding,relativePath);
   const purposeCode=classified.isDtf && extension!=="PDF" ? "MODEL_SOURCE" : classified.purposeCode;
@@ -507,7 +533,7 @@ async function syncCloudDesignBinding(c:Context<AppEnv>,slug:string,connectionId
     });
     if(!synced?.modelId)continue;
     await insertCloudDesignRelation(c,slug,fileAssetId,synced.modelId,synced.role==="REVISION_IMAGE"?"REVISION_IMAGE":relationType,
-      {moduleCode:upper(binding.module_code),purposeCode,relativePath,provider,isDtf:classified.isDtf});
+      {moduleCode:upper(binding.module_code),purposeCode,relativePath,provider,isDtf:classified.isDtf,...(freshDriveDelta&&provider==="GOOGLE_DRIVE"&&isRgb&&["JPG","JPEG"].includes(extension)?{imageArrival:true}:{})});
     matchedCount+=1;
     first ||= synced;
   }
@@ -522,7 +548,7 @@ export async function indexStd02DriveFile(c:Context<AppEnv>,slug:string,input:Ro
   const connectionId=text(input.storageConnectionId),fileId=text(input.providerFileId),modelId=text(input.modelId),companyId=text(input.companyId),folderId=text(input.modelFolderId),purposeCode=upper(input.purposeCode);
   const fail=(code:string)=>Object.assign(Error(code),{code});
   if(!connectionId||!fileId||!modelId||!companyId||!folderId||![ "MODEL_IMAGE","MODEL_SOURCE","PLACEMENT","OUTGOING_DESIGN"].includes(purposeCode))throw fail("STD02_FILE_FIELDS_INVALID");
-  const model=await c.env.DB.prepare("SELECT id,model_name,company_id,customer_id,status FROM model_records WHERE id=? AND main_company_slug=? AND deleted_at IS NULL LIMIT 1").bind(modelId,slug).first<Row>();
+  const model=await c.env.DB.prepare("SELECT id,model_name,model_code,company_id,customer_id,status FROM model_records WHERE id=? AND main_company_slug=? AND deleted_at IS NULL LIMIT 1").bind(modelId,slug).first<Row>();
   if(!model||text(model.company_id||model.customer_id)!==companyId||upper(model.status)==="ARCHIVE")throw fail("MODEL_ID_CONFLICT");
   const connection=await c.env.DB.prepare("SELECT metadata,remote_root_id,provider_type,is_active,sync_mode FROM file_hub_connections WHERE id=? AND main_company_slug=? LIMIT 1").bind(connectionId,slug).first<Row>();
   if(!connection||Number(connection.is_active)!==1||upper(connection.provider_type)!=="GOOGLE_DRIVE"||upper(connection.sync_mode)!=="CLOUD_API")throw fail("STORAGE_CONNECTION_INVALID");
@@ -544,6 +570,9 @@ export async function indexStd02DriveFile(c:Context<AppEnv>,slug:string,input:Ro
   const sourceBinding=selectCloudModelBinding(bindings.results||[],modelFolder+"/check.psd","check.psd");
   if(!binding||upper(binding.purpose_code)!==purposeCode||!sourceBinding||upper(sourceBinding.purpose_code)!=="MODEL_SOURCE")throw fail("DESEN_BINDING_MISMATCH");
   const extension=upper(text(meta.name).split(".").pop());
+  const dtfImage=purposeCode==="MODEL_IMAGE"&&hasDtfImageSuffix(meta.name);
+  if(dtfImage&&(!resolveDtfImageModel([model],meta.name,modelId)||!(/^[a-f0-9]{64}$/.test(verifiedHash))||text(meta.mimeType)!=="image/jpeg"))throw fail("DTF_IMAGE_REVIEW_REQUIRED");
+  if(dtfImage&&input.publishForViewer===true)throw fail("DTF_IMAGE_PUBLICATION_REVIEW_REQUIRED");
   if(purposeCode==="MODEL_IMAGE"){
     if(!["JPG","JPEG","PNG","WEBP"].includes(extension)||!["image/jpeg","image/png","image/webp"].includes(text(meta.mimeType)))throw fail("CARD_IMAGE_INVALID");
   }else if(purposeCode==="MODEL_SOURCE" && !(base===modelFolder||base.startsWith(modelFolder+"/")))throw fail("MODEL_FOLDER_FILE_MISMATCH");
@@ -559,11 +588,12 @@ export async function indexStd02DriveFile(c:Context<AppEnv>,slug:string,input:Ro
     const indexed=await upsertCloudFile(c,slug,connectionId,"GOOGLE_DRIVE",item,relativePath,now());
     const existingRelations=await c.env.DB.prepare("SELECT entity_id,relation_type FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='MODEL'").bind(slug,indexed.assetId).all<Row>();
     if((existingRelations.results||[]).some(row=>text(row.entity_id)!==modelId))throw fail("FILE_ALREADY_LINKED_OTHER_MODEL");
-    const synced=await syncFileHubDesignModel(c,{slug,fileAssetId:indexed.assetId,canonicalModelId:modelId,companyId,modelName:model.model_name,purposeCode,extension,
+    if(dtfImage&&(existingRelations.results||[]).some(row=>row.relation_type!=="DTF_IMAGE"))throw fail("DTF_IMAGE_REVIEW_REQUIRED");
+    const synced=await syncFileHubDesignModel(c,{slug,fileAssetId:indexed.assetId,canonicalModelId:modelId,companyId,modelName:model.model_name,purposeCode:dtfImage?"DTF_IMAGE":purposeCode,isDtf:dtfImage,extension,
       fileName:item.name,mimeType:item.mimeType,sizeBytes:item.size,sha256:verifiedHash,sourceModifiedAt:item.modifiedAt,relativePath,providerType:"GOOGLE_DRIVE",storageConnectionId:connectionId,freshDriveDelta:(indexed.changed||!(existingRelations.results||[]).length)&&purposeCode==="MODEL_IMAGE"});
     if(!synced||synced.modelId!==modelId)throw fail("MODEL_FILE_WRITE_UNVERIFIED");
-    const relationType=synced.role==="REVISION_IMAGE"?"REVISION_IMAGE":purposeCode;
-    await insertCloudDesignRelation(c,slug,indexed.assetId,modelId,relationType,{source:"STD02",modelFolderId:folderId,providerFileId:fileId,sha256:verifiedHash||null});
+    const relationType=dtfImage?"DTF_IMAGE":synced.role==="REVISION_IMAGE"?"REVISION_IMAGE":purposeCode;
+    await insertCloudDesignRelation(c,slug,indexed.assetId,modelId,relationType,{source:"STD02",modelFolderId:folderId,providerFileId:fileId,sha256:verifiedHash||null,...(dtfImage?{isDtf:true,printTypeHint:"DTF",printTypeConfirmation:"REVIEW_REQUIRED",viewerPublished:0}:{}),...(purposeCode==="MODEL_IMAGE"&&["JPG","JPEG"].includes(extension)?{imageArrival:true}:{})});
     const proof=await c.env.DB.prepare("SELECT a.id,l.provider_file_id,r.relation_type FROM file_hub_assets a JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1 JOIN file_hub_relations r ON r.file_asset_id=a.id AND r.main_company_slug=a.main_company_slug WHERE a.id=? AND a.main_company_slug=? AND a.status='AVAILABLE' AND l.storage_connection_id=? AND l.provider_file_id=? AND r.entity_type='MODEL' AND r.entity_id=? AND r.relation_type=? LIMIT 1").bind(indexed.assetId,slug,connectionId,fileId,modelId,relationType).first<Row>();
     if(!proof)throw fail("FILE_RELATION_READBACK_FAILED");
     const workflow=await c.env.DB.prepare("SELECT data FROM json_store WHERE scope='DESEN_WORKFLOW_MODEL' AND main_company_slug=? AND file_name=? LIMIT 1").bind(slug,modelId).first<Row>();
@@ -581,7 +611,10 @@ export async function indexStd02DriveFile(c:Context<AppEnv>,slug:string,input:Ro
       const published=await c.env.DB.prepare("SELECT 1 AS verified FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='MODEL' AND entity_id=? AND relation_type=? AND json_extract(metadata,'$.viewerPublished')=1 AND json_extract(metadata,'$.viewerProviderModifiedAt')=? AND json_extract(metadata,'$.viewerProviderFileId')=? AND json_extract(metadata,'$.viewerStorageConnectionId')=? AND json_extract(metadata,'$.viewerSha256')=? LIMIT 1").bind(slug,indexed.assetId,modelId,relationType,item.modifiedAt,fileId,connectionId,verifiedHash).first<Row>();
       if(!published)throw fail("VIEWER_PUBLICATION_UNVERIFIED");
     }
-    return {modelFolderId:folderId,providerFileId:fileId,assetId:indexed.assetId,relationType,role:synced.role,sha256:verifiedHash||null,viewerPublished:input.publishForViewer===true&&relationType!=="REVISION_IMAGE"};
+    const savedIdentity=await c.env.DB.prepare("SELECT * FROM model_records WHERE id=? AND main_company_slug=? AND deleted_at IS NULL LIMIT 1").bind(modelId,slug).first<Row>();
+    if(!savedIdentity)throw fail("MODEL_IDENTITY_READBACK_FAILED");
+    const identity=model360PublicIdentity(savedIdentity);
+    return {modelFolderId:folderId,providerFileId:fileId,assetId:indexed.assetId,relationType,role:synced.role,sha256:verifiedHash||null,viewerPublished:input.publishForViewer===true&&relationType!=="REVISION_IMAGE"&&!dtfImage,identity,modelId:identity.id,qrUrl:identity.qrUrl,model360Url:identity.model360Url};
   }finally{
     await c.env.DB.prepare("UPDATE file_hub_connections SET metadata=json_set(metadata,'$.cloudSyncLeaseId',NULL,'$.cloudSyncLeaseUntil',NULL) WHERE id=? AND main_company_slug=? AND json_extract(metadata,'$.cloudSyncLeaseId')=?").bind(connectionId,slug,leaseId).run();
   }
@@ -737,6 +770,39 @@ async function verifiedGoogleAccountingOriginal(token:string,rootId:string,parts
  }else if(checks.sha256!=="MATCH")throw Error("ARCHIVE_ORIGINAL_SHA256_UNAVAILABLE");
  return {id:text(found.id),name:text(found.name),webUrl:text(found.webViewLink),sha256:sha,size:bytes.byteLength,parentId:parent};
 }
+// Existing writable DESEN/Görseller binding only; no folder creation, sharing or cover promotion.
+export async function resolveDesenPantoneBinding(c:Context<AppEnv>,slug:string){
+ const rows=(await c.env.DB.prepare("SELECT b.storage_connection_id,b.root_path FROM file_hub_bindings b JOIN file_hub_connections sc ON sc.id=b.storage_connection_id AND sc.main_company_slug=b.main_company_slug AND sc.is_active=1 AND sc.provider_type='GOOGLE_DRIVE' AND sc.sync_mode='CLOUD_API' WHERE b.main_company_slug=? AND b.module_code='DESEN' AND b.purpose_code='MODEL_IMAGE' AND b.read_enabled=1 AND b.write_enabled=1 AND b.sync_enabled=1 LIMIT 2").bind(slug).all<Row>()).results||[];
+ if(rows.length!==1)throw Error("PANTONE_GORSELLER_BINDING_REQUIRED");
+ return {connectionId:text(rows[0].storage_connection_id),rootPath:pantoneRootPath(rows[0].root_path)};
+}
+export async function archiveDesenPantonePreview(c:Context<AppEnv>,slug:string,input:Row,bytes:ArrayBuffer,assertCurrent:()=>Promise<void>){
+ const checkBinding=async()=>{const b=await resolveDesenPantoneBinding(c,slug);if(b.connectionId!==input.connectionId||b.rootPath!==input.rootPath)throw Error("PANTONE_BINDING_CHANGED");};
+ await checkBinding();
+ const {link,accessToken}=await connectionAccount(c,slug,input.connectionId);
+ if(Number(link.is_active)!==1||upper(link.provider_type)!=="GOOGLE_DRIVE"||upper(link.sync_mode)!=="CLOUD_API")throw Error("PANTONE_BINDING_CHANGED");
+ const parts=archiveParts(input.rootPath+"/"+input.fileName,"");
+ // Resolve every existing folder uniquely and verify exact source before any external write.
+ let parent=text(link.remote_root_id)||"root";
+ for(const name of parts.folders){const folder=await uniqueGoogleArchiveChild(accessToken,parent,name,true);if(!folder?.id)throw Error("PANTONE_GORSELLER_FOLDER_UNVERIFIED");parent=text(folder.id);}
+ await assertCurrent();await checkBinding();
+ const verified=await verifiedGoogleAccountingOriginal(accessToken,text(link.remote_root_id)||"root",parts,"image/jpeg",bytes);
+ if(verified.parentId!==parent||verified.sha256!==input.sha256||verified.size!==input.size)throw Error("PANTONE_ARCHIVE_READBACK_FAILED");
+ const meta=await providerJson("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(verified.id)+"?fields=id,name,mimeType,size,sha256Checksum,createdTime,modifiedTime,parents,trashed,webViewLink,md5Checksum&supportsAllDrives=true",accessToken);
+ if(text(meta.id)!==verified.id||text(meta.name)!==input.fileName||meta.trashed!==false||meta.mimeType!=="image/jpeg"||Number(meta.size)!==input.size||text(meta.sha256Checksum).toLowerCase()!==input.sha256||!text(meta.modifiedTime)||!Array.isArray(meta.parents)||meta.parents.length!==1||text(meta.parents[0])!==parent)throw Error("PANTONE_ARCHIVE_READBACK_FAILED");
+ await assertCurrent();await checkBinding();
+ const path=input.rootPath+"/"+input.fileName;
+ const indexed=await upsertCloudFile(c,slug,input.connectionId,"GOOGLE_DRIVE",{id:verified.id,name:input.fileName,mimeType:"image/jpeg",size:input.size,sha256:input.sha256,modifiedAt:meta.modifiedTime,createdAt:meta.createdTime,checksum:meta.md5Checksum,webUrl:meta.webViewLink},path,now());
+ if(!indexed.assetId)throw Error("PANTONE_INDEX_FAILED");
+ const links=(await c.env.DB.prepare("SELECT entity_id,relation_type,metadata FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='MODEL' LIMIT 2").bind(slug,indexed.assetId).all<Row>()).results||[];
+ if(links.length>1||links.some(r=>r.entity_id!==input.modelId||r.relation_type!=="JOB_PANTONE_PREVIEW"||json(r.metadata).jobId!==input.jobId||json(r.metadata).revision!==input.revision))throw Error("PANTONE_INDEX_CONFLICT");
+ await assertCurrent();
+ await insertCloudDesignRelation(c,slug,indexed.assetId,input.modelId,"JOB_PANTONE_PREVIEW",{jobId:input.jobId,revision:input.revision,printType:input.printType,derived:true,viewerPublished:0,sourceHashes:input.sourceHashes,sha256:input.sha256,pantoneStatus:input.pantoneStatus});
+ const row=await c.env.DB.prepare("SELECT a.id FROM file_hub_assets a JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1 JOIN file_hub_relations r ON r.file_asset_id=a.id AND r.main_company_slug=a.main_company_slug AND r.entity_type='MODEL' WHERE a.main_company_slug=? AND a.id=? AND a.status='AVAILABLE' AND r.entity_id=? AND r.relation_type='JOB_PANTONE_PREVIEW' AND json_extract(r.metadata,'$.jobId')=? AND json_extract(r.metadata,'$.revision')=? AND json_extract(r.metadata,'$.viewerPublished')=0 AND json_extract(a.metadata,'$.providerSha256')=? AND l.provider_file_id=? AND l.relative_path=? LIMIT 1").bind(slug,indexed.assetId,input.modelId,input.jobId,input.revision,input.sha256,verified.id,path).first<Row>();
+ if(!row)throw Error("PANTONE_INDEX_READBACK_FAILED");
+ return {assetId:indexed.assetId,sha256:input.sha256,size:input.size};
+}
+
 export async function archiveFileToCloudConnection(c:Context<AppEnv>,slug:string,connectionId:string,input:{relativePath:string;fileName:string;mimeType?:string;bytes:ArrayBuffer;noOverwrite?:boolean;verifyOriginal?:boolean}){
   const {link,accessToken}=await connectionAccount(c,slug,connectionId);
   if(Number(link.is_active)===0)throw Object.assign(new Error("Bulut depolama servisi pasif."),{code:"CONNECTION_DISABLED"});
@@ -825,6 +891,46 @@ export async function streamPublishedDesignViewerFile(c:Context<AppEnv>,slug:str
   return bytes;
 }
 
+// Store only a small provider thumbnail in the existing D1 index.
+export async function readOrBuildDesenSmallImage(c:Context<AppEnv>,slug:string,id:string){
+ const cached=await readSmallImage(c.env.DB,slug,id);if(cached)return cached;
+ const source=await currentSmallImageSource(c.env.DB,slug,id);if(!source)return null;
+ const {link,accessToken}=await connectionAccount(c,slug,text(source.storage_connection_id));
+ const fileId=text(source.provider_file_id);
+ const url="https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(fileId)+"?fields=id,name,parents,trashed,modifiedTime,sha256Checksum,thumbnailLink&supportsAllDrives=true";
+ const meta=await providerJson(url,accessToken);
+ const valid=(m:Row)=>text(m.id)===fileId&&m.trashed===false&&text(m.modifiedTime)===source.provider_modified_at&&text(m.sha256Checksum).toLowerCase()===source.source_sha;
+ if(!valid(meta)||!meta.thumbnailLink||text(meta.name)!==source.file_name||!Array.isArray(meta.parents)||meta.parents.length!==1)return null;
+ const root=text(link.remote_root_id)||"root",rootId=root==="root"?text((await providerJson("https://www.googleapis.com/drive/v3/files/root?fields=id",accessToken)).id):root;
+ if(!rootId)return null;
+ const folder=await googleRelativeFolderPath(accessToken,text(meta.parents[0]),rootId,new Map<string,Row|null>());
+ if(folder===null||(folder?folder+"/"+text(meta.name):text(meta.name))!==source.relative_path)return null;
+ const thumb=new URL(text(meta.thumbnailLink));
+ if(thumb.protocol!=="https:"||!(thumb.hostname==="googleusercontent.com"||thumb.hostname.endsWith(".googleusercontent.com")))return null;
+ const response=await fetch(thumb.toString(),{headers:{Authorization:"Bearer "+accessToken},redirect:"error"});
+ const mime=text(response.headers.get("content-type")).split(";")[0].toLowerCase();
+ if(!response.ok||!response.body||!["image/jpeg","image/png","image/webp"].includes(mime)||Number(response.headers.get("content-length")||0)>SMALL_IMAGE_LIMIT)return null;
+ const reader=response.body.getReader(),parts:Uint8Array[]=[];let size=0;
+ try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>SMALL_IMAGE_LIMIT)return null;parts.push(value);}}finally{await reader.cancel().catch(()=>{});}
+ const bytes=new Uint8Array(size);let offset=0;for(const p of parts){bytes.set(p,offset);offset+=p.byteLength;}
+ const after=await providerJson(url,accessToken);if(!valid(after)||text(after.name)!==text(meta.name)||JSON.stringify(after.parents)!==JSON.stringify(meta.parents))return null;
+ return writeSmallImage(c.env.DB,slug,id,source,bytes,mime);
+}
+async function warmDesenSmallImages(c:Context<AppEnv>,slug:string,connectionId:string){
+ const rows=(await c.env.DB.prepare(`SELECT DISTINCT a.id FROM file_hub_assets a
+ JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1
+ JOIN file_hub_relations r ON r.file_asset_id=a.id AND r.main_company_slug=a.main_company_slug AND r.entity_type='MODEL' AND r.relation_type='MODEL_IMAGE'
+ JOIN model_records m ON m.id=r.entity_id AND m.main_company_slug=r.main_company_slug AND m.deleted_at IS NULL AND m.image_url='/api/file-hub/files/'||a.id||'/preview'
+ LEFT JOIN json_store j ON j.scope=? AND j.main_company_slug=a.main_company_slug AND j.file_name=a.id
+ WHERE a.main_company_slug=? AND l.storage_connection_id=? AND a.status='AVAILABLE' AND UPPER(a.extension) IN ('JPG','JPEG','PNG','WEBP')
+ AND ${viewerCoverFileSql("a.file_name")}
+ AND length(json_extract(CASE WHEN json_valid(a.metadata) THEN a.metadata ELSE '{}' END,'$.providerSha256'))=64
+ AND (j.id IS NULL OR json_extract(j.data,'$.version')<>json_array(l.provider_file_id,l.provider_modified_at,json_extract(a.metadata,'$.providerSha256'),l.storage_connection_id)
+ OR (json_extract(j.data,'$.base64') IS NULL AND COALESCE(json_extract(j.data,'$.retryAfter'),'')<=?))
+ ORDER BY m.updated_at DESC LIMIT 6`).bind(SMALL_IMAGE_SCOPE,slug,connectionId,now()).all()).results||[];
+ for(const row of rows){const source=await currentSmallImageSource(c.env.DB,slug,row.id);if(!source)continue;try{if(!await readOrBuildDesenSmallImage(c,slug,row.id))await markSmallImageRetry(c.env.DB,slug,row.id,source);}catch{await markSmallImageRetry(c.env.DB,slug,row.id,source).catch(()=>{});}}
+}
+
 // Google Drive orijinalini R2'ye kopyalamadan, sağlayıcının küçük JPEG önizlemesini cache'le.
 export async function ensureCloudModelImagePreview(c: Context<AppEnv>, slug: string, assetId: string, connectionId=""): Promise<boolean> {
   const row = await c.env.DB.prepare(
@@ -839,11 +945,13 @@ export async function ensureCloudModelImagePreview(c: Context<AppEnv>, slug: str
   const basicImageExtensions=["JPG","JPEG","PNG","WEBP"];
   const documentPreviewExtensions=["PSD","PSB","AI","PDF","TIF","TIFF"];
   if (!row || ![...basicImageExtensions,...documentPreviewExtensions].includes(upper(row.extension))) return false;
+  const rgb=basicImageExtensions.includes(upper(row.extension));
+  const source=rgb?cloudRgbPreviewSource(await c.env.DB.prepare(CLOUD_RGB_PREVIEW_SOURCE_SQL).bind(slug,assetId).first<Row>()):null;
+  if(rgb&&(!source||source.providerId!==text(row.provider_file_id)||(connectionId&&source.connectionId!==connectionId)))return false;
   const { accessToken } = await usableAccount(c,slug,text(row.oauth_account_id));
-  const metadata = await providerJson(
-    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(text(row.provider_file_id))}?fields=thumbnailLink,mimeType`,
-    accessToken,
-  );
+  const metadataUrl=`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(text(row.provider_file_id))}?fields=id,thumbnailLink,mimeType,modifiedTime,sha256Checksum,size,trashed&supportsAllDrives=true`;
+  const metadata = await providerJson(metadataUrl,accessToken);
+  if(source&&!providerMatchesRgbSource(source,metadata))return false;
   const link = text(metadata.thumbnailLink);
   if (!link) return false;
   const thumbnail = new URL(link);
@@ -856,6 +964,16 @@ export async function ensureCloudModelImagePreview(c: Context<AppEnv>, slug: str
   if (Number(response.headers.get("content-length") || 0) > 2_000_000) return false;
   const bytes = await response.arrayBuffer();
   if (!bytes.byteLength || bytes.byteLength > 2_000_000) return false;
+  if(source){
+    const raw=new Uint8Array(bytes);
+    if(!verifiedDesignImageSignature(raw,mime)||!providerMatchesRgbSource(source,await providerJson(metadataUrl,accessToken)))return false;
+    const proof=await cloudRgbPreviewProof(source,raw);
+    await c.env.FILES.put(proof.key,bytes,{httpMetadata:{contentType:mime},customMetadata:{sourceVersion:proof.sourceVersion,previewSha256:proof.previewSha256}});
+    const saved=await c.env.FILES.get(proof.key);
+    if(!saved||saved.size!==raw.byteLength||!(await verifyCloudRgbPreview(source,proof.key,saved.customMetadata,new Uint8Array(await saved.arrayBuffer()))))return false;
+    const result=await c.env.DB.prepare(CLOUD_RGB_PREVIEW_PUBLISH_SQL).bind(...cloudRgbPreviewPublishArgs(source,proof.key,now())).run();
+    return Number(result.meta?.changes||0)===1;
+  }
   const key = `file-hub/previews/cloud/${encodeURIComponent(slug)}/${encodeURIComponent(assetId)}`;
   await c.env.FILES.put(key,bytes,{httpMetadata:{contentType:mime}});
   await c.env.DB.prepare(
@@ -1053,7 +1171,11 @@ async function syncRecentBoundGoogleImages(
       if(!indexed.needsModelSync)continue;
       // New JPEG names create canonical model cards. Existing model IDs are
       // reused; source PSD/PDF cannot create ghost models.
-      const model=await syncCloudDesignBinding(c,slug,connectionId,indexed.assetId,item,relativePath,"GOOGLE_DRIVE");
+      // The initial archive crawl must not open historical models. A recently
+      // created Drive JPEG discovered before Changes catches up still emits an arrival.
+      const created=Date.parse(text(item.createdAt));
+      const recent=Number.isFinite(created)&&created<=Date.now()&&Date.now()-created<=10*60000;
+      const model=await syncCloudDesignBinding(c,slug,connectionId,indexed.assetId,item,relativePath,"GOOGLE_DRIVE",recent&&indexed.changed);
       if(model?.modelId)linked+=1;
     }
     if(page.nextPageToken)queue.push({...current,pageToken:page.nextPageToken});
@@ -1689,6 +1811,7 @@ export async function runFileHubCloudScheduledSync(env: Cloudflare.Env) {
             }
           }
           catch { console.warn("FILE_HUB_MODEL_FAST_SCAN_WARNING"); }
+          try { await warmDesenSmallImages(c,slug,connectionId); } catch { console.warn("DESEN_SMALL_INDEX_WARM_WARNING"); }
         }else if(provider!=="GOOGLE_DRIVE" && !("inProgress" in central && central.inProgress) && !("busy" in central && central.busy)){
           try{await runCloudDesignRecoveryBatch(c,slug,connectionId,provider)}
           catch{console.warn("FILE_HUB_MODEL_RECOVERY_WARNING")}

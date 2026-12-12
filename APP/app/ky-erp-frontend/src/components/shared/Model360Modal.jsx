@@ -1,3 +1,4 @@
+import Model360PrintJobs from "./Model360PrintJobs";
 import {useCallback,useEffect,useMemo,useState, useRef} from "react";
 import {AlertTriangle,CheckCircle2,Factory,FileCheck2,ImageOff,Layers3,Mail,Palette,RefreshCcw,Save,X} from "lucide-react";
 import {useAuth} from "../../context/AuthContext";
@@ -257,6 +258,16 @@ export default function Model360Modal({modelId,initialTab="general",activeMainCo
           {tab==="design"&&(canDesign?<section>
             <h3><Palette size={18}/> DESEN · Model dosyaları</h3>
             <p>PSD, AI, PDF, yerleşim ve model görseli File Hub'daki tek kaynak üzerinden yönetilir.</p>
+            {array(design?.files).some(file=>["DTF_IMAGE","DTF_SOURCE","RIP_PDF"].includes(file.role)&&file.isDtf===true)&&<section aria-label="DTF dosyaları" className="m360-operation-grid">
+              {array(design?.files).filter(file=>["DTF_IMAGE","DTF_SOURCE","RIP_PDF"].includes(file.role)&&file.isDtf===true&&!["DETACHED","HISTORY"].includes(file.revisionState)).map(file=><article key={file.id}>
+                <b>{file.role==="DTF_IMAGE"?"DTF · aday JPEG":file.role==="RIP_PDF"?"DTF · PDF kaynağı":"DTF · kaynak dosya"}</b>
+                {file.role==="DTF_IMAGE"&&file.previewUrl&&<DesenImage key={tenant+":"+file.id} src={file.previewUrl+"?variant=small"} mainCompanySlug={tenant} alt={file.fileName} style={{width:"100%",height:120,objectFit:"contain"}}/>}
+                <span>{file.fileName}</span>
+                <small>Pantone ve teknik iş teyidi bekliyor. Bu dosya baskı tamamlandı kanıtı değildir.</small>
+              </article>)}
+            </section>}
+            {!loading&&identity?.id===modelId&&<Model360PrintJobs key={tenant+":"+modelId} tenant={tenant} modelId={modelId} identity={identity} canEdit={writeDesign} onSaved={refresh}/>}
+            <h4>Emprime / diğer teknik kayıtlar</h4>
             <div className="m360-operation-grid">{array(design?.operations).map((operation,index)=><article key={operation.id||index}>
               <b>{operation.printAreaName||operation.regionName||"Baskı bölgesi"}</b>
               <span>Renk kanalı: {array(operation.channels).length}</span>

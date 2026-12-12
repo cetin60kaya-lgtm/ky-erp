@@ -102,6 +102,7 @@ function allowedFileRoles(user:Row):string[]|null {
     .map((p:Row)=>upper(p.moduleKey||p.module_key)));
   const visible=new Set<string>();
   if(["DESEN","IMALAT","BOYAHANE"].some(key=>permitted.has(key)))DESEN_FILE_ROLES.forEach(key=>visible.add(key));
+  if(permitted.has("DESEN"))["DTF_IMAGE","DTF_SOURCE","RIP_PDF","JOB_PANTONE_PREVIEW"].forEach(key=>visible.add(key));
   if(["MUHASEBE","E_BELGE"].some(key=>permitted.has(key)))ACCOUNTING_FILE_ROLES.forEach(key=>visible.add(key));
   return [...visible];
 }

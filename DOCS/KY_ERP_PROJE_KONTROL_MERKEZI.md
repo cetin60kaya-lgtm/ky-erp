@@ -1,5 +1,8 @@
 # KY ERP — PROJE KONTROL MERKEZİ
 
+## 11.12.2026 — KY DESEN #842 güncel ortak indeks birleşimi
+08 Aralık #842, 11 Aralık canonical 79e6ed4 ve #883 REV001 taslağı ile uzlaştırıldı. D1 mevcut json_store tek küçük MODEL_IMAGE indeksidir; normal ERP kart/tablo variant=small ve mobil aynı 160 KB kaynak sürümlü indeksi kullanır; orijinal/detay yolu korunur, küçük istekte büyük dosya fallback yok. #883 kaynaklı iptal edilebilir önizleme kuyruğu ve DTF JPG eski EMP/model kaydına karışma engeli taşındı. Ayrı DTF iş bağlama, Pantone, yeni görsel otomatik Model360 açma ve #883 kalan taslak kapsamı bu pakette yayınlanmaz; veri silme, migration veya ikinci küçük görsel deposu yok. CI, canlı indeks doluluğu ve fiziksel telefon kabulü ayrı doğrulanır.
+
 ## 10.12.2026 — KYERP PRO R05 / tek kullanıcı ve modül görünürlüğü
 
 - R04 canlı: kaynak 566b28ecabfe43ef73b416413e03cc9bae133436, run 48484481708 SUCCESS; API d2adaf71-8d7e-4f11-bf57-188ad3c8d848, Security host 16f7f312-1a66-4a9b-8c23-d91dbe7f5bfc. Bağımsız API health true ve PRO landing erişimi doğrulandı.

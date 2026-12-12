@@ -29,7 +29,7 @@ export function validSharedDesenPassword(password:unknown){
  */
 export const SHARED_DESEN_DEVICE_POLICY="DESEN_DEVICE_APPROVAL";
 export function sharedDesenSessionPathAllowed(method:string,path:string){
- if(method==="GET"&&(path==="/api/employee-portal/account"||/^\/api\/employee-portal\/design-viewer\/[^/]+(?:\/files\/[^/]+)?$/.test(path)))return true;
+ if(method==="GET"&&(path==="/api/employee-portal/account"||/^\/api\/employee-portal\/design-viewer\/[^/]+(?:\/(?:files|thumbnail)\/[^/]+)?$/.test(path)))return true;
  if(method==="POST"&&["/api/employee-portal/devices/register","/api/employee-portal/design-viewer/catalog","/api/employee-portal/design-viewer/photo-query","/api/auth/logout"].includes(path))return true;
  return false;
 }

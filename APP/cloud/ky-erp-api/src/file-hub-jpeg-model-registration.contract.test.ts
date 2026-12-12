@@ -35,7 +35,10 @@ test("JPEG creates a model card without guessing a customer company", () => {
 
 test("Cloud JPG preview caches a provider thumbnail, not the original PSD or JPEG", () => {
   assert.match(cloud, /export async function ensureCloudModelImagePreview/);
-  assert.match(cloud, /fields=thumbnailLink,mimeType/);
+  assert.match(cloud, /fields=id,thumbnailLink,mimeType,modifiedTime,sha256Checksum,size,trashed/);
+  assert.match(cloud, /providerMatchesRgbSource\(source,metadata\)/);
+  assert.match(cloud, /CLOUD_RGB_PREVIEW_PUBLISH_SQL\)\.bind/);
+  assert.match(preview, /verifyCloudRgbPreview\(source,key,object\.customMetadata,bytes\)/);
   assert.match(cloud, /bytes\.byteLength > 2_000_000/);
   assert.match(cloud, /preview_status='READY'/);
   assert.match(preview, /await ensureCloudModelImagePreview\(c,slug,id\)/);

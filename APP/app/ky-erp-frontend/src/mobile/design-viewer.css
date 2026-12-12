@@ -130,3 +130,5 @@ html.ky-desen-document #root{min-height:100dvh}
  .kd-dialog{max-height:100dvh}
  .kd-toolbar{gap:6px}
 }
+
+.kd-suggestions{display:grid;gap:0;background:white;border:1px solid #cbd5e1;border-radius:10px;overflow:hidden;box-shadow:0 4px 12px #172b4d12;margin-top:-7px}.ky-design-viewer .kd-suggestions a{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px;min-height:48px;border:0;border-bottom:1px solid #e2e8f0;border-radius:0;text-decoration:none;color:#174FAE}.kd-suggestions small{color:#64748b;text-align:right;font-size:12px}.kd-suggestions a:last-child{border-bottom:0}

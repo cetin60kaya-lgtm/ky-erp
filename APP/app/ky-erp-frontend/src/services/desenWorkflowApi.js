@@ -440,3 +440,8 @@ export async function getDesignCompanies(activeMainCompany) {
   const rows = Array.isArray(payload) ? payload : payload?.rows || payload?.items || [];
   return customerCompanies(rows);
 }
+
+export async function getDesignImageArrivals(activeMainCompany, cursor) {
+  return unwrap(await apiGet("/desen/workflow/image-arrivals",
+    companyParams(activeMainCompany, cursor?.at ? {after:cursor.at,afterId:cursor.id||""} : {})));
+}
