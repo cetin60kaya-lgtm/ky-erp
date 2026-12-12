@@ -1,4 +1,6 @@
 // @ts-nocheck
+import {currentSmallImageSource,readSmallImage,writeSmallImage,markSmallImageRetry,SMALL_IMAGE_LIMIT,SMALL_IMAGE_SCOPE} from "./desen-small-image-index.ts";
+import {viewerCoverFileSql} from "./desen-viewer-catalog-scope.ts";
 import {CLOUD_RGB_PREVIEW_SOURCE_SQL,CLOUD_RGB_PREVIEW_PUBLISH_SQL,cloudRgbPreviewSource,cloudRgbPreviewProof,cloudRgbPreviewPublishArgs,providerMatchesRgbSource,verifyCloudRgbPreview} from "./file-hub-preview-revision.ts";
 import {hasDtfImageSuffix,resolveDtfImageModel} from "./desen-dtf-image-hint.ts";
 import {model360PublicIdentity} from "./model-360-identity-core.ts";
@@ -853,6 +855,46 @@ export async function streamPublishedDesignViewerFile(c:Context<AppEnv>,slug:str
   const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),byte=>byte.toString(16).padStart(2,"0")).join("");
   if(hash!==expected)throw Error("VIEWER_FILE_HASH_CHANGED");
   return bytes;
+}
+
+// Store only a small provider thumbnail in the existing D1 index.
+export async function readOrBuildDesenSmallImage(c:Context<AppEnv>,slug:string,id:string){
+ const cached=await readSmallImage(c.env.DB,slug,id);if(cached)return cached;
+ const source=await currentSmallImageSource(c.env.DB,slug,id);if(!source)return null;
+ const {link,accessToken}=await connectionAccount(c,slug,text(source.storage_connection_id));
+ const fileId=text(source.provider_file_id);
+ const url="https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(fileId)+"?fields=id,name,parents,trashed,modifiedTime,sha256Checksum,thumbnailLink&supportsAllDrives=true";
+ const meta=await providerJson(url,accessToken);
+ const valid=(m:Row)=>text(m.id)===fileId&&m.trashed===false&&text(m.modifiedTime)===source.provider_modified_at&&text(m.sha256Checksum).toLowerCase()===source.source_sha;
+ if(!valid(meta)||!meta.thumbnailLink||text(meta.name)!==source.file_name||!Array.isArray(meta.parents)||meta.parents.length!==1)return null;
+ const root=text(link.remote_root_id)||"root",rootId=root==="root"?text((await providerJson("https://www.googleapis.com/drive/v3/files/root?fields=id",accessToken)).id):root;
+ if(!rootId)return null;
+ const folder=await googleRelativeFolderPath(accessToken,text(meta.parents[0]),rootId,new Map<string,Row|null>());
+ if(folder===null||(folder?folder+"/"+text(meta.name):text(meta.name))!==source.relative_path)return null;
+ const thumb=new URL(text(meta.thumbnailLink));
+ if(thumb.protocol!=="https:"||!(thumb.hostname==="googleusercontent.com"||thumb.hostname.endsWith(".googleusercontent.com")))return null;
+ const response=await fetch(thumb.toString(),{headers:{Authorization:"Bearer "+accessToken},redirect:"error"});
+ const mime=text(response.headers.get("content-type")).split(";")[0].toLowerCase();
+ if(!response.ok||!response.body||!["image/jpeg","image/png","image/webp"].includes(mime)||Number(response.headers.get("content-length")||0)>SMALL_IMAGE_LIMIT)return null;
+ const reader=response.body.getReader(),parts:Uint8Array[]=[];let size=0;
+ try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>SMALL_IMAGE_LIMIT)return null;parts.push(value);}}finally{await reader.cancel().catch(()=>{});}
+ const bytes=new Uint8Array(size);let offset=0;for(const p of parts){bytes.set(p,offset);offset+=p.byteLength;}
+ const after=await providerJson(url,accessToken);if(!valid(after)||text(after.name)!==text(meta.name)||JSON.stringify(after.parents)!==JSON.stringify(meta.parents))return null;
+ return writeSmallImage(c.env.DB,slug,id,source,bytes,mime);
+}
+async function warmDesenSmallImages(c:Context<AppEnv>,slug:string,connectionId:string){
+ const rows=(await c.env.DB.prepare(`SELECT DISTINCT a.id FROM file_hub_assets a
+ JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1
+ JOIN file_hub_relations r ON r.file_asset_id=a.id AND r.main_company_slug=a.main_company_slug AND r.entity_type='MODEL' AND r.relation_type='MODEL_IMAGE'
+ JOIN model_records m ON m.id=r.entity_id AND m.main_company_slug=r.main_company_slug AND m.deleted_at IS NULL AND m.image_url='/api/file-hub/files/'||a.id||'/preview'
+ LEFT JOIN json_store j ON j.scope=? AND j.main_company_slug=a.main_company_slug AND j.file_name=a.id
+ WHERE a.main_company_slug=? AND l.storage_connection_id=? AND a.status='AVAILABLE' AND UPPER(a.extension) IN ('JPG','JPEG','PNG','WEBP')
+ AND ${viewerCoverFileSql("a.file_name")}
+ AND length(json_extract(CASE WHEN json_valid(a.metadata) THEN a.metadata ELSE '{}' END,'$.providerSha256'))=64
+ AND (j.id IS NULL OR json_extract(j.data,'$.version')<>json_array(l.provider_file_id,l.provider_modified_at,json_extract(a.metadata,'$.providerSha256'),l.storage_connection_id)
+ OR (json_extract(j.data,'$.base64') IS NULL AND COALESCE(json_extract(j.data,'$.retryAfter'),'')<=?))
+ ORDER BY m.updated_at DESC LIMIT 6`).bind(SMALL_IMAGE_SCOPE,slug,connectionId,now()).all()).results||[];
+ for(const row of rows){const source=await currentSmallImageSource(c.env.DB,slug,row.id);if(!source)continue;try{if(!await readOrBuildDesenSmallImage(c,slug,row.id))await markSmallImageRetry(c.env.DB,slug,row.id,source);}catch{await markSmallImageRetry(c.env.DB,slug,row.id,source).catch(()=>{});}}
 }
 
 // Google Drive orijinalini R2'ye kopyalamadan, sağlayıcının küçük JPEG önizlemesini cache'le.
@@ -1735,6 +1777,7 @@ export async function runFileHubCloudScheduledSync(env: Cloudflare.Env) {
             }
           }
           catch { console.warn("FILE_HUB_MODEL_FAST_SCAN_WARNING"); }
+          try { await warmDesenSmallImages(c,slug,connectionId); } catch { console.warn("DESEN_SMALL_INDEX_WARM_WARNING"); }
         }else if(provider!=="GOOGLE_DRIVE" && !("inProgress" in central && central.inProgress) && !("busy" in central && central.busy)){
           try{await runCloudDesignRecoveryBatch(c,slug,connectionId,provider)}
           catch{console.warn("FILE_HUB_MODEL_RECOVERY_WARNING")}

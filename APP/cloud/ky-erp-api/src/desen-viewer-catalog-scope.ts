@@ -8,6 +8,22 @@ export const indexedViewerSha="json_extract("+am+",'$.providerSha256')";
 export const viewerPublicationShaSql="CASE WHEN "+value("$.viewerPublished")+"=1 THEN "+value("$.viewerSha256")+" ELSE "+indexedViewerSha+" END";
 export const viewerPublicationModifiedSql="CASE WHEN "+value("$.viewerPublished")+"=1 THEN "+value("$.viewerProviderModifiedAt")+" ELSE l.provider_modified_at END";
 const state=value("$.designRevision.state");
+// Historical technical pseudo-models are hidden, never deleted.
+export function viewerRealModelSql(expr:string){
+ let n="upper(COALESCE("+expr+",''))";
+ for(const [a,b] of [["ı","I"],["İ","I"],["ş","S"],["Ş","S"],["ğ","G"],["Ğ","G"],["ç","C"],["Ç","C"],["ö","O"],["Ö","O"],["ü","U"],["Ü","U"],["_"," "],["-"," "],["."," "],["/"," "],["("," "],[")"," "]])n="replace("+n+",'"+a+"','"+b+"')";
+ for(let i=0;i<3;i++)n="replace("+n+",'  ',' ')";
+ n="' '||trim("+n+")||' '";
+ return "("+["K BOY","B BOY","K B BOY","B K BOY","KBOY","BBOY","KUCUK BOY","BUYUK BOY","PSD","PSB","KALIP","YERLESIM","RIP","KANAL","SEPARATION","SPOT","PANTONE ONIZLEME"].map(t=>"instr("+n+",' "+t+" ')=0").join(" AND ")+")";
+}
+// A DTF suffix is a technique hint; it must not become the legacy cover.
+export function viewerCoverFileSql(expr:string){
+ const n="upper(trim(replace(replace(replace(COALESCE("+expr+",''),'_',' '),'-',' '),char(9),' ')))";
+ // Match the extension and the trimmed stem separately, including bare DTF.
+ const exclusions=["JPG","JPEG","PNG","WEBP"].map(e=>"(' '||rtrim(substr("+n+",1,length("+n+")-"+(e.length+1)+")) LIKE '% DTF' AND "+n+" LIKE '%."+e+"')");
+ return "("+viewerRealModelSql(expr)+" AND NOT ("+exclusions.join(" OR ")+"))";
+}
+export const realModelScopeSql="m.main_company_slug=? AND m.deleted_at IS NULL AND UPPER(COALESCE(m.status,'')) NOT IN ('ARCHIVE','ARCHIVED','CANCELLED','IPTAL') AND (COALESCE(m.company_id,'')='' OR COALESCE(m.customer_id,'')='' OR m.company_id=m.customer_id) AND "+viewerRealModelSql("m.model_name");
 const canonicalCover="r.relation_type='MODEL_IMAGE' AND m.image_url='/api/file-hub/files/'||a.id||'/preview'";
 export const viewerExplicitProofSql=`(${value("$.viewerPublished")}=1
  AND ${value("$.viewerProviderFileId")}=l.provider_file_id
@@ -41,10 +57,10 @@ export function viewerProofConditionSql(shared:boolean){
 }
 // Published files are optional for the shared account, mandatory for the
 // existing occupational viewer. The scoped model record is the sole identity.
-export function viewerCatalogModelsSql(shared:boolean){
+export function viewerCatalogModelsSql(shared:boolean,pageScoped=false){
  return `images AS (
  SELECT m.id,m.model_name,m.model_code,m.customer_name,COALESCE(NULLIF(m.company_id,''),m.customer_id,'') company_id,
- p.image_id,p.first_seen_at,p.created_at,p.modified_at,p.file_modified_at,
+ p.image_id,p.first_seen_at,p.created_at,p.modified_at,p.file_modified_at,m.updated_at model_updated_at,
  COALESCE(p.file_added_order,julianday(m.updated_at)) file_added_order,p.file_added_at,
  COALESCE(p.placement_count,0) placement_count,COALESCE(p.outgoing_count,0) outgoing_count,
  COALESCE(p.analysis_text,'') analysis_text
@@ -52,5 +68,6 @@ export function viewerCatalogModelsSql(shared:boolean){
  WHERE m.main_company_slug=? AND m.deleted_at IS NULL
  AND UPPER(COALESCE(m.status,'')) NOT IN ('ARCHIVE','ARCHIVED','CANCELLED','IPTAL')
  AND (COALESCE(m.company_id,'')='' OR COALESCE(m.customer_id,'')='' OR m.company_id=m.customer_id)
- ${shared?"":"AND p.id IS NOT NULL"})`;
+ ${shared?"AND "+viewerRealModelSql("m.model_name"):"AND p.id IS NOT NULL"}
+ ${pageScoped?"AND m.id IN (SELECT id FROM selected_models)":""})`;
 }

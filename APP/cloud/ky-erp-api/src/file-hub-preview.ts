@@ -4,7 +4,7 @@ import {smallPreviewExtensionAllowed,smallPreviewSizeAllowed} from "./file-hub-s
 import {verifiedDesignImageSignature} from "./desen-source-health-core.ts";
 import type { Hono } from "hono";
 import { getAuthenticatedUser } from "./auth-cloud";
-import { ensureCloudModelImagePreview, readFileHubAssetForMail, readVerifiedCloudDesignImage } from "./file-hub-cloud-oauth";
+import { ensureCloudModelImagePreview, readFileHubAssetForMail, readVerifiedCloudDesignImage, readOrBuildDesenSmallImage } from "./file-hub-cloud-oauth";
 import {parsePsdProof,psdMetadata,fullCanvasKey} from "./file-hub-psd-proof.ts";
 
 type Bindings = Cloudflare.Env;
@@ -140,6 +140,16 @@ export function registerFileHubPreviewRoutes(app: Hono<AppEnv>) {
     const smallOnly=c.req.query("variant")==="small";
     if(smallOnly && (!smallPreviewExtensionAllowed(ext)||upper(asset.status)!=="AVAILABLE")){
       return c.json({ok:false,error:{code:"SMALL_PREVIEW_NOT_AVAILABLE",message:"Küçük görsel için doğrulanmış kaynak gerekli."}},404);
+    }
+    // ERP and the approved mobile viewer share the existing #842 cloud index.
+    // Private DTF candidates may be cached but a cache hit never publishes them.
+    // Existing R2 previews remain available for details and agent/local files.
+    if(smallOnly&&upper(asset.source_type)==="CLOUD_API"){
+      try{
+        const small=await readOrBuildDesenSmallImage(c,slug,id);
+        if(small)return new Response(small.bytes,{headers:{"content-type":small.mime,"cache-control":"private, no-store","x-content-type-options":"nosniff"}});
+      }catch{/* never download an original or use an alternate cloud small index */}
+      return c.json({ok:false,error:{code:"SMALL_PREVIEW_PENDING",message:"Küçük görsel henüz indekslenmedi."}},404);
     }
     if (["PDF","XML"].includes(ext)) {
       const originalLink = await c.env.DB.prepare(
