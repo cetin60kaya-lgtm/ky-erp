@@ -1,7 +1,7 @@
 import {canonicalModelQr,renderLocalModelQr} from "./model360Qr.js";
 export const JOB_STAGES={COLLECTION:"Koleksiyon",SAMPLE:"Onay numunesi",PRODUCTION:"İmalat"};
 export const JOB_STATUS={OPEN:"İş açık",DTF_PDF_LINKED:"PDF bağlı · teknik kontrol bekliyor",DTF_PDF_OPERATOR_CHECKED:"PDF · operatör spot teyidi",DTF_RIP_OPERATOR_CHECKED:"PRT · operatör RIP teyidi",DTF_TEST_PRT_LINKED:"Deneme PRT · üretim değil",EMP_PSD_LINKED:"PSD bağlı",EMP_PSD_MOLD_LINKED:"PSD ve kalıp bağlı",PRINT_OPERATOR_REPORTED:"Baskı · operatör kaydı",SOURCE_CHANGED_REVIEW:"Kaynak değişmiş · incele",WITHDRAWN:"Geri alındı"};
-export const JOB_KINDS={EMP:["JPEG","PSD","MOLD","PANTONE_SHEET"],DTF:["JPEG","PDF","PRT","TEST_PRT","PANTONE_SHEET"]};
+export const JOB_KINDS={EMP:["JPEG","PSD","MOLD","PANTONE_SHEET"],DTF:["JPEG","PDF","PRT","TEST_PRT","LAYOUT","PANTONE_SHEET"]};
 export function latestJobs(revisions){
  const jobs=new Map();
  for(const r of Array.isArray(revisions)?revisions:[]){if(!r?.jobId||!Number.isInteger(r.revision))continue;const prior=jobs.get(r.jobId);if(!prior||r.revision>prior.revision)jobs.set(r.jobId,r);}
@@ -11,6 +11,7 @@ export function jobOptionAllowed(type,kind,p){
  const role=p.role,ext=p.extension,dtf=p.isDtf===true;
  if(kind==="JPEG")return ["JPG","JPEG"].includes(ext)&&(type==="DTF"?role==="DTF_IMAGE"&&dtf:!dtf&&["MODEL_IMAGE","REVISION_IMAGE"].includes(role));
  if(kind==="PANTONE_SHEET")return ["PDF","JPG","JPEG","PNG","PSD","PSB"].includes(ext)&&!["DTF_IMAGE","RIP_PDF","MODEL_IMAGE","REVISION_IMAGE"].includes(role)&&(type==="DTF"?dtf:!dtf);
+ if(type==="DTF"&&kind==="LAYOUT")return ["PLACEMENT","PLACEMENT_PDF","PLACEMENT_IMAGE","PLACEMENT_FILE"].includes(role)&&["PDF","JPG","JPEG","PNG","WEBP"].includes(ext)&&p.confirmedPrintType!=="EMP";
  if(type==="DTF")return dtf&&(kind==="PDF"?role==="RIP_PDF"&&ext==="PDF":["PRT","TEST_PRT"].includes(kind)&&role==="DTF_SOURCE"&&ext==="PRT");
  return !dtf&&(kind==="PSD"?["MODEL_SOURCE","SOURCE_PSD","OUTGOING_DESIGN"].includes(role)&&["PSD","PSB"].includes(ext):kind==="MOLD"&&["PLACEMENT","PLACEMENT_PDF","PLACEMENT_IMAGE","PLACEMENT_FILE"].includes(role));
 }

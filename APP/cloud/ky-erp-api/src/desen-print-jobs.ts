@@ -1,3 +1,5 @@
+import {preparePantoneArchive,executePantoneArchive,publicPantoneArchive,PANTONE_RECEIPT_SCOPE} from "./desen-job-pantone-archive.ts";
+import {resolveDesenPantoneBinding,archiveDesenPantonePreview} from "./file-hub-cloud-oauth";
 import type {Context,Hono} from "hono";
 import {getAuthenticatedUser} from "./auth-cloud";
 import {accountingTenantCandidates,accountingTenantReadAllowed} from "./accounting-access-policy";
@@ -27,11 +29,16 @@ async function optionsFor(c:Context<Env>,slug:string,modelId:string){
  return sourceOptions(rows);
 }
 function publicProof(p:Row){
- return {relationId:p.relationId,assetId:p.assetId,fileName:p.fileName,role:p.role,extension:p.extension,mime:p.mime,sha256:p.sha256,isDtf:p.isDtf,modifiedAt:p.modifiedAt,previewUrl:"/api/file-hub/files/"+encodeURIComponent(p.assetId)+"/preview"};
+ return {relationId:p.relationId,assetId:p.assetId,fileName:p.fileName,role:p.role,extension:p.extension,mime:p.mime,sha256:p.sha256,isDtf:p.isDtf,confirmedPrintType:p.confirmedPrintType,modifiedAt:p.modifiedAt,previewUrl:"/api/file-hub/files/"+encodeURIComponent(p.assetId)+"/preview"};
 }
 function publicRevision(r:Row,options:Row[]){
  const evidence=(r.evidence||[]).map((e:Row)=>({...publicProof(e),kind:e.kind,current:options.some(p=>p.relationId===e.relationId&&p.assetId===e.assetId&&p.sha256===e.sha256&&p.modifiedAt===e.modifiedAt&&p.locationId===e.locationId&&p.connectionId===e.connectionId&&p.providerFileId===e.providerFileId&&p.role===e.role)}));
  return {...r,evidence,status:revisionStatus(r,options)};
+}
+async function pantoneReceipts(c:Context<Env>,slug:string,modelId:string){
+ const rows=(await c.env.DB.prepare("SELECT j.data, a.id asset_id FROM json_store j LEFT JOIN file_hub_assets a ON a.id=json_extract(j.data,'$.assetId') AND a.main_company_slug=j.main_company_slug AND a.status='AVAILABLE' AND json_extract(a.metadata,'$.providerSha256')=json_extract(j.data,'$.sha256') AND EXISTS(SELECT 1 FROM file_hub_relations r WHERE r.main_company_slug=a.main_company_slug AND r.file_asset_id=a.id AND r.entity_type='MODEL' AND r.entity_id=? AND r.relation_type='JOB_PANTONE_PREVIEW' AND json_extract(r.metadata,'$.jobId')=json_extract(j.data,'$.jobId') AND json_extract(r.metadata,'$.revision')=json_extract(j.data,'$.revision') AND json_extract(r.metadata,'$.viewerPublished')=0) AND EXISTS(SELECT 1 FROM file_hub_locations l JOIN file_hub_connections sc ON sc.id=l.storage_connection_id AND sc.main_company_slug=l.main_company_slug AND sc.is_active=1 WHERE l.main_company_slug=a.main_company_slug AND l.file_asset_id=a.id AND l.is_available=1 AND l.storage_connection_id=json_extract(j.data,'$.connectionId') AND l.relative_path=json_extract(j.data,'$.rootPath')||'/'||json_extract(j.data,'$.fileName')) WHERE j.scope=? AND j.main_company_slug=? AND json_valid(j.data) AND json_extract(j.data,'$.modelId')=? LIMIT 1001").bind(modelId,PANTONE_RECEIPT_SCOPE,slug,modelId).all<Row>()).results||[];
+ if(rows.length>1000)throw failure("PANTONE_HISTORY_LIMIT");
+ return new Map(rows.map(row=>{const receipt=parse(row.data);return [receipt.jobId+":"+receipt.revision,publicPantoneArchive(receipt.status==="VERIFIED"&&!row.asset_id?{...receipt,status:"REVIEW"}:receipt)];}));
 }
 async function revisionsFor(c:Context<Env>,slug:string,modelId:string){
  const rows=(await c.env.DB.prepare("SELECT data FROM json_store WHERE scope=? AND main_company_slug=? AND json_valid(data) AND json_extract(data,'$.modelId')=? ORDER BY created_at DESC,id DESC LIMIT 1001").bind(JOB_SCOPE,slug,modelId).all<Row>()).results||[];
@@ -47,10 +54,34 @@ export function registerDesenPrintJobRoutes(app:Hono<Env>){
  app.get(base,async c=>{
   try{
    const g=await gate(c);
-   const [options,revisions]=await Promise.all([optionsFor(c,g.slug,g.modelId),revisionsFor(c,g.slug,g.modelId)]);
+   const [options,revisions,receipts]=await Promise.all([optionsFor(c,g.slug,g.modelId),revisionsFor(c,g.slug,g.modelId),pantoneReceipts(c,g.slug,g.modelId)]);
    c.header("Cache-Control","private, no-store");
-   return c.json({ok:true,data:{identity:model360PublicIdentity(g.model),options:options.map(publicProof),revisions:revisions.map(r=>publicRevision(r,options))}});
+   return c.json({ok:true,data:{identity:model360PublicIdentity(g.model),options:options.map(publicProof),revisions:revisions.map(r=>({...publicRevision(r,options),archive:receipts.get(r.jobId+":"+r.revision)||null}))}});
   }catch(e:any){return c.json({ok:false,error:{code:e?.code||"JOB_READ_FAILED",message:"İş kayıtları doğrulanamadı."}},e?.status===403?403:e?.status===404?404:409);}
+ });
+ app.post(base+"/pantone-archive",async c=>{
+  try{
+   const g=await gate(c,true),form=await c.req.formData(),jobId=t(form.get("jobId")),revision=Number(form.get("revision")),file=form.get("file");
+   if(!/^desen-job:[a-f0-9]{64}$/.test(jobId)||!Number.isSafeInteger(revision)||revision<1||revision>1000||!(file instanceof File)||file.type!=="image/jpeg"||file.size<20||file.size>8*1024*1024)throw failure("PANTONE_REQUEST_INVALID",400);
+   const latest=async()=>{
+    const rows=(await c.env.DB.prepare("SELECT data FROM json_store WHERE main_company_slug=? AND scope=? AND json_valid(data) AND json_extract(data,'$.modelId')=? AND json_extract(data,'$.jobId')=? ORDER BY CAST(json_extract(data,'$.revision') AS INTEGER) DESC LIMIT 1").bind(g.slug,JOB_SCOPE,g.modelId,jobId).first<Row>());
+    const record=parse(rows?.data);
+    if(record.revision!==revision||record.withdrawn||record.companyId!==g.companyId||await printJobId(g.slug,g.modelId,record.fields)!==jobId)throw failure("PANTONE_REVISION_CHANGED");
+    const m=await c.env.DB.prepare("SELECT company_id,customer_id,status FROM model_records WHERE main_company_slug=? AND id=? AND deleted_at IS NULL").bind(g.slug,g.modelId).first<Row>();
+    if(!m||t(m.company_id||m.customer_id)!==g.companyId||(m.company_id&&m.customer_id&&m.company_id!==m.customer_id)||["ARCHIVE","ARCHIVED","CANCELLED","IPTAL"].includes(t(m.status).toUpperCase()))throw failure("PANTONE_MODEL_CHANGED");
+    const options=await optionsFor(c,g.slug,g.modelId);
+    if(revisionStatus(record,options)==="SOURCE_CHANGED_REVIEW")throw failure("PANTONE_SOURCE_CHANGED");
+    return {record,options};
+   };
+   const {record,options}=await latest(),binding=await resolveDesenPantoneBinding(c,g.slug),bytes=await file.arrayBuffer();
+   const input=await preparePantoneArchive(g.slug,g.model,record,options,binding,new Uint8Array(bytes));
+   const receipt=await executePantoneArchive(c.env.DB,input,()=>archiveDesenPantonePreview(c,g.slug,input,bytes,async()=>{await latest();}));
+   // A repeated request only reports VERIFIED if the same private relation remains indexed.
+   const confirmed=(await pantoneReceipts(c,g.slug,g.modelId)).get(jobId+":"+revision);
+   if(confirmed?.status!=="VERIFIED"||confirmed.assetId!==receipt.assetId)throw failure("PANTONE_ARCHIVE_REVIEW_REQUIRED");
+   c.header("Cache-Control","private, no-store");
+   return c.json({ok:true,data:confirmed});
+  }catch(e:any){return c.json({ok:false,error:{code:e?.code||t(e?.message).slice(0,80)||"PANTONE_ARCHIVE_FAILED",message:"Pantone önizlemesi arşivlenemedi veya doğrulanamadı. İş revizyonu korundu; otomatik tekrar gönderilmez."}},e?.status===403?403:e?.status===400?400:409);}
  });
  app.post(base,async c=>{
   try{

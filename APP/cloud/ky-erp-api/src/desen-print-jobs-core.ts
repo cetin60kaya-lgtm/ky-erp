@@ -22,7 +22,7 @@ export function sourceProof(row:Row){
  const meta=parse(row.relation_metadata),asset=parse(row.asset_metadata);
  const hash=sha(row.source_type==="CLOUD_API"?asset.providerSha256:row.asset_sha256||asset.sha256||asset.providerSha256);
  if(!hash||!t(row.provider_modified_at)||!t(row.provider_file_id)||!t(row.storage_connection_id)||!t(row.location_id)||["DETACHED","HISTORY"].includes(t(meta.designRevision?.state)))return null;
- return {relationId:t(row.relation_id),assetId:t(row.asset_id),fileName:t(row.file_name),role:upper(row.relation_type),extension:upper(row.extension),mime:t(row.mime_type),sourceType:t(row.source_type),assetSha256:t(row.asset_sha256),sha256:hash,locationId:t(row.location_id),providerFileId:t(row.provider_file_id),modifiedAt:t(row.provider_modified_at),connectionId:t(row.storage_connection_id),isDtf:meta.isDtf===true||/(?:^|[\s_-])DTF\s*\.(?:jpe?g|png|webp)$/i.test(t(row.file_name))||["DTF_IMAGE","DTF_SOURCE","RIP_PDF"].includes(upper(row.relation_type)),relationMetadata:t(row.relation_metadata),assetMetadata:t(row.asset_metadata)};
+ return {relationId:t(row.relation_id),assetId:t(row.asset_id),fileName:t(row.file_name),role:upper(row.relation_type),extension:upper(row.extension),mime:t(row.mime_type),sourceType:t(row.source_type),assetSha256:t(row.asset_sha256),sha256:hash,locationId:t(row.location_id),providerFileId:t(row.provider_file_id),modifiedAt:t(row.provider_modified_at),connectionId:t(row.storage_connection_id),confirmedPrintType:meta.printTypeConfirmation==="CONFIRMED"?upper(meta.printType):"",isDtf:meta.isDtf===true||/(?:^|[\s_-])DTF\s*\.(?:jpe?g|png|webp)$/i.test(t(row.file_name))||["DTF_IMAGE","DTF_SOURCE","RIP_PDF"].includes(upper(row.relation_type)),relationMetadata:t(row.relation_metadata),assetMetadata:t(row.asset_metadata)};
 }
 export function sourceOptions(rows:Row[]){
  // Multiple active locations are ambiguous; no automatic choice.
@@ -34,6 +34,7 @@ export function allowedEvidence(type:string,kind:string,p:Row){
  if(kind==="JPEG")return ext==="JPG"||ext==="JPEG"?type==="DTF"?role==="DTF_IMAGE"&&dtf:!dtf&&["MODEL_IMAGE","REVISION_IMAGE"].includes(role):false;
  if(kind==="PANTONE_SHEET")return ["PDF","JPG","JPEG","PNG","PSD","PSB"].includes(ext)&&!["DTF_IMAGE","RIP_PDF","MODEL_IMAGE","REVISION_IMAGE"].includes(role)&&(type==="DTF"?dtf:!dtf);
  if(type==="DTF"){
+  if(kind==="LAYOUT")return ["PLACEMENT","PLACEMENT_PDF","PLACEMENT_IMAGE","PLACEMENT_FILE"].includes(role)&&["PDF","JPG","JPEG","PNG","WEBP"].includes(ext)&&p.confirmedPrintType!=="EMP";
   if(kind==="PDF")return dtf&&role==="RIP_PDF"&&ext==="PDF";
   if(kind==="PRT"||kind==="TEST_PRT")return dtf&&role==="DTF_SOURCE"&&ext==="PRT";
  }else{

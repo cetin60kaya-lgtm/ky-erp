@@ -1,4 +1,5 @@
 // @ts-nocheck
+import {pantoneRootPath} from "./desen-job-pantone-archive.ts";
 import {currentSmallImageSource,readSmallImage,writeSmallImage,markSmallImageRetry,SMALL_IMAGE_LIMIT,SMALL_IMAGE_SCOPE} from "./desen-small-image-index.ts";
 import {viewerCoverFileSql} from "./desen-viewer-catalog-scope.ts";
 import {CLOUD_RGB_PREVIEW_SOURCE_SQL,CLOUD_RGB_PREVIEW_PUBLISH_SQL,cloudRgbPreviewSource,cloudRgbPreviewProof,cloudRgbPreviewPublishArgs,providerMatchesRgbSource,verifyCloudRgbPreview} from "./file-hub-preview-revision.ts";
@@ -769,6 +770,39 @@ async function verifiedGoogleAccountingOriginal(token:string,rootId:string,parts
  }else if(checks.sha256!=="MATCH")throw Error("ARCHIVE_ORIGINAL_SHA256_UNAVAILABLE");
  return {id:text(found.id),name:text(found.name),webUrl:text(found.webViewLink),sha256:sha,size:bytes.byteLength,parentId:parent};
 }
+// Existing writable DESEN/Görseller binding only; no folder creation, sharing or cover promotion.
+export async function resolveDesenPantoneBinding(c:Context<AppEnv>,slug:string){
+ const rows=(await c.env.DB.prepare("SELECT b.storage_connection_id,b.root_path FROM file_hub_bindings b JOIN file_hub_connections sc ON sc.id=b.storage_connection_id AND sc.main_company_slug=b.main_company_slug AND sc.is_active=1 AND sc.provider_type='GOOGLE_DRIVE' AND sc.sync_mode='CLOUD_API' WHERE b.main_company_slug=? AND b.module_code='DESEN' AND b.purpose_code='MODEL_IMAGE' AND b.read_enabled=1 AND b.write_enabled=1 AND b.sync_enabled=1 LIMIT 2").bind(slug).all<Row>()).results||[];
+ if(rows.length!==1)throw Error("PANTONE_GORSELLER_BINDING_REQUIRED");
+ return {connectionId:text(rows[0].storage_connection_id),rootPath:pantoneRootPath(rows[0].root_path)};
+}
+export async function archiveDesenPantonePreview(c:Context<AppEnv>,slug:string,input:Row,bytes:ArrayBuffer,assertCurrent:()=>Promise<void>){
+ const checkBinding=async()=>{const b=await resolveDesenPantoneBinding(c,slug);if(b.connectionId!==input.connectionId||b.rootPath!==input.rootPath)throw Error("PANTONE_BINDING_CHANGED");};
+ await checkBinding();
+ const {link,accessToken}=await connectionAccount(c,slug,input.connectionId);
+ if(Number(link.is_active)!==1||upper(link.provider_type)!=="GOOGLE_DRIVE"||upper(link.sync_mode)!=="CLOUD_API")throw Error("PANTONE_BINDING_CHANGED");
+ const parts=archiveParts(input.rootPath+"/"+input.fileName,"");
+ // Resolve every existing folder uniquely and verify exact source before any external write.
+ let parent=text(link.remote_root_id)||"root";
+ for(const name of parts.folders){const folder=await uniqueGoogleArchiveChild(accessToken,parent,name,true);if(!folder?.id)throw Error("PANTONE_GORSELLER_FOLDER_UNVERIFIED");parent=text(folder.id);}
+ await assertCurrent();await checkBinding();
+ const verified=await verifiedGoogleAccountingOriginal(accessToken,text(link.remote_root_id)||"root",parts,"image/jpeg",bytes);
+ if(verified.parentId!==parent||verified.sha256!==input.sha256||verified.size!==input.size)throw Error("PANTONE_ARCHIVE_READBACK_FAILED");
+ const meta=await providerJson("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(verified.id)+"?fields=id,name,mimeType,size,sha256Checksum,createdTime,modifiedTime,parents,trashed,webViewLink,md5Checksum&supportsAllDrives=true",accessToken);
+ if(text(meta.id)!==verified.id||text(meta.name)!==input.fileName||meta.trashed!==false||meta.mimeType!=="image/jpeg"||Number(meta.size)!==input.size||text(meta.sha256Checksum).toLowerCase()!==input.sha256||!text(meta.modifiedTime)||!Array.isArray(meta.parents)||meta.parents.length!==1||text(meta.parents[0])!==parent)throw Error("PANTONE_ARCHIVE_READBACK_FAILED");
+ await assertCurrent();await checkBinding();
+ const path=input.rootPath+"/"+input.fileName;
+ const indexed=await upsertCloudFile(c,slug,input.connectionId,"GOOGLE_DRIVE",{id:verified.id,name:input.fileName,mimeType:"image/jpeg",size:input.size,sha256:input.sha256,modifiedAt:meta.modifiedTime,createdAt:meta.createdTime,checksum:meta.md5Checksum,webUrl:meta.webViewLink},path,now());
+ if(!indexed.assetId)throw Error("PANTONE_INDEX_FAILED");
+ const links=(await c.env.DB.prepare("SELECT entity_id,relation_type,metadata FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='MODEL' LIMIT 2").bind(slug,indexed.assetId).all<Row>()).results||[];
+ if(links.length>1||links.some(r=>r.entity_id!==input.modelId||r.relation_type!=="JOB_PANTONE_PREVIEW"||json(r.metadata).jobId!==input.jobId||json(r.metadata).revision!==input.revision))throw Error("PANTONE_INDEX_CONFLICT");
+ await assertCurrent();
+ await insertCloudDesignRelation(c,slug,indexed.assetId,input.modelId,"JOB_PANTONE_PREVIEW",{jobId:input.jobId,revision:input.revision,printType:input.printType,derived:true,viewerPublished:0,sourceHashes:input.sourceHashes,sha256:input.sha256,pantoneStatus:input.pantoneStatus});
+ const row=await c.env.DB.prepare("SELECT a.id FROM file_hub_assets a JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1 JOIN file_hub_relations r ON r.file_asset_id=a.id AND r.main_company_slug=a.main_company_slug AND r.entity_type='MODEL' WHERE a.main_company_slug=? AND a.id=? AND a.status='AVAILABLE' AND r.entity_id=? AND r.relation_type='JOB_PANTONE_PREVIEW' AND json_extract(r.metadata,'$.jobId')=? AND json_extract(r.metadata,'$.revision')=? AND json_extract(r.metadata,'$.viewerPublished')=0 AND json_extract(a.metadata,'$.providerSha256')=? AND l.provider_file_id=? AND l.relative_path=? LIMIT 1").bind(slug,indexed.assetId,input.modelId,input.jobId,input.revision,input.sha256,verified.id,path).first<Row>();
+ if(!row)throw Error("PANTONE_INDEX_READBACK_FAILED");
+ return {assetId:indexed.assetId,sha256:input.sha256,size:input.size};
+}
+
 export async function archiveFileToCloudConnection(c:Context<AppEnv>,slug:string,connectionId:string,input:{relativePath:string;fileName:string;mimeType?:string;bytes:ArrayBuffer;noOverwrite?:boolean;verifyOriginal?:boolean}){
   const {link,accessToken}=await connectionAccount(c,slug,connectionId);
   if(Number(link.is_active)===0)throw Object.assign(new Error("Bulut depolama servisi pasif."),{code:"CONNECTION_DISABLED"});
