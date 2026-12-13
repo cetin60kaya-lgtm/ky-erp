@@ -2,6 +2,25 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
+import { evaluateFunctions, evaluateModule, effectCallbacks, plain, settle } from "./behaviorTestHarness.js";
+function mailFixture(){
+  const rows=[{id:"mail/a",is_read:0,isRead:0},{id:"mail/b",is_read:0,isRead:0}];
+  const state={messages:rows,selectedMessage:null,overview:{unreadCount:2},count:2,notice:"",calls:[],reads:[],denied:false};
+  const update=(key)=>v=>{state[key]=typeof v==="function"?v(state[key]):v};
+  const service=evaluateModule(api,{"../utils/api":{
+    apiGet:async(path,params)=>{state.reads.push([path,params]);return {ok:true,data:[]}},
+    apiPost:async(path,body)=>{state.calls.push([path,plain(body)]);if(state.denied)throw Error("403 forbidden");return {ok:true,data:{messageId:state.selectedMessage?.id}}},
+    apiPut:()=>{throw Error("unexpected PUT")},apiFetch:()=>{throw Error("unexpected fetch")}
+  }});
+  const ctx={selectedMessage:null,selectedFolderCountsUnread:true,selectedFolderId:"",defaultInboxFolderId:"inbox-a",activeTab:"mail-gelen",isMail:true,selectedAccountId:"account-a",mailboxRefresh:0,
+    setSelectedMessage:update("selectedMessage"),setMessages:update("messages"),setOverview:update("overview"),setNotice:update("notice"),
+    setLoading:()=>{},setMoveTargetId:()=>{},setMailboxRefresh:()=>{},loadBase:async()=>{},adjustInboxUnreadCount:n=>{state.count+=n},
+    runMailMessageAction:service.runMailMessageAction,listMailMessages:async(id,params)=>{state.reads.push([id,plain(params)]);return rows},safeArray:x=>Array.isArray(x)?x:[],
+    setDrafts:()=>{},setAttachments:()=>{},listMailAttachments:async(id)=>{state.reads.push(["attachments",id]);return []},setAttachmentPreview:()=>{},setContextMenu:()=>{},setRenderedHtml:()=>{},setRenderedHtmlMessageId:()=>{},attachments:[],URL:{revokeObjectURL:()=>{}}
+  };
+  const evaluated=evaluateFunctions(page,["selectMessage","applyMessageActionLocally","messageAction"],ctx);
+  return {rows,state,ctx:evaluated.context,fn:evaluated.functions};
+}
 const page = readFileSync(new URL("./CommunicationHubPage.jsx", import.meta.url), "utf8");
 const css = readFileSync(new URL("./CommunicationHubPage.css", import.meta.url), "utf8");
 const api = readFileSync(new URL("../../services/mailApi.js", import.meta.url), "utf8");
@@ -42,13 +61,16 @@ test("mail rows expose Outlook-style context actions", () => {
 });
 
 
-test("opening a mail marks it read and destructive actions remove it from current view", () => {
-  assert.match(page, /async function selectMessage/);
-  assert.match(page, /runMailMessageAction\(messageId, "MARK_READ"/);
-  assert.match(page, /applyMessageActionLocally/);
-  assert.match(page, /current\.filter\(\(item\) => item\.id !== messageId\)/);
-  assert.match(page, /defaultInboxFolderId/);
-  assert.match(page, /folderId: defaultInboxFolderId/);
+test("opening mail is read-only; explicit read and destructive actions update only the authorized selected item", async () => {
+  const {rows,state,ctx,fn}=mailFixture();
+  fn.selectMessage(rows[0]);assert.equal(state.selectedMessage,rows[0]);assert.deepEqual(state.calls,[]);assert.equal(state.count,2);assert.equal(state.messages[0].is_read,0);
+  ctx.selectedMessage=state.selectedMessage;state.denied=true;await fn.messageAction("MARK_READ");
+  assert.equal(state.messages[0].is_read,0);assert.equal(state.messages[1].is_read,0);assert.equal(state.count,2);assert.match(state.notice,/403/);
+  state.denied=false;await fn.messageAction("MARK_READ");assert.deepEqual(state.calls[1],["/mail/messages/mail%2Fa/action",{action:"MARK_READ"}]);assert.equal(state.messages[0].isRead,1);assert.equal(state.selectedMessage.is_read,1);assert.equal(state.messages[1],rows[1]);assert.equal(state.count,1);assert.equal(state.overview.unreadCount,1);
+  ctx.selectedMessage=state.selectedMessage;await fn.messageAction("MARK_UNREAD");assert.equal(state.messages[0].is_read,0);assert.equal(state.count,2);
+  ctx.selectedMessage=state.selectedMessage;ctx.selectedFolderCountsUnread=false;await fn.messageAction("MARK_READ");assert.equal(state.count,2);assert.equal(state.overview.unreadCount,2);
+  ctx.selectedMessage=state.selectedMessage;state.denied=true;await fn.messageAction("DELETE");assert.equal(state.messages.length,2);state.denied=false;await fn.messageAction("ARCHIVE");assert.deepEqual(plain(state.messages),[rows[1]]);assert.equal(state.selectedMessage,null);
+  ctx.selectedMessage=null;const count=state.calls.length;await fn.messageAction("MARK_READ");assert.equal(state.calls.length,count);
 });
 
 test("visible message rows render all image attachments lazily and cid images hydrate in HTML", () => {
@@ -63,10 +85,19 @@ test("visible message rows render all image attachments lazily and cid images hy
 });
 
 
-test("the detail pane also marks the initially opened unread mail as read", () => {
-  assert.match(page, /selectedMessage\?\.id/);
-  assert.match(page, /runMailMessageAction\(messageId, "MARK_READ", \{\}\)\.catch/);
-  assert.match(page, /unreadCount: Math\.max\(0/);
+test("first inbox load and detail effects never implicitly mark mail read", async () => {
+  const {rows,state,ctx,fn}=mailFixture();
+  const mailbox=effectCallbacks(page,cb=>cb.getText().includes("listMailMessages"));
+  assert.equal(mailbox.length,1);
+  const evaluatedLoad=evaluateFunctions(page,[],ctx,mailbox),load=evaluatedLoad.effects[0];
+  const cleanup=load();await settle();assert.equal(state.selectedMessage,null);assert.deepEqual(plain(state.messages),rows);assert.deepEqual(state.calls,[]);assert.deepEqual(state.reads[0],["account-a",{folderId:"inbox-a",take:200}]);cleanup();
+  fn.selectMessage(rows[1]);ctx.selectedMessage=state.selectedMessage;
+  const detail=effectCallbacks(page,(_cb,deps)=>deps?.getText().includes("selectedMessage?.id"));
+  assert.ok(detail.length>=3);
+  for(const effect of evaluateFunctions(page,[],ctx,detail).effects){const stop=effect();await settle();if(typeof stop==="function")stop()}
+  assert.equal(state.selectedMessage.id,"mail/b");assert.equal(state.selectedMessage.is_read,0);assert.equal(state.messages[1].is_read,0);assert.deepEqual(state.calls,[]);assert.equal(state.count,2);assert.equal(state.overview.unreadCount,2);
+  const reload=load();await settle();reload();assert.equal(state.selectedMessage.id,"mail/b");assert.deepEqual(state.calls,[]);
+  evaluatedLoad.context.defaultInboxFolderId="";const missing=load();await settle();missing();assert.equal(state.selectedMessage,null);assert.equal(state.messages.length,0);assert.deepEqual(state.calls,[]);
 });
 
 
