@@ -102,7 +102,11 @@ function ProHome({onSecurity,onCompanies,allowed}){
  const {companies,activeCompany,activeCompanySlug,setActiveCompanySlug}=useActiveCompany();
  const [search,setSearch]=useState("");
  const owner=OWNER_ROLES.has(String(user?.role||"").toUpperCase());
- const visible=allowed.filter(m=>String(m.label||"").toLocaleLowerCase("tr-TR").includes(search.toLocaleLowerCase("tr-TR")));
+ const preferredKeys=["muhasebe","e-belge","gunluk-operasyon","ik","uretim","desen","boyahane","pdks"];
+ const quickModules=preferredKeys.map(key=>allowed.find(m=>m.key===key)).filter(Boolean);
+ // A single list: preferred authorized modules first, remaining authorized modules once.
+ const ordered=[...quickModules,...allowed.filter(m=>!preferredKeys.includes(m.key))];
+ const visible=ordered.filter(m=>String(m.label||"").toLocaleLowerCase("tr-TR").includes(search.toLocaleLowerCase("tr-TR")));
  const fullCount=allowed.reduce((sum,m)=>sum+getVisibleModuleTabs(m).length,0);
  return <main className="ky-pro-home" aria-label="KY ERP PRO ana sayfa">
    <section className="ky-pro-home-hero">
@@ -125,7 +129,7 @@ function ProHome({onSecurity,onCompanies,allowed}){
    <div className="ky-pro-home-title"><div><span>TÜM ERİŞİLEBİLİR MODÜLLER</span><h2>Çalışma Alanları</h2></div><LayoutGrid size={20}/></div>
    <label className="ky-pro-search ky-pro-home-search"><Search size={18}/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Modül ara..." aria-label="Modüllerde ara"/></label>
    <div className="ky-pro-home-modules">{visible.map((m,index)=>{
-     const tabs=getVisibleModuleTabs(m),first=tabs[0];return <button key={m.key} type="button" style={{"--pro-card-shade":index%5}} onClick={()=>first&&goModule(m.key,first[0])}>
+     const tabs=getVisibleModuleTabs(m),first=getVisibleModuleTabs(m)[0];return <button key={m.key} type="button" style={{"--pro-card-shade":index%5}} onClick={()=>first&&goModule(m.key,first[0])}>
        <span className="ky-pro-home-module-icon"><ErpIcon name={m.icon||"dashboard"} size={22}/></span><span><b>{m.label}</b><small>{tabs.length} gerçek ERP işlemi</small></span><ChevronRight size={18}/>
      </button>;
    })}</div>
@@ -172,11 +176,11 @@ function ProDock({onSecurity,securityActive,securityPending,onCompanies,companie
    if(location.pathname!==PRO_PREFIX+"/")history.pushState({},"",PRO_PREFIX+"/");
    window.dispatchEvent(new PopStateEvent("popstate"));
  },[onHomeSelected]);
- const analysisModule=allowed.find(m=>m.key==="muhasebe")||allowed.find(m=>m.key!=="ana-sayfa");
- const analysisTab=analysisModule&&getVisibleModuleTabs(analysisModule).find(tab=>/ozet|analiz|rapor|dashboard/i.test(tab[0]));
- const onAnalysis=()=>{if(analysisModule&&analysisTab)goModule(analysisModule.key,analysisTab[0]);};
+ const module=allowed.find(m=>m.key==="muhasebe")||allowed.find(m=>m.key!=="ana-sayfa");
+ const analysisTab=module&&getVisibleModuleTabs(module).find(tab=>/ozet|analiz|rapor|dashboard/i.test(tab[0]));
+ const onAnalysis=()=>{if(module&&analysisTab)goModule(module.key,analysisTab[0]);};
  const security=onSecurity;
- const isAnalytic=Boolean(analysisModule&&analysisTab&&!homeActive&&!securityActive&&!companiesActive&&currentPath===PRO_PREFIX+"/"+encodeURIComponent(analysisModule.key)+"/"+encodeURIComponent(analysisTab[0]));
+ const isAnalytic=Boolean(module&&analysisTab&&!homeActive&&!securityActive&&!companiesActive&&currentPath===PRO_PREFIX+"/"+encodeURIComponent(module.key)+"/"+encodeURIComponent(analysisTab[0]));
  const modulesActive=menuOpen||(!homeActive&&!securityActive&&!companiesActive&&!isAnalytic);
  return <>
    <header className="ky-pro-header"><div className="ky-pro-brand"><span className="ky-pro-mark">KY</span><div><strong>KY ERP <em>PRO</em></strong><small>{owner?"Sistem Sahibi · Tam Yönetim":String(user?.role||"").toUpperCase()==="COMPANY_ADMIN"?"Firma Sahibi · Kendi Firması":"Yetkili ERP Kullanıcısı"} · {PRO_REVISION}</small></div></div>
