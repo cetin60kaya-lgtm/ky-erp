@@ -26,9 +26,10 @@ export async function findExistingDocument(db:DB,tenant:string,p:Row){
  if(candidates.size>1)throw fail("DOCUMENT_SOURCE_IDENTITY_AMBIGUOUS","Kaynak birden fazla belgeye karşılık geliyor; inceleme gerekli.");
  const doc=[...candidates.values()][0];if(doc)assertSameDocument(doc,p);return doc??null;
 }
-export function originalPresentSql(kind:"XML"|"PDF",alias="d"){
+export function originalPresentSql(kind:"XML"|"PDF",alias="d",allowPdfReview=false){
  const field=kind==="XML"?"xml_file_asset_id":"pdf_file_asset_id";
- return "EXISTS(SELECT 1 FROM file_hub_relations r JOIN file_hub_assets a ON a.id=r.file_asset_id AND a.main_company_slug=r.main_company_slug WHERE r.main_company_slug="+alias+".main_company_slug AND r.entity_type='DOCUMENT' AND r.entity_id="+alias+".id AND r.relation_type='"+kind+"' AND r.file_asset_id="+alias+"."+field+" AND UPPER(a.extension)='"+kind+"' AND a.status='AVAILABLE')";
+ const review=kind==="PDF"&&!allowPdfReview?" AND COALESCE(json_extract(CASE WHEN json_valid("+alias+".raw_metadata) THEN "+alias+".raw_metadata ELSE '{}' END,'$.officePdfReviewCode'),'')=''":"";
+ return "(EXISTS(SELECT 1 FROM file_hub_relations r JOIN file_hub_assets a ON a.id=r.file_asset_id AND a.main_company_slug=r.main_company_slug WHERE r.main_company_slug="+alias+".main_company_slug AND r.entity_type='DOCUMENT' AND r.entity_id="+alias+".id AND r.relation_type='"+kind+"' AND r.file_asset_id="+alias+"."+field+" AND UPPER(a.extension)='"+kind+"' AND a.status='AVAILABLE')"+review+")";
 }
 export async function attachCanonicalOriginal(db:DB,tenant:string,documentId:string,assetId:string,ext:"PDF"|"XML"){
  if(!tenant||!documentId||!assetId||!["PDF","XML"].includes(ext))throw fail("DOCUMENT_SOURCE_INVALID","Dosya kimliği eksik.");
@@ -41,7 +42,7 @@ export async function attachCanonicalOriginal(db:DB,tenant:string,documentId:str
   db.prepare("UPDATE accounting_documents SET "+field+"=?,file_asset_id=COALESCE(file_asset_id,?),updated_at=? WHERE id=? AND main_company_slug=? AND COALESCE("+field+",'')=''").bind(assetId,assetId,ts,documentId,tenant),
   db.prepare("INSERT OR IGNORE INTO file_hub_relations(id,main_company_slug,file_asset_id,entity_type,entity_id,relation_type,is_primary,confidence,source,metadata,created_at,updated_at) VALUES(?,?,?,'DOCUMENT',?,?,1,1,'E_BELGE','{}',?,?)").bind(crypto.randomUUID(),tenant,assetId,documentId,ext,ts,ts)
  ])}catch{throw fail("DOCUMENT_ORIGINAL_LINK_REVIEW","Orijinal dosya bağlantısı doğrulanamadı; mevcut kayıt korundu.")}
- const read=await db.prepare("SELECT 1 ok FROM accounting_documents d WHERE d.id=? AND d.main_company_slug=? AND d."+field+"=? AND "+originalPresentSql(ext)).bind(documentId,tenant,assetId).first<Row>();
+ const read=await db.prepare("SELECT 1 ok FROM accounting_documents d WHERE d.id=? AND d.main_company_slug=? AND d."+field+"=? AND "+originalPresentSql(ext,"d",true)).bind(documentId,tenant,assetId).first<Row>();
  if(!read?.ok)throw fail("DOCUMENT_ORIGINAL_LINK_REVIEW","Dosya bağlantısı yeniden okunamadı; inceleme gerekli.");
 }
 // Eksik model kartı bir üretim takip konusudur. Belge/cari/LOT/ürün

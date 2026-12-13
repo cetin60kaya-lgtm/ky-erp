@@ -15,7 +15,7 @@ test("havuz GET sayfa sayıları güvenli integer olarak sınırlanır",()=>{
 });
 test("dashboard yerel gün hesaplar ve tarih uyumu doğrular",()=>{
   assert.match(center,/timeZone:"Europe\/Istanbul"/);
-  assert.match(center,/date\(created_at,'\+3 hours'\)/);
+  assert.match(center,/date\(issue_date\)=\?/);assert.match(center,/documentDateSql\("issue_date",start\)/);
   assert.match(center,/INVALID_DASHBOARD_PERIOD/);
   assert.match(center,/monthStart\.slice\(0,7\)!==todayValue\.slice\(0,7\)/);
 });

@@ -1,7 +1,9 @@
+import {isOfficeXmlReviewCode} from "./isnet-intake-xml-diagnostic.ts";
 // One bounded read-only job per tenant; same existing json_store, no new migration.
 // Agent outcomes are device reports, never an official-send approval.
 import {officeFenceCondition,type OfficeFence} from "./isnet-office-coordinator.ts";
 import {NO_ACTIVE_RECOVERY_SQL,noActiveRecoveryArgs} from "./isnet-recovery-intent.ts";
+import {originalPresentSql} from "./e-belge-document-integrity.ts";
 const SCOPE="ISNET_OFFICE_READ_V1", PAGE=20, MAX=5000, TTL=30*60*1000;
 const UUID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 export const READ_SOURCES=["INVOICE_IN","INVOICE_OUT","ARCHIVE_OUT","DISPATCH_IN","DISPATCH_OUT"] as const;
@@ -10,7 +12,7 @@ type DB=Cloudflare.Env["DB"];
 type ReadDiagnostic={phase?:string;httpStatus?:number;providerResult?:string;providerCode?:string};
 type ReadRetry={source:Source|"COMPANY";page:number;attempts:number;nextAt:number;code:string;diagnostic?:ReadDiagnostic};
 type Counts={source:Source;total:number|null;seen:string[];missingIds?:string[];repairPdfIds?:string[];matched:number;withXml:number;withPdf:number;posted:number;complete:boolean;error?:string;diagnostic?:ReadDiagnostic;retryExhausted?:boolean};
-type Job={id:string;from:string;to:string;expiresAt:number;state:"QUEUED"|"RUNNING"|"COMPLETE"|"REVIEW_REQUIRED";taxHash:string;companyVerified:boolean;index:number;page:number;counts:Counts[];updatedAt:number;error?:string;autoArchive?:boolean;directIntake?:boolean;autoArchiveState?:"WAITING"|"QUEUED"|"NOTHING"|"REVIEW";autoArchiveError?:string;autoArchiveNextAt?:number;retry?:ReadRetry;inflight?:{id:string;source:Source|"COMPANY";page:number};resumedAt?:number;resumeRequiresFreshManifest?:boolean;scheduledSlot?:number;intakeCanary?:boolean};
+type Job={id:string;from:string;to:string;expiresAt:number;state:"QUEUED"|"RUNNING"|"COMPLETE"|"REVIEW_REQUIRED";taxHash:string;companyVerified:boolean;index:number;page:number;counts:Counts[];updatedAt:number;error?:string;autoArchive?:boolean;directIntake?:boolean;autoArchiveState?:"WAITING"|"QUEUED"|"NOTHING"|"REVIEW";autoArchiveError?:string;autoArchiveNextAt?:number;retry?:ReadRetry;inflight?:{id:string;source:Source|"COMPANY";page:number};resumedAt?:number;resumeRequiresFreshManifest?:boolean;scheduledSlot?:number;intakeCanary?:boolean;approvedEntries?:{source:Source;ettn:string}[]};
 type Task={jobId:string;source:Source|"COMPANY";page:number;from:string;to:string;taxCode:string;fence:string;attemptId:string};
 const key=(tenant:string)=>SCOPE+":"+tenant;
 const date=(v:unknown)=>{if(typeof v!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(v))throw Error("DATE_INVALID");const n=Date.parse(v+"T00:00:00Z");if(!Number.isFinite(n)||new Date(n).toISOString().slice(0,10)!==v)throw Error("DATE_INVALID");return n};
@@ -157,8 +159,68 @@ export async function completedOfficeReadManifest(db:DB,tenant:string,jobId:stri
  if(await sha(await taxOf(db,tenant))!==job.taxHash)throw Error("COMPANY_IDENTITY_CHANGED");
  if(job.counts.some(c=>!c.complete||c.error||c.total!==c.seen.length||!Array.isArray(c.missingIds)||c.missingIds.length!==c.seen.length-c.matched||!Array.isArray(c.repairPdfIds)))throw Error("READ_MANIFEST_REQUIRED");
  const entries=job.counts.flatMap(c=>[...(c.missingIds||[]).map(ettn=>({source:c.source,ettn})),...(c.repairPdfIds||[]).map(ettn=>({source:c.source,ettn}))]);
- if(new Set(entries.map(x=>x.ettn)).size!==entries.length)throw Error("SOURCE_IDENTITY_CONFLICT");
- return {from:job.from,to:job.to,taxHash:job.taxHash,entries};
+ const chosen=job.approvedEntries??entries;
+ if(!Array.isArray(chosen)||chosen.some(e=>!entries.some(x=>x.source===e.source&&x.ettn===e.ettn))||new Set(chosen.map(x=>x.ettn)).size!==chosen.length)throw Error("SOURCE_IDENTITY_CONFLICT");
+ return {from:job.from,to:job.to,taxHash:job.taxHash,entries:chosen};
+}
+// A bounded, read-only view of the last verified manifest, never a provider scan.
+// Provider pages contain ETTN only, so missing individual dates cannot be inferred.
+export async function getOfficeReadDifference(db:DB,tenant:string,now=Date.now()){
+ const j=(await current(db,tenant))?.job;
+ if(!j||j.state!=="COMPLETE"||!j.companyVerified||j.counts.some(c=>!c.complete||c.error||c.total!==c.seen.length)||await sha(await taxOf(db,tenant))!==j.taxHash)return null;
+ const entries=j.counts.flatMap(c=>c.seen.map(ettn=>({source:c.source,ettn:ettn.toLowerCase()})));
+ if(entries.length>MAX||entries.some(e=>!UUID.test(e.ettn)))throw Error("READ_MANIFEST_REQUIRED");
+ const frequency=new Map<string,number>();for(const e of entries)frequency.set(e.ettn,(frequency.get(e.ettn)||0)+1);
+ type Row={uuid:string;direction:string;document_type:string;issue_date:string;document_no:string;xml_file_asset_id:string|null;pdf_file_asset_id:string|null;xml:number;pdf:number};
+ const map=new Map<string,Row[]>(),ids=[...frequency.keys()];
+ for(let offset=0;offset<ids.length;offset+=80){const chunk=ids.slice(offset,offset+80);
+ const rows=(await db.prepare("SELECT lower(trim(d.uuid)) uuid,d.direction,d.document_type,d.issue_date,d.document_no,d.xml_file_asset_id,d.pdf_file_asset_id,CASE WHEN "+originalPresentSql("XML")+" THEN 1 ELSE 0 END xml,CASE WHEN "+originalPresentSql("PDF")+" THEN 1 ELSE 0 END pdf FROM accounting_documents d WHERE d.main_company_slug=? AND d.deleted_at IS NULL AND (d.record_scope IS NULL OR d.record_scope='OFFICIAL') AND lower(trim(d.uuid)) IN ("+chunk.map(()=>"?").join(",")+")").bind(tenant,...chunk).all<Row>()).results;
+ for(const row of rows){const list=map.get(row.uuid)||[];list.push(row);map.set(row.uuid,list)}
+ }
+ const {startDate}=await getOfficeAutomation(db,tenant);
+ const intakeRow=await db.prepare("SELECT data FROM json_store WHERE id=? AND scope=\'ISNET_OFFICE_INTAKE_V1\' AND main_company_slug=?").bind("ISNET_OFFICE_INTAKE_V1:"+tenant,tenant).first<{data:string}>();
+ const previous=intakeRow?JSON.parse(intakeRow.data):null;
+ const held=new Set<string>([...(Array.isArray(previous?.heldXmlReviews)?previous.heldXmlReviews:[]),...(Array.isArray(previous?.documentReviews)?previous.documentReviews:[])].filter((r:any)=>isOfficeXmlReviewCode(r?.code)&&UUID.test(r.ettn)).map((r:any)=>String(r.ettn).toLowerCase()));
+ const manifestCandidates=new Set(j.counts.flatMap(c=>[...(c.missingIds||[]),...(c.repairPdfIds||[])].map(id=>c.source+":"+id)));
+ const rows=entries.map(e=>{const candidates=map.get(e.ettn)||[],d=candidates.length===1?candidates[0]:null,direction=e.source.endsWith("_IN")?"INCOMING":"OUTGOING",kind=e.source.startsWith("DISPATCH")?"IRSALIYE":e.source==="ARCHIVE_OUT"?"ARSIV":"FATURA";
+ const sameKind=d&&(kind==="FATURA"?d.document_type.includes("FATURA")&&!d.document_type.includes("ARSIV"):d.document_type.includes(kind));
+ const conflict=(frequency.get(e.ettn)||0)!==1||candidates.length>1||!!d&&(!sameKind||d.direction!==direction||!d.issue_date||d.issue_date<j.from||d.issue_date>j.to||Boolean(startDate&&d.issue_date<startDate));
+ const state=conflict?"CONFLICT":d?"MATCHED":"MISSING";
+ const xml=d?(d.xml===1?"INDEXED":d.xml_file_asset_id?"REVIEW":"MISSING"):"UNKNOWN",pdf=d?(d.pdf===1?"INDEXED":d.pdf_file_asset_id?"REVIEW":"MISSING"):"UNKNOWN";
+ const quarantined=held.has(e.ettn),candidate=!quarantined&&manifestCandidates.has(e.source+":"+e.ettn)&&(state==="MISSING"||state==="MATCHED"&&xml==="INDEXED"&&pdf==="MISSING");
+ return {...e,direction,kind,state,erpDate:d?.issue_date||null,erpDocumentNo:d?.document_no||null,providerDate:null,xml,pdf,quarantined,candidate};
+ });
+ const allErp=(await db.prepare("SELECT lower(trim(d.uuid)) uuid,d.direction,d.document_type,d.issue_date,d.document_no,d.xml_file_asset_id,d.pdf_file_asset_id,CASE WHEN "+originalPresentSql("XML")+" THEN 1 ELSE 0 END xml,CASE WHEN "+originalPresentSql("PDF")+" THEN 1 ELSE 0 END pdf FROM accounting_documents d WHERE d.main_company_slug=? AND d.deleted_at IS NULL AND (d.record_scope IS NULL OR d.record_scope='OFFICIAL') AND d.issue_date>=? AND d.issue_date<=? AND d.direction IN ('INCOMING','OUTGOING') ORDER BY d.issue_date,d.id LIMIT 5001").bind(tenant,j.from,j.to).all<Row>()).results;
+ if(allErp.length>5000)throw Error("READ_MANIFEST_REQUIRED");
+ const selectedSources=new Set(j.counts.map(c=>c.source));
+ const erpOnly=allErp.flatMap(d=>{
+ if(d.uuid&&frequency.has(d.uuid))return [];
+ const kind=d.document_type.includes("IRSALIYE")?"IRSALIYE":d.document_type.includes("ARSIV")?"ARSIV":d.document_type.includes("FATURA")?"FATURA":"";
+ const source:Source|null=kind==="ARSIV"?(d.direction==="OUTGOING"?"ARCHIVE_OUT":null):kind==="IRSALIYE"?(d.direction==="INCOMING"?"DISPATCH_IN":"DISPATCH_OUT"):kind==="FATURA"?(d.direction==="INCOMING"?"INVOICE_IN":"INVOICE_OUT"):null;
+ if(!source||!selectedSources.has(source))return [];
+ return [{source,ettn:UUID.test(d.uuid||"")?d.uuid:null,direction:d.direction,kind,state:"ERP_ONLY",erpDate:d.issue_date,erpDocumentNo:d.document_no,providerDate:null,xml:d.xml===1?"INDEXED":d.xml_file_asset_id?"REVIEW":"MISSING",pdf:d.pdf===1?"INDEXED":d.pdf_file_asset_id?"REVIEW":"MISSING",candidate:false}];
+ });
+ const fingerprint=await sha(JSON.stringify({jobId:j.id,updatedAt:j.updatedAt,startDate,rows,erpOnly}));
+ return {readOnly:true,jobId:j.id,from:j.from,to:j.to,companyVerified:true,manifestUpdatedAt:j.updatedAt,fresh:now>=j.updatedAt&&now-j.updatedAt<=TTL,providerIndividualDatesAvailable:false,originalBytesVerified:false,fingerprint,rows,erpOnly,counts:{erpOnly:erpOnly.length,matched:rows.filter(x=>x.state==="MATCHED").length,missing:rows.filter(x=>x.state==="MISSING").length,conflict:rows.filter(x=>x.state==="CONFLICT").length,candidates:rows.filter(x=>x.candidate).length,quarantined:rows.filter(x=>x.quarantined).length}};
+}
+
+// The existing read job is the only handoff. No new scan or write job until
+// the reviewed report fingerprint and same completed manifest are confirmed.
+export async function authorizeOfficeReadIntake(db:DB,tenant:string,jobId:unknown,fingerprint:unknown,now=Date.now()){
+ const saved=await current(db,tenant),j=saved?.job;
+ if(!saved||!j||j.id!==jobId||j.state!=="COMPLETE"||j.autoArchive===true||j.resumeRequiresFreshManifest||now<j.updatedAt||now-j.updatedAt>TTL)throw Error("READ_MANIFEST_REQUIRED");
+ await assertOfficeStartBoundary(db,tenant,j.from);
+ if(j.counts.some(c=>!c.complete||c.error||c.total!==c.seen.length||!Array.isArray(c.missingIds)||c.missingIds.length!==c.seen.length-c.matched||!Array.isArray(c.repairPdfIds)))throw Error("READ_MANIFEST_REQUIRED");
+ const report=await getOfficeReadDifference(db,tenant,now);
+ if(!report||!report.fresh||report.jobId!==jobId||report.fingerprint!==fingerprint)throw Error("READ_DIFFERENCE_CHANGED");
+ const chosen=report.rows.filter(r=>r.candidate).map(r=>({source:r.source,ettn:r.ettn}));
+ if(!chosen.length)throw Error("NO_MISSING_DOCUMENTS");
+ if(chosen.length>500||new Set(chosen.map(r=>r.ettn)).size!==chosen.length)throw Error("READ_MANIFEST_REQUIRED");
+ j.approvedEntries=chosen;j.autoArchive=true;j.directIntake=true;j.autoArchiveState="WAITING";
+ const idle="NOT EXISTS(SELECT 1 FROM json_store x WHERE x.main_company_slug=? AND x.scope IN ('ISNET_OFFICE_INTAKE_V1','ISNET_OFFICE_ARCHIVE_V1') AND (json_extract(x.data,'$.claim.id') IS NOT NULL OR (json_extract(x.data,'$.state') IN ('QUEUED','RUNNING') AND json_extract(x.data,'$.expiresAt')>?)))";
+ const x=await db.prepare("UPDATE json_store SET data=?,updated_at=? WHERE id=? AND scope=? AND main_company_slug=? AND data=? AND "+idle+" AND "+NO_ACTIVE_RECOVERY_SQL).bind(JSON.stringify(j),new Date(now).toISOString(),key(tenant),SCOPE,tenant,saved.raw,tenant,now,...noActiveRecoveryArgs(tenant,now)).run();
+ if(Number(x.meta.changes)!==1)throw Error("READ_JOB_ALREADY_RUNNING");
+ return publicOfficeReadJob(j,now);
 }
 export async function officeReadCompanyTax(db:DB,tenant:string,expectedHash:string){const tax=await taxOf(db,tenant);if(await sha(tax)!==expectedHash)throw Error("COMPANY_IDENTITY_CHANGED");return tax}
 

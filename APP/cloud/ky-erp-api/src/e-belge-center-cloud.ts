@@ -17,6 +17,9 @@ import { readMatchJob,startMatchJob,stepMatchJob,closeReviewedMatchJob } from ".
 import { canManageOwnCompanyStorage } from "./file-hub-company-owner-access.ts";
 import { chooseCanonicalDocumentModels, archiveDocumentIdentity } from "./e-belge-document-automation.ts";
 import { parseCanonicalEBelgeUbl } from "./e-belge-ubl";
+import {officeXmlReviewReasons} from "./isnet-intake-xml-diagnostic.ts";
+import {officePdfPendingCode,verifyOfficeIntakePdfReadback,type OfficePdfPendingCode} from "./isnet-office-intake-pdf.ts";
+import {documentStart,documentDateScope,documentDateSql,enforceIntakeDay,driveArchiveAssetSql,isDriveArchiveAsset} from "./e-belge-document-period.ts";
 import { explicitEBelgeDirection, resolveManualEBelgeDirection } from "./e-belge-direction";
 import { eBelgeProductRouting, getEBelgeProduct, getEBelgeSupplierProfile, matchEBelgeProduct, resolveEBelgeExpenseCategory, validateEBelgeChemicalReceipt } from "./e-belge-product-store";
 import { chooseExactCompanyByTax, verifiedContactEmail, verifiedContactPhone } from "./e-belge-company-identity.ts";
@@ -247,6 +250,14 @@ async function reconcileEarlyDispatchFile(c:Context<AppEnv>,slug:string,doc:Row,
 async function findDuplicate(c:Context<AppEnv>,slug:string,p:Row){return findExistingDocument(c.env.DB,slug,p)}
 async function attachDuplicateFile(c:Context<AppEnv>,slug:string,doc:Row,asset:Row){
  const ext=upper(asset.ext);
+ const originalId=ext==="XML"?text(doc.xml_file_asset_id):ext==="PDF"?text(doc.pdf_file_asset_id):"";
+ if(originalId&&originalId!==text(asset.id)){
+   const [old,next]=await Promise.all([readFileHubAssetForMail(c,slug,originalId,20*1024*1024),readFileHubAssetForMail(c,slug,text(asset.id),20*1024*1024)]);
+   const sha=async(b:Uint8Array)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",b)),v=>v.toString(16).padStart(2,"0")).join("");
+   if(old.bytes.byteLength!==next.bytes.byteLength||await sha(old.bytes)!==await sha(next.bytes))throw Object.assign(Error("Orijinal kaynak farklı; mevcut belge korundu."),{code:"DOCUMENT_ORIGINAL_LINK_REVIEW"});
+   const proof=await c.env.DB.prepare("SELECT 1 ok FROM accounting_documents d WHERE d.id=? AND d.main_company_slug=? AND d.deleted_at IS NULL AND "+originalPresentSql(ext)).bind(doc.id,slug).first<Row>();if(!proof?.ok)throw Object.assign(Error("Mevcut orijinal bağı doğrulanamadı."),{code:"DOCUMENT_ORIGINAL_LINK_REVIEW"});
+   return {documentId:text(doc.id),duplicate:true,attached:ext,alreadyIndexed:true};
+ }
  if(ext==="XML"||ext==="PDF")await attachCanonicalOriginal(c.env.DB,slug,text(doc.id),text(asset.id),ext);
  else await linkFile(c,slug,asset.id,doc.id,ext||"ATTACHMENT");
  if(!asset.canonicalSource)await queueArchive(c,slug,doc.id,asset.id,doc.document_type);
@@ -285,6 +296,7 @@ async function createDocument(c:Context<AppEnv>,slug:string,p:Row,asset:Row){
       await addIssue(c,slug,id,"PACKAGE_STOCK_REVIEW_REQUIRED",
         `${text(l.description)||`Kalem ${i+1}`}: ${numberValue(raw.packageCount)} paket × ${numberValue(raw.packageWeightKg)} kg = ${numberValue(raw.calculatedKg)} kg karşılığı muhasebeci tarafından kontrol edilmelidir.`,"ERROR","lines");
   }
+  if(safeJson(p.rawMetadata).incomingAccountingReview===true)await addIssue(c,slug,id,"INCOMING_ACCOUNTING_AMOUNTS_REVIEW","Alis faturasi tutar/KDV veya taraf kimligi kontrolu gerekli. Kesin kayit yapilmaz.","ERROR","amounts");
   if(!match.companyId)await addIssue(c,slug,id,"PARTY_UNMATCHED","Firma/cari otomatik eşleşmedi. Son onaydan önce cari seçin.","ERROR","party_company_id");
   if(early&&safeJson(safeJson(p.rawMetadata).earlySource).state==="XML_PENDING")await addIssue(c,slug,id,"EARLY_DISPATCH_XML_PENDING","Resmî XML ve alıcı/kalem mutabakatı bekleniyor. Kesin muhasebeleştirme kapalı.","ERROR","source");
   if(!lines.length)await addIssue(c,slug,id,"LINES_MISSING","Belge kalemleri bulunamadı veya okunamadı.","ERROR","lines");
@@ -320,18 +332,28 @@ async function stageOfficeOriginal(c:Context<AppEnv>,slug:string,ettn:string,no:
  const row=rows[0];if(rows.length!==1||!row||upper(row.extension)!==ext||safeJson(row.metadata).sha256!==sha||Number(row.size_bytes)!==bytes.byteLength)throw Object.assign(Error("Office original identity conflict"),{code:"INTAKE_ORIGINAL_CONFLICT"});
  const actual=await readFileHubAssetForMail(c,slug,text(row.id),8*1024*1024);
  if(Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",actual.bytes)),b=>b.toString(16).padStart(2,"0")).join("")!==sha)throw Object.assign(Error("Office original readback failed"),{code:"INTAKE_ORIGINAL_CONFLICT"});
+ // The indexed proof is written only after verified byte readback; never replace a competing digest.
+ const indexed=await c.env.DB.prepare("UPDATE file_hub_assets SET sha256=? WHERE id=? AND main_company_slug=? AND logical_key=? AND source_type='ACCOUNTING_STAGING' AND (sha256 IS NULL OR sha256='')").bind(sha,row.id,slug,logicalKey).run();
+ const proof=await c.env.DB.prepare("SELECT sha256 FROM file_hub_assets WHERE id=? AND main_company_slug=? AND logical_key=?").bind(row.id,slug,logicalKey).first<Row>();
+ if(text(proof?.sha256)!==sha)throw Object.assign(Error("Office original indexed hash conflict"),{code:"INTAKE_ORIGINAL_CONFLICT"});
+
  return {id:text(row.id),ext,fileName};
 }
-export async function ingestVerifiedOfficeEBelge(c:Context<AppEnv>,slug:string,input:{entry:{source:string;ettn:string};identity:{no:string;date:string;ettn:string;direction:string};xml:ArrayBuffer;pdf:ArrayBuffer|null;strictPdf?:boolean}){
+export async function ingestVerifiedOfficeEBelge(c:Context<AppEnv>,slug:string,input:{entry:{source:string;ettn:string};identity:{no:string;date:string;ettn:string;direction:string};xml:ArrayBuffer;pdf:ArrayBuffer|null;strictPdf?:boolean;pdfInputIssue?:OfficePdfPendingCode}){
+  enforceIntakeDay(await documentStart(c.env.DB,slug),input.identity.date);
  const {identity,entry,xml,pdf}=input;
  const parsed=parseCanonicalEBelgeUbl(new TextDecoder("utf-8",{fatal:true}).decode(xml),identity.direction);
- if(normalizedEttn(parsed.uuid)!==identity.ettn||parsed.documentNo!==identity.no||parsed.issueDate!==identity.date||!safeJson(parsed.rawMetadata).ublVerified||!parsed.lines.length)throw Object.assign(Error("UBL identity or lines not verified"),{code:"INTAKE_XML_REVIEW"});
- const p={...parsed,uuid:identity.ettn,documentType:entry.source==="ARCHIVE_OUT"?"GIDEN_E_ARSIV":parsed.documentType,direction:identity.direction,providerType:"ISNET",providerDocumentId:identity.ettn,sourceType:"ISNET_DIRECT",status:"REVIEW_REQUIRED",extractionConfidence:1,rawMetadata:{...parsed.rawMetadata,officeDirectIntake:true,officeDirectIntakePending:true}};
+ const reviewReasons=officeXmlReviewReasons(identity,{uuid:normalizedEttn(parsed.uuid),documentNo:parsed.documentNo,issueDate:parsed.issueDate,ublVerified:safeJson(parsed.rawMetadata).ublVerified,lineCount:parsed.lines.length},normalizedEttn(identity.ettn));
+ if(reviewReasons.length)throw Object.assign(Error("UBL identity or lines not verified"),{code:"INTAKE_XML_REVIEW",reviewReasons});
+ const incomingInvoice=identity.direction==="INCOMING"&&parsed.documentType==="GELEN_FATURA";
+ const monetary=(v:unknown)=>typeof v==="number"&&Number.isFinite(v)&&v>=0&&Math.abs(v*100-Math.round(v*100))<0.00001;
+ const incomingAccountingReview=incomingInvoice&&(!safeJson(parsed.rawMetadata).invoiceAmountsPresent||![parsed.subtotal,parsed.taxTotal,parsed.payableTotal].every(monetary)||parsed.payableTotal<=0||Math.abs(parsed.subtotal+parsed.taxTotal-parsed.payableTotal)>0.005||!parsed.lines.every((l:Row)=>monetary(l.lineTotal)&&monetary(l.taxAmount))||Math.abs(parsed.lines.reduce((sum:number,l:Row)=>sum+l.lineTotal,0)-parsed.subtotal)>0.005||Math.abs(parsed.lines.reduce((sum:number,l:Row)=>sum+l.taxAmount,0)-parsed.taxTotal)>0.005||!/^\d{10,11}$/.test(text(parsed.supplierTaxNo))||!/^\d{10,11}$/.test(text(parsed.customerTaxNo))||parsed.supplierTaxNo===parsed.customerTaxNo);
+ const p={...parsed,uuid:identity.ettn,documentType:entry.source==="ARCHIVE_OUT"?"GIDEN_E_ARSIV":parsed.documentType,direction:identity.direction,providerType:"ISNET",providerDocumentId:identity.ettn,sourceType:"ISNET_DIRECT",status:"REVIEW_REQUIRED",extractionConfidence:1,rawMetadata:{...parsed.rawMetadata,officeDirectIntake:true,officeDirectIntakePending:true,...(incomingInvoice?{incomingAccountingReview}: {})}};
  let doc=await findExistingDocument(c.env.DB,slug,p),existing=Boolean(doc);
  if(doc){
   // A missing ETTN or a competing/partial original is reviewed per document.
   // Never create a second document or overwrite an established original.
-  if(normalizedEttn(doc.uuid)!==identity.ettn||!text(doc.xml_file_asset_id))throw Object.assign(Error("Existing document needs source review"),{code:"INTAKE_EXISTING_REVIEW"});
+  if(normalizedEttn(doc.uuid)!==normalizedEttn(identity.ettn)||!text(doc.xml_file_asset_id))throw Object.assign(Error("Existing document needs source review"),{code:"INTAKE_EXISTING_REVIEW"});
   const original=await readFileHubAssetForMail(c,slug,text(doc.xml_file_asset_id),8*1024*1024);
   const digest=async(v:ArrayBuffer|Uint8Array)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",v)),b=>b.toString(16).padStart(2,"0")).join("");
   if(await digest(original.bytes)!==await digest(xml))throw Object.assign(Error("Existing original differs"),{code:"INTAKE_ORIGINAL_CONFLICT"});
@@ -349,26 +371,44 @@ export async function ingestVerifiedOfficeEBelge(c:Context<AppEnv>,slug:string,i
   const update=await c.env.DB.prepare("UPDATE accounting_documents SET raw_metadata=json_set(raw_metadata,'$.officeDirectIntakePending',json('false')),updated_at=? WHERE id=? AND main_company_slug=? AND updated_at=? AND posted_at IS NULL AND status NOT IN ('POSTED','FINALIZING','FINALIZE_RETRY','APPROVED')").bind(now(),id,slug,doc.updated_at).run();
   if(Number(update.meta.changes)!==1)throw Object.assign(Error("Canonical readback changed"),{code:"INTAKE_PARTIAL_REVIEW"});
  }
- let pdfReady=Boolean(doc.pdf_file_asset_id&& (await c.env.DB.prepare("SELECT 1 ok FROM accounting_documents d WHERE d.id=? AND d.main_company_slug=? AND "+originalPresentSql("PDF")).bind(id,slug).first<Row>())?.ok);
- if(!pdfReady&&!doc.pdf_file_asset_id&&pdf){
-  try{const a=await stageOfficeOriginal(c,slug,identity.ettn,identity.no,"PDF",pdf);await attachDuplicateFile(c,slug,doc,a);
-   pdfReady=Boolean((await c.env.DB.prepare("SELECT 1 ok FROM accounting_documents d WHERE d.id=? AND d.main_company_slug=? AND d.pdf_file_asset_id=? AND "+originalPresentSql("PDF")).bind(id,slug,a.id).first<Row>())?.ok);
-  }catch(e){if(input.strictPdf)throw Object.assign(Error("Verified PDF intake result needs review"),{code:"INTAKE_PDF_RESULT_UNCERTAIN"});/* XML is already canonical; PDF remains pending for a later verified retry. */}
+ let pdfReady=false,pdfReviewCode:OfficePdfPendingCode=pdf?"INTAKE_PDF_LINK_REVIEW":input.pdfInputIssue||"INTAKE_PDF_MISSING";
+ let validInput=pdf;
+ if(pdf){try{await verifyOfficeIntakePdfReadback(async()=>({bytes:new Uint8Array(pdf),mimeType:"application/pdf"}),null)}
+ catch(e){validInput=null;pdfReviewCode=pdf.byteLength>8*1024*1024?"INTAKE_PDF_INPUT_LIMIT":officePdfPendingCode(e?.code);}}
+ const inputRejected=Boolean((pdf&&!validInput)||input.pdfInputIssue&&input.pdfInputIssue!=="INTAKE_PDF_MISSING");
+ if(!doc.pdf_file_asset_id&&validInput&&!inputRejected){
+  try{const a=await stageOfficeOriginal(c,slug,identity.ettn,identity.no,"PDF",validInput);await attachDuplicateFile(c,slug,doc,a);}
+  catch{pdfReviewCode="INTAKE_PDF_RESULT_UNCERTAIN";}
  }
- if(input.strictPdf&&pdf){
-  if(!pdfReady)throw Object.assign(Error("Verified PDF link missing"),{code:"INTAKE_PDF_LINK_REVIEW"});
-  const linked=await c.env.DB.prepare("SELECT pdf_file_asset_id FROM accounting_documents WHERE id=? AND main_company_slug=? AND deleted_at IS NULL").bind(id,slug).first<Row>();
-  if(!text(linked?.pdf_file_asset_id))throw Object.assign(Error("Verified PDF link missing"),{code:"INTAKE_PDF_LINK_REVIEW"});
-  const actual=await readFileHubAssetForMail(c,slug,text(linked!.pdf_file_asset_id),8*1024*1024);
-  const digest=async(v:ArrayBuffer|Uint8Array)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",v)),b=>b.toString(16).padStart(2,"0")).join("");
-  if(await digest(actual.bytes)!==await digest(pdf))throw Object.assign(Error("Existing original PDF differs"),{code:"INTAKE_PDF_ORIGINAL_CONFLICT"});
+ const current=await c.env.DB.prepare("SELECT pdf_file_asset_id,raw_metadata FROM accounting_documents WHERE id=? AND main_company_slug=? AND deleted_at IS NULL").bind(id,slug).first<Row>();
+ if(!current)throw Object.assign(Error("INTAKE_PARTIAL_REVIEW"),{code:"INTAKE_PARTIAL_REVIEW"});
+ const pointer=text(current.pdf_file_asset_id),priorCode=text(safeJson(current.raw_metadata).officePdfReviewCode),priorConflict=priorCode==="INTAKE_PDF_ORIGINAL_CONFLICT"||safeJson(current.raw_metadata).officePdfConflictPending===true;
+ if(!inputRejected&&pdfReviewCode!=="INTAKE_PDF_RESULT_UNCERTAIN"){
+  try{
+   if(pointer){
+    const linked=await c.env.DB.prepare("SELECT 1 ok FROM accounting_documents d WHERE d.id=? AND d.main_company_slug=? AND d.pdf_file_asset_id=? AND "+originalPresentSql("PDF","d",true)).bind(id,slug,pointer).first<Row>();
+    if(!linked?.ok)throw Object.assign(Error("INTAKE_PDF_LINK_REVIEW"),{code:"INTAKE_PDF_LINK_REVIEW"});
+    await verifyOfficeIntakePdfReadback(()=>readFileHubAssetForMail(c,slug,pointer,8*1024*1024),validInput);
+    if(!validInput&&priorConflict)pdfReviewCode="INTAKE_PDF_ORIGINAL_CONFLICT";
+    else pdfReady=true;
+   }else if(doc.pdf_file_asset_id||validInput)pdfReviewCode="INTAKE_PDF_LINK_REVIEW";
+  }catch(e){pdfReviewCode=officePdfPendingCode(e?.code||"INTAKE_PDF_READBACK_FAILED")}
  }
- return {existing,pdf:pdfReady,documentId:id};
+ const nextCode=pdfReady?"":pdfReviewCode,conflictPending=(!pdfReady&&priorConflict)||nextCode==="INTAKE_PDF_ORIGINAL_CONFLICT";
+ if(priorCode!==nextCode||priorConflict!==conflictPending){
+  const changed=await c.env.DB.prepare("UPDATE accounting_documents SET raw_metadata=json_set(CASE WHEN json_valid(raw_metadata) THEN raw_metadata ELSE '{}' END,'$.officePdfReviewCode',?,'$.officePdfConflictPending',json(?)),updated_at=? WHERE id=? AND main_company_slug=? AND deleted_at IS NULL AND COALESCE(pdf_file_asset_id,'')=? AND COALESCE(raw_metadata,'')=?").bind(nextCode,JSON.stringify(conflictPending),now(),id,slug,pointer,String(current.raw_metadata??"")).run();
+  if(Number(changed.meta.changes)!==1)throw Object.assign(Error("INTAKE_RESULT_UNCERTAIN"),{code:"INTAKE_RESULT_UNCERTAIN"});
+ }else{
+  const stable=await c.env.DB.prepare("SELECT 1 ok FROM accounting_documents WHERE id=? AND main_company_slug=? AND deleted_at IS NULL AND COALESCE(pdf_file_asset_id,'')=? AND COALESCE(raw_metadata,'')=?").bind(id,slug,pointer,String(current.raw_metadata??"")).first<Row>();
+  if(!stable?.ok)throw Object.assign(Error("INTAKE_RESULT_UNCERTAIN"),{code:"INTAKE_RESULT_UNCERTAIN"});
+ }
+ if(input.strictPdf&&pdf&&!pdfReady)throw Object.assign(Error(pdfReviewCode),{code:pdfReviewCode});
+ return {existing,pdf:pdfReady,documentId:id,...(pdfReady?{pdfVerification:validInput?"PROVIDER_MATCH" as const:"READBACK_ONLY" as const}:{pdfReviewCode})};
 }
 
 async function stageProviderR2Asset(c:Context<AppEnv>,slug:string,input:Row){const providerType=upper(input.providerType)||"ISNET",providerDocumentId=text(input.providerDocumentId||input.sourceId||input.documentNo),storageKey=text(input.storageKey),ext=upper(input.ext),fileName=text(input.fileName)||`${text(input.documentNo)||providerDocumentId||crypto.randomUUID()}.${ext.toLowerCase()}`,logicalKey=`e-belge-provider:${providerType}:${providerDocumentId||normalize(fileName)}:${ext}`;const existing=await c.env.DB.prepare(`SELECT id,main_company_slug,logical_key,file_name,extension,mime_type,size_bytes,status,source_type,preview_status,preview_storage_key FROM file_hub_assets WHERE main_company_slug=? AND logical_key=? LIMIT 1`).bind(slug,logicalKey).first<Row>();if(existing)return{...existing,ext};let sizeBytes=0;try{const head=storageKey?await c.env.FILES.head(storageKey):null;sizeBytes=Number(head?.size||0)}catch{}const id=crypto.randomUUID(),ts=now(),mimeType=text(input.mimeType)||(ext==="XML"?"application/xml":ext==="PDF"?"application/pdf":"application/octet-stream");await c.env.DB.prepare(`INSERT INTO file_hub_assets(id,main_company_slug,logical_key,file_name,extension,mime_type,size_bytes,status,source_type,preview_status,preview_storage_key,metadata,first_seen_at,last_seen_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'AVAILABLE','E_DOCUMENT_PROVIDER','READY',?,?,?,?,?,?)`).bind(id,slug,logicalKey,fileName,ext,mimeType,sizeBytes,storageKey||null,JSON.stringify({providerType,providerDocumentId,providerManaged:true,sourceKey:storageKey||null}),ts,ts,ts,ts).run();return{id,ext,fileName,preview_storage_key:storageKey,mime_type:mimeType,size_bytes:sizeBytes}}
 
-export async function ingestProviderEBelgeXml(c:Context<AppEnv>,slug:string,input:Row){const xmlText=text(input.xmlText);if(!xmlText)throw Object.assign(new Error("Provider XML içeriği olmadan canonical e-Belge oluşturulamaz."),{code:"PROVIDER_XML_REQUIRED"});const providerType=upper(input.providerType)||"ISNET",providerDocumentId=text(input.providerDocumentId||input.sourceId||input.documentNo||input.uuid),direction=directionOf(input.direction),parsed=parseCanonicalEBelgeUbl(xmlText,direction),documentNo=text(parsed.documentNo)||text(input.documentNo),xmlKey=text(input.xmlKey),pdfKey=text(input.pdfKey),rawMetadata={...safeJson(parsed.rawMetadata),...safeJson(input.rawMetadata),providerType,providerDocumentId,providerSourceId:text(input.sourceId),providerAutomationKey:text(input.automationKey),providerStatus:text(input.statusText),providerSyncedAt:now()};const xmlAsset=await stageProviderR2Asset(c,slug,{providerType,providerDocumentId,storageKey:xmlKey,ext:"XML",fileName:`${documentNo||providerDocumentId||"belge"}.xml`,documentNo});const result=await createDocument(c,slug,{...parsed,direction,documentNo,providerType,providerDocumentId,sourceType:text(input.sourceType)||`${providerType}_DIRECT`,status:"REVIEW_REQUIRED",extractionConfidence:1,rawMetadata},xmlAsset);if(pdfKey&&!result.sourceConflict){const pdfAsset=await stageProviderR2Asset(c,slug,{providerType,providerDocumentId,storageKey:pdfKey,ext:"PDF",fileName:`${documentNo||providerDocumentId||"belge"}.pdf`,documentNo});const doc=await c.env.DB.prepare(`SELECT * FROM accounting_documents WHERE id=? AND main_company_slug=? LIMIT 1`).bind(result.documentId,slug).first<Row>();if(doc)await attachDuplicateFile(c,slug,doc,pdfAsset)}return{...result,providerType,providerDocumentId,documentNo}}
+export async function ingestProviderEBelgeXml(c:Context<AppEnv>,slug:string,input:Row){const xmlText=text(input.xmlText);if(!xmlText)throw Object.assign(new Error("Provider XML içeriği olmadan canonical e-Belge oluşturulamaz."),{code:"PROVIDER_XML_REQUIRED"});const providerType=upper(input.providerType)||"ISNET",providerDocumentId=text(input.providerDocumentId||input.sourceId||input.documentNo||input.uuid),direction=directionOf(input.direction),parsed=parseCanonicalEBelgeUbl(xmlText,direction),documentNo=text(parsed.documentNo)||text(input.documentNo),xmlKey=text(input.xmlKey),pdfKey=text(input.pdfKey),rawMetadata={...safeJson(parsed.rawMetadata),...safeJson(input.rawMetadata),providerType,providerDocumentId,providerSourceId:text(input.sourceId),providerAutomationKey:text(input.automationKey),providerStatus:text(input.statusText),providerSyncedAt:now()};enforceIntakeDay(await documentStart(c.env.DB,slug),parsed.issueDate,safeJson(parsed.rawMetadata).ublVerified===true);const xmlAsset=await stageProviderR2Asset(c,slug,{providerType,providerDocumentId,storageKey:xmlKey,ext:"XML",fileName:`${documentNo||providerDocumentId||"belge"}.xml`,documentNo});const result=await createDocument(c,slug,{...parsed,direction,documentNo,providerType,providerDocumentId,sourceType:text(input.sourceType)||`${providerType}_DIRECT`,status:"REVIEW_REQUIRED",extractionConfidence:1,rawMetadata},xmlAsset);if(pdfKey&&!result.sourceConflict){const pdfAsset=await stageProviderR2Asset(c,slug,{providerType,providerDocumentId,storageKey:pdfKey,ext:"PDF",fileName:`${documentNo||providerDocumentId||"belge"}.pdf`,documentNo});const doc=await c.env.DB.prepare(`SELECT * FROM accounting_documents WHERE id=? AND main_company_slug=? LIMIT 1`).bind(result.documentId,slug).first<Row>();if(doc)await attachDuplicateFile(c,slug,doc,pdfAsset)}return{...result,providerType,providerDocumentId,documentNo}}
 
 /** Ingest an already-indexed, explicitly bound Drive/OneDrive file in-place.
  * Source bytes never enter GitHub or application logs; File Hub remains canonical.
@@ -400,9 +440,11 @@ export async function ingestIndexedFileHubEBelge(env:Cloudflare.Env,slug:string,
     return !root || path.toLocaleLowerCase("tr-TR").startsWith((root+"/").toLocaleLowerCase("tr-TR")) || path.toLocaleLowerCase("tr-TR")===root.toLocaleLowerCase("tr-TR");
   });
   if(!authorized)throw Object.assign(new Error("Belge bu firma için atanmış senkron klasöründe değil."),{code:"DOCUMENT_BINDING_MISSING"});
+  if(await isDriveArchiveAsset(env.DB,slug,assetId))throw Object.assign(Error("Drive yalnız arşiv kaynağıdır; belge ve ek otomatik oluşturulmaz."),{code:"DOCUMENT_ARCHIVE_ONLY"});
   const previous=await env.DB.prepare("SELECT entity_id FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='DOCUMENT' LIMIT 1")
     .bind(slug,assetId).first<Row>();
   if(previous?.entity_id)return {documentId:text(previous.entity_id),duplicate:true,alreadyIndexed:true};
+  const start=await documentStart(env.DB,slug);
   // The unique XML in the same provider folder owns its sibling PDF.
   // No OCR, duplicate financial document or invoice-number-only matching.
   if(ext==="PDF"){
@@ -423,7 +465,7 @@ export async function ingestIndexedFileHubEBelge(env:Cloudflare.Env,slug:string,
       const matches=siblings.results||[];
       if(matches.length>1)throw Object.assign(new Error("Aynı klasör için birden fazla XML belge kaydı bulundu."),{code:"DOCUMENT_XML_MATCH_AMBIGUOUS"});
       if(matches.length===1){
-        const doc=matches[0];
+        const doc=matches[0];enforceIntakeDay(start,doc.issue_date);
         if(text(doc.pdf_file_asset_id)&&text(doc.pdf_file_asset_id)!==assetId)
           throw Object.assign(new Error("Belgede başka bir orijinal PDF zaten bağlı."),{code:"DOCUMENT_PDF_CONFLICT"});
         const attached=await attachDuplicateFile(c,slug,doc,{
@@ -438,11 +480,12 @@ export async function ingestIndexedFileHubEBelge(env:Cloudflare.Env,slug:string,
   let parsed:Row;
   if(ext==="XML"){
     const xml=new TextDecoder("utf-8",{fatal:false}).decode(bytes);
-    const ubl=parseCanonicalEBelgeUbl(xml,"INCOMING"),kind=isDispatch(ubl.documentType)?"IRSALIYE":"FATURA";
+    const ubl=parseCanonicalEBelgeUbl(xml,"INCOMING"),kind=isDispatch(ubl.documentType)?"IRSALIYE":"FATURA";enforceIntakeDay(start,ubl.issueDate,safeJson(ubl.rawMetadata).ublVerified===true);
     parsed=await resolveManualDirection(c,slug,"AUTO",ubl,kind);
     parsed={...parsed,sourceType:"FILE_HUB_XML",extractionConfidence:1,
       rawMetadata:{...safeJson(parsed.rawMetadata),fileHubAssetId:assetId,originalFileName:text(asset.file_name)}};
   }else{
+    if(start)enforceIntakeDay(start,null,false);
     const readiness=accountingDocumentIntelligenceStatus(env as any);
     if(!readiness.configured)throw Object.assign(new Error("PDF ayrıştırma servisi hazır değil; dosya Drive'da korunuyor."),{code:"PDF_EXTRACTION_NOT_READY"});
     const file=new File([bytes],text(asset.file_name),{type:text(asset.mime_type)||"application/pdf"});
@@ -735,6 +778,7 @@ async function validateForFinal(c:Context<AppEnv>,slug:string,id:string){
   const doc=await c.env.DB.prepare(`SELECT * FROM accounting_documents WHERE id=? AND main_company_slug=? AND deleted_at IS NULL LIMIT 1`).bind(id,slug).first<Row>();
   if(!doc)throw Object.assign(new Error("Belge bulunamadı."),{code:"NOT_FOUND"});
   if(safeJson(doc.raw_metadata).officeDirectIntakePending===true)throw Object.assign(Error("İşNet kaynak ve kalem doğrulaması tamamlanmadı."),{code:"INTAKE_PARTIAL_REVIEW"});
+  if(text(safeJson(doc.raw_metadata).officePdfReviewCode))throw Object.assign(Error("PDF review required"),{code:"INTAKE_PDF_REVIEW_REQUIRED"});
   if(incomingDispatch(doc)&&safeJson(safeJson(doc.raw_metadata).earlySource).state==="XML_PENDING")throw Object.assign(new Error("Resmî XML mutabakatı tamamlanmadan kesin kayıt yapılamaz."),{code:"EARLY_DISPATCH_XML_PENDING"});
   if(isInvoice(doc.document_type))await reconcileOne(c,slug,id,true);
   const lines=(await c.env.DB.prepare(`SELECT * FROM accounting_document_lines WHERE main_company_slug=? AND document_id=? ORDER BY line_no`).bind(slug,id).all<Row>()).results||[];
@@ -934,52 +978,53 @@ export function registerEBelgeCenterRoutes(app:Hono<AppEnv>){
     const previousMonthEnd=new Date(Date.UTC(monthDate.getUTCFullYear(),monthDate.getUTCMonth(),0)).toISOString().slice(0,10);
     let stage="SUMMARY";
     try {
+    const start=await documentStart(c.env.DB,slug),active=documentDateSql("issue_date",start),activeD=documentDateSql("d.issue_date",start);
     const summary=await c.env.DB.prepare(`SELECT COUNT(*) total,
-      SUM(CASE WHEN date(created_at,'+3 hours')=? THEN 1 ELSE 0 END) todayTotal,
-      SUM(CASE WHEN date(created_at,'+3 hours')=? AND direction='INCOMING' THEN 1 ELSE 0 END) todayIncoming,
-      SUM(CASE WHEN date(created_at,'+3 hours')=? AND direction='OUTGOING' THEN 1 ELSE 0 END) todayOutgoing,
-      SUM(CASE WHEN date(COALESCE(issue_date,created_at)) BETWEEN ? AND ? THEN 1 ELSE 0 END) monthTotal,
-      SUM(CASE WHEN date(COALESCE(issue_date,created_at)) BETWEEN ? AND ? AND direction='INCOMING' THEN 1 ELSE 0 END) monthIncoming,
-      SUM(CASE WHEN date(COALESCE(issue_date,created_at)) BETWEEN ? AND ? AND direction='OUTGOING' THEN 1 ELSE 0 END) monthOutgoing,
-      SUM(CASE WHEN date(COALESCE(issue_date,created_at)) BETWEEN ? AND ? AND direction='INCOMING' THEN COALESCE(payable_total,0) ELSE 0 END) monthIncomingAmount,
-      SUM(CASE WHEN date(COALESCE(issue_date,created_at)) BETWEEN ? AND ? AND direction='OUTGOING' THEN COALESCE(payable_total,0) ELSE 0 END) monthOutgoingAmount,
-      SUM(CASE WHEN date(COALESCE(issue_date,created_at)) BETWEEN ? AND ? THEN 1 ELSE 0 END) previousMonthTotal,
-      SUM(CASE WHEN date(COALESCE(issue_date,created_at)) BETWEEN ? AND ? AND direction='INCOMING' THEN 1 ELSE 0 END) previousMonthIncoming,
-      SUM(CASE WHEN date(COALESCE(issue_date,created_at)) BETWEEN ? AND ? AND direction='OUTGOING' THEN 1 ELSE 0 END) previousMonthOutgoing,
-      SUM(CASE WHEN date(COALESCE(issue_date,created_at)) BETWEEN ? AND ? AND direction='INCOMING' THEN COALESCE(payable_total,0) ELSE 0 END) previousMonthIncomingAmount,
-      SUM(CASE WHEN date(COALESCE(issue_date,created_at)) BETWEEN ? AND ? AND direction='OUTGOING' THEN COALESCE(payable_total,0) ELSE 0 END) previousMonthOutgoingAmount
-      FROM accounting_documents WHERE main_company_slug=? AND deleted_at IS NULL`)
+      SUM(CASE WHEN date(issue_date)=? THEN 1 ELSE 0 END) todayTotal,
+      SUM(CASE WHEN date(issue_date)=? AND direction='INCOMING' THEN 1 ELSE 0 END) todayIncoming,
+      SUM(CASE WHEN date(issue_date)=? AND direction='OUTGOING' THEN 1 ELSE 0 END) todayOutgoing,
+      SUM(CASE WHEN date(issue_date) BETWEEN ? AND ? THEN 1 ELSE 0 END) monthTotal,
+      SUM(CASE WHEN date(issue_date) BETWEEN ? AND ? AND direction='INCOMING' THEN 1 ELSE 0 END) monthIncoming,
+      SUM(CASE WHEN date(issue_date) BETWEEN ? AND ? AND direction='OUTGOING' THEN 1 ELSE 0 END) monthOutgoing,
+      SUM(CASE WHEN date(issue_date) BETWEEN ? AND ? AND direction='INCOMING' THEN COALESCE(payable_total,0) ELSE 0 END) monthIncomingAmount,
+      SUM(CASE WHEN date(issue_date) BETWEEN ? AND ? AND direction='OUTGOING' THEN COALESCE(payable_total,0) ELSE 0 END) monthOutgoingAmount,
+      SUM(CASE WHEN date(issue_date) BETWEEN ? AND ? THEN 1 ELSE 0 END) previousMonthTotal,
+      SUM(CASE WHEN date(issue_date) BETWEEN ? AND ? AND direction='INCOMING' THEN 1 ELSE 0 END) previousMonthIncoming,
+      SUM(CASE WHEN date(issue_date) BETWEEN ? AND ? AND direction='OUTGOING' THEN 1 ELSE 0 END) previousMonthOutgoing,
+      SUM(CASE WHEN date(issue_date) BETWEEN ? AND ? AND direction='INCOMING' THEN COALESCE(payable_total,0) ELSE 0 END) previousMonthIncomingAmount,
+      SUM(CASE WHEN date(issue_date) BETWEEN ? AND ? AND direction='OUTGOING' THEN COALESCE(payable_total,0) ELSE 0 END) previousMonthOutgoingAmount
+      FROM accounting_documents WHERE main_company_slug=? AND deleted_at IS NULL AND ${active}`)
       .bind(todayValue,todayValue,todayValue,monthStart,todayValue,monthStart,todayValue,monthStart,todayValue,monthStart,todayValue,monthStart,todayValue,previousMonthStart,previousMonthEnd,previousMonthStart,previousMonthEnd,previousMonthStart,previousMonthEnd,previousMonthStart,previousMonthEnd,previousMonthStart,previousMonthEnd,slug).first<Row>();
     stage="ATTENTION";
-    const attention=await c.env.DB.prepare(`SELECT COUNT(DISTINCT i.document_id) n FROM accounting_document_issues i JOIN accounting_documents d ON d.id=i.document_id AND d.main_company_slug=i.main_company_slug WHERE i.main_company_slug=? AND d.deleted_at IS NULL AND i.is_resolved=0 AND UPPER(COALESCE(i.severity,'')) IN ('WARNING','ERROR','CRITICAL')`).bind(slug).first<Row>();
+    const attention=await c.env.DB.prepare(`SELECT COUNT(DISTINCT i.document_id) n FROM accounting_document_issues i JOIN accounting_documents d ON d.id=i.document_id AND d.main_company_slug=i.main_company_slug WHERE i.main_company_slug=? AND d.deleted_at IS NULL AND ${activeD} AND i.is_resolved=0 AND UPPER(COALESCE(i.severity,'')) IN ('WARNING','ERROR','CRITICAL')`).bind(slug).first<Row>();
     stage="MATCHING";
-    const matching=await c.env.DB.prepare(`SELECT COUNT(DISTINCT i.document_id) n FROM accounting_document_issues i JOIN accounting_documents d ON d.id=i.document_id AND d.main_company_slug=i.main_company_slug WHERE i.main_company_slug=? AND d.deleted_at IS NULL AND i.is_resolved=0 AND i.issue_code LIKE 'DISPATCH_%'`).bind(slug).first<Row>();
+    const matching=await c.env.DB.prepare(`SELECT COUNT(DISTINCT i.document_id) n FROM accounting_document_issues i JOIN accounting_documents d ON d.id=i.document_id AND d.main_company_slug=i.main_company_slug WHERE i.main_company_slug=? AND d.deleted_at IS NULL AND ${activeD} AND i.is_resolved=0 AND i.issue_code LIKE 'DISPATCH_%'`).bind(slug).first<Row>();
     stage="RECENT";
-    const recent=await c.env.DB.prepare(`SELECT d.id,d.document_no,d.document_type,d.direction,d.party_name,d.issue_date,d.payable_total,d.currency,d.status,d.source_type,d.created_at,d.updated_at,CASE WHEN (${expenseApprovalSql}) THEN 1 ELSE 0 END approval_ready,(SELECT COUNT(*) FROM accounting_document_issues i WHERE i.main_company_slug=d.main_company_slug AND i.document_id=d.id AND i.is_resolved=0 AND UPPER(COALESCE(i.severity,'')) IN ('WARNING','ERROR','CRITICAL') AND NOT ${modelFollowupSql()}) issue_count,(SELECT COUNT(*) FROM accounting_document_issues i WHERE i.main_company_slug=d.main_company_slug AND i.document_id=d.id AND i.is_resolved=0 AND ${modelFollowupSql()}) model_followup_count FROM accounting_documents d WHERE d.main_company_slug=? AND d.deleted_at IS NULL ORDER BY COALESCE(d.updated_at,d.created_at) DESC,d.id DESC LIMIT 10`).bind(slug).all<Row>();
+    const recent=await c.env.DB.prepare(`SELECT d.id,d.document_no,d.document_type,d.direction,d.party_name,d.issue_date,d.payable_total,d.currency,d.status,d.source_type,d.created_at,d.updated_at,CASE WHEN (${expenseApprovalSql}) THEN 1 ELSE 0 END approval_ready,(SELECT COUNT(*) FROM accounting_document_issues i WHERE i.main_company_slug=d.main_company_slug AND i.document_id=d.id AND i.is_resolved=0 AND UPPER(COALESCE(i.severity,'')) IN ('WARNING','ERROR','CRITICAL') AND NOT ${modelFollowupSql()}) issue_count,(SELECT COUNT(*) FROM accounting_document_issues i WHERE i.main_company_slug=d.main_company_slug AND i.document_id=d.id AND i.is_resolved=0 AND ${modelFollowupSql()}) model_followup_count FROM accounting_documents d WHERE d.main_company_slug=? AND d.deleted_at IS NULL AND ${activeD} ORDER BY COALESCE(d.updated_at,d.created_at) DESC,d.id DESC LIMIT 10`).bind(slug).all<Row>();
     // Independent read-only REV3 metric families. A missing optional table never
     // breaks the existing overview. Unknown is null, not a fabricated zero.
     const metrics:Row={all:{},month:{},drafts:{}};
     try{
       const keys=["INCOMING_INVOICE","OUTGOING_EINVOICE","INCOMING_DISPATCH","OUTGOING_DISPATCH","OUTGOING_ARCHIVE","MATCHING_WAIT","ISSUE","APPROVAL_WAIT"];
-      const dateSql="date(COALESCE(d.issue_date,d.created_at)) BETWEEN ? AND ?";
+      const dateSql="date(d.issue_date) BETWEEN ? AND ?";
       const columns=keys.flatMap((k,i)=>[
         "COUNT(CASE WHEN "+poolFilter(k).sql+" THEN 1 END) a"+i,
         "COUNT(CASE WHEN ("+poolFilter(k).sql+") AND "+dateSql+" THEN 1 END) m"+i
       ]).join(",");
       const values=keys.flatMap(()=>[monthStart,todayValue]);
-      const row=await c.env.DB.prepare("SELECT "+columns+" FROM accounting_documents d WHERE d.main_company_slug=? AND d.deleted_at IS NULL AND COALESCE(d.record_scope,'OFFICIAL')='OFFICIAL'").bind(...values,slug).first<Row>();
+      const row=await c.env.DB.prepare("SELECT "+columns+" FROM accounting_documents d WHERE d.main_company_slug=? AND d.deleted_at IS NULL AND COALESCE(d.record_scope,'OFFICIAL')='OFFICIAL' AND "+activeD).bind(...values,slug).first<Row>();
       if(row)keys.forEach((k,i)=>{metrics.all[k]=numberValue(row["a"+i]);metrics.month[k]=numberValue(row["m"+i])});
     }catch(e){console.error("EBELGE_REV3_METRICS_UNAVAILABLE",e instanceof Error?e.message:String(e))}
     try{
       const sql=poolFilter("MISSING_ORIGINAL").sql;
-      const row=await c.env.DB.prepare("SELECT COUNT(*) n,COUNT(CASE WHEN date(COALESCE(d.issue_date,d.created_at)) BETWEEN ? AND ? THEN 1 END) m FROM accounting_documents d WHERE d.main_company_slug=? AND d.deleted_at IS NULL AND COALESCE(d.record_scope,'OFFICIAL')='OFFICIAL' AND ("+sql+")").bind(monthStart,todayValue,slug).first<Row>();
+      const row=await c.env.DB.prepare("SELECT COUNT(*) n,COUNT(CASE WHEN date(d.issue_date) BETWEEN ? AND ? THEN 1 END) m FROM accounting_documents d WHERE d.main_company_slug=? AND d.deleted_at IS NULL AND COALESCE(d.record_scope,'OFFICIAL')='OFFICIAL' AND "+activeD+" AND ("+sql+")").bind(monthStart,todayValue,slug).first<Row>();
       if(row){metrics.all.MISSING_ORIGINAL=numberValue(row.n);metrics.month.MISSING_ORIGINAL=numberValue(row.m)}
     }catch(e){console.error("EBELGE_REV3_FILES_UNAVAILABLE",e instanceof Error?e.message:String(e))}
     try{
       const a=await operatorAccess(c,"GET");
       if(a&&a.tenant===slug&&await operatorReadReady(c)){
         for(const key of ["INCOMING_INVOICE","INCOMING_DISPATCH"]){
-          const row=await c.env.DB.prepare("SELECT COUNT(*) n,COUNT(CASE WHEN date(COALESCE(d.issue_date,d.created_at)) BETWEEN ? AND ? THEN 1 END) m FROM accounting_documents d WHERE d.main_company_slug=? AND d.deleted_at IS NULL AND COALESCE(d.record_scope,'OFFICIAL')='OFFICIAL' AND ("+poolFilter(key).sql+") AND NOT EXISTS(SELECT 1 FROM accounting_document_read_state r WHERE r.main_company_slug=d.main_company_slug AND r.document_id=d.id AND r.user_id=?)").bind(monthStart,todayValue,slug,a.userId).first<Row>();
+          const row=await c.env.DB.prepare("SELECT COUNT(*) n,COUNT(CASE WHEN date(d.issue_date) BETWEEN ? AND ? THEN 1 END) m FROM accounting_documents d WHERE d.main_company_slug=? AND d.deleted_at IS NULL AND COALESCE(d.record_scope,'OFFICIAL')='OFFICIAL' AND "+activeD+" AND ("+poolFilter(key).sql+") AND NOT EXISTS(SELECT 1 FROM accounting_document_read_state r WHERE r.main_company_slug=d.main_company_slug AND r.document_id=d.id AND r.user_id=?)").bind(monthStart,todayValue,slug,a.userId).first<Row>();
           if(row){metrics.all[key+"_UNREAD"]=numberValue(row.n);metrics.month[key+"_UNREAD"]=numberValue(row.m)}
         }
       }
@@ -992,7 +1037,7 @@ export function registerEBelgeCenterRoutes(app:Hono<AppEnv>){
       }
     }catch(e){console.error("EBELGE_REV3_DRAFT_METRICS_UNAVAILABLE",e instanceof Error?e.message:String(e))}
     c.header("Cache-Control","no-store");
-    return c.json({ok:true,data:{mainCompanySlug:slug,today:todayValue,monthStart,previousMonthStart,previousMonthEnd,metrics,summary:{...summary,attention:numberValue(attention?.n),matchingWait:numberValue(matching?.n)},recent:recent.results||[]}});
+    return c.json({ok:true,data:{mainCompanySlug:slug,documentStart:start||null,today:todayValue,monthStart,previousMonthStart,previousMonthEnd,metrics,summary:{...summary,attention:numberValue(attention?.n),matchingWait:numberValue(matching?.n)},recent:recent.results||[]}});
     }catch(e){
       const requestId=c.get("requestId")||crypto.randomUUID();
       console.error(JSON.stringify({code:"EBELGE_DASHBOARD_READ_FAILED",stage,requestId,message:e instanceof Error?e.message:String(e)}));
@@ -1000,6 +1045,8 @@ export function registerEBelgeCenterRoutes(app:Hono<AppEnv>){
     }
   });
   app.get("/api/e-belge/pool",async c=>{const slug=slugOf(c),page=safePageInt(c.req.query("page"),1,1000000),pageSize=safePageInt(c.req.query("pageSize"),50,100),q=text(c.req.query("q")),from=text(c.req.query("from")),to=text(c.req.query("to")),status=upper(c.req.query("status")),direction=upper(c.req.query("direction")),filter=poolFilter(text(c.req.query("filter"))),printStatus=upper(c.req.query("printStatus")),where=["d.main_company_slug=?","d.deleted_at IS NULL",filter.sql],args:any[]=[slug];const family=poolDocumentFamily(c.req.query("documentFamily"));if(!family)return c.json(error("INVALID_DOCUMENT_FAMILY","Belge türü geçersiz."),400);where.push(family.sql);if((from&&!validDate(from))||(to&&!validDate(to))||(from&&to&&from>to))return c.json(error("INVALID_DATE_RANGE","Geçerli bir başlangıç ve bitiş tarihi seçin; bitiş başlangıçtan önce olamaz."),400);if(direction==="INCOMING"||direction==="OUTGOING"){where.push("d.direction=?");args.push(direction)}if(status&&status!=="ALL"){where.push("UPPER(COALESCE(d.status,''))=?");args.push(status)}if(q){where.push("(UPPER(COALESCE(d.document_no,'')) LIKE UPPER(?) OR UPPER(COALESCE(d.party_name,'')) LIKE UPPER(?) OR COALESCE(d.party_tax_no,'') LIKE ?)");args.push(`%${q}%`,`%${q}%`,`%${q}%`)}if(from){where.push(c.req.query("officialOnly")==="true"?"date(COALESCE(d.issue_date,d.created_at))>=?":"COALESCE(d.issue_date,d.created_at)>=?");args.push(from)}if(to){where.push(c.req.query("officialOnly")==="true"?"date(COALESCE(d.issue_date,d.created_at))<=?":"COALESCE(d.issue_date,d.created_at)<=?");args.push(c.req.query("officialOnly")==="true"?to:`${to}T23:59:59`)}
+  const dateScope=documentDateScope(c.req.query("dateScope")),start=await documentStart(c.env.DB,slug);if(!dateScope)return c.json(error("INVALID_DATE_SCOPE","Belge dönemi geçersiz."),400);
+  where.push(documentDateSql("d.issue_date",start,dateScope));
   if(c.req.query("officialOnly")==="true")where.push("COALESCE(d.record_scope,'OFFICIAL')='OFFICIAL'");
   if(upper(c.req.query("readStatus"))==="UNREAD"){
     const a=await operatorAccess(c,"GET");if(!a||a.tenant!==slug)return c.json(error("FORBIDDEN","Firma yetkisi doğrulanamadı."),403);
@@ -1020,7 +1067,8 @@ export function registerEBelgeCenterRoutes(app:Hono<AppEnv>){
   app.get("/api/e-belge/file-inbox",async c=>{
     const a=await operatorAccess(c,"GET");if(!a)return c.json(error("FORBIDDEN","Firma erişimi doğrulanamadı."),403);
     const page=safePageInt(c.req.query("page"),1,1000000),pageSize=50;
-    const state=upper(c.req.query("state"))||"ALL",q=text(c.req.query("q")).slice(0,150);
+    const state=upper(c.req.query("state"))||"ALL",q=text(c.req.query("q")).slice(0,150),scope=upper(c.req.query("scope"))||"ACTIVE";
+    if(!["ACTIVE","ARCHIVE"].includes(scope))return c.json(error("INVALID_FILE_SCOPE","Dosya kapsamı geçersiz."),400);
     if(!["ALL","WAITING","PROCESSING","STAGED","ATTACHED","NEEDS_REVIEW","RETRY"].includes(state))return c.json(error("INVALID_STATE","Dosya durumu geçersiz."),400);
     const meta="CASE WHEN json_valid(a.metadata) THEN a.metadata ELSE '{}' END";
     const status="COALESCE(NULLIF(json_extract("+meta+",'$.accountingImportState'),''),'WAITING')";
@@ -1028,12 +1076,15 @@ export function registerEBelgeCenterRoutes(app:Hono<AppEnv>){
     const rootSql="LOWER(TRIM(REPLACE(COALESCE(b.root_path,''),char(92),'/'),'/'))";
     const base="FROM file_hub_assets a WHERE a.main_company_slug=? AND a.status='AVAILABLE' AND UPPER(a.extension) IN ('XML','PDF','JPG','JPEG','PNG','TIF','TIFF') AND EXISTS(SELECT 1 FROM file_hub_locations l JOIN file_hub_connections c ON c.id=l.storage_connection_id AND c.main_company_slug=l.main_company_slug JOIN file_hub_bindings b ON b.storage_connection_id=c.id AND b.main_company_slug=a.main_company_slug WHERE l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1 AND c.is_active=1 AND b.read_enabled=1 AND ((b.module_code IN ('E_BELGE','EBELGE') AND b.purpose_code='E_DOCUMENT') OR (b.module_code='MUHASEBE' AND b.purpose_code IN ('INVOICE','DELIVERY_NOTE'))) AND ("+rootSql+"='' OR "+pathSql+"="+rootSql+" OR instr("+pathSql+","+rootSql+"||'/')=1) AND instr('/'||"+pathSql+"||'/','/_inceleme/')=0 AND instr('/'||"+pathSql+"||'/','/_durum/')=0 AND instr('/'||"+pathSql+"||'/','/_uygulama/')=0 AND "+pathSql+" NOT LIKE '%.partial-%')";
     const where=[base],args:any[]=[a.tenant];
+    const archiveAsset=driveArchiveAssetSql();
+    if(scope==="ACTIVE")where.push("NOT ("+archiveAsset+")");
+    else where.push(archiveAsset+" AND EXISTS(SELECT 1 FROM file_hub_locations l JOIN file_hub_connections c ON c.id=l.storage_connection_id AND c.main_company_slug=l.main_company_slug JOIN file_hub_bindings b ON b.storage_connection_id=c.id AND b.main_company_slug=l.main_company_slug WHERE l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1 AND c.is_active=1 AND c.provider_type='GOOGLE_DRIVE' AND b.read_enabled=1 AND b.module_code IN ('E_BELGE','EBELGE') AND b.purpose_code='E_DOCUMENT' AND ("+rootSql+"='' OR "+pathSql+"="+rootSql+" OR instr("+pathSql+","+rootSql+"||'/')=1))");
     if(q){where.push("instr(upper(a.file_name),upper(?))>0");args.push(q)}
-    if(state!=="ALL"){where.push(status+"=?");args.push(state)}
+    if(scope==="ACTIVE"&&state!=="ALL"){where.push(status+"=?");args.push(state)}
     try{
       const sql=where.join(" AND "),total=await c.env.DB.prepare("SELECT COUNT(*) n "+sql).bind(...args).first<Row>();
-      const items=await c.env.DB.prepare("SELECT a.id,a.file_name,a.extension,a.size_bytes,a.source_type,a.last_seen_at,"+status+" intake_state,(SELECT d.id FROM file_hub_relations r JOIN accounting_documents d ON d.id=r.entity_id AND d.main_company_slug=r.main_company_slug AND d.deleted_at IS NULL WHERE r.main_company_slug=a.main_company_slug AND r.file_asset_id=a.id AND r.entity_type='DOCUMENT' ORDER BY d.created_at DESC LIMIT 1) document_id "+sql+" ORDER BY a.last_seen_at DESC,a.id LIMIT ? OFFSET ?").bind(...args,pageSize,(page-1)*pageSize).all<Row>();
-      c.header("Cache-Control","no-store");return c.json({ok:true,data:{mainCompanySlug:a.tenant,items:items.results||[],total:numberValue(total?.n),page,pageSize}});
+      const items=await c.env.DB.prepare("SELECT a.id,a.file_name,a.extension,a.size_bytes,a.source_type,a.last_seen_at,"+(scope==="ARCHIVE"?"'ARCHIVE_ONLY'":status)+" intake_state,(SELECT l.relative_path FROM file_hub_locations l JOIN file_hub_connections c ON c.id=l.storage_connection_id AND c.main_company_slug=l.main_company_slug WHERE l.main_company_slug=a.main_company_slug AND l.file_asset_id=a.id AND l.is_available=1 AND c.is_active=1 AND c.provider_type='GOOGLE_DRIVE' ORDER BY l.relative_path LIMIT 1) archive_path,(SELECT d.id FROM file_hub_relations r JOIN accounting_documents d ON d.id=r.entity_id AND d.main_company_slug=r.main_company_slug AND d.deleted_at IS NULL WHERE r.main_company_slug=a.main_company_slug AND r.file_asset_id=a.id AND r.entity_type='DOCUMENT' ORDER BY d.created_at DESC LIMIT 1) document_id "+sql+" ORDER BY a.last_seen_at DESC,a.id LIMIT ? OFFSET ?").bind(...args,pageSize,(page-1)*pageSize).all<Row>();
+      c.header("Cache-Control","no-store");return c.json({ok:true,data:{mainCompanySlug:a.tenant,items:items.results||[],total:numberValue(total?.n),page,pageSize,scope}});
     }catch(e){console.error("EBELGE_FILE_INBOX_READ_FAILED",e instanceof Error?e.message:String(e));return c.json(error("FILE_INBOX_UNAVAILABLE","Dosya Kutusu okunamadı; hiçbir dosya değiştirilmedi."),503)}
   });
   app.get("/api/e-belge/documents/:id",async c=>{const slug=slugOf(c),id=c.req.param("id"),doc=await c.env.DB.prepare(`SELECT * FROM accounting_documents WHERE id=? AND main_company_slug=? AND deleted_at IS NULL LIMIT 1`).bind(id,slug).first<Row>();if(!doc)return c.json(error("NOT_FOUND","Belge bulunamadı."),404);const [lines,issues,relations,files,archive]=await Promise.all([c.env.DB.prepare(`SELECT * FROM accounting_document_lines WHERE main_company_slug=? AND document_id=? ORDER BY line_no`).bind(slug,id).all<Row>(),c.env.DB.prepare(`SELECT * FROM accounting_document_issues WHERE main_company_slug=? AND document_id=? ORDER BY is_resolved,severity DESC,created_at DESC`).bind(slug,id).all<Row>(),c.env.DB.prepare(`SELECT r.*,d.document_no related_document_no,d.document_type related_document_type FROM accounting_document_relations r LEFT JOIN accounting_documents d ON d.id=r.related_document_id AND d.main_company_slug=r.main_company_slug WHERE r.main_company_slug=? AND r.document_id=? ORDER BY r.created_at`).bind(slug,id).all<Row>(),c.env.DB.prepare(`SELECT a.id,a.file_name,a.extension,a.mime_type,a.size_bytes,a.preview_status,a.source_type,r.relation_type FROM file_hub_relations r JOIN file_hub_assets a ON a.id=r.file_asset_id AND a.main_company_slug=r.main_company_slug WHERE r.main_company_slug=? AND r.entity_type='DOCUMENT' AND r.entity_id=? ORDER BY a.created_at`).bind(slug,id).all<Row>(),c.env.DB.prepare(`SELECT * FROM accounting_document_archive_jobs WHERE main_company_slug=? AND document_id=? ORDER BY created_at DESC`).bind(slug,id).all<Row>()]);let physicalOperations:Row[]=[];let physicalStatus="READY";

@@ -85,6 +85,7 @@ test("bekleyen fatura sorgusu yalnız seçili firma, dönem ve fatura tipleri; g
   const c:any={env:{DB:{prepare(sql:string){
     calls++;
     assert.match(sql,/main_company_slug=\?/);
+    if(sql.includes("ISNET_OFFICE_AUTOMATION_V1")){assert.doesNotMatch(sql,/\b(?:INSERT|UPDATE|DELETE)\b/i);return {bind(...args:any[]){assert.deepEqual(args,["ISNET_OFFICE_AUTOMATION_V1:tenant-a","tenant-a"]);return {first:async()=>null}}};}
     assert.match(sql,/status='REVIEW_REQUIRED'/);
     assert.match(sql,/document_type='GELEN_FATURA'/);
     assert.match(sql,/document_type='GIDEN_FATURA'/);
@@ -100,5 +101,12 @@ test("bekleyen fatura sorgusu yalnız seçili firma, dönem ve fatura tipleri; g
   assert.equal(calls,0);
   const p=await readPendingInvoicePreview(c,"tenant-a","2026-11-01","2026-11-30","firm-a");
   assert.equal(p?.count,0);
-  assert.equal(calls,1);
+  assert.equal(calls,2);
+});
+
+test("bekleyen fatura önizlemesi firma başlangıç tarihiyle sınırlanır",async()=>{
+ const seen:string[]=[];const c:any={env:{DB:{prepare(sql:string){seen.push(sql);assert.doesNotMatch(sql,/\b(?:INSERT|UPDATE|DELETE)\b/i);
+ if(sql.includes("ISNET_OFFICE_AUTOMATION_V1"))return {bind(...a:any[]){assert.deepEqual(a,["ISNET_OFFICE_AUTOMATION_V1:tenant-a","tenant-a"]);return {first:async()=>({data:JSON.stringify({startDate:"2026-12-01"})})}}};
+ assert.match(sql,/issue_date>='2026-12-01'/);assert.match(sql,/status='REVIEW_REQUIRED'/);return {bind(...a:any[]){assert.deepEqual(a,["tenant-a","2026-11-01","2026-12-13","",""]);return {all:async()=>({results:[]})}}};}}}};
+ assert.equal((await readPendingInvoicePreview(c,"tenant-a","2026-11-01","2026-12-13"))?.count,0);assert.equal(seen.length,2);
 });

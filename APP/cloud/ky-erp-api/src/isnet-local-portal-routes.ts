@@ -2,6 +2,8 @@ import type { Context, Hono } from "hono";
 import { getAuthenticatedUser } from "./auth-cloud";
 import { accountingAccess, accountingTenantReadAllowed } from "./accounting-access-policy";
 import { ingestProviderEBelgeXml } from "./e-belge-center-cloud";
+import {documentStart,enforceIntakeDay} from "./e-belge-document-period.ts";
+import {parseCanonicalEBelgeUbl} from "./e-belge-ubl.ts";
 import { MAX_ISNET_DOCUMENT_BYTES, verifyIsnetDownloadedFile } from "./isnet-file-validation";
 
 type AppEnv = { Bindings: Cloudflare.Env; Variables: { requestId: string } };
@@ -126,6 +128,7 @@ export function registerIsnetLocalPortalRoutes(app: Hono<AppEnv>) {
       catch {return c.json(failure("ISNET_LOCAL_PDF_VALIDATION_FAILED","Portal PDF yerine farklı içerik döndürdü. XML korunarak yeniden denenebilir."),422);}
     }
 
+    try{const parsed=parseCanonicalEBelgeUbl(xmlText,info.direction);enforceIntakeDay(await documentStart(c.env.DB,slug),parsed.issueDate,parsed.rawMetadata?.ublVerified===true)}catch(e:any){return c.json(failure(["DOCUMENT_BEFORE_START","DOCUMENT_DATE_REVIEW"].includes(e?.code)?e.code:"DOCUMENT_DATE_REVIEW","Belge tarihi firma başlangıcıyla doğrulanamadı; otomatik aktarım yapılmadı."),409)}
     const safeId=sourceId, safeSlug=slug.toLowerCase();
     const providerDocumentId=sourceKey+":"+safeId;
     const folder=safeSlug+"/isnet/"+info.direction+"/"+info.kind+"/"+sourceKey+"-"+safeId;

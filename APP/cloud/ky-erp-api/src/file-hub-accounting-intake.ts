@@ -2,6 +2,7 @@
 // Intake is strictly read-only for original Drive/OneDrive files.
 // A signed, tenant-scoped E_BELGE or MUHASEBE binding is mandatory.
 import { ingestIndexedFileHubEBelge } from "./e-belge-center-cloud.ts";
+import { driveArchiveAssetSql } from "./e-belge-document-period.ts";
 
 type Row=Record<string,any>;
 const txt=(v:unknown)=>v==null?"":String(v).trim();
@@ -23,6 +24,7 @@ WITH linked_xml_paths AS MATERIALIZED (
  JOIN file_hub_bindings b ON b.storage_connection_id=c.id
    AND b.main_company_slug=a.main_company_slug
  WHERE a.status='AVAILABLE' AND c.is_active=1 AND c.sync_mode='CLOUD_API'
+   AND NOT (${driveArchiveAssetSql()})
    AND c.provider_type IN ('GOOGLE_DRIVE','ONEDRIVE','SHAREPOINT')
    AND UPPER(a.extension) IN ('XML','PDF')
    -- _INCELEME contains competing PDFs, _DURUM/ _UYGULAMA contain
@@ -97,8 +99,8 @@ export async function runFileHubAccountingDocumentIntake(env:Cloudflare.Env){
       result.staged++;
     }catch(err:any){
       const code=txt(err?.code)||"IMPORT_FAILED";
-      const permanent=["PDF_EXTRACTION_NOT_READY","DOCUMENT_BINDING_MISSING",
-        "DOCUMENT_FORMAT_UNSUPPORTED","UBL_TR_NOT_RECOGNIZED","DOCUMENT_QUANTITY_INVALID"].includes(code);
+      const permanent=["DOCUMENT_ARCHIVE_ONLY","DOCUMENT_DATE_REVIEW","DOCUMENT_BEFORE_START","PDF_EXTRACTION_NOT_READY","DOCUMENT_BINDING_MISSING",
+        "DOCUMENT_FORMAT_UNSUPPORTED","UBL_TR_NOT_RECOGNIZED","DOCUMENT_QUANTITY_INVALID","UBL_TR_REQUIRED_FIELDS_MISSING"].includes(code);
       const state=permanent||attempts>=3?"NEEDS_REVIEW":"RETRY";
       const retryAt=new Date(Date.now()+15*60*1000).toISOString();
       await update(env.DB,slug,id,state,attempts,{code});

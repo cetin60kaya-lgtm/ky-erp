@@ -248,6 +248,7 @@ export function parseCanonicalEBelgeUbl(xml: string, directionInput: string): Ro
   if (!documentNo || !/^\d{4}-\d{2}-\d{2}$/.test(issueDate) || !lines.length) {
     throw Object.assign(new Error("UBL-TR belge numarası, tarihi veya kalemleri eksik; belge kaydı oluşturulmadı."), {
       code: "UBL_TR_REQUIRED_FIELDS_MISSING",
+      reviewReasons: [...(!documentNo?["DOCUMENT_NUMBER_MISMATCH"]:[]), ...(!/^\d{4}-\d{2}-\d{2}$/.test(issueDate)?["ISSUE_DATE_MISMATCH"]:[]), ...(!lines.length?["LINES_MISSING"]:[])],
     });
   }
   // Incomplete counterparty identities remain review-only; official XML

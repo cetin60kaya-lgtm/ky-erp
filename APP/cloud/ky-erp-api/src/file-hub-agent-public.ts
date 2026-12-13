@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { isDriveArchiveAsset } from "./e-belge-document-period.ts";
 import {isDesignPreviewPath} from "./desen-drive-ready-preview.ts";
 import type { Context, Hono } from "hono";
 import { syncFileHubDesignModel } from "./file-hub-design-sync";
@@ -45,6 +46,7 @@ async function autoLink(c:Context<AppEnv>,slug:string,connectionId:string,fileAs
   // Never turn İşNet internal QA, state or competing PDF revisions into
   // canonical financial documents. They remain in Drive for protected review.
   const internalParts=normPath(relativePath).split("/");
+  if((moduleCode==="ISNET"||moduleCode==="E_BELGE"||moduleCode==="EBELGE"||(moduleCode==="MUHASEBE"&&["INVOICE","DELIVERY_NOTE","E_DOCUMENT"].includes(purposeCode)))&&await isDriveArchiveAsset(c.env.DB,slug,fileAssetId))return null;
   if(["ISNET","E_BELGE","EBELGE"].includes(moduleCode) &&
      internalParts.some(part=>["_inceleme","_durum","_uygulama"].includes(part)))return null;
 

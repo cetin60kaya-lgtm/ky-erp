@@ -723,6 +723,7 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
     mainCompanySlug,filter:effectiveFilter,direction,q:query,from,to,status:statusFilter,page,pageSize:50,sortBy,sortDirection,
     ...(operations?{documentFamily}:{}),
     ...(officialOnly?{officialOnly:true}:{}),
+    ...(view==="archive"?{dateScope:"ARCHIVE"}:{}),
     ...(view.startsWith("unread-")?{readStatus:"UNREAD"}:{}),
     ...((incomingPrintView||(view==="archive"&&archiveType==="INCOMING_INVOICE"))&&onlyPrintPending?{printStatus:"PENDING"}:{})
   }),[mainCompanySlug,direction,effectiveFilter,from,onlyPrintPending,page,query,to,view,statusFilter,sortBy,sortDirection,archiveType,officialOnly,operations,documentFamily,incomingPrintView]);
