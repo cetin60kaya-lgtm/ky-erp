@@ -6,7 +6,7 @@ import {selections} from "./e-belge-adapter-company-routes";
 import {accountingAccess,accountingTenantReadAllowed,accountingTenantCandidates} from "./accounting-access-policy";
 import {authorizeOfficeDevice,heartbeatOfficeDevice,officeRegistry,officeStatus,officeLeaseKey,OFFICE_LEASE_SCOPE,type OfficeFence} from "./isnet-office-coordinator.ts";
 import {getOfficeArchiveJob,queueOfficeArchiveJob,queueOfficeArchiveRecovery,officeArchiveTick,maybeQueueOfficeAutoArchive,acceptOfficeArchiveDocument,OFFICE_ARCHIVE_MAX_BYTES} from "./isnet-office-archive-jobs.ts";
-import {getOfficeIntakeJob,isOfficeIntakeTask,officeIntakeTick,maybeQueueOfficeDirectIntake,acceptOfficeIntakeDocument} from "./isnet-office-intake-jobs.ts";
+import {continueIntakeTail,getOfficeIntakeJob,isOfficeIntakeTask,officeIntakeTick,maybeQueueOfficeDirectIntake,acceptOfficeIntakeDocument} from "./isnet-office-intake-jobs.ts";
 import {ingestVerifiedOfficeEBelge} from "./e-belge-center-cloud.ts";
 import {canResumeNewPeriod,getOfficeReadJob,getOfficeReadDifference,authorizeOfficeReadIntake,queueOfficeReadJob,officeReadTick,getOfficeAutomation,saveOfficeAutomation,maybeQueueOfficeScheduledRead,OFFICE_AUTOMATION_POLICY} from "./isnet-office-read-jobs.ts";
 import {LIVE_ENDPOINTS,LIVE_NOT_BEFORE,normalizeLiveProbe} from "./isnet-live-contract.ts";
@@ -330,6 +330,13 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
    const intake=await getOfficeIntakeJob(c.env.DB,tenant);if(intake&&["QUEUED","RUNNING"].includes(intake.state))return c.json(error("INTAKE_JOB_ALREADY_RUNNING"),409);
    const previous=await getOfficeArchiveJob(c.env.DB,tenant);if(previous&&["QUEUED","RUNNING"].includes(previous.state))return c.json(error("ARCHIVE_JOB_ALREADY_RUNNING"),409);
    const current=await getOfficeReadJob(c.env.DB,tenant);if(current?.state==="COMPLETE"&&current.autoArchiveState==="WAITING"&&Date.now()-current.updatedAt<30*60*1000)return c.json(error("ARCHIVE_JOB_ALREADY_RUNNING"),409);
+   if(body?.action==="CONTINUE_INTAKE_TAIL"){
+    if(!accountingAccess(user,"POST","/api/isnet/office/archive-job")||body.confirm!==true)return c.json(error("FORBIDDEN"),403);
+    try{
+     const job=await continueIntakeTail(c.env.DB,tenant,body.jobId,body.cursor);
+     return c.json({ok:true,data:{mainCompanySlug:tenant,job}},202);
+    }catch{return c.json(error("INTAKE_TAIL_NOT_READY"),409)}
+   }
    if(body?.action==="APPROVE_DIFFERENCE"){
     if(!accountingAccess(user,"POST","/api/isnet/office/archive-job")||body.confirm!==true)return c.json(error("FORBIDDEN"),403);
     try{const job=await authorizeOfficeReadIntake(c.env.DB,tenant,body.jobId,body.fingerprint);return c.json({ok:true,data:{mainCompanySlug:tenant,job}},202)}catch(e){const code=(e as Error).message;return c.json(error(["READ_MANIFEST_REQUIRED","READ_DIFFERENCE_CHANGED","NO_MISSING_DOCUMENTS","READ_JOB_ALREADY_RUNNING","DATE_BEFORE_SYSTEM_START"].includes(code)?code:"OFFICE_READ_UNAVAILABLE"),409)}

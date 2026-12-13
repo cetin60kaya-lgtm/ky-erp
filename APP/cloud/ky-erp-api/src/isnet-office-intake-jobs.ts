@@ -6,10 +6,11 @@ import {validateOfficeArchiveXml,OFFICE_ARCHIVE_MAX_BYTES} from "./isnet-office-
 import {verifyIsnetDownloadedFile} from "./isnet-file-validation.ts";
 import {safeOfficeXmlReviewReasons,isOfficeXmlReviewCode} from "./isnet-intake-xml-diagnostic.ts";
 import {officePdfPendingCode,type OfficePdfPendingCode} from "./isnet-office-intake-pdf.ts";
+import {NO_ACTIVE_RECOVERY_SQL,noActiveRecoveryArgs} from "./isnet-recovery-intent.ts";
 type DB=Cloudflare.Env["DB"];
 type Entry={source:Source;ettn:string};
 type Identity=ReturnType<typeof validateOfficeArchiveXml>;
-type Job={id:string;queryId:string;from:string;to:string;taxHash:string;entries:Entry[];cursor:number;state:"QUEUED"|"RUNNING"|"COMPLETE"|"REVIEW_REQUIRED";expiresAt:number;updatedAt:number;registered:number;existing:number;pdf:number;pdfPending:number;pdfMatched?:number;pdfReadbackOnly?:number;pdfPendingCodes?:Record<string,number>;failed:number;error?:string;failureCodes:Record<string,number>;documentReviews?:{source:Source;ettn:string;code:string;reasons:string[]}[];heldXmlReviews?:{source:Source;ettn:string;code:string;reasons:string[]}[];lastFailure?:{code:string;count:number};haltReason?:string;claim?:{id:string;at:number};canary?:boolean;manifestTotal?:number};
+type Job={id:string;queryId:string;from:string;to:string;taxHash:string;entries:Entry[];cursor:number;state:"QUEUED"|"RUNNING"|"COMPLETE"|"REVIEW_REQUIRED";expiresAt:number;updatedAt:number;registered:number;existing:number;pdf:number;pdfPending:number;pdfMatched?:number;pdfReadbackOnly?:number;pdfPendingCodes?:Record<string,number>;failed:number;error?:string;failureCodes:Record<string,number>;documentReviews?:{source:Source;ettn:string;code:string;reasons:string[]}[];heldXmlReviews?:{source:Source;ettn:string;code:string;reasons:string[]}[];lastFailure?:{code:string;count:number};haltReason?:string;claim?:{id:string;at:number};canary?:boolean;continueAfterPartial?:number;manifestTotal?:number};
 type Saved={raw:string;job:Job};
 type Ingest=(input:{entry:Entry;identity:Identity;xml:ArrayBuffer;pdf:ArrayBuffer|null;pdfInputIssue?:OfficePdfPendingCode})=>Promise<{existing:boolean;pdf:boolean;pdfReviewCode?:OfficePdfPendingCode;pdfVerification?:"PROVIDER_MATCH"|"READBACK_ONLY"}>;
 const SCOPE="ISNET_OFFICE_INTAKE_V1",TTL=3*60*60*1000,CLAIM_TTL=5*60*1000;
@@ -19,7 +20,31 @@ const active=(j:Job,now:number)=>["QUEUED","RUNNING"].includes(j.state)&&j.expir
 export function officeIntakeAutoPaused(j:Pick<Job,"state"|"haltReason"|"failed"|"registered"|"existing"|"entries">|null){
  return Boolean(j&&j.state==="REVIEW_REQUIRED"&&(j.haltReason||(j.entries.length>=3&&j.failed===j.entries.length&&j.registered+j.existing===0)));
 }
-function view(j:Job|null,now=Date.now()){return j?{id:j.id,queryId:j.queryId,from:j.from,to:j.to,state:["QUEUED","RUNNING"].includes(j.state)&&j.expiresAt<=now?"EXPIRED":j.state,total:j.entries.length,canary:j.canary===true,manifestTotal:j.manifestTotal??j.entries.length,processed:j.cursor,remaining:j.entries.length-j.cursor,haltReason:j.haltReason||null,autoPaused:officeIntakeAutoPaused(j),claimPending:!!j.claim,preflightVerified:j.registered+j.existing>0,registered:j.registered,existing:j.existing,pdf:j.pdf,pdfPending:j.pdfPending,pdfMatched:j.pdfMatched??0,pdfReadbackOnly:j.pdfReadbackOnly??0,pdfPendingCodes:j.pdfPendingCodes||{},failed:j.failed,error:j.error||null,failureCodes:j.failureCodes,documentReviews:j.documentReviews||[],heldXmlReviews:j.heldXmlReviews||[],updatedAt:j.updatedAt}:null}
+export function partialTailReady(j:Job,now:number){
+ const previous=j.entries[j.cursor-1];
+ const review=j.documentReviews?.at(-1);
+ return j.state==="REVIEW_REQUIRED"&&!j.claim&&!j.canary&&j.haltReason==="INTAKE_PARTIAL_REVIEW"&&
+  j.expiresAt>now&&now>=j.updatedAt&&j.cursor<j.entries.length&&j.cursor===j.registered+j.existing+j.failed&&
+  j.registered+j.existing>0&&j.failed===1&&j.documentReviews?.length===1&&review?.code===j.haltReason&&
+  previous?.ettn===review.ettn&&previous.source===review.source&&!j.continueAfterPartial&&
+  new Set(j.entries.map(e=>e.ettn.toLowerCase())).size===j.entries.length;
+}
+// Only advance the original cursor. Never retry, modify or clear the pending document.
+export async function continueIntakeTail(db:DB,tenant:string,id:unknown,cursor:unknown,now=Date.now()){
+ const s=await stored(db,tenant);
+ if(!s||s.job.id!==id||s.job.cursor!==cursor||!partialTailReady(s.job,now))throw Error("TAIL_NOT_READY");
+ const j=s.job;
+ await assertOfficeStartBoundary(db,tenant,j.from);
+ await officeReadCompanyTax(db,tenant,j.taxHash);
+ j.continueAfterPartial=j.cursor;
+ j.state="QUEUED";delete j.haltReason;j.updatedAt=now;
+ const idle="NOT EXISTS(SELECT 1 FROM json_store other WHERE other.main_company_slug=? AND other.scope IN ('ISNET_OFFICE_READ_V1','ISNET_OFFICE_ARCHIVE_V1') AND (json_extract(other.data,'$.state') IN ('QUEUED','RUNNING') OR json_extract(other.data,'$.autoArchiveState')='WAITING' OR json_extract(other.data,'$.claim.id') IS NOT NULL))";
+ const result=await db.prepare("UPDATE json_store SET data=?,updated_at=? WHERE id=? AND scope=? AND main_company_slug=? AND data=? AND "+NO_ACTIVE_RECOVERY_SQL+" AND "+idle)
+ .bind(JSON.stringify(j),new Date(now).toISOString(),key(tenant),SCOPE,tenant,s.raw,...noActiveRecoveryArgs(tenant,now),tenant).run();
+ if(Number(result.meta.changes)!==1)throw Error("TAIL_CHANGED");
+ return view(j,now);
+}
+function view(j:Job|null,now=Date.now()){return j?{canContinueTail:partialTailReady(j,now),id:j.id,queryId:j.queryId,from:j.from,to:j.to,state:["QUEUED","RUNNING"].includes(j.state)&&j.expiresAt<=now?"EXPIRED":j.state,total:j.entries.length,canary:j.canary===true,manifestTotal:j.manifestTotal??j.entries.length,processed:j.cursor,remaining:j.entries.length-j.cursor,haltReason:j.haltReason||null,autoPaused:officeIntakeAutoPaused(j),claimPending:!!j.claim,preflightVerified:j.registered+j.existing>0,registered:j.registered,existing:j.existing,pdf:j.pdf,pdfPending:j.pdfPending,pdfMatched:j.pdfMatched??0,pdfReadbackOnly:j.pdfReadbackOnly??0,pdfPendingCodes:j.pdfPendingCodes||{},failed:j.failed,error:j.error||null,failureCodes:j.failureCodes,documentReviews:j.documentReviews||[],heldXmlReviews:j.heldXmlReviews||[],updatedAt:j.updatedAt}:null}
 async function stored(db:DB,tenant:string):Promise<Saved|null>{const row=await db.prepare("SELECT data FROM json_store WHERE id=? AND scope=? AND main_company_slug=?").bind(key(tenant),SCOPE,tenant).first<{data:string}>();return row?{raw:row.data,job:JSON.parse(row.data) as Job}:null}
 export async function getOfficeIntakeJob(db:DB,tenant:string,now=Date.now()){return view((await stored(db,tenant))?.job||null,now)}
 export async function isOfficeIntakeTask(db:DB,tenant:string,jobId:unknown){return typeof jobId==="string"&&(await stored(db,tenant))?.job.id===jobId}

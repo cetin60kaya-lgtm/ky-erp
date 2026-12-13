@@ -243,6 +243,16 @@ function OfficeWorkspace({slug,openModule,quick=false,disabled=false,onVerifiedR
    setDifference(result.difference)
   }catch(e){if(epoch===differenceEpoch.current){setDifference(null);setDifferenceError(e.message||"Fark dökümü okunamadı.")}}finally{if(epoch===differenceEpoch.current)setDifferenceBusy(false)}
  }
+ async function continueTail(){
+  if(disabled||!loaded||busy||active||started.current||!intake?.canContinueTail)return;
+  if(!window.confirm("Kısmi kayıt incelemede kalacak. Aynı makbuzda yalnız denenmemiş "+intake.remaining+" belgeye devam edilsin mi?"))return;
+  const token=life.current;started.current=true;version.current++;setBusy(true);setError("");
+  try{
+   const r=await apiPost("/isnet/office/read-job",{mainCompanySlug:slug,action:"CONTINUE_INTAKE_TAIL",jobId:intake.id,cursor:intake.processed,confirm:true},{timeoutMs:15000});
+   if(token?.live)setIntake(unwrap(slug,r));
+  }catch{if(token?.live){setLoaded(false);setError("Devam durumu doğrulanamadı. Makbuzu yenileyin.")}}
+  finally{started.current=false;if(token?.live)setBusy(false)}
+ }
  async function approveDifference(){
   if(!reportMatches||!difference?.fresh||difference.jobId!==job?.id||job.autoArchive||!difference.counts.candidates||busy||active||started.current)return;
   if(!window.confirm("Bu fark dökümündeki "+difference.counts.candidates+" adayın doğrulanmış XML/PDF alımı başlasın mı? Çelişkiler incelemede kalır. Drive yazımı, muhasebe onayı ve resmî gönderim yok."))return;
@@ -275,6 +285,8 @@ function OfficeWorkspace({slug,openModule,quick=false,disabled=false,onVerifiedR
    {intake&&intake.queryId===job?.id&&<small>{intake.registered} yeni · {intake.existing} mevcut · {intake.failed} kontrol · {intake.pdfPending} PDF bekliyor</small>}
    {intake?.autoPaused&&<small>Otomatik aktarım duraklatıldı. Ortak hata: {intake.haltReason||intake.error||"İnceleme gerekli"}</small>}
    {intake?.failed>0&&<details><summary>Hata nedenleri</summary>{intakeFailures.length?intakeFailures.map(([code,n])=><small key={code}>{n} belge · {code} · {intakeFailureLabels[code]||"Teknik inceleme gerekli."}</small>):<small>Hata nedenleri okunamadı.</small>}</details>}
+   {intake?.id&&<p>ERP aktarım makbuzu · {intake.id}</p>}
+   {intake?.canContinueTail&&<button type="button" disabled={disabled||!loaded||active||busy} onClick={()=>void continueTail()}>Yalnız denenmemiş belgelere devam et ({intake.remaining})</button>}
    {differenceControl}{error&&<small role="alert">{error}</small>}{pollError&&<small role="alert">{pollError}</small>}
   </div>
  </div>;
