@@ -4,7 +4,7 @@ import type {Context,Hono} from "hono";
 import {getAuthenticatedUser} from "./auth-cloud";
 import {accountingTenantCandidates,accountingTenantReadAllowed} from "./accounting-access-policy";
 import {model360PublicIdentity} from "./model-360-identity-core.ts";
-import {JOB_SCOPE,SOURCE_SQL,sourceOptions,printJobFields,printJobId,selectJobEvidence,prepareJobRevision,revisionStatus,revisionInsertArgs,INSERT_REVISION_SQL,persistedJobRevision,LATEST_TYPES_SQL,parse,jobTypesByModel,type Row} from "./desen-print-jobs-core.ts";
+import {JOB_SCOPE,SOURCE_SQL,sourceOptions,printJobFields,printJobId,selectJobEvidence,prepareJobRevision,revisionStatus,allowedEvidence,revisionInsertArgs,INSERT_REVISION_SQL,persistedJobRevision,LATEST_TYPES_SQL,parse,jobTypesByModel,type Row} from "./desen-print-jobs-core.ts";
 type Env={Bindings:Cloudflare.Env;Variables:{requestId:string}};
 const t=(v:unknown)=>String(v??"").trim();
 const grant=(v:unknown)=>v===true||v===1||v==="1";
@@ -32,7 +32,7 @@ function publicProof(p:Row){
  return {relationId:p.relationId,assetId:p.assetId,fileName:p.fileName,role:p.role,extension:p.extension,mime:p.mime,sha256:p.sha256,isDtf:p.isDtf,confirmedPrintType:p.confirmedPrintType,modifiedAt:p.modifiedAt,previewUrl:"/api/file-hub/files/"+encodeURIComponent(p.assetId)+"/preview"};
 }
 function publicRevision(r:Row,options:Row[]){
- const evidence=(r.evidence||[]).map((e:Row)=>({...publicProof(e),kind:e.kind,current:options.some(p=>p.relationId===e.relationId&&p.assetId===e.assetId&&p.sha256===e.sha256&&p.modifiedAt===e.modifiedAt&&p.locationId===e.locationId&&p.connectionId===e.connectionId&&p.providerFileId===e.providerFileId&&p.role===e.role)}));
+ const evidence=(r.evidence||[]).map((e:Row)=>({...publicProof(e),kind:e.kind,current:options.some(p=>allowedEvidence(r.fields.type,e.kind,p)&&p.relationId===e.relationId&&p.assetId===e.assetId&&p.sha256===e.sha256&&p.modifiedAt===e.modifiedAt&&p.locationId===e.locationId&&p.connectionId===e.connectionId&&p.providerFileId===e.providerFileId&&p.role===e.role)}));
  return {...r,evidence,status:revisionStatus(r,options)};
 }
 async function pantoneReceipts(c:Context<Env>,slug:string,modelId:string){

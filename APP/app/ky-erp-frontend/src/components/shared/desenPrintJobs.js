@@ -9,6 +9,7 @@ export function latestJobs(revisions){
 }
 export function jobOptionAllowed(type,kind,p){
  const role=p.role,ext=p.extension,dtf=p.isDtf===true;
+ if(!["EMP","DTF"].includes(type)||(p.confirmedPrintType&&p.confirmedPrintType!==type))return false;
  if(kind==="JPEG")return ["JPG","JPEG"].includes(ext)&&(type==="DTF"?role==="DTF_IMAGE"&&dtf:!dtf&&["MODEL_IMAGE","REVISION_IMAGE"].includes(role));
  if(kind==="PANTONE_SHEET")return ["PDF","JPG","JPEG","PNG","PSD","PSB"].includes(ext)&&!["DTF_IMAGE","RIP_PDF","MODEL_IMAGE","REVISION_IMAGE"].includes(role)&&(type==="DTF"?dtf:!dtf);
  if(type==="DTF"&&kind==="LAYOUT")return ["PLACEMENT","PLACEMENT_PDF","PLACEMENT_IMAGE","PLACEMENT_FILE"].includes(role)&&["PDF","JPG","JPEG","PNG","WEBP"].includes(ext)&&p.confirmedPrintType!=="EMP";

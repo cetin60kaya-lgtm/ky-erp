@@ -31,6 +31,7 @@ export function sourceOptions(rows:Row[]){
 }
 export function allowedEvidence(type:string,kind:string,p:Row){
  const role=p.role,ext=p.extension,dtf=p.isDtf===true;
+ if(!["EMP","DTF"].includes(type)||(p.confirmedPrintType&&p.confirmedPrintType!==type))return false;
  if(kind==="JPEG")return ext==="JPG"||ext==="JPEG"?type==="DTF"?role==="DTF_IMAGE"&&dtf:!dtf&&["MODEL_IMAGE","REVISION_IMAGE"].includes(role):false;
  if(kind==="PANTONE_SHEET")return ["PDF","JPG","JPEG","PNG","PSD","PSB"].includes(ext)&&!["DTF_IMAGE","RIP_PDF","MODEL_IMAGE","REVISION_IMAGE"].includes(role)&&(type==="DTF"?dtf:!dtf);
  if(type==="DTF"){
@@ -89,7 +90,7 @@ export function prepareJobRevision(fields:Row,evidence:Row[],input:Row,actor:str
 }
 export function revisionStatus(revision:Row,options:Row[]){
  if(revision.withdrawn===true)return "WITHDRAWN";
- const current=(revision.evidence||[]).every((e:Row)=>options.some(p=>p.relationId===e.relationId&&p.assetId===e.assetId&&p.sha256===e.sha256&&p.locationId===e.locationId&&p.providerFileId===e.providerFileId&&p.modifiedAt===e.modifiedAt&&p.connectionId===e.connectionId&&p.role===e.role));
+ const current=(revision.evidence||[]).every((e:Row)=>options.some(p=>allowedEvidence(revision.fields.type,e.kind,p)&&p.relationId===e.relationId&&p.assetId===e.assetId&&p.sha256===e.sha256&&p.locationId===e.locationId&&p.providerFileId===e.providerFileId&&p.modifiedAt===e.modifiedAt&&p.connectionId===e.connectionId&&p.role===e.role));
  if(!current)return "SOURCE_CHANGED_REVIEW";
  const has=(kind:string)=>revision.evidence?.some((e:Row)=>e.kind===kind);
  if(revision.printRecord)return "PRINT_OPERATOR_REPORTED";
