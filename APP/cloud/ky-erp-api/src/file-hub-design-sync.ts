@@ -1,4 +1,5 @@
 // @ts-nocheck
+import {isDesignPreviewPath} from "./desen-drive-ready-preview.ts";
 import {hasDtfImageSuffix,dtfImageNameCandidate} from "./desen-dtf-image-hint.ts";
 import {isDesignCover,technicalPreviewName,selectDesignCover} from "./desen-cover-policy.ts";
 import type { Context } from "hono";
@@ -181,7 +182,7 @@ export async function syncFileHubDesignModel(c: Context<AppEnv>, input: Row) {
   if (!slug || !modelName || !fileAssetId) return null;
   // The generic cover sync cannot turn a DTF hint into an EMP cover or a second model.
   if(purposeCode==="MODEL_IMAGE"&&hasDtfImageSuffix(input.fileName))return null;
-  if(purposeCode==="MODEL_IMAGE"&&(!["JPG","JPEG","PNG","WEBP"].includes(extension)||technicalPreviewName(input.fileName)||technicalPreviewName(modelName)))return null;
+  if(purposeCode==="MODEL_IMAGE"&&(!["JPG","JPEG","PNG","WEBP"].includes(extension)||isDesignPreviewPath(input.relativePath)||technicalPreviewName(input.fileName)||technicalPreviewName(modelName)||/\.(?:psd|psb|tif|tiff)$/i.test(text(input.originalFileName||input.derivedFromFileName))))return null;
 
   const explicitId=text(input.canonicalModelId);
   const dtfImage=purposeCode==="DTF_IMAGE";

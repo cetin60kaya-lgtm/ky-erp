@@ -5,7 +5,7 @@ const rgb=/\.(?:jpe?g|png|webp)$/i;
 const normalize=(v:unknown)=>text(v).normalize("NFKD").replace(/[\u0300-\u036f]/g,"").replace(/[ıİ]/g,"I").toUpperCase();
 export function technicalPreviewName(value:unknown){
  const name=normalize(value).replace(/\.[^.]+$/,"").replace(/[^A-Z0-9]+/g," ").trim();
- return /(?:^| )(?:[KB](?: [KB])? BOY|[KB]BOY|KUCUK BOY|BUYUK BOY|KALIP|YERLESIM|PSD|PSB|RIP|KANAL|SEPARATION|SPOT|PANTONE ONIZLEME)(?: |$)/.test(name);
+ return /(?:^| )(?:[KB](?: [KB])? BOY|[KB]BOY|KUCUK BOY|BUYUK BOY|KALIP|YERLESIM|PSD|PSB|RIP|KANAL|SEPARATION|SPOT|PANTONE ONIZLEME|MODEL ?360 (?:ONIZLEME|PREVIEW))(?: |$)/.test(name);
 }
 export function isDesignCover(file:Row|null|undefined){
  if(!file||file.role!=="MODEL_IMAGE"||file.isDtf===true)return false;

@@ -10,6 +10,8 @@ import { archiveFileToCloudConnection, readFileHubAssetForMail,readReadyDesignDr
 import { syncFileHubDesignModel } from "./file-hub-design-sync";
 import { DESIGN_REVISION_ROLES, revisionInfo, revisionRole, mutateDesignRevision } from "./desen-model-file-revisions";
 import { technicalPreviewName } from "./desen-cover-policy";
+import {hasDtfImageSuffix} from "./desen-dtf-image-hint.ts";
+import {PLACEMENT_READ_ROLES,PLACEMENT_READ_SQL,placementReadProof,verifyPlacementRead} from "./desen-placement-read-proof.ts";
 import { verifiedDesignImageSignature } from "./desen-source-health-core.ts";
 import { viewerPsdProof } from "./file-hub-psd-proof.ts";
 import { readyDrivePreview } from "./desen-drive-ready-preview.ts";
@@ -186,7 +188,7 @@ async function upload(c:Context<AppEnv>,id:string){
   if(!modelName)throw Object.assign(new Error("Model adı boş."),{code:"MODEL_NAME_REQUIRED",status:422});
   const buffer=await file.arrayBuffer(),sha=await digest(buffer);
   const bytes=new Uint8Array(buffer);
-  if(role==="MODEL_IMAGE"&&(technicalPreviewName(file.name)||file.size>8*1024*1024||!verifiedDesignImageSignature(bytes,mime(picked.ext))))throw Object.assign(Error("Gerçek model JPEG/PNG/WebP görseli (en fazla 8 MB) gerekli."),{code:"MODEL_IMAGE_INVALID",status:422});
+  if(role==="MODEL_IMAGE"&&(hasDtfImageSuffix(file.name)||technicalPreviewName(file.name)||file.size>8*1024*1024||!verifiedDesignImageSignature(bytes,mime(picked.ext))))throw Object.assign(Error("Gerçek model JPEG/PNG/WebP görseli (en fazla 8 MB) gerekli."),{code:"MODEL_IMAGE_INVALID",status:422});
   if(role==="PLACEMENT"&&(picked.ext==="PDF"?new TextDecoder().decode(bytes.slice(0,5))!=="%PDF-":file.size>8*1024*1024||!verifiedDesignImageSignature(bytes,mime(picked.ext))))throw Object.assign(Error("Geçerli PDF veya JPEG/PNG/WebP yerleşim görseli (görsel en fazla 8 MB) gerekli."),{code:"PLACEMENT_FILE_INVALID",status:422});
   const revisionOf=text(form.get("revisionOf"));let revisionParent=null;
   if(revisionOf){const admin=["SUPER_ADMIN","COMPANY_ADMIN","ADMIN","OWNER","COMPANY_OWNER"].includes(upper(user.role));if(!admin&&!(Array.isArray(user.permissions)?user.permissions:[]).some(p=>upper(p.moduleKey||p.module_key)==="DESEN"&&(p.canUpdate===true||Number(p.can_update||0)===1)))throw Object.assign(Error("Desen düzenleme yetkisi gerekli."),{code:"DESEN_EDIT_FORBIDDEN",status:403});if(!DESIGN_REVISION_ROLES.includes(role)||assignments.some(a=>a.modelId!==id))throw Object.assign(Error("Revizyon tek model ve teknik dosya olmalıdır."),{code:"REVISION_SCOPE_CONFLICT",status:422});revisionParent=await c.env.DB.prepare("SELECT id,relation_type,metadata,updated_at FROM file_hub_relations WHERE main_company_slug=? AND entity_type='MODEL' AND entity_id=? AND id=?").bind(slug,id,revisionOf).first();if(!revisionParent||revisionRole(revisionParent.relation_type)!==role||parseRelationMetadata(revisionParent.metadata).designRevision?.state==="DETACHED"||text(form.get("revisionParentUpdatedAt"))!==text(revisionParent.updated_at))throw Object.assign(Error("Önceki dosya değişti. Yenileyin."),{code:"REVISION_STALE",status:409});}
@@ -452,7 +454,7 @@ export function registerModelFileTransferRoutes(app:Hono<AppEnv>){
       }
       if(!linked||parseRelationMetadata(linked.metadata).designRevision?.state==="DETACHED"||(allowed!==null&&!allowed.includes(upper(linked.relation_type))))
         throw Object.assign(new Error("Dosya bu modelde yetkinizle erişilebilir değil."),{code:"FILE_FORBIDDEN",status:404});
-      const asset=await c.env.DB.prepare("SELECT extension,file_name FROM file_hub_assets WHERE main_company_slug=? AND id=? AND status='AVAILABLE'").bind(slug,assetId).first();
+      const asset=await c.env.DB.prepare("SELECT extension,file_name,source_type FROM file_hub_assets WHERE main_company_slug=? AND id=? AND status='AVAILABLE'").bind(slug,assetId).first();
       if(!asset)throw Object.assign(Error("Dosya bulunamadı."),{status:404,code:"FILE_NOT_FOUND"});
       if(["PSD","PSB"].includes(upper(asset.extension))){
         const sources=(await c.env.DB.prepare("SELECT a.id asset_id,a.main_company_slug,a.extension,a.file_name,a.size_bytes,a.metadata asset_metadata,a.preview_status,a.preview_storage_key,l.provider_file_id,l.storage_connection_id,l.provider_modified_at,l.relative_path,json_extract(CASE WHEN json_valid(a.metadata) THEN a.metadata ELSE '{}' END,'$.providerSha256') publication_sha256 FROM file_hub_assets a JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1 WHERE a.main_company_slug=? AND a.id=? AND a.status='AVAILABLE' LIMIT 2").bind(slug,assetId).all()).results||[];
@@ -463,8 +465,13 @@ export function registerModelFileTransferRoutes(app:Hono<AppEnv>){
         if(!body)throw Object.assign(Error("Doğrulanmış tam PNG önizlemesi hazır değil."),{code:"PSD_PREVIEW_REQUIRED",status:409});
         return new Response(body,{headers:{"Content-Type":"image/png","Content-Disposition":"attachment; filename*=UTF-8''"+encodeURIComponent(text(asset.file_name).replace(/\.[^.]+$/,"")+"_ONIZLEME.png"),"Cache-Control":"private,no-store","X-Content-Type-Options":"nosniff"}});
       }
+      const placement=upper(asset.source_type)==="CLOUD_API"&&PLACEMENT_READ_ROLES.includes(upper(linked.relation_type))&&["PDF","JPG","JPEG","PNG","WEBP"].includes(upper(asset.extension));
+      const readPlacement=async()=>placementReadProof((await c.env.DB.prepare(PLACEMENT_READ_SQL).bind(slug,id,assetId).all<Row>()).results||[]);
+      const before=placement?await readPlacement():null;
+      if(placement&&!before)throw Object.assign(Error("Yerleşim kaynağının doğrulanmış hash/konum kaydı yok."),{status:409,code:"PLACEMENT_PROOF_REQUIRED"});
       const item=await readFileHubAssetForMail(c,slug,assetId,25*1024*1024);
-      return new Response(item.bytes,{headers:{"Content-Type":item.mimeType,"Content-Disposition":"inline; filename*=UTF-8''"+encodeURIComponent(item.fileName),"Cache-Control":"private,no-store"}});
+      if(placement&&!await verifyPlacementRead(before,await readPlacement(),item.bytes,item.mimeType))throw Object.assign(Error("Yerleşim kaynağı değişmiş veya dosya doğrulanamadı."),{status:409,code:"PLACEMENT_READ_UNVERIFIED"});
+      return new Response(item.bytes,{headers:{"Content-Type":item.mimeType,"Content-Disposition":"inline; filename*=UTF-8''"+encodeURIComponent(item.fileName),"Cache-Control":"private,no-store","X-Content-Type-Options":"nosniff"}});
     }catch(e:any){return c.json(err(text(e.code)||"FILE_DOWNLOAD_FAILED",text(e.message)),Number(e.status)||409);}
   });
 }

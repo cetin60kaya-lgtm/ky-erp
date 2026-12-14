@@ -1462,7 +1462,7 @@ export function registerDesenWorkflowRoutes(app: Hono<AppEnv>) {
       if(!user||tenants.length!==1||tenants[0]!==slug||!accountingTenantReadAllowed(user,slug)||(!["SUPER_ADMIN","ADMIN"].includes(text(user.role).toUpperCase())&&perm?.canUpdate!==true&&Number(perm?.can_update||0)!==1))return c.json(errorBody("DESEN_FORBIDDEN","Desen düzenleme yetkisi gerekli."),403);
       if(!model.operations.some((op:Row)=>op.id===text(form.operationId))||!["image/jpeg","image/png","image/webp"].includes(file.type)||file.size>12*1024*1024||!verifiedDesignImageSignature(new Uint8Array(await file.slice(0,32).arrayBuffer()),file.type))return c.json(errorBody("REGION_IMAGE_INVALID","Baskı bölgesi ve geçerli görsel (en fazla 12 MB) gerekli."),422);
     }
-    if(text(form.fileRole)==="MODEL_IMAGE"&&(technicalPreviewName(file.name)||!/\.(jpe?g|png|webp)$/i.test(file.name)||!verifiedDesignImageSignature(new Uint8Array(await file.slice(0,32).arrayBuffer()),file.type)))return c.json(errorBody("MODEL_IMAGE_INVALID","Model kapağı için gerçek JPG, PNG veya WebP görseli gerekli; teknik kalıp önizlemesi kabul edilmez."),422);
+    if(text(form.fileRole)==="MODEL_IMAGE"&&(hasDtfImageSuffix(file.name)||technicalPreviewName(file.name)||!/\.(jpe?g|png|webp)$/i.test(file.name)||!verifiedDesignImageSignature(new Uint8Array(await file.slice(0,32).arrayBuffer()),file.type)))return c.json(errorBody("MODEL_IMAGE_INVALID","Model kapağı için gerçek JPG, PNG veya WebP görseli gerekli; teknik kalıp önizlemesi kabul edilmez."),422);
     const fileId = crypto.randomUUID();
     const storageKey = `desen/models/${slug}/${model.id}/${fileId}-${safeName(file.name)}`;
     await c.env.FILES.put(storageKey, file.stream(), {

@@ -12,7 +12,7 @@ const state=value("$.designRevision.state");
 export function viewerRealModelSql(expr:string){
  // Keep the normalization pipeline shallow for Cloudflare D1's limit.
  const replacements=JSON.stringify([["ı","I"],["İ","I"],["ş","S"],["Ş","S"],["ğ","G"],["Ğ","G"],["ç","C"],["Ç","C"],["ö","O"],["Ö","O"],["ü","U"],["Ü","U"],["_"," "],["-"," "],["."," "],["/"," "],["("," "],[")"," "],["  "," "],["  "," "],["  "," "]]);
- const tokens=JSON.stringify(["K BOY","B BOY","K B BOY","B K BOY","KBOY","BBOY","KUCUK BOY","BUYUK BOY","PSD","PSB","KALIP","YERLESIM","RIP","KANAL","SEPARATION","SPOT","PANTONE ONIZLEME"]);
+ const tokens=JSON.stringify(["K BOY","B BOY","K B BOY","B K BOY","KBOY","BBOY","KUCUK BOY","BUYUK BOY","PSD","PSB","KALIP","YERLESIM","RIP","KANAL","SEPARATION","SPOT","PANTONE ONIZLEME","MODEL 360 ONIZLEME","MODEL360 ONIZLEME","MODEL 360 PREVIEW","MODEL360 PREVIEW"]);
  return "(NOT EXISTS(WITH RECURSIVE folded(i,n) AS (SELECT 0,upper(COALESCE("+expr+",'')) UNION ALL SELECT i+1,replace(n,json_extract('"+replacements+"','$['||i||'][0]'),json_extract('"+replacements+"','$['||i||'][1]')) FROM folded WHERE i<21) SELECT 1 FROM folded,json_each('"+tokens+"') AS technical_token WHERE i=21 AND instr(' '||trim(n)||' ',' '||technical_token.value||' ')>0))";
 }
 // A DTF suffix is a technique hint; it must not become the legacy cover.
@@ -59,7 +59,7 @@ export function viewerProofConditionSql(shared:boolean){
 export function viewerCatalogModelsSql(shared:boolean,pageScoped=false){
  return `images AS (
  SELECT m.id,m.model_name,m.model_code,m.customer_name,COALESCE(NULLIF(m.company_id,''),m.customer_id,'') company_id,
- p.image_id,p.first_seen_at,p.created_at,p.modified_at,p.file_modified_at,m.updated_at model_updated_at,
+ p.image_id,p.first_seen_at,p.created_at,p.modified_at,p.file_modified_at,m.updated_at model_updated_at,m.created_at model_opened_at,
  COALESCE(p.file_added_order,julianday(m.updated_at)) file_added_order,p.file_added_at,
  COALESCE(p.placement_count,0) placement_count,COALESCE(p.outgoing_count,0) outgoing_count,
  COALESCE(p.analysis_text,'') analysis_text
