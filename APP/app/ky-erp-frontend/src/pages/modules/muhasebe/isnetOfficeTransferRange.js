@@ -7,3 +7,10 @@ export function officeTransferRangeError(from,to){
   if(days>30)return "Tek sorguda en fazla 31 gün. Tarih aralığını daraltın.";
   return "";
 }
+
+// The exact displayed dates are captured once. Quick mode explicitly means the last seven days.
+export function officeCanaryScope({from,to,selected,source,startDate}){
+  if(officeTransferRangeError(from,to)||startDate&&from<startDate)throw Error("Geçerli seçili tarih aralığı gerekli.");
+  if(!["INVOICE_IN","DISPATCH_IN"].includes(source)||!Array.isArray(selected)||!selected.includes(source))throw Error("Önce ilgili gelen belge türünü seçin.");
+  return {from,to,sources:[source],intakeCanary:true,canaryScope:{from,to,source}};
+}

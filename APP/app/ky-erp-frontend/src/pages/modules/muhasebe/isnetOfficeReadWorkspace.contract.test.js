@@ -5,7 +5,7 @@ test("previous archive is separate and changed filters cannot archive stale resu
 
 test("normal transfer is one explicit click and displays persisted server queue",()=>{assert.match(jsx,/sources:selected,autoArchive:!readOnly/);assert.match(jsx,/Belgeleri eşitle · önce sorgula/);assert.match(jsx,/autoArchiveState==="WAITING"/);assert.match(jsx,/!job\?\.autoArchive&&<button/);});
 
-test("Canlı salt-okunur sorgu otomatik arşiv niyetini kapatır, normal aktarım korunur",()=>{assert.match(jsx,/const readOnly=mode==="query",read=readOnly\|\|mode==="read"/);assert.match(jsx,/sources:selected,autoArchive:!readOnly/);assert.match(jsx,/onClick=\{\(\)=>start\("query"\)\}/);assert.match(jsx,/run:\(\)=>start\("query"\)/);assert.match(jsx,/action:"APPROVE_DIFFERENCE"/);assert.match(jsx,/mode==="archive"&&!window.confirm/);assert.match(jsx,/Bu sorgu otomatik arşiv başlatmaz/);});
+test("Canlı salt-okunur sorgu otomatik arşiv niyetini kapatır, normal aktarım korunur",()=>{assert.match(jsx,/const readOnly=mode==="query",read=readOnly\|\|mode==="read"/);assert.match(jsx,/sources:selected,autoArchive:!readOnly/);assert.match(jsx,/onClick=\{\(\)=>start\("query"\)\}/);assert.match(jsx,/run:\(\)=>start\("query"\)/);assert.match(jsx,/APPROVE_SINGLE_DIFFERENCE.*APPROVE_DIFFERENCE/);assert.match(jsx,/mode==="archive"&&!window.confirm/);assert.match(jsx,/Bu sorgu otomatik arşiv başlatmaz/);});
 
 test("automatic office sync is a persisted tenant setting, not a browser timer",()=>{assert.match(jsx,/apiPut\("\/isnet\/office\/automation"/);assert.match(jsx,/apiGet\("\/isnet\/office\/automation"/);assert.match(jsx,/Otomatik sorgu ve aktarım/);assert.match(jsx,/Muhasebe onayı ve resmî gönderim ayrı/);});
 
@@ -21,7 +21,7 @@ test("operation center has direct weekly update using same queue and terminal re
 
 test("daily filters and both actions appear before status; raw error counts only in technical details",()=>{const daily=jsx.slice(jsx.indexOf('return <section className="ebo-workspace ebo-office-read'));assert.ok(daily.indexOf('io-filter-panel')<daily.indexOf('io-daily-actions'));assert.ok(daily.indexOf('Yalnız Sorgula (Aktarım Yok)')<daily.indexOf('io-daily-status'));assert.ok(daily.indexOf('ERP aktarım hata nedenleri')>daily.indexOf('technicalOpen&&<>'));assert.ok(daily.indexOf('Otomatik belge senkronizasyonu')>daily.indexOf('io-daily-actions'));assert.doesNotMatch(daily,/filtersOpen/);});
 
-test("paused intake requires a fresh bounded incoming canary instead of repeating the bulk job",()=>{assert.match(jsx,/intake\?\.autoPaused\?\{label:"Tek Fatura ile Test"/);assert.match(jsx,/if\(canary&&!window\.confirm/);assert.match(jsx,/from:day\(\)\.slice\(0,8\)\+"01",to:day\(\),sources:\[mode==="canary-invoice"\?"INVOICE_IN":"DISPATCH_IN"\],intakeCanary:true/);assert.match(jsx,/start\("canary-dispatch"\)/);assert.match(jsx,/intake\.manifestTotal/);});
+test("paused intake requires a fresh bounded incoming canary instead of repeating the bulk job",()=>{assert.match(jsx,/intake\?\.autoPaused\?\{label:"Tek Fatura ile Test"/);assert.match(jsx,/if\(canary&&!window\.confirm/);assert.match(jsx,/officeCanaryScope\(\{from:quick\?weekStart\(\):from,to:quick\?day\(\):to/);assert.doesNotMatch(jsx,/from:day\(\)\.slice\(0,8\)\+"01"/);assert.match(jsx,/start\("canary-dispatch"\)/);assert.match(jsx,/intake\.manifestTotal/);});
 
 test("contextual primary never starts direct intake without a reviewed fresh report",()=>{
  const a=jsx.indexOf("const nextAction="),b=jsx.indexOf("const differenceControl=",a);assert.ok(a>=0&&b>a);

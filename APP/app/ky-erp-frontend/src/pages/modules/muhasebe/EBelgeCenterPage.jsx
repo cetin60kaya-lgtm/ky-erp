@@ -42,6 +42,8 @@ import EBelgeAccountingPrint, { isIncomingAccountingInvoice } from "./EBelgeAcco
 import EBelgeManualFallback from "./EBelgeManualFallback";
 import {eBelgeFileKey,splitEBelgeUploadQueue} from "./eBelgeUploadQueue";
 import {selectOriginalEBelgeFiles} from "./eBelgeOriginalFiles";
+import {collectUnreadPlan,applyUnreadPlan} from "./eBelgeUnreadPlan.js";
+import {verifiedBrowserDetail,verifiedOriginalBytes} from "./companyDocumentBrowserAdapter.js";
 import {approvalSnapshot,approvalTotals,runApprovalBatch} from "./eBelgeBulkApproval";
 import {collectOperationPlan} from "./eBelgeOperationPlan";
 import {parseUblForVisualOutput,renderUblOutput} from "./visualUblOutput";
@@ -692,6 +694,9 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
   const [notice, setNotice] = useState("");
   const [selectedId, setSelectedId] = useState("");
   const [autoPdfDocumentId, setAutoPdfDocumentId] = useState("");
+  const unreadLock=useRef(false),rowPrintLock=useRef(false),unreadScopeRef=useRef("");
+  const [unreadRunning,setUnreadRunning]=useState(false);
+  const [rowPrintRunning,setRowPrintRunning]=useState(false);
   const [printStatuses,setPrintStatuses]=useState({});
   const [printStatusError,setPrintStatusError]=useState("");
   const [onlyPrintPending,setOnlyPrintPending]=useState(false);
@@ -729,6 +734,40 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
     ...((incomingPrintView||(view==="archive"&&archiveType==="INCOMING_INVOICE"))&&onlyPrintPending?{printStatus:"PENDING"}:{})
   }),[mainCompanySlug,direction,effectiveFilter,from,onlyPrintPending,page,query,to,view,statusFilter,sortBy,sortDirection,archiveType,officialOnly,operations,documentFamily,incomingPrintView]);
   const poolQueryKey=JSON.stringify(params);
+  const unreadScopeKey=JSON.stringify({...params,page:undefined});
+  useEffect(()=>{unreadScopeRef.current=unreadScopeKey},[unreadScopeKey]);
+  const markAllFilteredRead=async()=>{
+    if(unreadLock.current||busy||!view.startsWith("unread-")||pool.loadedKey!==poolQueryKey)return;
+    unreadLock.current=true;setUnreadRunning(true);setError("");setNotice("");
+    const isCurrent=()=>bulkAlive.current&&getApiActiveMainCompanySlug()===mainCompanySlug&&unreadScopeRef.current===unreadScopeKey;
+    try{
+      const ids=await collectUnreadPlan({params,isCurrent,getPage:p=>getEBelgePool(p,{forceFresh:true})});
+      if(!ids.length){setNotice("Bu filtrede okunmamış belge yok.");return;}
+      if(!isCurrent()||!window.confirm("Seçili filtredeki "+ids.length+" belge, tüm sayfalar dahil, yalnız sizin hesabınızda okundu işaretlenecek. İrsaliye onayı ve muhasebe kaydı yapılmaz. Devam edilsin mi?"))return;
+      const result=await applyUnreadPlan({ids,tenant:mainCompanySlug,isCurrent,write:id=>apiPatch("/e-belge/documents/"+encodeURIComponent(id)+"/read-state",{mainCompanySlug,state:"READ"})});
+      if(isCurrent()){setNotice(result.confirmed+"/"+result.total+" belge okundu doğrulandı.");if(result.stopped)setError("İşlem durduruldu; son yanıt belirsiz olabilir. Yeniden işlemden önce listeyi okuyun.");await loadPool();await loadDashboard();}
+    }catch(e){if(isCurrent())setError(e.message||"Okunmamış belge kapsamı doğrulanamadı.");}
+    finally{unreadLock.current=false;if(bulkAlive.current)setUnreadRunning(false);}
+  };
+  const printRowOriginal=async row=>{
+    if(rowPrintLock.current||!row?.id||getApiActiveMainCompanySlug()!==mainCompanySlug)return;
+    const preview=reserveEBelgePreviewTab();if(!preview){setError("PDF yazdırma sekmesi açılamadı. Tarayıcı açılır pencere iznini kontrol edin.");return;}
+    rowPrintLock.current=true;setRowPrintRunning(true);setError("");
+    try{
+      const isCurrent=()=>bulkAlive.current&&getApiActiveMainCompanySlug()===mainCompanySlug;
+      const family=/IRSALIYE|İRSALİYE|DISPATCH|DESPATCH/i.test(row.document_type)?"DISPATCH":"INVOICE";
+      const scope={tenant:mainCompanySlug,direction:row.direction,family};
+      const detail=verifiedBrowserDetail(await getEBelgeDetail(row.id,mainCompanySlug),scope,row.id);
+      if(!isCurrent())throw Error("Firma değişti.");
+      const {pdf}=selectOriginalEBelgeFiles(detail.files,detail);
+      if(!pdf)throw Error("Doğrulanmış orijinal PDF bulunamadı. Kontrol çıktısı yazdırılmadı.");
+      const blob=await verifiedOriginalBytes(detail,scope,row.id,pdf.id,getEBelgeFilePreview);
+      if(!isCurrent()||await blob.slice(0,5).text()!=="%PDF-")throw Error("Orijinal PDF imzası veya firma kapsamı doğrulanamadı.");
+      openEBelgeBlob(new Blob([blob],{type:"application/pdf"}),preview);
+      setNotice("Orijinal PDF açıldı. Tarayıcı PDF görüntüleyicisinden Yazdır seçin; çıktı durumu değiştirilmedi.");
+    }catch(e){if(!preview.closed)preview.close();if(bulkAlive.current)setError(e.message||"Orijinal PDF açılamadı.");}
+    finally{rowPrintLock.current=false;if(bulkAlive.current)setRowPrintRunning(false);}
+  };
   const openEBelgeTab = useCallback((tabKey) => openModule?.("e-belge", { tabKey }), [openModule]);
   const sortPoolBy = (column) => {
     if (sortBy === column) setSortDirection((old) => old === "ASC" ? "DESC" : "ASC");
@@ -1159,6 +1198,7 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
         {operations&&<div className="eb-operation-tabs" role="group" aria-label="Belge durumu">{OPERATION_STATES.map(([key,label])=><button type="button" key={key} aria-pressed={filter===key} className={filter===key?"active":""} disabled={operationDisabled} onClick={()=>chooseOperationFilter(key)}>{label}</button>)}{bulkResult?.tenant===mainCompanySlug&&<button type="button" disabled={operationDisabled} onClick={()=>setBulkResultOpen(true)}>Sonuçlar · {bulkResult.results.length}/{bulkResult.total}</button>}</div>}
         <div className="eb-section-title"><div><strong>{poolTitle}</strong><span>{poolHint} · XML, PDF ve manuel belgeler aynı havuzda korunur.</span></div><span>{poolDataReady?`${Number(pool.total || 0)} kayıt · Sayfa ${page}/${pageCount}`:"Liste doğrulanıyor"}</span></div>
         <div className="eb-pool-toolbar">
+          {view.startsWith("unread-")&&<button type="button" className="eb-primary" disabled={unreadRunning||busy||!poolDataReady||!pool.total} onClick={()=>void markAllFilteredRead()}>{unreadRunning?"Okunma durumu işleniyor…":"Tümünü Oku"}</button>}
           <div className="eb-search"><Search size={17} /><input value={query} onChange={(event) => { setQuery(event.target.value); setPage(1); }} placeholder="Belge no, firma veya VKN ara" /></div>
           {(incomingPrintView||(view==="archive"&&archiveType==="INCOMING_INVOICE"))&&<label className="eb-print-pending-filter">
             <input type="checkbox" checked={onlyPrintPending}
@@ -1219,14 +1259,15 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
                   ? (printStatusError ? "Çıktı durumu okunamadı" : printStatuses[row.id]?.status==="PRINTED" ? "Çıktı alındı" : printStatuses[row.id]?.status==="PENDING" ? "Çıktı bekliyor" : "Durum yükleniyor")
                   : (row.archive_status || "Arşiv durumunu belgede kontrol et")}</em></>}
                  </span><span data-label="Toplam"><strong>{money(row.payable_total, row.currency)}</strong><small>{row.currency || "TRY"}</small></span><span data-label="Kontrol" className={`eb-chip ${posted?"posted":hasIssue?"review_required":"ready"}`}>{posted?"Muhasebeleşti":hasIssue ? `${row.issue_count} kontrol` : (row.approval_ready?"Onaya Hazır":statusLabel(row.status))}{Number(row.model_followup_count||0)>0&&<small>Model takibi</small>}{null}</span></button>;
-            if((operations||view==="review-documents"&&approvalView!=="POSTED"))return <div className="eb-archive-select-row" key={row.id}><label aria-label={`${row.document_no||"Belge"} seç`}><input type="checkbox" disabled={bulkRunning||busy||matching||companyBatchBusy||operationBusy||!bulkCandidates.some(item=>item.id===row.id)} checked={bulkIds.includes(row.id)} onChange={e=>setBulkIds(old=>e.target.checked?[...new Set([...old,row.id])]:old.filter(id=>id!==row.id))}/></label>{content}</div>;
+            const printAction=<button type="button" className="eb-row-original-print" disabled={rowPrintRunning||busy} onClick={()=>void printRowOriginal(row)}>Yazdır</button>;
+            if((operations||view==="review-documents"&&approvalView!=="POSTED"))return <div className="eb-archive-select-row" key={row.id}><label aria-label={`${row.document_no||"Belge"} seç`}><input type="checkbox" disabled={bulkRunning||busy||matching||companyBatchBusy||operationBusy||!bulkCandidates.some(item=>item.id===row.id)} checked={bulkIds.includes(row.id)} onChange={e=>setBulkIds(old=>e.target.checked?[...new Set([...old,row.id])]:old.filter(id=>id!==row.id))}/></label>{content}{printAction}</div>;
             return view==="archive" ? <div className="eb-archive-select-row" key={row.id}>
               <label aria-label={`${row.document_no||"Belge"} seç`}>
                 <input type="checkbox" checked={archiveSelectedIds.includes(row.id)}
                   onChange={event=>setArchiveSelectedIds(current=>event.target.checked?[...new Set([...current,row.id])]:current.filter(id=>id!==row.id))}/>
               </label>
-              {content}
-            </div> : content;
+              {content}{printAction}
+            </div> : <div key={row.id} className="eb-row-with-print">{content}{printAction}</div>;
           })}
         </div></div> : <Empty title="Bu görünümde belge yok" text="Tarih aralığını değiştirin veya yeni belge yükleyin." />}
         {poolDataReady&&Number(pool.total || 0) > 0 ? <nav className="eb-pool-pagination" aria-label="e-Belge sayfaları">

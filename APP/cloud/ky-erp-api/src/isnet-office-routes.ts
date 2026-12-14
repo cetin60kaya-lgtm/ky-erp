@@ -337,12 +337,14 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
      return c.json({ok:true,data:{mainCompanySlug:tenant,job}},202);
     }catch{return c.json(error("INTAKE_TAIL_NOT_READY"),409)}
    }
-   if(body?.action==="APPROVE_DIFFERENCE"){
+   if(body?.action==="APPROVE_DIFFERENCE"||body?.action==="APPROVE_SINGLE_DIFFERENCE"){
     if(!accountingAccess(user,"POST","/api/isnet/office/archive-job")||body.confirm!==true)return c.json(error("FORBIDDEN"),403);
-    try{const job=await authorizeOfficeReadIntake(c.env.DB,tenant,body.jobId,body.fingerprint);return c.json({ok:true,data:{mainCompanySlug:tenant,job}},202)}catch(e){const code=(e as Error).message;return c.json(error(["READ_MANIFEST_REQUIRED","READ_DIFFERENCE_CHANGED","NO_MISSING_DOCUMENTS","READ_JOB_ALREADY_RUNNING","DATE_BEFORE_SYSTEM_START"].includes(code)?code:"OFFICE_READ_UNAVAILABLE"),409)}
+    const single=body.action==="APPROVE_SINGLE_DIFFERENCE";
+    if(single?body.selection==null:body.selection!==undefined)return c.json(error("READ_SELECTION_INVALID"),400);
+    try{const job=await authorizeOfficeReadIntake(c.env.DB,tenant,body.jobId,body.fingerprint,Date.now(),single?body.selection:undefined);return c.json({ok:true,data:{mainCompanySlug:tenant,job}},202)}catch(e){const code=(e as Error).message;return c.json(error(["READ_MANIFEST_REQUIRED","READ_DIFFERENCE_CHANGED","NO_MISSING_DOCUMENTS","READ_JOB_ALREADY_RUNNING","DATE_BEFORE_SYSTEM_START","READ_SELECTION_INVALID","READ_SELECTION_NOT_CANDIDATE"].includes(code)?code:"OFFICE_READ_UNAVAILABLE"),409)}
    }
-   const job=await queueOfficeReadJob(c.env.DB,tenant,{from:body?.from,to:body?.to,sources:body?.sources,autoArchive,directIntake:autoArchive,intakeCanary});return c.json({ok:true,data:{mainCompanySlug:tenant,job}},202);
-  }catch(e){const code=(e as Error).message;const messages:Record<string,string>={DATE_INVALID:"Tarih geçersiz.",DATE_BEFORE_SYSTEM_START:"Entegrasyon başlangıç tarihinden önce sorgu veya aktarım yapılamaz.",DATE_RANGE_MAX_31_DAYS:"En fazla 31 gün seçin.",SOURCE_INVALID:"Belge türü geçersiz.",COMPANY_TAX_REQUIRED:"Ana firma vergi kimliği eksik.",READ_JOB_ALREADY_RUNNING:"Bu firma için devam eden bir sorgu var."};return c.json({ok:false,error:{code:messages[code]?code:"OFFICE_READ_UNAVAILABLE",message:messages[code]||"Sorgu başlatılamadı."}},messages[code]?409:503)}
+   const job=await queueOfficeReadJob(c.env.DB,tenant,{from:body?.from,to:body?.to,sources:body?.sources,autoArchive,directIntake:autoArchive,intakeCanary,canaryScope:body?.canaryScope});return c.json({ok:true,data:{mainCompanySlug:tenant,job}},202);
+  }catch(e){const code=(e as Error).message;const messages:Record<string,string>={INTAKE_CANARY_SCOPE_MISMATCH:"Tek belge testinin tarih ve kaynak kapsamı uyuşmuyor.",DATE_INVALID:"Tarih geçersiz.",DATE_BEFORE_SYSTEM_START:"Entegrasyon başlangıç tarihinden önce sorgu veya aktarım yapılamaz.",DATE_RANGE_MAX_31_DAYS:"En fazla 31 gün seçin.",SOURCE_INVALID:"Belge türü geçersiz.",COMPANY_TAX_REQUIRED:"Ana firma vergi kimliği eksik.",READ_JOB_ALREADY_RUNNING:"Bu firma için devam eden bir sorgu var."};return c.json({ok:false,error:{code:messages[code]?code:"OFFICE_READ_UNAVAILABLE",message:messages[code]||"Sorgu başlatılamadı."}},messages[code]?409:503)}
  });
  app.get("/api/isnet/office/status",async c=>{
   c.header("Cache-Control","no-store");

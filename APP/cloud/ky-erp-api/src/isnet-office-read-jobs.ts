@@ -23,11 +23,15 @@ async function current(db:DB,tenant:string){const row=await db.prepare("SELECT d
 const active=(job:Job,now:number)=>["QUEUED","RUNNING"].includes(job.state)&&job.expiresAt>now;
 export function publicOfficeReadJob(job:Job|null,now=Date.now()){if(!job)return null;const handoffExpired=job.state==="COMPLETE"&&job.autoArchiveState==="WAITING"&&(now-job.updatedAt>TTL||now<job.updatedAt);return {id:job.id,from:job.from,to:job.to,companyVerified:job.companyVerified,state:["QUEUED","RUNNING"].includes(job.state)&&job.expiresAt<=now?"EXPIRED":job.state,updatedAt:job.updatedAt,error:job.error||null,autoArchive:job.autoArchive===true,directIntake:job.directIntake===true,intakeCanary:job.intakeCanary===true,autoArchiveState:handoffExpired?"REVIEW":job.autoArchiveState||null,autoArchiveError:handoffExpired?"READ_MANIFEST_REQUIRED":job.autoArchiveError||null,retry:job.retry||null,resumedAt:job.resumedAt||null,resumeRequiresFreshManifest:job.resumeRequiresFreshManifest===true,counts:job.counts.map(({seen,missingIds:_missingIds,repairPdfIds,...c})=>({...c,read:seen.length,missing:seen.length-c.matched,missingXml:c.matched-c.withXml,missingPdf:c.matched-c.withPdf,unposted:c.matched-c.posted,repairPdf:repairPdfIds?.length??0}))}}
 export async function getOfficeReadJob(db:DB,tenant:string,now=Date.now()){return publicOfficeReadJob((await current(db,tenant))?.job||null,now)}
-export async function queueOfficeReadJob(db:DB,tenant:string,input:{from:unknown;to:unknown;sources?:unknown;autoArchive?:boolean;directIntake?:boolean;scheduledSlot?:number;intakeCanary?:boolean},now=Date.now()){
+export async function queueOfficeReadJob(db:DB,tenant:string,input:{from:unknown;to:unknown;sources?:unknown;autoArchive?:boolean;directIntake?:boolean;scheduledSlot?:number;intakeCanary?:boolean;canaryScope?:unknown},now=Date.now()){
  const range=validateOfficeReadRange(input.from,input.to),sources=input.sources??READ_SOURCES;
  await assertOfficeStartBoundary(db,tenant,range.from);
  if(!Array.isArray(sources)||!sources.length||sources.length>READ_SOURCES.length||new Set(sources).size!==sources.length||sources.some(s=>!READ_SOURCES.includes(s)))throw Error("SOURCE_INVALID");
- if(input.intakeCanary===true&&(input.autoArchive!==true||input.directIntake!==true||sources.length!==1||!["INVOICE_IN","DISPATCH_IN"].includes(sources[0])))throw Error("INTAKE_CANARY_INVALID");
+ if(input.intakeCanary===true){
+  if(input.autoArchive!==true||input.directIntake!==true||sources.length!==1||!["INVOICE_IN","DISPATCH_IN"].includes(sources[0]))throw Error("INTAKE_CANARY_INVALID");
+  const scope=input.canaryScope as {from?:unknown;to?:unknown;source?:unknown}|null|undefined;
+  if(!scope||typeof scope!=="object"||scope.from!==range.from||scope.to!==range.to||scope.source!==sources[0])throw Error("INTAKE_CANARY_SCOPE_MISMATCH");
+ }else if(input.canaryScope!==undefined)throw Error("INTAKE_CANARY_SCOPE_MISMATCH");
  const taxHash=await sha(await taxOf(db,tenant)),id=key(tenant),ts=new Date(now).toISOString();
  const job:Job={id:crypto.randomUUID(),...range,expiresAt:now+TTL,state:"QUEUED",taxHash,companyVerified:false,index:0,page:1,updatedAt:now,...(Number.isInteger(input.scheduledSlot)?{scheduledSlot:input.scheduledSlot}:{}),...(input.intakeCanary===true?{intakeCanary:true}:{}),...(input.autoArchive===true?{autoArchive:true,directIntake:input.directIntake===true,autoArchiveState:"WAITING" as const}:{}),counts:sources.map(source=>({source,total:null,seen:[],missingIds:[],repairPdfIds:[],matched:0,withXml:0,withPdf:0,posted:0,complete:false}))};
  const result=await db.prepare("INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) SELECT ?,?,?,?,?,?,? WHERE "+NO_ACTIVE_RECOVERY_SQL+" ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE scope=excluded.scope AND main_company_slug=excluded.main_company_slug AND (json_extract(data,'$.state') NOT IN ('QUEUED','RUNNING') OR json_extract(data,'$.expiresAt')<=?) AND NOT (COALESCE(json_extract(data,'$.state'),'')='COMPLETE' AND COALESCE(json_extract(data,'$.autoArchiveState'),'')='WAITING' AND CAST(COALESCE(json_extract(data,'$.updatedAt'),0) AS INTEGER)>=? AND CAST(COALESCE(json_extract(data,'$.updatedAt'),0) AS INTEGER)<=?)").bind(id,SCOPE,tenant,id,JSON.stringify(job),ts,ts,...noActiveRecoveryArgs(tenant,now),now,now-TTL,now).run();
@@ -206,14 +210,24 @@ export async function getOfficeReadDifference(db:DB,tenant:string,now=Date.now()
 
 // The existing read job is the only handoff. No new scan or write job until
 // the reviewed report fingerprint and same completed manifest are confirmed.
-export async function authorizeOfficeReadIntake(db:DB,tenant:string,jobId:unknown,fingerprint:unknown,now=Date.now()){
+export function selectOfficeIntakeCandidates(rows:readonly {source:Source;ettn:string;candidate:boolean}[],selection?:unknown){
+ const candidates=rows.filter(r=>r.candidate).map(r=>({source:r.source,ettn:r.ettn}));
+ if(selection===undefined)return candidates;
+ if(!selection||typeof selection!=="object"||Array.isArray(selection))throw Error("READ_SELECTION_INVALID");
+ const s=selection as {source?:unknown;ettn?:unknown};
+ if(typeof s.ettn!=="string"||!UUID.test(s.ettn)||!READ_SOURCES.includes(s.source as Source))throw Error("READ_SELECTION_INVALID");
+ const chosen=candidates.filter(r=>r.source===s.source&&r.ettn===String(s.ettn).toLowerCase());
+ if(chosen.length!==1)throw Error("READ_SELECTION_NOT_CANDIDATE");
+ return chosen;
+}
+export async function authorizeOfficeReadIntake(db:DB,tenant:string,jobId:unknown,fingerprint:unknown,now=Date.now(),selection?:unknown){
  const saved=await current(db,tenant),j=saved?.job;
  if(!saved||!j||j.id!==jobId||j.state!=="COMPLETE"||j.autoArchive===true||j.resumeRequiresFreshManifest||now<j.updatedAt||now-j.updatedAt>TTL)throw Error("READ_MANIFEST_REQUIRED");
  await assertOfficeStartBoundary(db,tenant,j.from);
  if(j.counts.some(c=>!c.complete||c.error||c.total!==c.seen.length||!Array.isArray(c.missingIds)||c.missingIds.length!==c.seen.length-c.matched||!Array.isArray(c.repairPdfIds)))throw Error("READ_MANIFEST_REQUIRED");
  const report=await getOfficeReadDifference(db,tenant,now);
  if(!report||!report.fresh||report.jobId!==jobId||report.fingerprint!==fingerprint)throw Error("READ_DIFFERENCE_CHANGED");
- const chosen=report.rows.filter(r=>r.candidate).map(r=>({source:r.source,ettn:r.ettn}));
+ const chosen=selectOfficeIntakeCandidates(report.rows,selection);
  if(!chosen.length)throw Error("NO_MISSING_DOCUMENTS");
  if(chosen.length>500||new Set(chosen.map(r=>r.ettn)).size!==chosen.length)throw Error("READ_MANIFEST_REQUIRED");
  j.approvedEntries=chosen;j.autoArchive=true;j.directIntake=true;j.autoArchiveState="WAITING";

@@ -1,5 +1,5 @@
 import test from "node:test";import assert from "node:assert/strict";import {DatabaseSync} from "node:sqlite";
-import {canResumeNewPeriod,queueOfficeReadJob,getOfficeReadJob,officeReadTick,validateOfficeReadRange,completedOfficeReadManifest,getOfficeAutoArchiveCandidate,settleOfficeAutoArchive,getOfficeAutomation,saveOfficeAutomation,maybeQueueOfficeScheduledRead,officeAutomationRange,resumePartialOfficeRead,officeAutomationWeekday,OFFICE_AUTOMATION_POLICY} from "./isnet-office-read-jobs.ts";
+import {canResumeNewPeriod,queueOfficeReadJob,getOfficeReadJob,officeReadTick,validateOfficeReadRange,selectOfficeIntakeCandidates,getOfficeReadDifference,authorizeOfficeReadIntake,completedOfficeReadManifest,getOfficeAutoArchiveCandidate,settleOfficeAutoArchive,getOfficeAutomation,saveOfficeAutomation,maybeQueueOfficeScheduledRead,officeAutomationRange,resumePartialOfficeRead,officeAutomationWeekday,OFFICE_AUTOMATION_POLICY} from "./isnet-office-read-jobs.ts";
 import {getOfficeIntakeJob,queueOfficeIntakeJob,officeIntakeTick,acceptOfficeIntakeDocument,maybeQueueOfficeDirectIntake} from "./isnet-office-intake-jobs.ts";
 import {authorizeOfficeDevice,heartbeatOfficeDevice,officeRegistry} from "./isnet-office-coordinator.ts";
 class DB{sql=new DatabaseSync(":memory:");constructor(){this.sql.exec("CREATE TABLE json_store(id TEXT PRIMARY KEY,scope TEXT,main_company_slug TEXT,file_name TEXT,data TEXT,created_at TEXT,updated_at TEXT); CREATE TABLE main_companies(slug TEXT,tax_number TEXT,is_active INTEGER); INSERT INTO main_companies VALUES('firm-a','1234567890',1),('firm-b','2345678901',1); CREATE TABLE accounting_documents(main_company_slug TEXT,uuid TEXT,direction TEXT,document_type TEXT,deleted_at TEXT,xml_file_asset_id TEXT,pdf_file_asset_id TEXT,posted_at TEXT);");}prepare(q:string){return{bind:(...a:any[])=>({run:async()=>({meta:{changes:this.sql.prepare(q).run(...a).changes}}),first:async()=>this.sql.prepare(q).get(...a)||null,all:async()=>({results:this.sql.prepare(q).all(...a)})})}}}
@@ -225,7 +225,7 @@ test("explicit incoming canary limits fresh manifest to one document, preserves 
  const {db,lease,now}=await fixture(),ids=[crypto.randomUUID(),crypto.randomUUID(),crypto.randomUUID()];
  await saveOfficeAutomation(db,"firm-a",{enabled:true,autoArchive:false},now);
  await assert.rejects(()=>queueOfficeReadJob(db,"firm-a",{from:"2026-12-01",to:"2026-12-10",sources:["INVOICE_OUT"],autoArchive:true,directIntake:true,intakeCanary:true},now),/INTAKE_CANARY_INVALID/);
- await queueOfficeReadJob(db,"firm-a",{from:"2026-12-01",to:"2026-12-10",sources:["INVOICE_IN"],autoArchive:true,directIntake:true,intakeCanary:true},now);
+ await queueOfficeReadJob(db,"firm-a",{from:"2026-12-01",to:"2026-12-10",sources:["INVOICE_IN"],autoArchive:true,directIntake:true,intakeCanary:true,canaryScope:{from:"2026-12-01",to:"2026-12-10",source:"INVOICE_IN"}},now);
  const company=(await officeReadTick(db,lease,null,now))!,page=(await officeReadTick(db,lease,{...company,ok:true,companyVerified:true},now))!;
  await officeReadTick(db,lease,{...page,ok:true,total:3,ids},now);
  await maybeQueueOfficeDirectIntake(db,lease,now);
@@ -242,7 +242,7 @@ test("explicit incoming canary limits fresh manifest to one document, preserves 
 test("single-document canary completes only with verified XML and PDF; missing PDF keeps auto paused",async()=>{
  for(const hasPdf of [true,false]){
   const {db,lease,now}=await fixture(),id=crypto.randomUUID(),second=crypto.randomUUID();
-  await queueOfficeReadJob(db,"firm-a",{from:"2026-12-01",to:"2026-12-10",sources:["INVOICE_IN"],autoArchive:true,directIntake:true,intakeCanary:true},now);
+  await queueOfficeReadJob(db,"firm-a",{from:"2026-12-01",to:"2026-12-10",sources:["INVOICE_IN"],autoArchive:true,directIntake:true,intakeCanary:true,canaryScope:{from:"2026-12-01",to:"2026-12-10",source:"INVOICE_IN"}},now);
   const company=(await officeReadTick(db,lease,null,now))!,page=(await officeReadTick(db,lease,{...company,ok:true,companyVerified:true},now))!;
   await officeReadTick(db,lease,{...page,ok:true,total:2,ids:[id,second]},now);await maybeQueueOfficeDirectIntake(db,lease,now);
   const task=(await officeIntakeTick(db,lease,now)).task!,form=new FormData();
@@ -271,4 +271,51 @@ test("takeover date permits expired archive recovery but blocks active recovery 
  assert.equal((await saveOfficeAutomation(db,"firm-b",input,now)).startDate,"2026-12-01");
  set(expired);assert.equal((await saveOfficeAutomation(db,"firm-a",{...input,startDate:"2026-12-02"},now)).startDate,"2026-12-02");
  assert.equal(sql.prepare("SELECT data FROM json_store WHERE id=?").get(id)?.data,JSON.stringify(expired));
+});
+
+test("explicit canary scope is mandatory and cannot widen request dates or source",async()=>{
+ const {db,lease,now}=await fixture();
+ const request={from:"2026-12-14",to:"2026-12-14",sources:["INVOICE_IN"],autoArchive:true,directIntake:true,intakeCanary:true};
+ const scope={from:request.from,to:request.to,source:"INVOICE_IN"};
+ for(const canaryScope of [undefined,{...scope,from:"2026-12-01"},{...scope,to:"2026-12-15"},{...scope,source:"DISPATCH_IN"}])await assert.rejects(queueOfficeReadJob(db,"firm-a",{...request,canaryScope},now),/INTAKE_CANARY_SCOPE_MISMATCH/);
+ assert.equal(await getOfficeReadJob(db,"firm-a",now),null);
+ const job=await queueOfficeReadJob(db,"firm-a",{...request,canaryScope:scope},now);assert.equal(job?.from,request.from);assert.equal(job?.to,request.to);
+ const company=(await officeReadTick(db,lease,null,now))!,page=(await officeReadTick(db,lease,{...company,ok:true,companyVerified:true},now))!;
+ assert.equal(page.from,request.from);assert.equal(page.to,request.to);
+});
+test("single ETTN candidate is exact, case-normalized and never falls back to bulk",()=>{
+ const first=crypto.randomUUID(),second=crypto.randomUUID(),held=crypto.randomUUID();
+ const rows=[{source:"INVOICE_IN" as const,ettn:first,candidate:true},{source:"INVOICE_IN" as const,ettn:second,candidate:true},{source:"DISPATCH_IN" as const,ettn:held,candidate:false}];
+ assert.equal(selectOfficeIntakeCandidates(rows).length,2);
+ assert.deepEqual(selectOfficeIntakeCandidates(rows,{source:"INVOICE_IN",ettn:second.toUpperCase()}),[{source:"INVOICE_IN",ettn:second}]);
+ for(const selector of [null,{},[],{source:"DISPATCH_IN",ettn:first},{source:"DISPATCH_IN",ettn:held},{source:"INVOICE_IN",ettn:crypto.randomUUID()}])assert.throws(()=>selectOfficeIntakeCandidates(rows,selector),/READ_SELECTION_/);
+});
+test("out-of-day original XML can never reach ingest",async()=>{
+ const {db,lease,now}=await fixture(),id=crypto.randomUUID();
+ await queueOfficeReadJob(db,"firm-a",{from:"2026-12-14",to:"2026-12-14",sources:["INVOICE_IN"],autoArchive:true,directIntake:true,intakeCanary:true,canaryScope:{from:"2026-12-14",to:"2026-12-14",source:"INVOICE_IN"}},now);
+ const company=(await officeReadTick(db,lease,null,now))!,page=(await officeReadTick(db,lease,{...company,ok:true,companyVerified:true},now))!;
+ await officeReadTick(db,lease,{...page,ok:true,total:1,ids:[id]},now);await maybeQueueOfficeDirectIntake(db,lease,now);
+ const task=(await officeIntakeTick(db,lease,now)).task!,form=new FormData();
+ for(const k of ["jobId","source","ettn","fence"] as const)form.set(k,task[k]);form.set("result","OK");
+ const xml='<Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2" xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2" xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"><cbc:ID>ABC2026000000001</cbc:ID><cbc:UUID>'+id+'</cbc:UUID><cbc:IssueDate>2026-12-10</cbc:IssueDate><cac:AccountingCustomerParty><cac:Party><cac:PartyIdentification><cbc:ID schemeID="VKN">1234567890</cbc:ID></cac:PartyIdentification></cac:Party></cac:AccountingCustomerParty></Invoice>';
+ form.set("xml",new Blob([xml],{type:"application/xml"}),"original.xml");
+ let writes=0;const result=await acceptOfficeIntakeDocument(db,lease,form,async()=>{writes++;return {existing:false,pdf:true}},now);
+ assert.equal(writes,0);assert.equal(result?.registered,0);assert.equal(result?.state,"REVIEW_REQUIRED");
+});
+
+test("single approved ETTN persists only that manifest entry; stale fingerprint and other tenant fail",async()=>{
+ const {db,sql,lease,now}=await fixture();
+ sql.exec("ALTER TABLE accounting_documents ADD COLUMN id TEXT; ALTER TABLE accounting_documents ADD COLUMN issue_date TEXT; ALTER TABLE accounting_documents ADD COLUMN document_no TEXT; ALTER TABLE accounting_documents ADD COLUMN raw_metadata TEXT; ALTER TABLE accounting_documents ADD COLUMN record_scope TEXT; CREATE TABLE file_hub_relations(main_company_slug TEXT,file_asset_id TEXT,entity_type TEXT,entity_id TEXT,relation_type TEXT); CREATE TABLE file_hub_assets(id TEXT,main_company_slug TEXT,extension TEXT,status TEXT);");
+ const first=crypto.randomUUID(),second=crypto.randomUUID();
+ const job=await queueOfficeReadJob(db,"firm-a",{from:"2026-12-14",to:"2026-12-14",sources:["INVOICE_OUT"]},now);
+ const company=(await officeReadTick(db,lease,null,now))!,page=(await officeReadTick(db,lease,{...company,ok:true,companyVerified:true},now))!;
+ await officeReadTick(db,lease,{...page,ok:true,total:2,ids:[first,second]},now);
+ const report=(await getOfficeReadDifference(db,"firm-a",now))!;assert.equal(report.counts.candidates,2);
+ await assert.rejects(authorizeOfficeReadIntake(db,"firm-b",job!.id,report.fingerprint,now,{source:"INVOICE_OUT",ettn:second}),/READ_MANIFEST_REQUIRED/);
+ await assert.rejects(authorizeOfficeReadIntake(db,"firm-a",job!.id,"stale",now,{source:"INVOICE_OUT",ettn:second}),/READ_DIFFERENCE_CHANGED/);
+ await assert.rejects(authorizeOfficeReadIntake(db,"firm-a",job!.id,report.fingerprint,now,{source:"DISPATCH_OUT",ettn:second}),/READ_SELECTION_NOT_CANDIDATE/);
+ assert.equal((await getOfficeReadJob(db,"firm-a",now))?.autoArchive,false);
+ await authorizeOfficeReadIntake(db,"firm-a",job!.id,report.fingerprint,now,{source:"INVOICE_OUT",ettn:second});
+ assert.deepEqual((await completedOfficeReadManifest(db,"firm-a",job!.id,now)).entries,[{source:"INVOICE_OUT",ettn:second}]);
+ assert.equal(sql.prepare("SELECT count(*) n FROM accounting_documents").get()?.n,0);
 });
