@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FileText, RefreshCcw, Truck } from "lucide-react";
 import { getEBelgePool } from "../../../services/eBelgeApi";
 import CanonicalSupplierInventoryWorkspace from "./CanonicalSupplierInventoryWorkspace";
+import CompanyDocumentBrowserWorkspace from "./CompanyDocumentBrowserWorkspace.jsx";
 import { DOCUMENT_PAGE_SIZE, documentPageMeta } from "./documentPageMeta";
 import DocumentSortHeader from "./DocumentSortHeader";
 import { DEFAULT_DOCUMENT_SORT } from "./documentListSort";
@@ -91,6 +92,7 @@ export default function SupplierDocumentsWorkspace({ activeMainCompany, refreshK
         <button type="button" className="sdw-ebutton" onClick={openEBelge}>e‑Belge’de Aç</button>
       </div>
 
+      <CompanyDocumentBrowserWorkspace key={String(activeMainCompany?.slug)+':'+view} activeMainCompany={activeMainCompany} direction="INCOMING" family={view==='dispatches'?'DISPATCH':'INVOICE'} supplierOnly refreshKey={refreshKey}/>
       {view === "dispatches" ? (
         <section className="sdw-card">
           <header>
