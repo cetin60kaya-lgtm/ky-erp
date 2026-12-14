@@ -28,3 +28,14 @@ test("live WCF BaseRequest extension accepts inherited request order, rejects un
  assert.throws(()=>verifyOperation(parseSoapXml(inherited.replace(fields(["Ettn"]),fields(["Ettn","Ettn"]))),"SearchInvoice",names),/WSDL_FIELD_ORDER_CHANGED/);
  assert.throws(()=>verifyOperation(parseSoapXml(inherited.replace(fields(["Ettn"]),fields(["Ettn"])+'<x:element name="Required" type="x:string"/>')),"SearchInvoice",names),/WSDL_REQUIRED_FIELD_CHANGED/);
 });
+
+test("strict native original pair proof is bound to one provider row and both byte hashes",async()=>{
+ const original='<Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2" xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"><cbc:UUID>'+id+'</cbc:UUID><cbc:IssueDate>2026-11-19</cbc:IssueDate><cbc:ID>ABC2026000000001</cbc:ID></Invoice>';
+ const pdf=Buffer.from("%PDF-1.4\\nQA\\n%%EOF\\n"),xb=Buffer.from(original);
+ const {createHash}=await import("node:crypto"),sha=(b:Buffer|string)=>createHash("sha256").update(b).digest("hex");
+ const fetcher=(hasPdf:boolean)=>async(_url:string,init:any)=>init.method==="GET"?new Response(wsdl):new Response(envelope("SearchInvoice",item("<a:InvoiceXml>"+xb.toString("base64")+"</a:InvoiceXml><a:InvoicePdf>"+(hasPdf?pdf.toString("base64"):"")+"</a:InvoicePdf>")));
+ const good=await readOfficeArchiveTask({...task,ettn:id,strictOriginalPair:true},fetcher(true));
+ assert.equal(good.get("result"),"OK");assert.deepEqual(JSON.parse(String(good.get("originalPairProof"))),{version:1,jobId,fence,source:task.source,ettn:id,date:"2026-11-19",documentNo:"ABC2026000000001",taxHash:sha(tax),xmlSha256:sha(xb),pdfSha256:sha(pdf)});
+ const bad=await readOfficeArchiveTask({...task,ettn:id,strictOriginalPair:true},fetcher(false));assert.equal(bad.get("result"),"FAILED");assert.equal(bad.get("xml"),null);assert.equal(bad.get("pdf"),null);assert.equal(bad.get("originalPairProof"),null);
+ const legacy=await readOfficeArchiveTask({...task,ettn:id},fetcher(false));assert.equal(legacy.get("result"),"OK");assert.ok(legacy.get("xml") instanceof Blob);assert.equal(legacy.get("originalPairProof"),null);
+});

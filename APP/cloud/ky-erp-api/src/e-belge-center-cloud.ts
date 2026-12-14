@@ -18,6 +18,9 @@ import { canManageOwnCompanyStorage } from "./file-hub-company-owner-access.ts";
 import { chooseCanonicalDocumentModels, archiveDocumentIdentity } from "./e-belge-document-automation.ts";
 import { parseCanonicalEBelgeUbl } from "./e-belge-ubl";
 import {officeXmlReviewReasons} from "./isnet-intake-xml-diagnostic.ts";
+import {officeFenceCondition} from "./isnet-office-coordinator.ts";
+import {officePairSha,verifyStrictPdfIdentity,type StrictPairCommit} from "./isnet-office-strict-pair.ts";
+import {validateOfficeArchiveXml} from "./isnet-office-archive-identity.ts";
 import {officePdfPendingCode,verifyOfficeIntakePdfReadback,type OfficePdfPendingCode} from "./isnet-office-intake-pdf.ts";
 import {documentStart,documentDateScope,documentDateSql,enforceIntakeDay,driveArchiveAssetSql,isDriveArchiveAsset} from "./e-belge-document-period.ts";
 import { explicitEBelgeDirection, resolveManualEBelgeDirection } from "./e-belge-direction";
@@ -266,26 +269,26 @@ async function attachDuplicateFile(c:Context<AppEnv>,slug:string,doc:Row,asset:R
  return{documentId:text(doc.id),duplicate:true,attached:ext};
 }
 
-async function createDocument(c:Context<AppEnv>,slug:string,p:Row,asset:Row){
+async function createDocument(c:Context<AppEnv>,slug:string,p:Row,asset:Row,strictPdfAsset?:Row){
   const early=incomingDispatch(p);
   if(early){
     const identity=sourceIdentity(slug,p);
     // Normalize both channels before the existing unique UUID index participates.
     if(identity.ettn)p={...p,uuid:identity.ettn};
     const dupe=await incomingDispatchDuplicate(c,slug,p);
-    if(dupe)return reconcileEarlyDispatchFile(c,slug,dupe,p,asset);
+    if(dupe){if(strictPdfAsset)throw Error("INTAKE_STRICT_ALREADY_PRESENT");return reconcileEarlyDispatchFile(c,slug,dupe,p,asset);}
     const raw=safeJson(p.rawMetadata);
     const owner=await mainCompanyIdentity(c,slug);
     const verified=asset.ext==="XML"&&raw.ublVerified===true&&p.directionNeedsReview!==true&&owner.taxNos.includes(identity.recipientTax);
     p={...p,rawMetadata:{...raw,earlySource:{...identity,state:verified?"XML_VERIFIED":"XML_PENDING"}}};
   }else{
-    const dupe=await findDuplicate(c,slug,p);if(dupe)return attachDuplicateFile(c,slug,dupe,asset);
+    const dupe=await findDuplicate(c,slug,p);if(dupe){if(strictPdfAsset)throw Error("INTAKE_STRICT_ALREADY_PRESENT");return attachDuplicateFile(c,slug,dupe,asset);}
   }
   const sourceKey=early?incomingDispatchKey(sourceIdentity(slug,p)):"";
   const stable=sourceKey?Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(sourceKey)))).slice(0,16).map(v=>v.toString(16).padStart(2,"0")).join(""):"";
-  const id=stable?`${stable.slice(0,8)}-${stable.slice(8,12)}-5${stable.slice(13,16)}-a${stable.slice(17,20)}-${stable.slice(20,32)}`:crypto.randomUUID(),ts=now();await ensureOfficialXmlCompany(c,slug,p);const match=await matchCompany(c,slug,text(p.partyName),cleanTax(p.partyTaxNo)),confidence=numberValue(p.extractionConfidence),providerType=upper(p.providerType)||"MANUAL",sourceType=text(p.sourceType)||(asset.ext==="XML"?"XML_IMPORT":"AI_SCAN"),supplierProfile=await getEBelgeSupplierProfile(c,slug,match.companyId);
+  const id=stable?`${stable.slice(0,8)}-${stable.slice(8,12)}-5${stable.slice(13,16)}-a${stable.slice(17,20)}-${stable.slice(20,32)}`:crypto.randomUUID(),ts=now();if(!strictPdfAsset)await ensureOfficialXmlCompany(c,slug,p);const match=await matchCompany(c,slug,text(p.partyName),cleanTax(p.partyTaxNo)),confidence=numberValue(p.extractionConfidence),providerType=upper(p.providerType)||"MANUAL",sourceType=text(p.sourceType)||(asset.ext==="XML"?"XML_IMPORT":"AI_SCAN"),supplierProfile=await getEBelgeSupplierProfile(c,slug,match.companyId);
   const meta={...safeJson(p.rawMetadata),extractionConfidence:confidence,extractionQualityScore:numberValue(p.extractionQualityScore),extractor:p.extractor||null,extractorModel:p.extractorModel||null,needsManualReview:p.needsManualReview===true,manualReviewReasons:Array.isArray(p.manualReviewReasons)?p.manualReviewReasons:[],extractionDiscrepancies:Array.isArray(p.extractionDiscrepancies)?p.extractionDiscrepancies:[],supplierProfile:{isChemicalSupplier:supplierProfile.isChemicalSupplier===true,requireLot:supplierProfile.requireLot===true}};
-  await insertDynamic(c,"accounting_documents",{id,main_company_slug:slug,direction:p.direction,document_type:p.documentType,provider_type:providerType,provider_document_id:text(p.providerDocumentId)||null,source_type:sourceType,status:text(p.status)||"REVIEW_REQUIRED",record_scope:text(p.recordScope)||"OFFICIAL",document_no:text(p.documentNo)||null,uuid:text(p.uuid)||null,issue_date:text(p.issueDate)||null,due_date:text(p.dueDate)||null,currency:text(p.currency)||"TRY",party_company_id:match.companyId||null,party_name:text(p.partyName)||null,party_tax_no:cleanTax(p.partyTaxNo)||null,subtotal:numberValue(p.subtotal),tax_total:numberValue(p.taxTotal),discount_total:numberValue(p.discountTotal),payable_total:numberValue(p.payableTotal),file_asset_id:asset.id,xml_file_asset_id:asset.ext==="XML"?asset.id:null,pdf_file_asset_id:asset.ext==="PDF"?asset.id:null,parser_version:text(p.parserVersion)||null,raw_metadata:meta,created_at:ts,updated_at:ts});
+  await insertDynamic(c,"accounting_documents",{id,main_company_slug:slug,direction:p.direction,document_type:p.documentType,provider_type:providerType,provider_document_id:text(p.providerDocumentId)||null,source_type:sourceType,status:text(p.status)||"REVIEW_REQUIRED",record_scope:text(p.recordScope)||"OFFICIAL",document_no:text(p.documentNo)||null,uuid:text(p.uuid)||null,issue_date:text(p.issueDate)||null,due_date:text(p.dueDate)||null,currency:text(p.currency)||"TRY",party_company_id:match.companyId||null,party_name:text(p.partyName)||null,party_tax_no:cleanTax(p.partyTaxNo)||null,subtotal:numberValue(p.subtotal),tax_total:numberValue(p.taxTotal),discount_total:numberValue(p.discountTotal),payable_total:numberValue(p.payableTotal),file_asset_id:asset.id,xml_file_asset_id:asset.ext==="XML"?asset.id:null,pdf_file_asset_id:strictPdfAsset?.id||(asset.ext==="PDF"?asset.id:null),parser_version:text(p.parserVersion)||null,raw_metadata:meta,created_at:ts,updated_at:ts});
   const lines=Array.isArray(p.lines)?p.lines:[];
   for(let i=0;i<lines.length;i++){
     const l=lines[i],pm=await productMatch(c,slug,l,match.companyId),routing=productRouting(pm.product,{...l,documentDirection:p.direction},supplierProfile),lotPolicy=resolveProductLotPolicy(pm.product,routing.routing),expense=await resolveEBelgeExpenseCategory(c,slug,{companyId:match.companyId,productId:pm.productId,description:text(l.description),fallbackId:routing.expenseCategoryId,fallbackName:routing.expenseCategoryName}),sourceLot=text(l.lotNo),raw={itemName:text(l.itemName),itemDescription:text(l.itemDescription),lineNote:text(l.lineNote),lotNo:sourceLot,invoiceLotNo:isInvoice(p.documentType)?sourceLot:"",dispatchLotNo:isDispatch(p.documentType)?sourceLot:"",productMatchSource:pm.source,routingType:routing.routing,chemical:routing.chemical,lotPolicy,lotRequired:lotPolicy==="REQUIRED",expenseCategoryId:expense?.categoryId||routing.expenseCategoryId||null,expenseCategoryName:expense?.categoryName||routing.expenseCategoryName||null,expenseCategorySource:expense?.source||null,expenseRuleId:expense?.ruleId||null,warehouse:routing.warehouse||null,extractionConfidence:l.extractionConfidence||null,packageWeightKg:numberValue(l.packageWeightKg),packageCount:numberValue(l.packageCount),calculatedKg:numberValue(l.calculatedKg),stockUnitReviewRequired:l.requiresStockUnitReview===true,packageReviewRequired:l.requiresStockUnitReview===true||pm.packageReviewRequired===true,packageReviewConfirmedAt:null,productIdentityNeedsReview:["AMBIGUOUS","PACKAGE_CONFLICT"].includes(text(pm.source))||pm.status==="AMBIGUOUS",productMatchNote:text(pm.matchNote),productMatchStatus:pm.status};
@@ -305,7 +308,17 @@ async function createDocument(c:Context<AppEnv>,slug:string,p:Row,asset:Row){
   if(p.needsManualReview===true)await addIssue(c,slug,id,"OCR_MANUAL_REVIEW_REQUIRED",`OCR sonuçları kritik alanlarda manuel kontrol gerektiriyor${Array.isArray(p.manualReviewReasons)&&p.manualReviewReasons.length?`: ${p.manualReviewReasons.join(", ")}`:"."}`,"ERROR","ocr");
   if(p.directionNeedsReview)await addIssue(c,slug,id,"DIRECTION_UNRESOLVED","Belgenin Hakan Emprime tarafına gelen mi giden mi olduğu otomatik doğrulanamadı. Ana firma VKN/ünvan eşleşmesini kontrol edin.","ERROR","direction");
   if(p.outgoingCounterpartyReview)await addIssue(c,slug,id,"OUTGOING_COUNTERPARTY_REVIEW","Giden tarama/PDF belgesinde alıcı müşteri kullanıcı tarafından doğrulanmalıdır.","ERROR","party_company_id");
-  await linkFile(c,slug,asset.id,id,asset.ext);if(!asset.canonicalSource)await queueArchive(c,slug,id,asset.id,p.documentType);await linkDocumentCanonicalModels(c,slug,id,text(asset.fileName));if(isDispatch(p.documentType))await autoReconcileInvoicesAfterDispatch(c,slug,id);return{documentId:id,duplicate:false,status:"REVIEW_REQUIRED"};
+  await linkFile(c,slug,asset.id,id,asset.ext);
+  if(strictPdfAsset){
+   await linkFile(c,slug,strictPdfAsset.id,id,"PDF");
+   // Controlled import stops at the canonical pool. No auto-cari, model,
+   // dispatch reconciliation, posting or external archive worker is invoked.
+   await addIssue(c,slug,id,"CANONICAL_ARCHIVE_PENDING","Original pair verified; external archive requires separate approval.","INFO","file_asset_id");
+  }else{
+   if(!asset.canonicalSource)await queueArchive(c,slug,id,asset.id,p.documentType);
+   await linkDocumentCanonicalModels(c,slug,id,text(asset.fileName));if(isDispatch(p.documentType))await autoReconcileInvoicesAfterDispatch(c,slug,id);
+  }
+  return{documentId:id,duplicate:false,status:"REVIEW_REQUIRED"};
 }
 
 
@@ -340,7 +353,77 @@ async function stageOfficeOriginal(c:Context<AppEnv>,slug:string,ettn:string,no:
 
  return {id:text(row.id),ext,fileName};
 }
-export async function ingestVerifiedOfficeEBelge(c:Context<AppEnv>,slug:string,input:{entry:{source:string;ettn:string};identity:{no:string;date:string;ettn:string;direction:string};xml:ArrayBuffer;pdf:ArrayBuffer|null;strictPdf?:boolean;pdfInputIssue?:OfficePdfPendingCode}){
+// Strict pair: R2 objects remain invisible until the one D1 batch publishes
+// both original pointers, all document rows and the matching successful receipt.
+// No external work is scheduled in this path. Legacy createDocument uses its
+// original immediate writes and follow-up behavior.
+async function commitStrictOfficePair(c:Context<AppEnv>,slug:string,p:Row,input:Row,strict:StrictPairCommit){
+ const {identity,entry,xml,pdf}=input,proof=strict.proof,lease=strict.lease,db=c.env.DB;
+ const fail=(code:string)=>Object.assign(Error(code),{code});
+ if(!pdf||proof.version!==1||lease.tenant!==slug||proof.jobId!==strict.jobId||proof.fence!==lease.fence||proof.ettn!==identity.ettn||proof.source!==entry.source||proof.date!==identity.date||proof.documentNo!==identity.no||await officePairSha(xml)!==proof.xmlSha256||await officePairSha(pdf)!==proof.pdfSha256)throw fail("INTAKE_STRICT_HASH_CONFLICT");
+ const taxRow=await db.prepare("SELECT tax_number FROM main_companies WHERE slug=? AND is_active=1 LIMIT 2").bind(slug).all<Row>();
+ const tax=taxRow.results?.[0]?.tax_number;
+ if(taxRow.results?.length!==1||await officePairSha(String(tax||""))!==proof.taxHash)throw fail("INTAKE_STRICT_IDENTITY_CONFLICT");
+ const checked=validateOfficeArchiveXml(xml,entry,String(tax),identity.date,identity.date);
+ if(checked.no!==identity.no||checked.direction!==identity.direction)throw fail("INTAKE_STRICT_IDENTITY_CONFLICT");
+ await verifyOfficeIntakePdfReadback(async()=>({bytes:new Uint8Array(pdf),mimeType:"application/pdf"}),pdf);
+ verifyStrictPdfIdentity(xml,entry.source,strict.qrText);
+ const receipt=JSON.parse(strict.completedRaw),claim=JSON.parse(strict.claimedRaw);
+ if(claim.id!==strict.jobId||claim.strictOriginalPair!==true||claim.entries?.length!==1||claim.entries[0].ettn!==entry.ettn||claim.entries[0].source!==entry.source||!claim.claim?.id||receipt.id!==claim.id||receipt.state!=="COMPLETE"||receipt.cursor!==1||receipt.registered!==1||receipt.pdf!==1||receipt.pdfMatched!==1||receipt.claim||receipt.strictPairReceipt?.ettn!==entry.ettn||receipt.strictPairReceipt?.source!==entry.source||receipt.strictPairReceipt?.documentNo!==identity.no||receipt.strictPairReceipt?.date!==identity.date||receipt.strictPairReceipt?.xmlSha256!==proof.xmlSha256||receipt.strictPairReceipt?.pdfSha256!==proof.pdfSha256)throw fail("INTAKE_STRICT_SCOPE");
+ if(await findExistingDocument(db,slug,p)||(incomingDispatch(p)&&await incomingDispatchDuplicate(c,slug,p)))throw fail("INTAKE_STRICT_ALREADY_PRESENT");
+ const key="ISNET_OFFICE_INTAKE_V1:"+slug,ts=now(),attempt=crypto.randomUUID();
+ const pending=[{ext:"XML",bytes:xml,sha:proof.xmlSha256},{ext:"PDF",bytes:pdf,sha:proof.pdfSha256}].map(a=>({...a,id:crypto.randomUUID(),logicalKey:"isnet-office-intake:"+entry.ettn+":"+a.ext,fileName:identity.no+"."+a.ext.toLowerCase(),storageKey:"accounting-intake/"+slug+"/strict-pair-pending/"+attempt+"/"+a.sha+"."+a.ext.toLowerCase(),mime:a.ext==="XML"?"application/xml":"application/pdf"}));
+ const statements:D1PreparedStatement[]=[];
+ const allowed=new Set(["accounting_documents","accounting_document_lines","accounting_document_issues","file_hub_relations"]);
+ // A restricted write-plan adapter: reads execute against the original DB;
+ // only explicitly allowed inserts are recorded. All other writes fail closed.
+ const planDb={prepare(sql:string){
+  const statement=db.prepare(sql),read=/^\s*(SELECT|PRAGMA)\b/i.test(sql),table=/^\s*INSERT(?: OR IGNORE)? INTO "?([a-z_]+)"?\s*\(/i.exec(sql)?.[1];
+  const wrap=(bound:D1PreparedStatement)=>({first:(...args:any[])=>{if(!read)throw fail("INTAKE_STRICT_PLAN_INVALID");return bound.first(...args)},all:()=>{if(!read)throw fail("INTAKE_STRICT_PLAN_INVALID");return bound.all()},run:async()=>{if(!table||!allowed.has(table))throw fail("INTAKE_STRICT_PLAN_INVALID");statements.push(bound);return {meta:{changes:1},success:true}}});
+  return {...wrap(statement),bind:(...args:any[])=>wrap(statement.bind(...args))};
+ }};
+ const planContext={env:{...c.env,DB:planDb}} as Context<AppEnv>;
+ const result=await createDocument(planContext,slug,{...p,rawMetadata:{...p.rawMetadata,officeDirectIntakePending:false,officePdfReviewCode:"",strictOriginalPair:true,strictPairXmlSha256:proof.xmlSha256,strictPairPdfSha256:proof.pdfSha256}},pending[0],pending[1]);
+ if(result.duplicate||!result.documentId||statements.length<4)throw fail("INTAKE_STRICT_PLAN_INVALID");
+ const id=result.documentId;
+ // Readback every temporary object before opening the D1 commit. A missing,
+ // corrupt or timed-out object cannot create even one File Hub row.
+ const attempted:string[]=[];let batchAttempted=false;
+ try{
+  for(const a of pending){
+   attempted.push(a.storageKey);
+   await c.env.FILES.put(a.storageKey,a.bytes,{httpMetadata:{contentType:a.mime},customMetadata:{sha256:a.sha,purpose:"TEMP_ACCOUNTING_STRICT_PAIR"}});
+   const obj=await c.env.FILES.get(a.storageKey);
+   if(!obj)throw fail("INTAKE_STRICT_STORAGE_READBACK");
+   const bytes=await obj.arrayBuffer();
+   if(bytes.byteLength!==a.bytes.byteLength||await officePairSha(bytes)!==a.sha)throw fail("INTAKE_STRICT_STORAGE_HASH");
+  }
+  const commitNow=Date.now(),fence=officeFenceCondition(lease,slug,commitNow);
+  // Read current tax, start boundary, active claim and absence of any
+  // competing UUID/provider/no or staging asset within the same transaction.
+  const guard=db.prepare("SELECT CASE WHEN EXISTS(SELECT 1 FROM json_store j WHERE j.id=? AND j.scope='ISNET_OFFICE_INTAKE_V1' AND j.main_company_slug=? AND j.data=? AND json_extract(j.data,'$.expiresAt')>?) AND EXISTS(SELECT 1 FROM main_companies WHERE slug=? AND is_active=1 AND tax_number=?) AND NOT EXISTS(SELECT 1 FROM json_store WHERE scope='ISNET_OFFICE_AUTOMATION_V1' AND main_company_slug=? AND COALESCE(json_extract(data,'$.startDate'),'')>?) AND NOT EXISTS(SELECT 1 FROM accounting_documents WHERE main_company_slug=? AND deleted_at IS NULL AND (lower(trim(uuid))=? OR (provider_type='ISNET' AND provider_document_id=?) OR (document_no=? AND party_tax_no=? AND issue_date=?))) AND NOT EXISTS(SELECT 1 FROM file_hub_assets WHERE main_company_slug=? AND logical_key IN (?,?))"+fence.sql+" THEN 1 ELSE abs(-9223372036854775808) END AS ok").bind(key,slug,strict.claimedRaw,commitNow,slug,tax,slug,identity.date,slug,entry.ettn,entry.ettn,identity.no,cleanTax(p.partyTaxNo),identity.date,slug,pending[0].logicalKey,pending[1].logicalKey,...fence.args);
+  const assets=pending.map(a=>db.prepare("INSERT INTO file_hub_assets(id,main_company_slug,logical_key,file_name,extension,mime_type,size_bytes,sha256,status,source_type,preview_status,preview_storage_key,metadata,first_seen_at,last_seen_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,'AVAILABLE','ACCOUNTING_STAGING','READY',?,?,?,?,?,?)").bind(a.id,slug,a.logicalKey,a.fileName,a.ext,a.mime,a.bytes.byteLength,a.sha,a.storageKey,JSON.stringify({temporary:true,requiresCanonicalArchive:true,eBelge:true,officeDirectIntake:true,strictOriginalPair:true,sha256:a.sha}),ts,ts,ts,ts));
+  const finish=db.prepare("UPDATE json_store SET data=?,updated_at=? WHERE id=? AND scope='ISNET_OFFICE_INTAKE_V1' AND main_company_slug=? AND data=?").bind(strict.completedRaw,ts,key,slug,strict.claimedRaw);
+  const verify=db.prepare("SELECT CASE WHEN EXISTS(SELECT 1 FROM json_store WHERE id=? AND main_company_slug=? AND data=?) AND EXISTS(SELECT 1 FROM accounting_documents d WHERE d.id=? AND d.main_company_slug=? AND lower(trim(d.uuid))=? AND d.xml_file_asset_id=? AND d.pdf_file_asset_id=? AND d.posted_at IS NULL AND "+originalPresentSql("XML")+" AND "+originalPresentSql("PDF")+") AND (SELECT count(*) FROM accounting_document_lines WHERE main_company_slug=? AND document_id=?)=? THEN 1 ELSE abs(-9223372036854775808) END AS ok").bind(key,slug,strict.completedRaw,id,slug,entry.ettn,pending[0].id,pending[1].id,slug,id,p.lines.length);
+  batchAttempted=true;
+  const committed=await db.batch([guard,...assets,...statements,finish,verify]);
+  if(committed.some(x=>!x.success&&x.success!==undefined))throw fail("INTAKE_RESULT_UNCERTAIN");
+  return {existing:false,pdf:true,documentId:id,pdfVerification:"PROVIDER_MATCH" as const};
+ }catch(e){
+  if(!batchAttempted){
+   // No D1 write was attempted. Remove only this attempt's unlinked objects.
+   for(const k of attempted)try{await c.env.FILES.delete(k)}catch{/* still unlinked temporary object */}
+   throw e;
+  }
+  // A timeout can mean the batch committed. Never delete possibly referenced
+  // objects or retry. The caller reads the receipt and holds the claim.
+  const session=typeof db.withSession==="function"?db.withSession("first-primary"):db;
+  const saved=await session.prepare("SELECT data FROM json_store WHERE id=? AND main_company_slug=? AND scope='ISNET_OFFICE_INTAKE_V1'").bind(key,slug).first<Row>().catch(()=>null);
+  if(saved?.data===strict.completedRaw)return {existing:false,pdf:true,documentId:id,pdfVerification:"PROVIDER_MATCH" as const};
+  throw fail("INTAKE_RESULT_UNCERTAIN");
+ }
+}
+export async function ingestVerifiedOfficeEBelge(c:Context<AppEnv>,slug:string,input:{entry:{source:string;ettn:string};identity:{no:string;date:string;ettn:string;direction:string};xml:ArrayBuffer;pdf:ArrayBuffer|null;strictPdf?:boolean;pdfInputIssue?:OfficePdfPendingCode;strictPair?:StrictPairCommit}){
   enforceIntakeDay(await documentStart(c.env.DB,slug),input.identity.date);
  const {identity,entry,xml,pdf}=input;
  const parsed=parseCanonicalEBelgeUbl(new TextDecoder("utf-8",{fatal:true}).decode(xml),identity.direction);
@@ -350,6 +433,7 @@ export async function ingestVerifiedOfficeEBelge(c:Context<AppEnv>,slug:string,i
  const monetary=(v:unknown)=>typeof v==="number"&&Number.isFinite(v)&&v>=0&&Math.abs(v*100-Math.round(v*100))<0.00001;
  const incomingAccountingReview=incomingInvoice&&(!safeJson(parsed.rawMetadata).invoiceAmountsPresent||![parsed.subtotal,parsed.taxTotal,parsed.payableTotal].every(monetary)||parsed.payableTotal<=0||Math.abs(parsed.subtotal+parsed.taxTotal-parsed.payableTotal)>0.005||!parsed.lines.every((l:Row)=>monetary(l.lineTotal)&&monetary(l.taxAmount))||Math.abs(parsed.lines.reduce((sum:number,l:Row)=>sum+l.lineTotal,0)-parsed.subtotal)>0.005||Math.abs(parsed.lines.reduce((sum:number,l:Row)=>sum+l.taxAmount,0)-parsed.taxTotal)>0.005||!/^\d{10,11}$/.test(text(parsed.supplierTaxNo))||!/^\d{10,11}$/.test(text(parsed.customerTaxNo))||parsed.supplierTaxNo===parsed.customerTaxNo);
  const p={...parsed,uuid:identity.ettn,documentType:entry.source==="ARCHIVE_OUT"?"GIDEN_E_ARSIV":parsed.documentType,direction:identity.direction,providerType:"ISNET",providerDocumentId:identity.ettn,sourceType:"ISNET_DIRECT",status:"REVIEW_REQUIRED",extractionConfidence:1,rawMetadata:{...parsed.rawMetadata,officeDirectIntake:true,officeDirectIntakePending:true,...(incomingInvoice?{incomingAccountingReview}: {})}};
+ if(input.strictPair)return commitStrictOfficePair(c,slug,p,input,input.strictPair);
  let doc=await findExistingDocument(c.env.DB,slug,p),existing=Boolean(doc);
  if(doc){
   // A missing ETTN or a competing/partial original is reviewed per document.

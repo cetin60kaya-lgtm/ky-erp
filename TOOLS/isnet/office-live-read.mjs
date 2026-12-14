@@ -1,5 +1,6 @@
 // Fixed production read methods. Never sends or modifies official documents.
 // XML parser shared by extraction from existing bounded SOAP implementation.
+import {createHash} from "node:crypto";
 import {LIVE_ENDPOINTS,LIVE_NOT_BEFORE} from "./live-wsdl-probe.mjs";
 const fail=(code,details={})=>{throw Object.assign(Error(code),{code,...details})};
 const esc=s=>String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&apos;");
@@ -205,7 +206,15 @@ export async function readOfficeArchiveTask(task,fetcher=fetch){
   let pb=null,pdfState="INVALID";const pdfNodes=nodes(n,base+"Pdf",M);
   try{if(pdfNodes.length===0)pdfState="MISSING";else if(pdfNodes.length===1&&!pdfNodes[0].children.length){const raw=pdfNodes[0].text.trim();if(!raw)pdfState="MISSING";else{pb=decodeFile(raw);if(pb&&pb.length+xb.length<=8*1024*1024&&/^%PDF-\d\.\d/.test(pb.subarray(0,8).toString("ascii"))){form.set("pdf",new Blob([pb],{type:"application/pdf"}),"original.pdf");pdfState="AVAILABLE"}}}}catch{/* Invalid is not missing. */}
   form.set("pdfState",pdfState);
+  if(task.strictOriginalPair===true){
+   if(pdfState!=="AVAILABLE"||!pb)fail("DOCUMENT_PDF_MISSING");
+   const issueDate=scalar(root,"IssueDate",ubl+"CommonBasicComponents-2"),documentNo=scalar(root,"ID",ubl+"CommonBasicComponents-2");
+   if(issueDate!==date)fail("DOCUMENT_IDENTITY_INVALID");
+   const hash=b=>createHash("sha256").update(b).digest("hex");
+   // Bound to the exact single SOAP row and bytes, not a separate PDF search.
+   form.set("originalPairProof",JSON.stringify({version:1,jobId,fence,source,ettn,date,documentNo,taxHash:hash(taxCode),xmlSha256:hash(xb),pdfSha256:hash(pb)}));
+  }
   form.set("result","OK");
- }catch(e){form.delete("xml");form.delete("pdf");form.set("result","FAILED");const code=String(e?.code||e?.message||"");form.set("errorCode",/^(?:PROVIDER|SOAP|WSDL|PAGING|XML|DATE|COMPANY|DOCUMENT|NETWORK|SIZE|SOURCE|IDENTITY|RESPONSE)_[A-Z0-9_]{1,60}$/.test(code)?code:"DOCUMENT_READ_FAILED")}
+ }catch(e){form.delete("xml");form.delete("pdf");form.delete("originalPairProof");form.set("result","FAILED");const code=String(e?.code||e?.message||"");form.set("errorCode",/^(?:PROVIDER|SOAP|WSDL|PAGING|XML|DATE|COMPANY|DOCUMENT|NETWORK|SIZE|SOURCE|IDENTITY|RESPONSE)_[A-Z0-9_]{1,60}$/.test(code)?code:"DOCUMENT_READ_FAILED")}
  return form;
 }

@@ -319,3 +319,17 @@ test("single approved ETTN persists only that manifest entry; stale fingerprint 
  assert.deepEqual((await completedOfficeReadManifest(db,"firm-a",job!.id,now)).entries,[{source:"INVOICE_OUT",ettn:second}]);
  assert.equal(sql.prepare("SELECT count(*) n FROM accounting_documents").get()?.n,0);
 });
+
+test("strict single selection cannot replace a prior partial review tail",async()=>{
+ const {db,sql,lease,now}=await fixture();
+ sql.exec("ALTER TABLE accounting_documents ADD COLUMN id TEXT; ALTER TABLE accounting_documents ADD COLUMN issue_date TEXT; ALTER TABLE accounting_documents ADD COLUMN document_no TEXT; ALTER TABLE accounting_documents ADD COLUMN raw_metadata TEXT; ALTER TABLE accounting_documents ADD COLUMN record_scope TEXT; CREATE TABLE file_hub_relations(main_company_slug TEXT,file_asset_id TEXT,entity_type TEXT,entity_id TEXT,relation_type TEXT); CREATE TABLE file_hub_assets(id TEXT,main_company_slug TEXT,extension TEXT,status TEXT);");
+ const ettn=crypto.randomUUID(),scope="ISNET_OFFICE_INTAKE_V1",id=scope+":firm-a",stamp=new Date(now).toISOString(),held=JSON.stringify({id:crypto.randomUUID(),state:"REVIEW_REQUIRED",haltReason:"INTAKE_PARTIAL_REVIEW",cursor:1,entries:[{source:"INVOICE_IN",ettn:crypto.randomUUID()},{source:"INVOICE_IN",ettn:crypto.randomUUID()}],registered:1,existing:0,failed:1,expiresAt:now+60000,updatedAt:now});
+ sql.prepare("INSERT INTO json_store VALUES(?,?,?,?,?,?,?)").run(id,scope,"firm-a",id,held,stamp,stamp);
+ const j=await queueOfficeReadJob(db,"firm-a",{from:"2026-12-14",to:"2026-12-14",sources:["INVOICE_OUT"]},now);
+ const company=(await officeReadTick(db,lease,null,now))!,page=(await officeReadTick(db,lease,{...company,ok:true,companyVerified:true},now))!;
+ await officeReadTick(db,lease,{...page,ok:true,total:1,ids:[ettn]},now);
+ const diff=(await getOfficeReadDifference(db,"firm-a",now))!;
+ await assert.rejects(authorizeOfficeReadIntake(db,"firm-a",j.id,diff.fingerprint,now,{source:"INVOICE_OUT",ettn}),/READ_JOB_ALREADY_RUNNING/);
+ assert.equal(sql.prepare("SELECT data FROM json_store WHERE id=?").get(id)?.data,held);
+ assert.equal((await getOfficeReadJob(db,"firm-a",now))?.autoArchive,false);
+});

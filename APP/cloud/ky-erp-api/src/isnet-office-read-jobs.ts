@@ -12,7 +12,7 @@ type DB=Cloudflare.Env["DB"];
 type ReadDiagnostic={phase?:string;httpStatus?:number;providerResult?:string;providerCode?:string};
 type ReadRetry={source:Source|"COMPANY";page:number;attempts:number;nextAt:number;code:string;diagnostic?:ReadDiagnostic};
 type Counts={source:Source;total:number|null;seen:string[];missingIds?:string[];repairPdfIds?:string[];matched:number;withXml:number;withPdf:number;posted:number;complete:boolean;error?:string;diagnostic?:ReadDiagnostic;retryExhausted?:boolean};
-type Job={id:string;from:string;to:string;expiresAt:number;state:"QUEUED"|"RUNNING"|"COMPLETE"|"REVIEW_REQUIRED";taxHash:string;companyVerified:boolean;index:number;page:number;counts:Counts[];updatedAt:number;error?:string;autoArchive?:boolean;directIntake?:boolean;autoArchiveState?:"WAITING"|"QUEUED"|"NOTHING"|"REVIEW";autoArchiveError?:string;autoArchiveNextAt?:number;retry?:ReadRetry;inflight?:{id:string;source:Source|"COMPANY";page:number};resumedAt?:number;resumeRequiresFreshManifest?:boolean;scheduledSlot?:number;intakeCanary?:boolean;approvedEntries?:{source:Source;ettn:string}[]};
+type Job={id:string;from:string;to:string;expiresAt:number;state:"QUEUED"|"RUNNING"|"COMPLETE"|"REVIEW_REQUIRED";taxHash:string;companyVerified:boolean;index:number;page:number;counts:Counts[];updatedAt:number;error?:string;autoArchive?:boolean;directIntake?:boolean;autoArchiveState?:"WAITING"|"QUEUED"|"NOTHING"|"REVIEW";autoArchiveError?:string;autoArchiveNextAt?:number;retry?:ReadRetry;inflight?:{id:string;source:Source|"COMPANY";page:number};resumedAt?:number;resumeRequiresFreshManifest?:boolean;scheduledSlot?:number;intakeCanary?:boolean;strictOriginalPair?:true;approvedEntries?:{source:Source;ettn:string}[]};
 type Task={jobId:string;source:Source|"COMPANY";page:number;from:string;to:string;taxCode:string;fence:string;attemptId:string};
 const key=(tenant:string)=>SCOPE+":"+tenant;
 const date=(v:unknown)=>{if(typeof v!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(v))throw Error("DATE_INVALID");const n=Date.parse(v+"T00:00:00Z");if(!Number.isFinite(n)||new Date(n).toISOString().slice(0,10)!==v)throw Error("DATE_INVALID");return n};
@@ -165,7 +165,8 @@ export async function completedOfficeReadManifest(db:DB,tenant:string,jobId:stri
  const entries=job.counts.flatMap(c=>[...(c.missingIds||[]).map(ettn=>({source:c.source,ettn})),...(c.repairPdfIds||[]).map(ettn=>({source:c.source,ettn}))]);
  const chosen=job.approvedEntries??entries;
  if(!Array.isArray(chosen)||chosen.some(e=>!entries.some(x=>x.source===e.source&&x.ettn===e.ettn))||new Set(chosen.map(x=>x.ettn)).size!==chosen.length)throw Error("SOURCE_IDENTITY_CONFLICT");
- return {from:job.from,to:job.to,taxHash:job.taxHash,entries:chosen};
+ if(job.strictOriginalPair&&(!job.approvedEntries||chosen.length!==1))throw Error("READ_SELECTION_INVALID");
+ return {from:job.from,to:job.to,taxHash:job.taxHash,entries:chosen,...(job.strictOriginalPair?{strictOriginalPair:true as const}:{})};
 }
 // A bounded, read-only view of the last verified manifest, never a provider scan.
 // Provider pages contain ETTN only, so missing individual dates cannot be inferred.
@@ -230,8 +231,9 @@ export async function authorizeOfficeReadIntake(db:DB,tenant:string,jobId:unknow
  const chosen=selectOfficeIntakeCandidates(report.rows,selection);
  if(!chosen.length)throw Error("NO_MISSING_DOCUMENTS");
  if(chosen.length>500||new Set(chosen.map(r=>r.ettn)).size!==chosen.length)throw Error("READ_MANIFEST_REQUIRED");
+ if(selection!==undefined){if(!report.rows.some(r=>r.source===chosen[0]?.source&&r.ettn===chosen[0]?.ettn&&r.state==="MISSING"))throw Error("READ_SELECTION_NOT_CANDIDATE");j.strictOriginalPair=true;}
  j.approvedEntries=chosen;j.autoArchive=true;j.directIntake=true;j.autoArchiveState="WAITING";
- const idle="NOT EXISTS(SELECT 1 FROM json_store x WHERE x.main_company_slug=? AND x.scope IN ('ISNET_OFFICE_INTAKE_V1','ISNET_OFFICE_ARCHIVE_V1') AND (json_extract(x.data,'$.claim.id') IS NOT NULL OR (json_extract(x.data,'$.state') IN ('QUEUED','RUNNING') AND json_extract(x.data,'$.expiresAt')>?)))";
+ const idle="NOT EXISTS(SELECT 1 FROM json_store x WHERE x.main_company_slug=? AND x.scope IN ('ISNET_OFFICE_INTAKE_V1','ISNET_OFFICE_ARCHIVE_V1') AND (json_extract(x.data,'$.claim.id') IS NOT NULL OR "+(selection!==undefined?"(x.scope='ISNET_OFFICE_INTAKE_V1' AND json_extract(x.data,'$.state')='REVIEW_REQUIRED' AND json_extract(x.data,'$.haltReason')='INTAKE_PARTIAL_REVIEW' AND json_extract(x.data,'$.cursor')<json_array_length(json_extract(x.data,'$.entries'))) OR ":"")+"(json_extract(x.data,'$.state') IN ('QUEUED','RUNNING') AND json_extract(x.data,'$.expiresAt')>?)))";
  const x=await db.prepare("UPDATE json_store SET data=?,updated_at=? WHERE id=? AND scope=? AND main_company_slug=? AND data=? AND "+idle+" AND "+NO_ACTIVE_RECOVERY_SQL).bind(JSON.stringify(j),new Date(now).toISOString(),key(tenant),SCOPE,tenant,saved.raw,tenant,now,...noActiveRecoveryArgs(tenant,now)).run();
  if(Number(x.meta.changes)!==1)throw Error("READ_JOB_ALREADY_RUNNING");
  return publicOfficeReadJob(j,now);
