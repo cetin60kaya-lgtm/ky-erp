@@ -1,4 +1,8 @@
 import type { Context, Hono } from "hono";
+import { getAuthenticatedUser } from "./auth-cloud";
+import { accountingAccess } from "./accounting-access-policy.ts";
+import { COMPANY_PROFILE_CAS_WHERE, companyProfileExpectedVersion, nextCompanyProfileVersion } from "./company-profile-version.ts";
+import { PROFILE_DOCUMENT_CONTEXT_SQL, PROFILE_STORAGE_CONTEXT_SQL, PROFILE_AUDIT_CONTEXT_SQL, profileAuditPaths, profileContextView } from "./company-document-profile-context.ts";
 import { registerAccountingFibeRoutes } from "./accounting-fibe";
 
 type Bindings = Cloudflare.Env;
@@ -35,9 +39,9 @@ function slugOf(c: Context<AppEnv>, body: Row = {}) {
     body.mainCompanySlug ||
       body.main_company_slug ||
       c.req.query("mainCompanySlug") ||
-      c.req.query("mainCompanyId") ||
-      "mecit-hakan",
-  );
+      body.mainCompanyId || c.req.query("mainCompanyId") ||
+      c.req.header("X-KYERP-Tenant-Slug"),
+  ).toLowerCase();
 }
 
 async function bodyOf(c: Context<AppEnv>): Promise<Row> {
@@ -107,7 +111,7 @@ function roleOf(row: Row) {
   const value = upper(row.company_type || row.type);
   if (value === "BOTH") return "BOTH";
   if (["CUSTOMER", "MUSTERI", "MÜŞTERİ"].includes(value)) return "CUSTOMER";
-  return "SUPPLIER";
+  return value === "SUPPLIER" ? "SUPPLIER" : "UNCLASSIFIED";
 }
 
 function profileView(row: Row, aliasCount = 0) {
@@ -116,12 +120,14 @@ function profileView(row: Row, aliasCount = 0) {
   const fibeOpeningPaid = Number(row.fibe_opening_paid || 0);
   return {
     id: text(row.id),
+    tenant: text(row.main_company_slug),
+    updatedAt: text(row.updated_at),
     companyName: text(row.name),
     companyType: role,
     supplierDebtTracking:
-      role !== "CUSTOMER" && Number(row.supplier_debt_tracking || 0) === 1,
+      ["SUPPLIER", "BOTH"].includes(role) && Number(row.supplier_debt_tracking || 0) === 1,
     customerReceivableTracking:
-      role !== "SUPPLIER" && Number(row.customer_receivable_tracking || 0) === 1,
+      ["CUSTOMER", "BOTH"].includes(role) && Number(row.customer_receivable_tracking || 0) === 1,
     paymentMode: upper(row.payment_mode || "CASH") === "CREDIT" ? "CREDIT" : "CASH",
     vatTrackingEnabled: Number(row.vat_tracking_enabled ?? 1) !== 0,
     expenseCategory: text(row.expense_category),
@@ -271,7 +277,17 @@ export function registerAccountingCompanyProfileRoutes(app: Hono<AppEnv>) {
     const row = await companyOf(c, c.req.param("id"), slug);
     if (!row) return c.json(errorBody("NOT_FOUND", "Firma bulunamadı."), 404);
     const aliases = await aliasesOf(c, text(row.id), slug);
-    return c.json({ ok: true, success: true, data: { ...profileView(row, aliases.length), aliases } });
+    const user = await getAuthenticatedUser(c) as Row | null;
+    const canEdit = Boolean(user && accountingAccess(user, "PATCH", c.req.path));
+    let context;
+    if(c.req.query("companyBrowser")==="1") {
+      const read = (sql: string, ...args: string[]) => c.env.DB.prepare(sql).bind(...args).all<Row>().then(result=>result.results||[]).catch(()=>null);
+      const id=text(row.id);
+      const [documents,storage,audit]=await Promise.all([read(PROFILE_DOCUMENT_CONTEXT_SQL,slug,id),read(PROFILE_STORAGE_CONTEXT_SQL,slug),read(PROFILE_AUDIT_CONTEXT_SQL,slug,...profileAuditPaths(id))]);
+      context=profileContextView(slug,id,documents,storage,audit);
+    }
+    c.header("Cache-Control","private, no-store");
+    return c.json({ ok: true, success: true, data: { ...profileView(row, aliases.length), aliases, canEdit, ...(context?{context}:{}) } });
   });
 
   app.patch("/api/muhasebe/firma-profilleri/:id", async (c) => {
@@ -280,12 +296,18 @@ export function registerAccountingCompanyProfileRoutes(app: Hono<AppEnv>) {
     const row = await companyOf(c, c.req.param("id"), slug);
     if (!row) return c.json(errorBody("NOT_FOUND", "Firma bulunamadı."), 404);
 
+    let expectedVersion: unknown;
+    try { expectedVersion = companyProfileExpectedVersion(body.expectedUpdatedAt, row.updated_at); }
+    catch { return c.json(errorBody("COMPANY_PROFILE_CONFLICT", "Firma kartı değişti. Yeniden açıp kontrol edin."), 409); }
     const email = body.email === undefined ? text(row.email) : text(body.email).toLocaleLowerCase("tr-TR");
     if (!validEmail(email)) {
       return c.json(errorBody("INVALID_EMAIL", "Geçerli bir firma e-posta adresi girin."), 400);
     }
 
-    const requestedRole = upper(body.companyType || row.company_type || row.type);
+    const requestedRole = upper(body.companyType === undefined ? (row.company_type || row.type) : body.companyType);
+    if (!["BOTH", "CUSTOMER", "MUSTERI", "MÜŞTERİ", "SUPPLIER"].includes(requestedRole)) {
+      return c.json(errorBody("COMPANY_ROLE_REQUIRED", "Firma rolü açıkça seçilmelidir."), 400);
+    }
     const role = requestedRole === "BOTH"
       ? "BOTH"
       : ["CUSTOMER", "MUSTERI", "MÜŞTERİ"].includes(requestedRole)
@@ -350,9 +372,9 @@ export function registerAccountingCompanyProfileRoutes(app: Hono<AppEnv>) {
       }
     }
     const fibeNote = body.fibeNote === undefined ? text(row.fibe_note) : text(body.fibeNote);
-    const timestamp = nowIso();
+    const timestamp = nextCompanyProfileVersion(text(row.updated_at));
 
-    await c.env.DB.prepare(
+    const changed = await c.env.DB.prepare(
       `UPDATE companies
           SET type = ?,
               company_type = ?,
@@ -373,7 +395,7 @@ export function registerAccountingCompanyProfileRoutes(app: Hono<AppEnv>) {
               fibe_opening_paid = ?,
               fibe_note = ?,
               updated_at = ?
-        WHERE id = ? AND main_company_slug = ?`,
+        ${COMPANY_PROFILE_CAS_WHERE}`,
     )
       .bind(
         role,
@@ -397,11 +419,14 @@ export function registerAccountingCompanyProfileRoutes(app: Hono<AppEnv>) {
         timestamp,
         row.id,
         slug,
+        expectedVersion,
       )
       .run();
 
+    if (Number(changed.meta?.changes || 0) !== 1) return c.json(errorBody("COMPANY_PROFILE_CONFLICT", "Firma kartı başka işlemle değişti. Yeniden açın."), 409);
     const updated = await companyOf(c, text(row.id), slug);
-    return c.json({ ok: true, success: true, data: profileView(updated || row) });
+    if (!updated || text(updated.updated_at) !== timestamp) return c.json(errorBody("COMPANY_PROFILE_READBACK_CONFLICT", "Kayıt sonrası sürüm yeniden değişti; güncel kartı açın."), 409);
+    return c.json({ ok: true, success: true, data: profileView(updated) });
   });
 
   app.get("/api/muhasebe/firma-profilleri/:id/aliases", async (c) => {

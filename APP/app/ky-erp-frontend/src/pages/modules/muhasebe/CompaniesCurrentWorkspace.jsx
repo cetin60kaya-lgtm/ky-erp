@@ -109,7 +109,7 @@ function profileDraftOf(firm = {}) {
     ? "BOTH"
     : /CUSTOMER|MUSTERI|MÜŞTERİ/.test(normalize(firm.companyType || firm.type))
       ? "CUSTOMER"
-      : "SUPPLIER";
+      : normalize(firm.companyType || firm.type) === "SUPPLIER" ? "SUPPLIER" : "UNCLASSIFIED";
   const defaultRecordType = normalize(firm.defaultRecordType).includes("GAYRI") ? "GAYRI_RESMI" : "RESMI";
   return {
     companyType,
@@ -554,7 +554,9 @@ export default function CompaniesCurrentWorkspace({ activeMainCompany, refreshKe
   };
 
   const saveProfile = async () => {
-    if (!selected?.id) return;
+    if (!selected?.id || profileSaving) return;
+    if (selected.canEdit !== true || !selected.updatedAt) return setNotice("Firma düzenleme yetkisi veya güncel sürüm doğrulanamadı.");
+    if (!["CUSTOMER","SUPPLIER","BOTH"].includes(profileDraft.companyType)) return setNotice("Firma rolü açıkça seçilmelidir.");
     if (!validEmail(profileDraft.email)) return setNotice("Geçerli bir firma e-posta adresi girin.");
     setProfileSaving(true);
     setNotice("");
@@ -562,6 +564,7 @@ export default function CompaniesCurrentWorkspace({ activeMainCompany, refreshKe
       const payload = await apiPatch(`/muhasebe/firma-profilleri/${selected.id}`, {
         ...params,
         ...profileDraft,
+        expectedUpdatedAt: selected.updatedAt,
         supplierDebtTracking: profileDraft.companyType !== "CUSTOMER" && profileDraft.paymentMode === "CREDIT" && profileDraft.supplierDebtTracking,
         customerReceivableTracking: profileDraft.companyType !== "SUPPLIER" && profileDraft.customerReceivableTracking,
         vatTrackingEnabled: profileDraft.defaultRecordType === "RESMI" && profileDraft.vatTrackingEnabled,
@@ -569,6 +572,7 @@ export default function CompaniesCurrentWorkspace({ activeMainCompany, refreshKe
       const profile = objectOf(payload);
       setSelected((current) => ({ ...current, ...profile }));
       setProfileDraft(profileDraftOf(profile));
+      window.dispatchEvent(new CustomEvent("kyerp:accounting-refresh", {detail:{source:"firma-profili"}}));
       setNotice("Firma kartı, iletişim ve muhasebe tanımı kaydedildi.");
       await loadFirms();
       reloadAll?.();
@@ -954,9 +958,9 @@ export default function CompaniesCurrentWorkspace({ activeMainCompany, refreshKe
             <header><div><h2>Firma Düzenle</h2><p>{selected.firmaAdi || selected.companyName || selected.name}</p></div><button type="button" className="icon" onClick={() => setEditOpen(false)} aria-label="Kapat"><X size={19} /></button></header>
             <div className="ccw-side-body">
               <section className="ccw-section">
-                <header><div><h3>Firma Kartı ve Muhasebe Tanımı</h3><span>İletişim · cari · KDV · gider</span></div><button type="button" className="primary" disabled={profileSaving} onClick={saveProfile}>Kaydet</button></header>
+                <header><div><h3>Firma Kartı ve Muhasebe Tanımı</h3><span>İletişim · cari · KDV · gider</span></div><button type="button" className="primary" disabled={profileSaving || selected?.canEdit !== true || !selected?.updatedAt || profileDraft.companyType === "UNCLASSIFIED"} onClick={saveProfile}>Kaydet</button></header>
                 <div className="ccw-form-grid">
-                  <label>Firma türü<select value={profileDraft.companyType} onChange={(event) => setProfileDraft((current) => ({ ...current, companyType: event.target.value }))}><option value="CUSTOMER">Müşteri</option><option value="SUPPLIER">Tedarikçi</option><option value="BOTH">Müşteri ve tedarikçi</option></select></label>
+                  <label>Firma türü<select value={profileDraft.companyType} onChange={(event) => setProfileDraft((current) => ({ ...current, companyType: event.target.value }))}><option value="UNCLASSIFIED" disabled>Sınıflandırılacak</option><option value="CUSTOMER">Müşteri</option><option value="SUPPLIER">Tedarikçi</option><option value="BOTH">Müşteri ve tedarikçi</option></select></label>
                   <label>Alış / ödeme düzeni<select value={profileDraft.paymentMode} disabled={profileDraft.companyType === "CUSTOMER"} onChange={(event) => setProfileDraft((current) => ({ ...current, paymentMode: event.target.value, supplierDebtTracking: event.target.value === "CREDIT" ? current.supplierDebtTracking : false }))}><option value="CASH">Peşin — cari borç yok</option><option value="CREDIT">Vadeli / cari</option></select></label>
                   <label>Varsayılan kayıt<select value={profileDraft.defaultRecordType} onChange={(event) => setProfileDraft((current) => ({ ...current, defaultRecordType: event.target.value, vatTrackingEnabled: event.target.value === "RESMI" ? current.vatTrackingEnabled : false }))}><option value="RESMI">Resmî</option><option value="GAYRI_RESMI">Gayri resmî</option></select></label>
                   <label>Gider kategorisi<input value={profileDraft.expenseCategory} onChange={(event) => setProfileDraft((current) => ({ ...current, expenseCategory: event.target.value }))} /></label>
