@@ -12,6 +12,7 @@ import ModelFilesPanel from "./ModelFilesPanel";
 import DesenArchivePreview from "../../pages/desen/DesenArchivePreview";
 import DesenImage from "../../pages/desen/DesenImage";
 import ModelDocumentCenter from "./ModelDocumentCenter";
+import Model360PricingHistory from "./Model360PricingHistory.jsx";
 import InvoiceMailWorkspace from "../../pages/modules/muhasebe/InvoiceMailWorkspace";
 import {MODEL360_TABS,model360Access,model360LinkedInvoices,model360DeliveryForInvoice,model360DeliveriesForInvoice,model360Warnings,model360ImageStatus,model360QuantityReview} from "./model360Rules";
 import "./model360.css";
@@ -54,6 +55,7 @@ export default function Model360Modal({modelId,initialTab="general",activeMainCo
   const canDyehouse = model360Access(user,"dyehouse");
   const canDocuments = model360Access(user,"documents");
   const canMail = model360Access(user,"mail");
+  const canPricing = model360Access(user,"pricing");
   const writeProduction = model360Access(user,"production",true);
   const writeDyehouse = model360Access(user,"dyehouse",true);
   const writeDesign = model360Access(user,"design",true);
@@ -238,7 +240,7 @@ export default function Model360Modal({modelId,initialTab="general",activeMainCo
         {!loading&&Object.keys(errors).length?<div className="m360-issues" role="status">Bazı bölüm verileri getirilemedi: {Object.entries(errors).map(([key,value])=><span key={key}><b>{key}</b>: {value}</span>)}</div>:null}
         {!loading&&warnings.length?<div className="m360-warnings">{warnings.map((item,index)=><p key={index}><AlertTriangle size={15}/>{item}</p>)}</div>:null}
         <nav className="m360-tabs" aria-label="Model kartı bölümleri">
-          {MODEL360_TABS.map(([id,title])=><button key={id} type="button" className={tab===id?"active":""} onClick={()=>{setTab(id);setMessage("");}} aria-current={tab===id?"page":undefined}>{title}</button>)}
+          {MODEL360_TABS.filter(([id])=>id!=="pricing"||canPricing).map(([id,title])=><button key={id} type="button" className={tab===id?"active":""} onClick={()=>{setTab(id);setMessage("");}} aria-current={tab===id?"page":undefined}>{title}</button>)}
         </nav>
         <div className="m360-tab-body">
           {tab==="general"&&<section>
@@ -321,6 +323,7 @@ export default function Model360Modal({modelId,initialTab="general",activeMainCo
             <div className="m360-line-list">{array(production?.invoices).map((row,index)=><div key={row.lineId||index}><b>{row.documentNo||"HKN"}</b><span>{format(row.quantity)} {row.unit||"adet"}</span><small>Belge kalemi {row.lineId||"—"}</small></div>)}</div>
             <ModelDocumentCenter modelId={modelId} modelName={name} activeMainCompany={activeMainCompany}/>
           </section>:<Empty>Muhasebe belgelerini görme yetkiniz bulunmuyor.</Empty>)}
+          {tab==="pricing"&&(canPricing?<Model360PricingHistory key={tenant+":"+modelId} tenant={tenant} modelId={modelId} reload={reload}/>:<Empty>Fiyat geçmişini görme yetkiniz bulunmuyor.</Empty>)}
           {tab==="mail"&&(canMail?<section>
             <h3><Mail size={18}/> Fatura Mail · Her HKN için ayrı gönderim</h3>
             <p>Bir HKN için ayrı posta hazırlanır; bir HKN ile ilgili tüm DDM PDF ekleri birlikte doğrulanır. Birden fazla HKN asla tek mailde birleştirilmez.</p>

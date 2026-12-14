@@ -1,0 +1,12 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {resolveCustomerAuthority,type RoleEvidence,type AuthorityQuery} from "./pricing-authority.ts";
+const q:AuthorityQuery={tenant:"t1",customerId:"c1",departmentId:"d1",personId:"p1",role:"PRICE_APPROVER",occurredAt:"2026-12-05T12:00:00Z",asOf:"2026-12-09T12:00:00Z"};
+const grant:RoleEvidence={id:"r1",tenant:"t1",customerId:"c1",departmentId:"d1",personId:"p1",role:"PRICE_APPROVER",action:"GRANT",effectiveAt:"2026-12-01T00:00:00Z",recordedAt:"2026-12-01T00:00:00Z",verifiedBy:"u1",sourceId:"s1",verified:true};
+test("exact dated grant establishes price approval only",()=>{assert.equal(resolveCustomerAuthority(q,[grant]).status,"CONFIRMED");assert.equal(resolveCustomerAuthority({...q,role:"ASSIGNER"},[grant]).status,"UNCONFIRMED");});
+test("same person in different department, company or tenant cannot authorize",()=>{for(const mismatch of [{tenant:"t2"},{customerId:"c2"},{departmentId:"d2"},{personId:"p2"}])assert.equal(resolveCustomerAuthority({...q,...mismatch},[grant]).status,"UNCONFIRMED");});
+test("revocation preserves earlier historical authority",()=>{const revoke:RoleEvidence={...grant,id:"r2",action:"REVOKE",effectiveAt:"2026-12-06T00:00:00Z",recordedAt:"2026-12-06T00:00:00Z"};assert.equal(resolveCustomerAuthority(q,[grant,revoke]).status,"CONFIRMED");assert.equal(resolveCustomerAuthority({...q,occurredAt:"2026-12-07T00:00:00Z"},[grant,revoke]).reason,"REVOKED");});
+test("unverified evidence never establishes authority",()=>{assert.equal(resolveCustomerAuthority(q,[{...grant,verified:false}]).status,"REVIEW");});
+test("simultaneous contradictions and changed source IDs require review",()=>{assert.equal(resolveCustomerAuthority(q,[grant,{...grant,id:"r2",action:"REVOKE"}]).status,"REVIEW");assert.equal(resolveCustomerAuthority(q,[grant,{...grant,sourceId:"other"}]).reason,"EVIDENCE_CONFLICT");assert.equal(resolveCustomerAuthority(q,[grant,grant]).status,"CONFIRMED");});
+test("evidence recorded after query cutoff is not known yet",()=>{assert.equal(resolveCustomerAuthority(q,[{...grant,recordedAt:"2026-12-10T00:00:00Z"}]).status,"UNCONFIRMED");});
+test("invalid dates and future conversations are rejected",()=>{assert.throws(()=>resolveCustomerAuthority({...q,occurredAt:"2026-02-30T00:00:00Z"},[grant]));assert.throws(()=>resolveCustomerAuthority({...q,occurredAt:"2026-12-10T00:00:00Z"},[grant]));});

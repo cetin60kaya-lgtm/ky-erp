@@ -1,0 +1,6 @@
+# #880 devam — belge ve fiyat kapsamı
+Base db0f9675, prior tested head 7e8beb33. Same PR, no merge or release. New 0070 schema is a candidate only: isolated local Worker/D1 tests, no production schema approval.
+- Exact source identity, version, XML asset/hash, model, quantity, unit/currency, commercial case/work/variant/technique/specification/season/year/quantity scope and current price decision are bound in server-calculated token. Explicit human approver attestation and evidence note; immutable separate ledger; same token retries idempotent; conflicting commercial scope fails closed; revoked or changed current price no longer matches.
+- Existing draft records, company roles, reservation guard, VAT, send and accounting unchanged. Manual scope attestation is not independent proof of customer contract, not permission to transfer or send. No automatic price transfer; UI displays reviewed scope.
+- Incoming exact source diagnostic reads existing reservation ledger and official relations; shows role, XML, status, line and ledger issues, active draft identifiers, internal balance by unit. No official remaining quantity claim or action unlock. Actual business role approval and source/official allocation acceptance remain open.
+- No protected archive/IsNet/Drive/automation code or deployment configuration changed.

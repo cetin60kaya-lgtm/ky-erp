@@ -1,0 +1,10 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {scaledPrice,displayPrice,draftPayload,sourceFolderAllowed} from './pricingWorkspaceCore.js';
+test('exact prices: 8,50, 6,4, group and 4 decimal places',()=>{assert.equal(scaledPrice('8,50'),'85000');assert.equal(scaledPrice('6,4'),'64000');assert.equal(scaledPrice('1.234,5678'),'12345678');assert.equal(displayPrice('64000'),'6,40');assert.equal(displayPrice('12345678'),'1.234,5678');});
+test('ambiguous, negative, blank and zero prices rejected',()=>{for(const v of ['6.00','-4','','0','4,12345','1e2'])assert.throws(()=>scaledPrice(v));});
+const job={id:'p1',customer_id:'c1',model_id:'m1',variant_key:'v1',operation_key:'PRINT'};
+const values={quantity:'100',round:'2',productionYear:'2027',specification:'Ön',season:'S1',unit:'PIECE',currency:'TRY',tax:'EXCLUDED',price:'8,5'};
+test('draft payload binds the selected case scope and preserves request ID',()=>{const r=draftPayload('t1',job,values,'req1');assert.equal(r.requestId,'req1');assert.equal(r.scope.model,'m1');assert.equal(r.amount,'85000');assert.equal(r.scope.minQty,100);assert.equal(r.scope.maxQty,100);});
+test('unknown quantity and invalid scope not accepted',()=>{for(const v of [{quantity:''},{quantity:'1.5'},{specification:''},{tax:''},{productionYear:''}])assert.throws(()=>draftPayload('t1',job,{...values,...v},'req1'));});
+test('only inbox, sent and the exact named pricing folder appear',()=>{assert.equal(sourceFolderAllowed({folder_type:'INBOX'}),true);assert.equal(sourceFolderAllowed({folder_type:'SENT'}),true);assert.equal(sourceFolderAllowed({name:'Fiyat Verilmeyenler'}),true);assert.equal(sourceFolderAllowed({name:'Diğer',folder_type:'ARCHIVE'}),false);assert.equal(sourceFolderAllowed({name:'fiyat',folder_type:'JUNK'}),false);});

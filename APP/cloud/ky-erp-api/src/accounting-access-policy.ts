@@ -10,6 +10,8 @@ export function accountingAccess(user: Row, method: string, path: string) {
   if (!can("View")) return false;
   if (method === "DELETE") return can("Delete");
   if (/\/(finalize|approve|reject|send|close|reopen)$/.test(path)) return can("Approve");
+  // Price transfer returns a verified editor patch; it creates no record. Only this exact POST uses update permission.
+  if (method === "POST" && path === "/api/muhasebe/pricing/source-line-reference/transfer") return can("Update");
   if (["PATCH", "PUT"].includes(method)) return can("Update");
   return can("Create");
 }

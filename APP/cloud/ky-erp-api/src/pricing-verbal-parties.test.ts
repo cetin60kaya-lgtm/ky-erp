@@ -1,0 +1,12 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {resolveVerbalParties,type PartySelection} from './pricing-verbal-parties.ts';
+const internal=[{id:'u1',name:'First'},{id:'u2',name:'Second'}];
+const external=[{id:'c1p1',companyId:'c1',departmentCode:'150-1',firstName:'A',lastName:'B'},{id:'c1p2',companyId:'c1',departmentCode:'165-6',firstName:'C',lastName:'D'},{id:'c2p1',companyId:'c2',departmentCode:'150-1',firstName:'E',lastName:'F'}];
+const input:PartySelection={ourPersonId:'u1',customerPersonId:'c1p1',giverSide:'OUR',giverPersonId:'u2',deciderPersonId:'c1p2',outcome:'PRICE_APPROVED'};
+const run=(patch:Partial<PartySelection>={})=>resolveVerbalParties('t1','c1',{...input,...patch},internal,external);
+test('negotiator giver and decider are independent directory IDs',()=>{const r=run();assert.equal(r.ourContact.person,'u1');assert.equal(r.priceGivenBy?.person,'u2');assert.equal(r.customerContact.person,'c1p1');assert.equal(r.decidedBy?.person,'c1p2');assert.equal(r.decidedBy?.department,'165-6');});
+test('cross-company contact or approver rejected',()=>{assert.throws(()=>run({customerPersonId:'c2p1'}),/UNCONFIRMED/);assert.throws(()=>run({deciderPersonId:'c2p1'}),/UNCONFIRMED/);});
+test('unknown internal identity and fabricated giver rejected',()=>{assert.throws(()=>run({ourPersonId:'unknown'}));assert.throws(()=>run({giverPersonId:'c1p1'}));});
+test('approval requires actual decision maker, discussion can omit',()=>{assert.throws(()=>run({deciderPersonId:null}));assert.equal(run({outcome:'DISCUSSION',giverSide:'NONE',giverPersonId:null,deciderPersonId:null}).decidedBy,null);});
+test('ambiguous directory ID or missing price giver rejected',()=>{assert.throws(()=>resolveVerbalParties('t1','c1',input,internal,[...external,external[0]]));assert.throws(()=>run({outcome:'PRICE_GIVEN',giverSide:'NONE',giverPersonId:null}));});

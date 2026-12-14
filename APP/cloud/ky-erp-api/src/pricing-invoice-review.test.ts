@@ -1,0 +1,11 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {calculateInvoiceReview} from "./pricing-invoice-review.ts";
+type Ref=Parameters<typeof calculateInvoiceReview>[1];
+type Line=Parameters<typeof calculateInvoiceReview>[2];
+const job={main_company_slug:"t",customer_id:"co",model_id:"m",variant_key:"v",operation_key:"PRINT"};
+const ref={scope:{tenant:"t",customer:"co",model:"m",variant:"v",technique:"PRINT",specification:"front",season:"S1",productionYear:2027,unit:"PIECE",currency:"TRY",tax:"EXCLUDED",minQty:1000,maxQty:1000},reference:{evidenceId:"ev1",amount:"85000",at:"2026-12-01T09:00:00Z"},issues:[]} as unknown as Ref;
+const line={documentId:"d",lineId:"l",documentNo:"TEST",issueDate:"2026-12-02",quantity:100,unit:"ADET",currency:"TRY",unitPriceScaled:"80000",discountScaled:"0",taxScaled:"0",lineTotalScaled:"8000000",xmlLinked:true,issues:[],comparisonStatus:"PRICE_AGREEMENT_SCOPE_REQUIRED",priceDifference:null} as Line;
+test("server computes exact partial quantity and negative difference",()=>{const r=calculateInvoiceReview(job,ref,line);assert.equal(r.unitDeltaScaled,"-5000");assert.equal(r.totalDeltaScaled,"-500000");assert.equal(r.sourceKind,"MANUAL_REVIEW_SNAPSHOT");});
+test("scope, revoked authority, incorrect invoice total and unsupported units blocked",()=>{assert.throws(()=>calculateInvoiceReview({...job,main_company_slug:"other"},ref,line));assert.throws(()=>calculateInvoiceReview(job,{...ref,reference:null},line));assert.throws(()=>calculateInvoiceReview(job,ref,{...line,lineTotalScaled:"8000001"}));assert.throws(()=>calculateInvoiceReview(job,ref,{...line,unit:"SET"}));});
+test("unverified XML, discount, late reference and excess quantity blocked",()=>{for(const change of [{xmlLinked:false},{discountScaled:"1"},{issueDate:"2026-12-01"},{quantity:1001},{issues:["DOCUMENT_STATE_REVIEW"]}])assert.throws(()=>calculateInvoiceReview(job,ref,{...line,...change}));});

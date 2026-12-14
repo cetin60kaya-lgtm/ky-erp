@@ -86,3 +86,13 @@ test("bir HKN iki veya daha fazla ilişkili DDM'yi kayıpsız toplar",()=>{
  {id:"3",kind:"IRSALIYE",direction:"INCOMING",number:"DDM2026000000976"}];
  assert.deepEqual(model360DeliveriesForInvoice(invoice,docs),["DDM2026000000974","DDM2026000000975"]);
 });
+
+test("Model360 fiyat geçmişi yalnız Muhasebe Gör; imalat ve e-belge tek başına yetmez",()=>{
+ const user=moduleKey=>({role:"WORKER",permissions:[{moduleKey,canView:true}]});
+ assert.equal(model360Access(user("MUHASEBE"),"pricing"),true);
+ assert.equal(model360Access(user("MUHASEBE"),"pricing",true),false);
+ assert.equal(model360Access(user("E-BELGE"),"pricing"),false);
+ assert.equal(model360Access(user("URETIM"),"pricing"),false);
+ assert.equal(model360Access({role:"DENETIM",permissions:[{moduleKey:"MUHASEBE",canView:true}]},"pricing"),false);
+ assert.equal(model360Access({role:"WORKER",permissions:[{moduleKey:"MUHASEBE",canView:"0"}]},"pricing"),false);
+});

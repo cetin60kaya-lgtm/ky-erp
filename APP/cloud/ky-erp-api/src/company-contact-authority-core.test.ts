@@ -1,0 +1,11 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {validateAuthorityInput,reviewVerbalAuthority} from "./company-contact-authority-core.ts";
+const now="2026-12-09T12:00:00.000Z",at="2026-12-01T00:00:00.000Z";
+const input={requestId:"request-1",role:"PRICE_APPROVER",action:"GRANT",effectiveAt:at,sourceNote:"Synthetic authority statement"};
+const row={id:"a1",main_company_slug:"t1",company_id:"c1",contact_id:"p1",department_code:"150",role:"PRICE_APPROVER",action:"GRANT",effective_at:at,recorded_at:at,verified_by:"u1"};
+const event={main_company_slug:"t1",customer_id:"c1",decider_person_id:"p1",decider_department_id:"150",kind:"PHONE_DECLARATION",source_kind:"USER",authority_status:"UNCONFIRMED",outcome:"PRICE_APPROVED",amount_scaled:"85000",occurred_at:"2026-12-03T00:00:00.000Z"};
+test("role approval input excludes forged actor/authority and future effective dates",()=>{assert.equal(validateAuthorityInput(input,now).role,"PRICE_APPROVER");assert.throws(()=>validateAuthorityInput({...input,verifiedBy:"other"},now));assert.throws(()=>validateAuthorityInput({...input,effectiveAt:"2027-01-01T00:00:00.000Z"},now));});
+test("verbal approval requires exact customer role at conversation time",()=>{assert.equal(reviewVerbalAuthority(event,[row],now).status,"CONFIRMED");assert.equal(reviewVerbalAuthority({...event,outcome:"ASSIGNED"},[row],now).status,"UNCONFIRMED");assert.equal(reviewVerbalAuthority({...event,decider_department_id:"151"},[row],now).status,"UNCONFIRMED");});
+test("revocation effective before conversation blocks approval",()=>{assert.equal(reviewVerbalAuthority(event,[row,{...row,id:"a2",action:"REVOKE",effective_at:"2026-12-02T00:00:00.000Z"}],now).status,"UNCONFIRMED");assert.equal(reviewVerbalAuthority(event,[row,{...row,id:"a2",action:"REVOKE",effective_at:"2026-12-04T00:00:00.000Z"}],now).status,"CONFIRMED");});
+test("draft or discussion cannot be elevated",()=>{assert.throws(()=>reviewVerbalAuthority({...event,kind:"DRAFT"},[row],now));assert.throws(()=>reviewVerbalAuthority({...event,outcome:"DISCUSSION"},[row],now));});

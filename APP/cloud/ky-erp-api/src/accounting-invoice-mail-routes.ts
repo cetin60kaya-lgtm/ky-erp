@@ -1,3 +1,4 @@
+import {preserveLinkedContact} from "./company-contact-management.ts";
 // Customer/group/planner invoice delivery routing; stored in canonical tenant-scoped json_store.
 // This module never sends email, changes an invoice, or posts an accounting entry.
 import type { Context, Hono } from "hono";
@@ -398,19 +399,22 @@ export function registerAccountingInvoiceMailRoutes(app: Hono<AppEnv>) {
     const ts=now();
     if(id){
       const previous=await c.env.DB.prepare(
-        "SELECT id,created_at FROM json_store WHERE scope=? AND main_company_slug=? AND file_name=? LIMIT 1"
+        "SELECT id,created_at,data FROM json_store WHERE scope=? AND main_company_slug=? AND file_name=? LIMIT 1"
       ).bind(CONTACT_SCOPE,a.tenant,id).first<Row>();
       if(!previous)return error(c,"MAIL_CONTACT_NOT_FOUND","Kişi kartı bulunamadı.",404);
-      await c.env.DB.prepare("UPDATE json_store SET data=?,updated_at=? WHERE id=? AND scope=? AND main_company_slug=?")
-        .bind(JSON.stringify(data),ts,previous.id,CONTACT_SCOPE,a.tenant).run();
-      return c.json({ok:true,data:{...data,id,createdAt:previous.created_at,updatedAt:ts}});
+      let edited:Record<string,unknown>;
+      try{edited=preserveLinkedContact(JSON.parse(txt(previous.data)),data);}catch{return error(c,"DIRECTORY_LINKED_IDENTITY_LOCKED","Bağlı kişi kimliği Firma kartından kontrol edilmelidir.",409);}
+      const changed=await c.env.DB.prepare("UPDATE json_store SET data=?,updated_at=? WHERE id=? AND scope=? AND main_company_slug=? AND data=? AND NOT EXISTS (SELECT 1 FROM json_store x WHERE x.scope=? AND x.main_company_slug=? AND x.id<>? AND json_extract(CASE WHEN json_valid(x.data) THEN x.data ELSE '{}' END,'$.companyId') IS NOT NULL AND LOWER(TRIM(json_extract(CASE WHEN json_valid(x.data) THEN x.data ELSE '{}' END,'$.email')))=?)")
+        .bind(JSON.stringify(edited),ts,previous.id,CONTACT_SCOPE,a.tenant,previous.data,CONTACT_SCOPE,a.tenant,previous.id,email).run();
+      if(Number(changed.meta.changes)!==1)return error(c,"MAIL_CONTACT_EXISTS","Kişi kaydı değişmiş veya adres bağlı bir kişide kullanılıyor.",409);
+      return c.json({ok:true,data:{...edited,id,createdAt:previous.created_at,updatedAt:ts}});
     }
     const newId=crypto.randomUUID();
     // A conditional INSERT prevents parallel creation of the same address within
     // this customer's directory even if both requests passed the initial SELECT.
     const result=await c.env.DB.prepare(
       "INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) "+
-      "SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM json_store WHERE scope=? AND main_company_slug=? AND json_extract(data,'$.email')=? AND json_extract(data,'$.customerKey')=?)"
+      "SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM json_store WHERE scope=? AND main_company_slug=? AND LOWER(TRIM(json_extract(CASE WHEN json_valid(data) THEN data ELSE '{}' END,'$.email')))=? AND (json_extract(CASE WHEN json_valid(data) THEN data ELSE '{}' END,'$.customerKey')=? OR json_extract(CASE WHEN json_valid(data) THEN data ELSE '{}' END,'$.companyId') IS NOT NULL))"
     ).bind(crypto.randomUUID(),CONTACT_SCOPE,a.tenant,newId,JSON.stringify(data),ts,ts,
       CONTACT_SCOPE,a.tenant,email,customerKey).run();
     if(!Number(result.meta?.changes||0))

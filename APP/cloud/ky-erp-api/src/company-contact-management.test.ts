@@ -1,0 +1,14 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {managedCompanyContacts,contactPresentationEdit} from './company-contact-management.ts';
+import {projectCompanyContacts} from './company-contact-directory.ts';
+const company={id:'c1',name:'Test Firma',main_company_slug:'t1',deleted_at:null,is_active:1};
+const base={customerName:'Test Firma',customerKey:'TEST FİRMA',groupCode:'150-2',firstName:'Test',lastName:'Kişi',email:'test@example.invalid',recipientKind:'TO',active:false,phone:'123'};
+const row=(data=base,id='p1')=>({file_name:id,main_company_slug:'t1',scope:'MUHASEBE_INVOICE_MAIL_CONTACT',updated_at:'2026-12-09T00:00:00Z',data:JSON.stringify(data)});
+const edit={firstName:'Yeni',lastName:'Kişi',phone:'456',recipientKind:'CC',active:true};
+test('inactive is visible on management, not recipient projection',()=>{const r=managedCompanyContacts('t1','c1',[company],[],[row()]);assert.equal(r?.contacts[0].active,false);assert.equal(r?.contacts[0].phone,'123');assert.equal(projectCompanyContacts('t1',[company],[],[row()]).contacts.length,0);});
+test('inactive company retains history without pretending selectable',()=>{const r=managedCompanyContacts('t1','c1',[{...company,is_active:0}],[],[row()]);assert.equal(r?.companyActive,false);assert.equal(r?.contacts.length,1);});
+test('foreign company or tenant cannot be managed',()=>{assert.equal(managedCompanyContacts('t2','c1',[company],[],[row()]),null);assert.equal(managedCompanyContacts('t1','c2',[company],[],[row()]),null);});
+test('ambiguous and duplicate identities not editable',()=>{assert.equal(managedCompanyContacts('t1','c1',[company,{...company,id:'c2'}],[],[row()])?.contacts.length,0);assert.equal(managedCompanyContacts('t1','c1',[company],[],[row(),row(base,'p2')])?.contacts.length,0);});
+test('edit preserves original firm, email and group',()=>{const r=contactPresentationEdit(base,edit);for(const k of ['customerName','customerKey','groupCode','email'])assert.equal(r[k],base[k]);assert.equal(r.active,true);assert.equal(r.recipientKind,'CC');});
+test('identity change and invalid activity cannot be injected',()=>{assert.throws(()=>contactPresentationEdit(base,{...edit,companyId:'c2'}),/FIELDS/);assert.throws(()=>contactPresentationEdit(base,{...edit,active:'false'}),/INVALID/);});

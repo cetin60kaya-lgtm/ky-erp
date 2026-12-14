@@ -1,0 +1,6 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {draftCustomerQuote} from "./pricing-quote-preview.ts";
+const row={id:"e",job_id:"j",case_id:"j",main_company_slug:"t",customer_id:"co",model_id:"m",variant_key:"V1",operation_key:"PRINT",model_name:"Test Model",model_code:"PLM1",company_name:"Test Customer",kind:"DRAFT",source_kind:"USER",scope_key:JSON.stringify(["t","co","m","V1","PRINT","front","S1",2027,"PIECE","TRY","EXCLUDED",100,100]),currency:"TRY",unit:"PIECE",tax:"EXCLUDED",min_qty:100,max_qty:100,amount_scaled:"85000",source_note:"private",target_price:"20000",actor_id:"internal"};
+test("customer quote contains only public fields and selected draft price",()=>{const r=draftCustomerQuote([row]);assert.equal(r.lines[0].amount,"85000");assert.equal(r.sent,false);assert.ok(!JSON.stringify(r).includes("private"));assert.ok(!JSON.stringify(r).includes("internal"));assert.ok(!JSON.stringify(r).includes("20000"));});
+test("two draft rounds of same scope, mixed tenant/customer or non-draft rejected",()=>{assert.throws(()=>draftCustomerQuote([row,{...row,id:"e2",amount_scaled:"90000"}]));assert.throws(()=>draftCustomerQuote([row,{...row,customer_id:"other"}]));assert.throws(()=>draftCustomerQuote([{...row,kind:"CUSTOMER_APPROVAL"}]));});

@@ -1,3 +1,4 @@
+import EBelgeIncomingSourceReview from "./EBelgeIncomingSourceReview.jsx";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, CheckCircle2, FileText, RefreshCw } from "lucide-react";
 import { apiGet } from "../../../utils/api";
@@ -21,7 +22,7 @@ const roleName = role => ({
   UNCLASSIFIED: "Cari türü belirlenmemiş",
 }[role] || "Cari türü kontrolü");
 
-export default function IncomingDispatchBillingWorkspace({ activeMainCompany, onOpenDocument, actionContext, onConvertIncomingDispatch, onConvertOutgoingDispatch, onOpenReviewDrafts }) {
+export default function IncomingDispatchBillingWorkspace({ activeMainCompany, onOpenDocument, actionContext, onConvertIncomingDispatch, onConvertOutgoingDispatch, onOpenReviewDrafts, onOpenExistingDispatchDraft }) {
   const [data, setData] = useState({ loading: true, error: "", rows: [], summary: {}, truncated: false });
   const [filter, setFilter] = useState("CUSTOMER_ACTIVE");
   const [search, setSearch] = useState("");
@@ -111,7 +112,7 @@ export default function IncomingDispatchBillingWorkspace({ activeMainCompany, on
           {shown.map(row => <tr key={row.id}>
             <td><strong>{row.dispatchNo || "No bekliyor"}</strong><small>{day(row.issueDate)}</small>{row.xmlPending&&<small>Resmî XML bekleniyor</small>}</td>
             <td>{row.companyName || "Cari eşleşmesi bekliyor"}</td>
-            <td>{roleName(row.companyType)}{row.roleSource==="VERIFIED_SALES_HISTORY"&&<small> · Satış faturası geçmişi</small>}{row.roleSource==="VERIFIED_PURCHASE_HISTORY"&&<small> · Alış faturası geçmişi</small>}{row.roleSource==="ROLE_CONFLICT_REVIEW"&&<small> · Cari kontrolü</small>}</td>
+            <td>{roleName(row.companyType)}{row.roleSource==="VERIFIED_SALES_HISTORY"&&<small> · Satış faturası geçmişi</small>}{row.roleSource==="VERIFIED_PURCHASE_HISTORY"&&<small> · Alış faturası geçmişi</small>}{row.roleSource==="ROLE_CONFLICT_REVIEW"&&<small> · Cari kontrolü</small>}{row.documentRoleReview&&<small>{({CUSTOMER_WORK_EVIDENCE:"Belge bazında müşteri işi kanıtı",SUPPLIER_PURCHASE_EVIDENCE:"Belge bazında tedarikçi alımı kanıtı",REVIEW_REQUIRED:"Belge rolü doğrulanamadı"})[row.documentRoleReview.state]||"Belge rolü incelemede"} · İşlem yetkisi kapalı{row.documentRoleReview.evidenceIds?.length?" · "+row.documentRoleReview.evidenceIds.length+" doğrulanmış bağlantı":""}</small>}</td>
             <td>{row.companyType!=="CUSTOMER"?"—":row.dispatchLinkStatus==="DISPATCH_LINKED"?<span className="idb-linked">{row.outgoingDispatchNumbers?.join(", ")||"Sevk bağı mevcut"}</span>:<span className="idb-pending">Sevk bağı bulunamadı</span>}</td>
             <td>{row.status === "ROLE_REVIEW" ?
               <span className="idb-note"><AlertTriangle size={14}/> Cari türünü doğrula</span> :
@@ -121,7 +122,7 @@ export default function IncomingDispatchBillingWorkspace({ activeMainCompany, on
             <td>{row.companyType==="CUSTOMER"?<><strong className={row.workLifecycle?.state==="BILLED"?"idb-linked":"idb-pending"}>{{BILLED:"Faturalandırılmış · Pasif",PARTIAL:"Kısmi faturalandırılmış",AWAITING_INVOICE:"Faturalandırılacak",OPEN:"Açık · sevk bekliyor",REVIEW_REQUIRED:"Aktif · mutabakat gerekli"}[row.workLifecycle?.state]||"Aktif · mutabakat gerekli"}</strong>{row.workLifecycle?.units?.map(u=><small key={u.unit}>{u.unit} · Gelen {fmt(u.incoming)} · Sevk {fmt(u.shipped)} · Faturalanan {fmt(u.billed)} · {row.workLifecycle.review?"Bakiye teyit bekliyor":"Kalan "+fmt(u.remaining)}{!row.workLifecycle.review&&u.awaitingInvoice>0?" · Fatura bekleyen "+fmt(u.awaitingInvoice):""}</small>)}</>:"—"}</td>
             <td><button type="button" onClick={() => onOpenDocument?.(row.id)}>
               <FileText size={14}/> İrsaliyeyi Aç
-            </button>{row.companyType==="CUSTOMER"&&row.companyCardRole==="CUSTOMER"&&<><button type="button" disabled={!onConvertIncomingDispatch||!canPrepareDispatch(row)} onClick={()=>onConvertIncomingDispatch?.(row)}>Giden İrsaliye Oluştur</button>{Array.isArray(row.invoiceCandidates)&&row.invoiceCandidates.some(c=>c.reservationState==="RESERVED")&&<span>Aktif fatura taslağı mevcut · Fatura Taslakları ekranında açın.</span>}{Array.isArray(row.invoiceCandidates)&&row.invoiceCandidates.some(c=>c.reservationState==="REVIEW_REQUIRED")&&<span>Fatura taslak rezervasyonu doğrulanamadı.</span>}{invoicePreparationCandidates(row).map(candidate=><button key={candidate.documentId} type="button" disabled={!onConvertOutgoingDispatch} onClick={()=>onConvertOutgoingDispatch?.(row,candidate)}>Faturaya Çevir · {candidate.documentNo||"Doğrulanmış sevk"}</button>)}<button type="button" onClick={()=>setPartial(row)}>Sevk / fatura bakiye incele</button></>}{row.companyType==="CUSTOMER"&&row.companyCardRole!=="CUSTOMER"&&<span>İşlem öncesi cari doğrulaması gerekli</span>}</td>
+            </button><EBelgeIncomingSourceReview key={slug+":"+row.id+":"+row.companyId} slug={slug} row={row} onOpenDraft={onOpenExistingDispatchDraft} onPrepare={onConvertIncomingDispatch}/>{row.companyType==="CUSTOMER"&&row.companyCardRole==="CUSTOMER"&&<><button type="button" disabled={!onConvertIncomingDispatch||!canPrepareDispatch(row)} onClick={()=>onConvertIncomingDispatch?.(row)}>Giden İrsaliye Oluştur</button>{Array.isArray(row.invoiceCandidates)&&row.invoiceCandidates.some(c=>c.reservationState==="RESERVED")&&<span>Aktif fatura taslağı mevcut · Fatura Taslakları ekranında açın.</span>}{Array.isArray(row.invoiceCandidates)&&row.invoiceCandidates.some(c=>c.reservationState==="REVIEW_REQUIRED")&&<span>Fatura taslak rezervasyonu doğrulanamadı.</span>}{invoicePreparationCandidates(row).map(candidate=><button key={candidate.documentId} type="button" disabled={!onConvertOutgoingDispatch} onClick={()=>onConvertOutgoingDispatch?.(row,candidate)}>Faturaya Çevir · {candidate.documentNo||"Doğrulanmış sevk"}</button>)}<button type="button" onClick={()=>setPartial(row)}>Sevk / fatura bakiye incele</button></>}{row.companyType==="CUSTOMER"&&row.companyCardRole!=="CUSTOMER"&&<span>İşlem öncesi cari doğrulaması gerekli</span>}</td>
           </tr>)}
         </tbody>
       </table>{!shown.length && <p className="idb-empty">{data.error?"Liste doğrulanamadı. Yeniden sorgulayın.":data.truncated?"Taranan bölümde kayıt yok; tüm geçmiş doğrulanmadı.":"Bu filtrede kayıt yok."}</p>}</div>}

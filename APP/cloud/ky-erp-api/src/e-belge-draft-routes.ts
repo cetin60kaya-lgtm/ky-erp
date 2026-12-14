@@ -1,3 +1,6 @@
+import {verifyControlledDraftPrices} from "./company-contact-authority-routes.ts";
+import {roleSchemaReady,readDocumentRole,approveDocumentRole} from "./e-belge-dual-role-authority.ts";
+import {readIncomingSourceReview} from "./e-belge-incoming-source-review.ts";
 import {draftReviewPredicate,draftFamilyPredicate,safeDraftListRow} from "./e-belge-draft-review.ts";
 import {buildSourceInvoiceDraft,fullSourceInvoiceGuard} from "./e-belge-batch-draft.ts";
 import {readAutomationHealth} from "./e-belge-automation-health.ts";
@@ -16,7 +19,7 @@ import {parseDirectCommand,resolveDirectFields,storedWorkflowFields} from "./e-b
 import {checkCompanyAiAllowance,recordCompanyAiUsage} from "./company-billing-cloud";
 import {validateInterpretation} from "./e-belge-ai-intent";
 import {normalizeDraft,type DraftKind} from "./e-belge-draft-core";
-import {sourceBrowseSql,incomingSourceBrowseSql,sourceReservationGuard,billedOutgoingSourceSql} from "./e-belge-source-reservation";
+import {sourceBrowseSql,incomingSourceBrowseSql,incomingReviewedSourceBrowseSql,sourceReservationGuard,billedOutgoingSourceSql} from "./e-belge-source-reservation";
 import {prodDraftEditGuard} from "./isnet-prod-send-journal.ts";
 import {operatorLivePreparationView,createOperatorLivePreparation,approveOperatorLivePreparation} from "./isnet-prod-operator-preflight.ts";
 import {liveArchiveProofTarget} from "./isnet-prod-send-queue.ts";
@@ -48,6 +51,11 @@ async function readiness(c:Context<Env>){
 async function party(c:Context<Env>,tenant:string,id:string){
   return c.env.DB.prepare("SELECT id,name,tax_no FROM companies WHERE main_company_slug=? AND id=? AND deleted_at IS NULL AND is_active=1 LIMIT 1").bind(tenant,id).first<Row>();
 }
+async function reviewedDualParty(c:Context<Env>,tenant:string,partyId:string){
+  if(!await roleSchemaReady(c.env.DB))return false;
+  const role=await c.env.DB.prepare("SELECT UPPER(COALESCE(NULLIF(company_type,''),type,'')) role FROM companies WHERE main_company_slug=? AND id=? AND deleted_at IS NULL AND is_active=1").bind(tenant,partyId).first<Row>();
+  return role?.role==="BOTH";
+}
 async function verifiedDraft(c:Context<Env>,tenant:string,value:unknown,kind:DraftKind){
   const data=normalizeDraft(value,kind);
   const ids=[...new Set(data.lines.map((l:Row)=>l.catalogId).filter(Boolean))] as string[];
@@ -64,11 +72,16 @@ async function verifiedDraft(c:Context<Env>,tenant:string,value:unknown,kind:Dra
       if(!h||h.party_company_id!==data.partyId)throw Error("Geçmiş fatura kalemi seçili cariye ait değil.");
     }
   }
+  if(data.lines.some(l=>l.approvedPriceToken))await verifyControlledDraftPrices(c,tenant,data);
+  if(kind==="DISPATCH"&&data.lines.some(l=>l.sourceLineId)&&await reviewedDualParty(c,tenant,data.partyId)){
+    const warning="Belge bazlı müşteri işi yetkisi yalnız iç sevk taslağı içindir; belge CHECK ve resmî gönderim ayrı kabul gerektirir.";data.blockingWarnings.push(warning);data.warnings.push(warning);
+  }
   return data;
 }
 async function persistNewDraft(c:Context<Env>,a:{tenant:string;userId:string},id:string,kind:DraftKind,provider:string,data:Row,company:Row,context:Row={},extra:{sql:string;args:unknown[]}={sql:"",args:[]}){
  const payload=JSON.stringify({...data,partyName:company.name,partyTaxNo:company.tax_no||""}),now=new Date().toISOString(),audit=JSON.stringify(context);
- const guard=data.lines.some((l:Row)=>l.sourceLineId)?sourceReservationGuard(a.tenant,id,data.partyId,payload,kind):{sql:"",args:[]};
+ const reviewedDual=kind==="DISPATCH"&&data.lines.every((l:Row)=>l.sourceLineId)&&new Set(data.lines.map((l:Row)=>l.sourceDocumentId)).size===1&&await reviewedDualParty(c,a.tenant,data.partyId);
+ const guard=data.lines.some((l:Row)=>l.sourceLineId)?sourceReservationGuard(a.tenant,id,data.partyId,payload,kind,reviewedDual):{sql:"",args:[]};
  const result=await c.env.DB.prepare("INSERT INTO accounting_document_drafts(id,main_company_slug,kind,provider_key,party_company_id,payload,version,state,created_by,updated_by,created_at,updated_at,creation_context) SELECT ?,?,?,?,?,?,1,'DRAFT',?,?,?,?,? WHERE 1=1"+guard.sql+extra.sql+" ON CONFLICT(main_company_slug,id) DO NOTHING").bind(id,a.tenant,kind,provider||null,data.partyId,payload,a.userId,a.userId,now,now,audit,...guard.args,...extra.args).run();
  const saved=await read(c,a.tenant,id);
  if(!saved||(!result.meta.changes&&(saved.kind!==kind||saved.provider_key!==(provider||null)||JSON.stringify(saved.payload)!==payload||JSON.stringify(saved.creation_context)!==audit||saved.version!==1)))return null;
@@ -364,6 +377,40 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
     if(!saved)return c.json(err("DRAFT_CONFLICT","İşlem kimliği kayıtlı veya varsayılanlar değişti. Taslak listesini kontrol edin."),409);
     return c.json({ok:true,data:{mainCompanySlug:a.tenant,missing:[],proposal,draft:saved}},201);
   });
+  app.get("/api/e-belge/operator-incoming-source-review",async c=>{
+    const a=await operatorAccess(c,"GET");if(!a)return c.json(err("FORBIDDEN","Firma erişimi gerekli."),403);
+    const partyId=clean(c.req.query("partyId")),documentId=clean(c.req.query("documentId"));
+    if(!partyId||!documentId||partyId.length>100||documentId.length>100)return c.json(err("INVALID_SOURCE","Cari ve kaynak kimliği gerekli."),400);
+    if(!await readiness(c))return c.json(err("DRAFT_SCHEMA_REQUIRED","Taslak şeması hazır değil."),503);
+    c.header("Cache-Control","private, no-store");
+    try{const result=await readIncomingSourceReview(c.env.DB,a.tenant,partyId,documentId);const authorization=result?await readDocumentRole(c.env.DB,a.tenant,documentId,partyId):null;const approver=await getAuthenticatedUser(c);return result?c.json({ok:true,data:{mainCompanySlug:a.tenant,...result,authorization,canApproveRole:Boolean(approver&&accountingAccess(approver,"POST","/api/e-belge/operator-incoming-source-review/approve"))}}):c.json(err("SOURCE_NOT_FOUND","Gelen kaynak bu firmada bulunamadı."),404);}catch{return c.json(err("SOURCE_REVIEW_UNAVAILABLE","Kaynak veya rezervasyon doğrulanamadı."),503);}
+  });
+  app.post("/api/e-belge/operator-incoming-source-review/approve",async c=>{
+    const b=await c.req.json<Row>().catch(()=>null);
+    if(!b||b.confirmed!==true||typeof b.documentId!=="string"||typeof b.partyId!=="string"||!b.documentId.trim()||!b.partyId.trim()||b.documentId.length>100||b.partyId.length>100||!["CUSTOMER_WORK","SUPPLIER_PURCHASE"].includes(b.role)||typeof b.expectedToken!=="string"||!/^[a-f0-9]{64}$/.test(b.expectedToken)||typeof b.sourceNote!=="string"||b.sourceNote.trim().length<10||b.sourceNote.trim().length>1000)return c.json(err("ROLE_REVIEW_INPUT","Belge iş türü, açık onay ve kanıt açıklaması gerekli."),422);
+    const a=await operatorAccess(c,"POST",b);if(!a)return c.json(err("FORBIDDEN","Belge rolü onay yetkisi gerekli."),403);
+    if(!await roleSchemaReady(c.env.DB))return c.json(err("ROLE_SCHEMA_REQUIRED","Belge rolü şeması hazır değil."),503);
+    try{
+     const ok=await approveDocumentRole(c.env.DB,a.tenant,b.documentId,b.partyId,a.userId,b.role,b.sourceNote.trim(),b.expectedToken);
+     if(!ok)return c.json(err("ROLE_REVIEW_CONFLICT","Kaynak, XML, cari veya mevcut belge rolü değişmiş."),409);
+     const authorization=await readDocumentRole(c.env.DB,a.tenant,b.documentId,b.partyId);
+     if(authorization.state!==b.role)return c.json(err("ROLE_REVIEW_CONFLICT","Belge rolü yeniden doğrulanamadı."),409);
+     return c.json({ok:true,data:{mainCompanySlug:a.tenant,documentId:b.documentId,partyId:b.partyId,authorization,sendAllowed:false}});
+    }catch{return c.json(err("ROLE_REVIEW_UNAVAILABLE","Belge rolü kaydı doğrulanamadı; yeniden okuyun."),503);}
+  });
+  // Open only the existing draft referenced by an exact source diagnostic; no create/update.
+  app.get("/api/e-belge/operator-existing-dispatch-draft",async c=>{
+    const a=await operatorAccess(c,"GET");if(!a)return c.json(err("FORBIDDEN","Firma erişimi gerekli."),403);
+    const id=clean(c.req.query("draftId")),documentId=clean(c.req.query("documentId")),partyId=clean(c.req.query("partyId")),version=Number(c.req.query("version"));
+    if(!idOk(id)||!documentId||documentId.length>100||!partyId||partyId.length>100||!Number.isSafeInteger(version)||version<1)return c.json(err("INVALID_SOURCE","Geçerli taslak, kaynak ve sürüm gerekli."),400);
+    if(!await readiness(c))return c.json(err("DRAFT_SCHEMA_REQUIRED","Taslak şeması hazır değil."),503);
+    c.header("Cache-Control","private, no-store");
+    const row=await c.env.DB.prepare("SELECT "+select+" FROM accounting_document_drafts a WHERE a.main_company_slug=? AND a.id=? AND a.kind='DISPATCH' AND a.party_company_id=? AND EXISTS(SELECT 1 FROM accounting_documents d WHERE d.main_company_slug=a.main_company_slug AND d.id=? AND d.party_company_id=a.party_company_id AND d.direction='INCOMING' AND d.document_type='GELEN_IRSALIYE' AND d.deleted_at IS NULL)").bind(a.tenant,id,partyId,documentId).first<Row>();
+    if(!row)return c.json(err("NOT_FOUND","Kaynakla ilişkili taslak bulunamadı."),404);
+    const draft:Row=safeDraftListRow(row);
+    if(draft.unreadable||!Array.isArray(draft.payload?.lines)||!["DRAFT","CHECKED"].includes(draft.state)||draft.version!==version||draft.payload?.partyId!==partyId||draft.payload?.scenario!=="TEMELIRSALIYE"||!draft.payload?.lines.some((l:Row)=>l.sourceDocumentId===documentId&&clean(l.sourceLineId)))return c.json(err("SOURCE_DRAFT_CHANGED","Taslak veya kaynak ilişkisi değişmiş. Kaynak kontrolünü yenileyin."),409);
+    return c.json({ok:true,data:{mainCompanySlug:a.tenant,documentId,partyId,draft}});
+  });
   app.get("/api/e-belge/operator-dispatch-sources",async c=>{
     const a=await operatorAccess(c,"GET");if(!a)return c.json(err("FORBIDDEN","Firma erişimi gerekli."),403);
     if(!await readiness(c))return c.json(err("DRAFT_SCHEMA_REQUIRED","Taslak şeması üretim onayı bekliyor."),503);
@@ -372,7 +419,7 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
     const customer=partyId?await party(c,a.tenant,partyId):null;
     if(!customer||documentNo.length>100||documentId.length>100)return c.json(err("INVALID_SOURCE","Aktif cari ve geçerli kaynak gerekli."),400);
     const exact=Boolean(documentNo||documentId),page=exact?1:Math.min(10000,Math.max(1,Math.trunc(Number(c.req.query("page"))||1))),limit=exact?200:100;
-    const rows=(await c.env.DB.prepare(targetKind==="DISPATCH"?incomingSourceBrowseSql:sourceBrowseSql).bind(a.tenant,partyId,documentNo,documentNo,documentId,documentId,limit+1,(page-1)*limit).all<Row>()).results||[];
+    const rows=(await c.env.DB.prepare(targetKind==="DISPATCH"?(exact&&documentId&&await reviewedDualParty(c,a.tenant,partyId)?incomingReviewedSourceBrowseSql:incomingSourceBrowseSql):sourceBrowseSql).bind(a.tenant,partyId,documentNo,documentNo,documentId,documentId,limit+1,(page-1)*limit).all<Row>()).results||[];
     if(exact&&targetKind==="INVOICE"){
       const billed=(await c.env.DB.prepare(billedOutgoingSourceSql).bind(a.tenant,partyId,documentNo,documentNo,documentId,documentId).all<Row>()).results||[];
       if(billed.length)return c.json(err("SOURCE_ALREADY_INVOICED","Bu irsaliyeye fatura kesilmiştir. Fatura: "+billed[0].invoiceNo+". İkinci fatura oluşturulamaz."),409);
@@ -488,7 +535,8 @@ export function registerEBelgeDraftRoutes(app:Hono<Env>){
     const payload=JSON.stringify({...data,partyName:company.name,partyTaxNo:company.tax_no||"",...(aiControl?{aiControl}: {})}),state=body.action==="CHECK"?"CHECKED":"DRAFT";
     const oldSources=old.payload.lines.filter((l:Row)=>l.sourceLineId);
     if(oldSources.length&&(old.payload.partyId!==data.partyId||!data.lines.some((l:Row)=>l.sourceLineId)||oldSources.some((l:Row)=>!data.lines.some((n:Row)=>n.sourceDocumentId===l.sourceDocumentId&&n.sourceLineId===l.sourceLineId))))return c.json(err("SOURCE_IDENTITY_LOCKED","Kaydedilmiş kaynak kalemleri ve cari değiştirilemez. Gerekirse taslağı iptal edip yeniden oluşturun."),409);
-    const guard=data.lines.some((l:Row)=>l.sourceLineId)?sourceReservationGuard(a.tenant,id,data.partyId,payload,old.kind):{sql:"",args:[]};
+    const reviewedDual=body.action==="SAVE"&&old.kind==="DISPATCH"&&data.lines.every((l:Row)=>l.sourceLineId)&&new Set(data.lines.map((l:Row)=>l.sourceDocumentId)).size===1&&await reviewedDualParty(c,a.tenant,data.partyId);
+    const guard=data.lines.some((l:Row)=>l.sourceLineId)?sourceReservationGuard(a.tenant,id,data.partyId,payload,old.kind,reviewedDual):{sql:"",args:[]};
     const changed=await c.env.DB.prepare("UPDATE accounting_document_drafts SET payload=?,party_company_id=?,state=?,version=version+1,updated_by=?,updated_at=? WHERE main_company_slug=? AND id=? AND version=?"+guard.sql+sendGuard.sql).bind(payload,data.partyId,state,a.userId,new Date().toISOString(),a.tenant,id,version,...guard.args,...sendGuard.args).run();
     if(changed.meta.changes!==1)return c.json(err("DRAFT_CONFLICT","Taslak veya kaynak miktarı değişti; üzerine yazılmadı."),409);
     const saved=await read(c,a.tenant,id);

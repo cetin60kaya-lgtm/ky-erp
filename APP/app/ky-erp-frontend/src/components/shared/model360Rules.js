@@ -3,7 +3,7 @@
 const normalized = (value) => String(value ?? "").trim().toLocaleUpperCase("tr-TR").replace(/İ/g, "I");
 export const MODEL360_TABS = [
   ["general", "Genel"], ["design", "DESEN"], ["production", "İmalat"],
-  ["dyehouse", "Boyahane"], ["documents", "Muhasebe & Belgeler"],
+  ["dyehouse", "Boyahane"], ["documents", "Muhasebe & Belgeler"], ["pricing", "Fiyat Geçmişi"],
   ["mail", "Fatura Mail"], ["review", "Adet & Belge Kontrolü"], ["history", "İşlem Geçmişi"],
 ];
 const elevated = new Set(["SUPER_ADMIN", "ADMIN", "OWNER", "COMPANY_OWNER", "COMPANY_ADMIN"]);
@@ -12,8 +12,18 @@ const sections = {
   dyehouse: ["BOYAHANE"], documents: ["MUHASEBE", "E-BELGE"],
   mail: ["MUHASEBE", "ILETISIM"],
 };
+export function model360CanReadPricing(user){
+  if(!user)return false;
+  const role=normalized(user.role);
+  if(["DENETIM","PERSONNEL"].includes(role))return false;
+  if(["SUPER_ADMIN","ADMIN"].includes(role))return true;
+  const p=(Array.isArray(user.permissions)?user.permissions:[]).find(x=>normalized(x.moduleKey||x.module_key)==="MUHASEBE");
+  const view=p?.canView??p?.can_view;
+  return view===true||view===1||view==="1"||(!p&&["MUHASEBE","ACCOUNTING"].includes(role));
+}
 export function model360Access(user, section, write = false) {
   if (!user) return false;
+  if (section === "pricing") return !write && model360CanReadPricing(user);
   if (elevated.has(normalized(user.role))) return true;
   const keys = sections[section] || [];
   if (section === "general" || section === "history") return Boolean(

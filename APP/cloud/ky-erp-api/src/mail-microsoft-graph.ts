@@ -7,6 +7,12 @@ import {microsoftDeltaPageState,microsoftDeltaSafeUrl,microsoftDeltaComplete} fr
 import {invoiceMailDocumentFromFile,invoiceMailDispatchKey,invoiceMailLegacyKeyPrefix} from "./invoice-mail-model-evidence.ts";
 import {ingestIncomingMailDispatch} from "./e-belge-center-cloud";
 import {accountingAccess,accountingTenantReadAllowed} from "./accounting-access-policy";
+import {previewPricingXlsx,PRICING_XLSX_LIMIT,selectPricingXlsxCell} from "./pricing-xlsx-preview.ts";
+import {matchPricingMailCases} from "./pricing-mail-candidate.ts";
+import {directory} from "./company-contact-routes";
+import {projectCompanyContacts} from "./company-contact-directory.ts";
+import {writtenSourceHash} from "./pricing-written-decision.ts";
+import {pricingMailFolderAllowed} from "./pricing-mail-worklist.ts";
 
 type AnyRow = Record<string, any>;
 
@@ -590,6 +596,70 @@ export function registerMicrosoftMailRoutes(app:any){
     const headers=new Headers({"Content-Type":text(row.mime_type)||"application/octet-stream","Cache-Control":"private, no-store"});
     headers.set("Content-Disposition",`attachment; filename*=UTF-8''${encodeURIComponent(text(row.file_name)||"ek")}`);
     return new Response(bytes,{status:200,headers});
+  });
+
+  // Explicit user inspection of a bounded XLSX attachment. Only Graph GET; no mark-read or file write.
+  async function pricingXlsxSource(c:any,writing=false){
+    const b=writing?await bodyOf(c):{},a:any=await currentAccess(c,b);if(a.error)return {failure:a.error};const{current,tenant}=a;
+    c.header("Cache-Control","private, no-store");
+    const requested=[text(c.req.query("mainCompanySlug")),text(c.req.header("X-KYERP-Tenant-Slug")),text(b.mainCompanySlug)].filter(Boolean);
+    if(!requested.length||requested.some(x=>x!==tenant)||["DENETIM","PERSONNEL"].includes(upper(current.role))||!perm(current)||!accountingAccess(current,c.req.method,c.req.path)||!accountingTenantReadAllowed(current,tenant))return {failure:c.json(err("PRICING_MAIL_FORBIDDEN","Mail ve muhasebe görüntüleme yetkisi gerekli."),403)};
+    const messageId=text(c.req.param("messageId")),attachmentId=text(c.req.param("attachmentId")),accountId=text(writing?b.accountId:c.req.query("accountId"));
+    const row=await c.env.DB.prepare("SELECT ma.*,m.provider_message_id,m.account_id,m.direction,m.sender_email,m.internet_message_id,m.updated_at message_updated_at,f.folder_type,f.name folder_name FROM mail_attachments ma JOIN mail_messages m ON m.main_company_slug=ma.main_company_slug AND m.id=ma.message_id JOIN mail_folders f ON f.main_company_slug=m.main_company_slug AND f.account_id=m.account_id AND f.id=m.folder_id WHERE ma.main_company_slug=? AND ma.message_id=? AND ma.id=? AND m.account_id=? AND COALESCE(ma.is_inline,0)=0").bind(tenant,messageId,attachmentId,accountId).first();
+    const account=await accountForUser(c,current,tenant,accountId);
+    if(!account||account.provider_type!=="MICROSOFT_365"||account.account_type!=="PERSONAL"||account.status!=="ACTIVE"||account.approval_status!=="APPROVED"||Number(account.provider_connected)!==1)return {failure:c.json(err("PRICING_MAIL_FORBIDDEN","Onaylı kişisel Outlook hesabı gerekli."),403)};
+    if(writing&&(!perm(current,"canUpdate")||(!ownerRole(current.role)&&!companyAdminRole(current.role)&&!await c.env.DB.prepare("SELECT id FROM mail_account_members WHERE main_company_slug=? AND account_id=? AND user_id=? AND can_view=1 AND can_link_entity=1").bind(tenant,accountId,text(current.id)).first())))return {failure:c.json(err("PRICING_XLSX_LINK_FORBIDDEN","Mail kaynak bağlama yetkisi gerekli."),403)};
+    const size=Number(row?.size_bytes);
+    if(!row||!pricingMailFolderAllowed(row.folder_type,row.folder_name)||!text(row.provider_message_id)||!text(row.provider_attachment_id)||!Number.isSafeInteger(size)||size<=0||size>PRICING_XLSX_LIMIT||!/\.xlsx$/i.test(text(row.file_name)))return {failure:c.json(err("PRICING_XLSX_REVIEW","Yalnız izinli klasördeki 2 MB'a kadar XLSX eki incelenir."),422)};
+    try{
+      const meta=JSON.parse(text(row.provider_metadata)||"{}");if(meta.removed)throw Error();
+      const token=(await usableToken(c,tenant,account)).text;
+      const payload=(await graphJson(mailboxBase(account)+"/messages/"+encodeURIComponent(text(row.provider_message_id))+"/attachments/"+encodeURIComponent(text(row.provider_attachment_id)),token)).payload;
+      const encoded=text(payload.contentBytes).replace(/\s+/g,"");
+      if(text(payload.id)!==text(row.provider_attachment_id)||text(payload.name)!==text(row.file_name)||Number(payload.size)!==size||!encoded||encoded.length>Math.ceil(PRICING_XLSX_LIMIT/3)*4)throw Error();
+      const bytes=Uint8Array.from(atob(encoded),ch=>ch.charCodeAt(0));if(bytes.length!==size)throw Error();
+      const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");
+      const preview=await previewPricingXlsx(bytes);
+      return {b,current,tenant,messageId,accountId,attachmentId,sourceDigest:digest,preview,row};
+    }catch{return {failure:c.json(err("PRICING_XLSX_REVIEW","Ek kaynağı veya çalışma kitabı doğrulanamadı; elle inceleme gerekli."),422)};}
+  }
+
+  app.get("/api/mail/messages/:messageId/attachments/:attachmentId/pricing-preview/microsoft",async(c:any)=>{
+    const a=await pricingXlsxSource(c);if(a.failure)return a.failure;
+    return c.json({ok:true,data:{messageId:a.messageId,accountId:a.accountId,attachmentId:a.attachmentId,sourceDigest:a.sourceDigest,...a.preview}});
+  });
+  async function pricingXlsxLinkContext(c:any,writing:boolean){
+    const a=await pricingXlsxSource(c,writing);if(a.failure)return a;
+    const b=writing?a.b:{sheet:c.req.query("sheet"),row:Number(c.req.query("row")),column:Number(c.req.query("column")),expectedDigest:c.req.query("expectedDigest")};
+    const fail=(code:string,message:string,status:number)=>({failure:c.json(err(code,message),status)});
+    if(b.expectedDigest!==a.sourceDigest)return fail("PRICING_XLSX_CHANGED","Ek değişmiş; yeniden önizleyin.",409);
+    let candidate;
+    try{candidate=selectPricingXlsxCell(a.preview,text(b.sheet),b.row,b.column);}catch{return fail("PRICING_XLSX_CELL_REVIEW","Model, varyant, adet ve fiyat hücresini kontrol edin.",422);}
+    const d=await directory(c,a.tenant);if(!d)return fail("PRICING_DIRECTORY_REVIEW","Firma rehberi inceleme gerekli.",409);
+    const addresses=a.row.direction==="INCOMING"?[text(a.row.sender_email).toLowerCase()]:a.row.direction==="OUTGOING"?(await c.env.DB.prepare("SELECT email_address FROM mail_recipients WHERE main_company_slug=? AND message_id=? AND recipient_type IN ('TO','CC') LIMIT 101").bind(a.tenant,a.messageId).all()).results.map(r=>text(r.email_address).toLowerCase()):[];
+    if(addresses.length>100)return fail("PRICING_DIRECTORY_REVIEW","Alıcı sayısı sınırı aşıldı.",409);
+    const customerIds=projectCompanyContacts(a.tenant,d.companies,d.aliases,d.records).contacts.filter(p=>addresses.includes(p.email)).map(p=>p.companyId);
+    const jobs=await c.env.DB.prepare("SELECT p.id,p.customer_id,p.model_id,p.variant_key,p.work_key,p.operation_key,m.model_name,m.model_code FROM pricing_cases p JOIN model_records m ON m.main_company_slug=p.main_company_slug AND m.id=p.model_id AND m.deleted_at IS NULL JOIN companies co ON co.main_company_slug=p.main_company_slug AND co.id=p.customer_id AND co.deleted_at IS NULL AND co.is_active=1 WHERE p.main_company_slug=? AND COALESCE(NULLIF(TRIM(m.company_id),''),NULLIF(TRIM(m.customer_id),''))=p.customer_id AND (NULLIF(TRIM(m.company_id),'') IS NULL OR NULLIF(TRIM(m.customer_id),'') IS NULL OR m.company_id=m.customer_id) AND (m.model_name=? COLLATE NOCASE OR (?<>'' AND m.model_code=? COLLATE NOCASE)) LIMIT 201").bind(a.tenant,candidate.model,candidate.plm||"",candidate.plm||"").all();
+    if(jobs.results.length>200)return fail("PRICING_XLSX_SCOPE_REVIEW","Model eşleşme sınırı aşıldı.",409);
+    return {...a,candidate,jobs:matchPricingMailCases(candidate,jobs.results,customerIds)};
+  }
+  const xlsxLinkPath="/api/mail/messages/:messageId/attachments/:attachmentId/pricing-candidate/microsoft";
+  app.get(xlsxLinkPath,async(c:any)=>{
+    const a=await pricingXlsxLinkContext(c,false);if(a.failure)return a.failure;
+    return c.json({ok:true,data:{messageId:a.messageId,attachmentId:a.attachmentId,sourceDigest:a.sourceDigest,jobs:a.jobs,authoritative:false}});
+  });
+  app.post(xlsxLinkPath,async(c:any)=>{
+    const a=await pricingXlsxLinkContext(c,true);if(a.failure)return a.failure;
+    const b=a.b,caseId=text(b.caseId);
+    if(Object.keys(b).some(k=>!["mainCompanySlug","accountId","sheet","row","column","expectedDigest","caseId"].includes(k))||!a.jobs.some(j=>j.id===caseId))return c.json(err("PRICING_XLSX_SCOPE_REVIEW","Kesin eşleşen fiyat işi gerekli."),409);
+    const relation="PRICING_XLSX:"+await writtenSourceHash([a.attachmentId,a.candidate.sheet,a.candidate.actualRow,a.candidate.column]);
+    const meta=JSON.stringify({attachmentId:a.attachmentId,accountId:a.accountId,sourceDigest:a.sourceDigest,cell:a.candidate,authoritative:false,linkedBy:text(a.current.id)});
+    const id=crypto.randomUUID();
+    await c.env.DB.prepare("INSERT INTO mail_relations(id,main_company_slug,message_id,entity_type,entity_id,relation_type,confidence,source,metadata,created_at) SELECT ?,?,?,'PRICING_CASE',?,?,NULL,'PRICING_REVIEW',?,? WHERE EXISTS(SELECT 1 FROM mail_attachments ma JOIN mail_messages m ON m.main_company_slug=ma.main_company_slug AND m.id=ma.message_id JOIN mail_accounts a ON a.main_company_slug=m.main_company_slug AND a.id=m.account_id WHERE ma.main_company_slug=? AND ma.id=? AND ma.message_id=? AND ma.provider_attachment_id=? AND ma.file_name=? AND ma.size_bytes=? AND m.account_id=? AND m.updated_at=? AND a.status='ACTIVE' AND a.approval_status='APPROVED' AND a.provider_connected=1) AND NOT EXISTS(SELECT 1 FROM mail_relations WHERE main_company_slug=? AND message_id=? AND entity_type='PRICING_CASE' AND relation_type=?)").bind(id,a.tenant,a.messageId,caseId,relation,meta,nowIso(),a.tenant,a.attachmentId,a.messageId,a.row.provider_attachment_id,a.row.file_name,a.row.size_bytes,a.accountId,a.row.message_updated_at,a.tenant,a.messageId,relation).run();
+    const existing=await c.env.DB.prepare("SELECT id,entity_id,metadata FROM mail_relations WHERE main_company_slug=? AND message_id=? AND entity_type='PRICING_CASE' AND relation_type=? AND source='PRICING_REVIEW' LIMIT 2").bind(a.tenant,a.messageId,relation).all();
+    const r=existing.results[0];let stored;try{stored=JSON.parse(text(r?.metadata));}catch{}
+    if(existing.results.length!==1||r.entity_id!==caseId||stored?.sourceDigest!==a.sourceDigest)return c.json(err("PRICING_XLSX_LINK_CONFLICT","Ek veya önceki kaynak bağı değişmiş."),409);
+    return c.json({ok:true,data:{id:r.id,caseId,messageId:a.messageId,attachmentId:a.attachmentId,authoritative:false}});
   });
 
   // On-demand, hash-based verification of historical Outlook SENT PDF attachments.

@@ -1,0 +1,10 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {pricingInvoiceEvidence} from "./pricing-invoice-evidence.ts";
+const row={document_id:"d1",line_id:"l1",currency:"TRY",unit_price:8.25,discount_total:0,tax_amount:165,line_total:825,issue_date:"2026-12-09",xml_file_asset_id:"xml1",document_raw_metadata:JSON.stringify({ublVerified:true})};
+const item={documentId:"d1",lineId:"l1",documentNo:"TEST-1",kind:"INVOICED",status:"VERIFIED_LINE",quantity:100,unit:"ADET"};
+test("exact linked line exposes recorded decimal fields but no inferred agreement",()=>{const r=pricingInvoiceEvidence([row],[item],false,false)[0];assert.equal(r.unitPriceScaled,"82500");assert.equal(r.lineTotalScaled,"8250000");assert.equal(r.priceDifference,null);assert.equal(r.comparisonStatus,"PRICE_AGREEMENT_SCOPE_REQUIRED");});
+test("other directions and multi-model lines never expose invoice price",()=>{assert.equal(pricingInvoiceEvidence([row],[{...item,kind:"RECEIVED"}],false,false).length,0);assert.equal(pricingInvoiceEvidence([row],[{...item,status:"MULTI_MODEL_LINE_REVIEW"}],false,false)[0].unitPriceScaled,null);});
+test("company and duplicate evidence conflicts fail closed",()=>{assert.equal(pricingInvoiceEvidence([row],[item],true,false)[0].unitPriceScaled,null);assert.equal(pricingInvoiceEvidence([row,{...row,unit_price:9}],[item],false,false)[0].unitPriceScaled,null);});
+test("no original XML is explicitly review, not proof of source",()=>{const r=pricingInvoiceEvidence([{...row,xml_file_asset_id:null}],[item],false,false)[0];assert.ok(r.issues.includes("ORIGINAL_XML_NOT_CONFIRMED"));assert.equal(r.priceDifference,null);});
+test("ambiguous precision, zero and unsupported currency do not become valid amounts",()=>{for(const x of [{unit_price:1.12345},{unit_price:0},{currency:"?"}])assert.equal(pricingInvoiceEvidence([{...row,...x}],[item],false,false)[0].unitPriceScaled,null);});

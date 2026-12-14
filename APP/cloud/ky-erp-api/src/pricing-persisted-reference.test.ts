@@ -1,0 +1,13 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {persistedPriceReferences} from "./pricing-persisted-reference.ts";
+const job={id:"c",main_company_slug:"t",customer_id:"co",model_id:"m",variant_key:"v",operation_key:"PRINT"};
+const asOf="2026-12-09T00:00:00.000Z";
+const base={main_company_slug:"t",case_id:"c",scope_key:JSON.stringify(["t","co","m","v","PRINT","front","S1",2027,"PIECE","TRY","EXCLUDED",100,100]),currency:"TRY",unit:"PIECE",tax:"EXCLUDED",min_qty:100,max_qty:100,round_number:1,amount_scaled:"85000",source_kind:"USER",source_account_key:"u",source_id:"s",source_row_key:"1",occurred_at:"2026-12-01T00:00:00.000Z",actor_id:"u"};
+const approved={...base,id:"e1",kind:"PHONE_DECLARATION",channel:"PHONE",outcome:"PRICE_APPROVED",recorded_by:"u",recorded_at:"2026-12-01T00:01:00.000Z",source_note:"Synthetic call",evidence_id:"ev1",our_person_id:"u",customer_person_id:"p",customer_department_id:"150",giver_side:"OUR",giver_person_id:"u",decider_person_id:"p",decider_department_id:"150"};
+const run=(rows:Record<string,unknown>[],confirmed=["e1"],canonical=true)=>persistedPriceReferences(job,rows,new Set(confirmed),asOf,canonical);
+test("verified phone approval stays distinct from newer draft",()=>{const r=run([approved,{...base,id:"d1",kind:"DRAFT",amount_scaled:"90000",round_number:2,occurred_at:"2026-12-02T00:00:00.000Z"}]).references[0];assert.equal(r.reference?.amount,"85000");assert.equal(r.latestDraft?.amount,"90000");assert.equal(r.reference?.priceApprovedBy,"p");});
+test("unreviewed or invalidated authority cannot approve",()=>assert.equal(run([approved],[]).references[0].reference,null));
+test("later rejected price requires review",()=>{const r=run([approved,{...approved,id:"e2",evidence_id:"ev2",outcome:"PRICE_REJECTED",amount_scaled:"90000",occurred_at:"2026-12-03T00:00:00.000Z",recorded_at:"2026-12-03T00:01:00.000Z"}],["e1","e2"]).references[0];assert.equal(r.reference,null);assert.ok(r.issues.includes("LATER_REJECTION_REVIEW"));});
+test("corrupt scope or canonical conflict prevents reference",()=>{assert.equal(run([approved],["e1"],false).references[0].reference,null);assert.equal(run([approved,{...base,kind:"DRAFT",currency:"USD"}]).references[0].reference,null);});
+test("different quantity bands are not silently merged",()=>{const r=run([approved,{...base,kind:"DRAFT",id:"d2",min_qty:50,scope_key:JSON.stringify(["t","co","m","v","PRINT","front","S1",2027,"PIECE","TRY","EXCLUDED",50,100])}]);assert.ok(r.references.every(x=>x.reference===null&&x.issues.includes("QUANTITY_BAND_REVIEW")));});

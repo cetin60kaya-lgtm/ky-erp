@@ -14,6 +14,7 @@ import {
 import { apiDelete, apiGet, apiPatch, apiPost } from "../../../utils/api";
 import { loadModuleData, moduleLoadMessage } from "../../../utils/resilientDataLoader";
 import CompanyFibeSection from "./CompanyFibeSection";
+import CompanyContactsDialog from "./CompanyContactsDialog.jsx";
 import KyRecordDialog from "../../../components/shared/KyRecordDialog";
 import "./companiesCurrentWorkspace.css";
 import { istanbulReportDay } from "./accountingReportSafety.js";
@@ -198,6 +199,7 @@ export default function CompaniesCurrentWorkspace({ activeMainCompany, refreshKe
   const [transactionOpen, setTransactionOpen] = useState(false);
   const [transaction, setTransaction] = useState(emptyTransaction);
   const [editOpen, setEditOpen] = useState(false);
+  const [contactsCompanyKey, setContactsCompanyKey] = useState("");
   const [profileDraft, setProfileDraft] = useState(profileDraftOf());
   const [aliases, setAliases] = useState([]);
   const [aliasInput, setAliasInput] = useState("");
@@ -752,6 +754,7 @@ export default function CompaniesCurrentWorkspace({ activeMainCompany, refreshKe
                   <button type="button" onClick={() => openFinance(selected.id)}><Landmark size={16} /> Finans</button>
                   <button type="button" onClick={openReminders}><CircleAlert size={16} /> Ödeme Hatırlat</button>
                   <button type="button" onClick={() => setEditOpen(true)}><Pencil size={16} /> Düzenle</button>
+                  <button type="button" disabled={!params.mainCompanySlug} onClick={() => setContactsCompanyKey(String(params.mainCompanySlug)+":"+String(selected.id))}>Departmanlar ve Kişiler</button>
                    <button type="button" disabled={statusSaving} onClick={changeActiveStatus}>{selected.isActive === false ? "Aktifleştir" : "Pasifleştir"}</button>
                    <button type="button" onClick={() => { setMergeOpen(true); setMergeTargetId(""); setMergePreview(null); setMergePhrase(""); setMergeError(""); }}>Birleştir</button>
                    <button type="button" className="ccw-danger-button" onClick={inspectHardDelete} disabled={deleteBusy}><Trash2 size={16} /> Hard Sil</button>
@@ -830,6 +833,8 @@ export default function CompaniesCurrentWorkspace({ activeMainCompany, refreshKe
           )}
         </section>
       </div>
+
+      {selected && contactsCompanyKey === String(params.mainCompanySlug)+":"+String(selected.id) ? <CompanyContactsDialog key={contactsCompanyKey} tenant={params.mainCompanySlug} company={selected} onClose={()=>setContactsCompanyKey("")}/> : null}
 
       {companyFormOpen ? (
         <KyRecordDialog
