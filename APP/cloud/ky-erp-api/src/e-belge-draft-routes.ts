@@ -1,3 +1,4 @@
+import {registerIncomingDispatchApprovalRoutes} from "./e-belge-incoming-dispatch-approval.ts";
 import {draftReviewPredicate,draftFamilyPredicate,safeDraftListRow} from "./e-belge-draft-review.ts";
 import {buildSourceInvoiceDraft,fullSourceInvoiceGuard} from "./e-belge-batch-draft.ts";
 import {readAutomationHealth} from "./e-belge-automation-health.ts";
@@ -105,6 +106,7 @@ async function draftAiReview(c:Context<Env>,a:{tenant:string;userId:string},data
  }catch{return {ok:false,code:"AI_CONTROL_UNAVAILABLE",message:"AI kontrolü tamamlanamadı. Otomatik onay verilmedi."}}
 }
 export function registerEBelgeDraftRoutes(app:Hono<Env>){
+  registerIncomingDispatchApprovalRoutes(app,operatorAccess);
   app.get("/api/e-belge/operator-automation-health",async c=>{
     const a=await operatorAccess(c,"GET");if(!a)return c.json(err("FORBIDDEN","Firma erişimi gerekli."),403);
     c.header("Cache-Control","private, no-store");
