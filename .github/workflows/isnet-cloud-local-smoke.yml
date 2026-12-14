@@ -86,6 +86,7 @@ jobs:
       - name: Yerel Worker'ı başlat ve güvenli İşNet oturumu aç
         working-directory: APP/cloud/ky-erp-api
         run: |
+          umask 077
           nohup npx wrangler dev \
             --local \
             --config wrangler.production-local.jsonc \
@@ -112,27 +113,28 @@ jobs:
             > /tmp/isnet-login.json
           jq -e '.stage == "AUTHENTICATED" and (.token | length > 20)' /tmp/isnet-login.json
           # Preserve the original unprivileged VIEWER as an explicit negative.
-          VIEWER_TOKEN="$(jq -r '.token' /tmp/isnet-login.json')"
-          HTTP_CODE="$(curl --silent --output /tmp/isnet-viewer-denied.json --write-out '%{http_code}' \
+          jq -er '.token' /tmp/isnet-login.json > /tmp/isnet-viewer-token.txt
+          IFS= read -r VIEWER_TOKEN < /tmp/isnet-viewer-token.txt
+          curl --silent --show-error --output /tmp/isnet-viewer-denied.json --write-out '%{http_code}\n' \
             -H "Authorization: Bearer $VIEWER_TOKEN" -H "X-KYERP-Tenant-Slug: mecit-hakan" \
-            "http://127.0.0.1:8789/api/isnet/configuration?mainCompanySlug=mecit-hakan")"
-          test "$HTTP_CODE" = 403
+            "http://127.0.0.1:8789/api/isnet/configuration?mainCompanySlug=mecit-hakan" > /tmp/isnet-http-code.txt
+          grep -Fx '403' /tmp/isnet-http-code.txt
           jq -e '.ok == false and .error.code == "ACCOUNTING_FORBIDDEN"' /tmp/isnet-viewer-denied.json
 
           curl --fail --silent -X POST -H "Content-Type: application/json" \
             --data '{"username":"isnet-smoke-accounting","password":"Isnet-Smoke-2026!","deviceLabel":"IsNet Accounting QA"}' \
             "http://127.0.0.1:8789/api/auth/login" > /tmp/isnet-accounting-login.json
           jq -e '.stage == "AUTHENTICATED" and (.token | length > 20)' /tmp/isnet-accounting-login.json
-          TOKEN="$(jq -r '.token' /tmp/isnet-accounting-login.json)"
-          umask 077
+          jq -er '.token' /tmp/isnet-accounting-login.json > /tmp/isnet-accounting-token.txt
+          IFS= read -r TOKEN < /tmp/isnet-accounting-token.txt
           printf 'header = "Authorization: Bearer %s"\nheader = "X-KYERP-Tenant-Slug: mecit-hakan"\n' "$TOKEN" > /tmp/isnet-curl.conf
           curl --config /tmp/isnet-curl.conf --fail --silent \
             "http://127.0.0.1:8789/api/isnet/configuration?mainCompanySlug=mecit-hakan" > /tmp/isnet-configuration.json
 
-          HTTP_CODE="$(curl --silent --output /tmp/isnet-other-tenant.json --write-out '%{http_code}' \
+          curl --silent --show-error --output /tmp/isnet-other-tenant.json --write-out '%{http_code}\n' \
             -H "Authorization: Bearer $TOKEN" -H "X-KYERP-Tenant-Slug: qa-other-company" \
-            "http://127.0.0.1:8789/api/isnet/configuration?mainCompanySlug=qa-other-company")"
-          test "$HTTP_CODE" = 403
+            "http://127.0.0.1:8789/api/isnet/configuration?mainCompanySlug=qa-other-company" > /tmp/isnet-http-code.txt
+          grep -Fx '403' /tmp/isnet-http-code.txt
           jq -e '.ok == false and .error.code == "MAIN_COMPANY_FORBIDDEN"' /tmp/isnet-other-tenant.json
 
       - name: İşNet yerel yapılandırmasını doğrula
@@ -178,11 +180,11 @@ jobs:
       - name: Muhasebe yetkisini aşmadan sentetik Desen modelini irsaliyeye bağla
         run: |
           # Accounting must not acquire unrelated DESEN Create permission.
-          HTTP_CODE="$(curl --config /tmp/isnet-curl.conf --silent --output /tmp/isnet-desen-denied.json --write-out '%{http_code}' \
+          curl --config /tmp/isnet-curl.conf --silent --show-error --output /tmp/isnet-desen-denied.json --write-out '%{http_code}\n' \
             -X POST -H "Content-Type: application/json" \
             --data '{"mainCompanySlug":"mecit-hakan","modelName":"DENIED QA MODEL"}' \
-            "http://127.0.0.1:8789/api/desen/workflow/models")"
-          test "$HTTP_CODE" = 403
+            "http://127.0.0.1:8789/api/desen/workflow/models" > /tmp/isnet-http-code.txt
+          grep -Fx '403' /tmp/isnet-http-code.txt
           jq -e '.error.code == "DESEN_FORBIDDEN"' /tmp/isnet-desen-denied.json
 
           INTAKE_ID="$(cat /tmp/isnet-intake-id.txt)"
@@ -207,11 +209,11 @@ jobs:
           # The candidate intentionally retires these paths. Canonical
           # preparation and strict intake are exercised in the tests above.
           for route in drafts/invoice drafts/dispatch drafts/qa-draft/validate drafts/qa-draft/approve drafts/qa-draft/submit; do
-            HTTP_CODE="$(curl --config /tmp/isnet-curl.conf --silent --output /tmp/isnet-retired.json --write-out '%{http_code}' \
+            curl --config /tmp/isnet-curl.conf --silent --show-error --output /tmp/isnet-retired.json --write-out '%{http_code}\n' \
               -X POST -H "Content-Type: application/json" \
               --data '{"mainCompanySlug":"mecit-hakan"}' \
-              "http://127.0.0.1:8789/api/isnet/$route")"
-            test "$HTTP_CODE" = 410
+              "http://127.0.0.1:8789/api/isnet/$route" > /tmp/isnet-http-code.txt
+            grep -Fx '410' /tmp/isnet-http-code.txt
             jq -e '.ok == false and .error.code == "CANONICAL_EBELGE_REQUIRED" and .error.replacement == "/api/e-belge/operator-drafts"' /tmp/isnet-retired.json
           done
 
