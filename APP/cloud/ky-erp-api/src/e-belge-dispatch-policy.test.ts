@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {dispatchRequirement as decide} from "./e-belge-dispatch-policy";
+import {dispatchRequirement as decide} from "./e-belge-dispatch-policy.ts";
 const line=(routingType:string)=>({raw_metadata:JSON.stringify({routingType})});
 test("yalnız gider: doğalgaz/elektrik faturası için irsaliye zorunlu değil",()=>{
  assert.deepEqual(decide([], [line("EXPENSE"),line("EXPENSE")]),{required:false,reason:"EXPENSE_ONLY"});

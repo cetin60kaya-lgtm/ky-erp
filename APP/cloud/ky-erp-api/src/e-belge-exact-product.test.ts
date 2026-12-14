@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { exactPackageKg, chooseExactEBelgeProduct } from "./e-belge-exact-product.ts";
-import { packageWeightFromItem } from "./e-belge-document-automation";
+import { packageWeightFromItem } from "./e-belge-document-automation.ts";
 
 test("Paket 30 KG, 60 kilogram, kesirsiz ve Türkçe biçimlerde tanınır",()=>{
   assert.equal(exactPackageKg("SÜPER BEYAZ 30 kg"),30);

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { normalizeModelBoy, normalizeModelPrintArea } from "./model-file-boy";
+import { normalizeModelBoy, normalizeModelPrintArea } from "./model-file-boy.ts";
 test("Küçük/büyük BOY yazımları aynı canonical değere döner",()=>{
   assert.equal(normalizeModelBoy("K_BOY"),"Küçük Boy");
   assert.equal(normalizeModelBoy("küçük boy"),"Küçük Boy");

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseStatementTables,parseStatementMoney,compareWeeklyStatements } from "./accounting-weekly-cari-core";
+import { parseStatementTables,parseStatementMoney,compareWeeklyStatements } from "./accounting-weekly-cari-core.ts";
 test("Ekstre HKN tam numarayı seçer, farklı grup ve satırları birleştirmez",()=>{
  const t=[["Cari Kod","Evrak No","Borç","Alacak","Bakiye"],["165-6","HKN2026000000931",1234.5,0,1234.5],["165-7","HKN2026000000932",500,0,500]];
  const p=parseStatementTables([t]);assert.equal(p.lines.length,2);assert.equal(p.lines[0].groupCode,"165-6");assert.equal(p.lines[1].invoiceNo,"HKN2026000000932");
