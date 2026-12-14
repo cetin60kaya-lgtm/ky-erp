@@ -37,6 +37,17 @@ jobs:
           npm run build
           npx wrangler deploy --dry-run --config wrangler.production-local.jsonc
 
+      - name: Strict single ETTN XML/PDF and canonical preparation tests
+        working-directory: APP/cloud/ky-erp-api
+        run: |
+          node --experimental-strip-types --test \
+            src/isnet-office-intake-storage.test.ts \
+            src/isnet-office-agent-live.test.ts \
+            src/isnet-office-read-jobs.test.ts \
+            src/isnet-office-intake-tail.test.ts \
+            src/isnet-office-intake-jobs.contract.test.ts \
+            src/isnet-prod-operator-preflight.test.ts
+
       - name: İzole yerel D1 şemasını kur
         working-directory: APP/cloud/ky-erp-api
         run: |
@@ -70,7 +81,7 @@ jobs:
             --local \
             --config wrangler.production-local.jsonc \
             --persist-to .local-isnet-ci \
-            --command "INSERT OR REPLACE INTO auth_users(id,username,password_hash,full_name,role,is_active,must_change_password,created_at,updated_at) VALUES('isnet-smoke-user','isnet-smoke-user','$PASSWORD_HASH','İşNet Smoke User','VIEWER',1,0,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP); INSERT OR REPLACE INTO auth_user_security(user_id,email,main_company_slug,role_override,mfa_enabled,email_verified,approval_required,login_policy,session_seconds,created_at,updated_at) VALUES('isnet-smoke-user','isnet-smoke@example.test','mecit-hakan',NULL,0,0,0,'PASSWORD_ONLY',28800,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);"
+            --command "INSERT OR REPLACE INTO auth_users(id,username,password_hash,full_name,role,is_active,must_change_password,created_at,updated_at) VALUES('isnet-smoke-user','isnet-smoke-user','$PASSWORD_HASH','İşNet Smoke User','VIEWER',1,0,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP); INSERT OR REPLACE INTO auth_user_security(user_id,email,main_company_slug,role_override,mfa_enabled,email_verified,approval_required,login_policy,session_seconds,created_at,updated_at) VALUES('isnet-smoke-user','isnet-smoke@example.test','mecit-hakan',NULL,0,0,0,'PASSWORD_ONLY',28800,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP); INSERT OR REPLACE INTO auth_users(id,username,password_hash,full_name,role,is_active,must_change_password,created_at,updated_at) VALUES('isnet-smoke-accounting','isnet-smoke-accounting','$PASSWORD_HASH','Synthetic Accounting QA','MUHASEBE',1,0,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP); INSERT OR REPLACE INTO auth_user_security(user_id,email,main_company_slug,role_override,mfa_enabled,email_verified,approval_required,login_policy,session_seconds,created_at,updated_at) VALUES('isnet-smoke-accounting','isnet-accounting@example.test','mecit-hakan',NULL,0,0,0,'PASSWORD_ONLY',28800,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP); INSERT INTO auth_user_module_permissions(id,user_id,module_key,can_view,can_create,can_update,can_delete,can_approve) VALUES('isnet-smoke-accounting-perm','isnet-smoke-accounting','MUHASEBE',1,1,1,0,1); INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) VALUES('isnet-ci-model-fixture','DESEN_WORKFLOW_MODEL','mecit-hakan','isnet-ci-design-model',json_object('id','isnet-ci-design-model','modelName','CI ISNET MODEL','modelCode','CI-ISNET-MODEL','companyId','company-isnet-customer','companyName','Synthetic QA customer','status','CHANNEL_REVIEW_PENDING'),CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);"
 
       - name: Yerel Worker'ı başlat ve güvenli İşNet oturumu aç
         working-directory: APP/cloud/ky-erp-api
@@ -100,12 +111,29 @@ jobs:
             "http://127.0.0.1:8789/api/auth/login" \
             > /tmp/isnet-login.json
           jq -e '.stage == "AUTHENTICATED" and (.token | length > 20)' /tmp/isnet-login.json
-          TOKEN="$(jq -r '.token' /tmp/isnet-login.json)"
-          printf 'header = "Authorization: Bearer %s"\nheader = "X-KYERP-Tenant-Slug: mecit-hakan"\n' "$TOKEN" > /tmp/isnet-curl.conf
+          # Preserve the original unprivileged VIEWER as an explicit negative.
+          VIEWER_TOKEN="$(jq -r '.token' /tmp/isnet-login.json')"
+          HTTP_CODE="$(curl --silent --output /tmp/isnet-viewer-denied.json --write-out '%{http_code}' \
+            -H "Authorization: Bearer $VIEWER_TOKEN" -H "X-KYERP-Tenant-Slug: mecit-hakan" \
+            "http://127.0.0.1:8789/api/isnet/configuration?mainCompanySlug=mecit-hakan")"
+          test "$HTTP_CODE" = 403
+          jq -e '.ok == false and .error.code == "ACCOUNTING_FORBIDDEN"' /tmp/isnet-viewer-denied.json
 
+          curl --fail --silent -X POST -H "Content-Type: application/json" \
+            --data '{"username":"isnet-smoke-accounting","password":"Isnet-Smoke-2026!","deviceLabel":"IsNet Accounting QA"}' \
+            "http://127.0.0.1:8789/api/auth/login" > /tmp/isnet-accounting-login.json
+          jq -e '.stage == "AUTHENTICATED" and (.token | length > 20)' /tmp/isnet-accounting-login.json
+          TOKEN="$(jq -r '.token' /tmp/isnet-accounting-login.json)"
+          umask 077
+          printf 'header = "Authorization: Bearer %s"\nheader = "X-KYERP-Tenant-Slug: mecit-hakan"\n' "$TOKEN" > /tmp/isnet-curl.conf
           curl --config /tmp/isnet-curl.conf --fail --silent \
-            "http://127.0.0.1:8789/api/isnet/configuration?mainCompanySlug=mecit-hakan" \
-            > /tmp/isnet-configuration.json
+            "http://127.0.0.1:8789/api/isnet/configuration?mainCompanySlug=mecit-hakan" > /tmp/isnet-configuration.json
+
+          HTTP_CODE="$(curl --silent --output /tmp/isnet-other-tenant.json --write-out '%{http_code}' \
+            -H "Authorization: Bearer $TOKEN" -H "X-KYERP-Tenant-Slug: qa-other-company" \
+            "http://127.0.0.1:8789/api/isnet/configuration?mainCompanySlug=qa-other-company")"
+          test "$HTTP_CODE" = 403
+          jq -e '.ok == false and .error.code == "MAIN_COMPANY_FORBIDDEN"' /tmp/isnet-other-tenant.json
 
       - name: İşNet yerel yapılandırmasını doğrula
         run: |
@@ -143,28 +171,19 @@ jobs:
           jq -e '.ok == true' /tmp/isnet-import.json
           jq -e '.data.intake.status == "MODEL_WAITING"' /tmp/isnet-import.json
           jq -e '.data.intake.lines | length == 1' /tmp/isnet-import.json
-          jq -r '.data.intake.id' /tmp/isnet-import.json > /tmp/isnet-intake-id.txt
+          # Legacy storeGet addresses file_name, not the separate payload id.
+          jq -e '.data.intake.id | length > 0' /tmp/isnet-import.json
+          jq -er '.data.intake.fileName | select(type == "string" and length > 0)' /tmp/isnet-import.json > /tmp/isnet-intake-id.txt
 
-      - name: Desen modelini aç ve irsaliyeye bağla
+      - name: Muhasebe yetkisini aşmadan sentetik Desen modelini irsaliyeye bağla
         run: |
-          cat > /tmp/isnet-model.json <<'JSON'
-          {
-            "mainCompanySlug": "mecit-hakan",
-            "id": "isnet-ci-design-model",
-            "modelName": "CI ISNET MODEL",
-            "modelCode": "CI-ISNET-MODEL",
-            "companyId": "company-isnet-customer",
-            "companyName": "TAHA GİYİM İŞNET TEST",
-            "status": "CHANNEL_REVIEW_PENDING"
-          }
-          JSON
-          curl --config /tmp/isnet-curl.conf --fail --silent \
-            -X POST \
-            -H "Content-Type: application/json" \
-            --data-binary @/tmp/isnet-model.json \
-            "http://127.0.0.1:8789/api/desen/workflow/models" \
-            > /tmp/isnet-model-result.json
-          jq -e '.ok == true' /tmp/isnet-model-result.json
+          # Accounting must not acquire unrelated DESEN Create permission.
+          HTTP_CODE="$(curl --config /tmp/isnet-curl.conf --silent --output /tmp/isnet-desen-denied.json --write-out '%{http_code}' \
+            -X POST -H "Content-Type: application/json" \
+            --data '{"mainCompanySlug":"mecit-hakan","modelName":"DENIED QA MODEL"}' \
+            "http://127.0.0.1:8789/api/desen/workflow/models")"
+          test "$HTTP_CODE" = 403
+          jq -e '.error.code == "DESEN_FORBIDDEN"' /tmp/isnet-desen-denied.json
 
           INTAKE_ID="$(cat /tmp/isnet-intake-id.txt)"
           curl --config /tmp/isnet-curl.conf --fail --silent \
@@ -183,73 +202,26 @@ jobs:
           jq -e '.data.intake.status == "MODEL_ASSIGNED"' /tmp/isnet-model-assign.json
           jq -e '.data.intake.modelId == "isnet-ci-design-model"' /tmp/isnet-model-assign.json
 
-      - name: Yerel fatura taslağını oluştur ve doğrula
+      - name: Eski fatura mutasyonlarının kapalı olduğunu doğrula
         run: |
-          cat > /tmp/isnet-draft.json <<'JSON'
-          {
-            "mainCompanySlug": "mecit-hakan",
-            "requestId": "isnet-ci-invoice-draft",
-            "recipientId": "company-isnet-customer",
-            "recipientName": "TAHA GİYİM İŞNET TEST",
-            "modelName": "CI ISNET MODEL",
-            "lines": [
-              {
-                "productName": "CI ISNET MODEL",
-                "description": "CI ISNET MODEL ÖN BASKI",
-                "quantity": 1500,
-                "unitPrice": 10,
-                "vatRate": 20,
-                "measureUnitId": 67
-              }
-            ]
-          }
-          JSON
-          curl --config /tmp/isnet-curl.conf --fail --silent \
-            -X POST \
-            -H "Content-Type: application/json" \
-            --data-binary @/tmp/isnet-draft.json \
-            "http://127.0.0.1:8789/api/isnet/drafts/invoice" \
-            > /tmp/isnet-draft-result.json
-          jq -e '.ok == true' /tmp/isnet-draft-result.json
-          jq -e '.data.verified == true' /tmp/isnet-draft-result.json
-          jq -r '.data.draftId' /tmp/isnet-draft-result.json > /tmp/isnet-draft-id.txt
+          # The candidate intentionally retires these paths. Canonical
+          # preparation and strict intake are exercised in the tests above.
+          for route in drafts/invoice drafts/dispatch drafts/qa-draft/validate drafts/qa-draft/approve drafts/qa-draft/submit; do
+            HTTP_CODE="$(curl --config /tmp/isnet-curl.conf --silent --output /tmp/isnet-retired.json --write-out '%{http_code}' \
+              -X POST -H "Content-Type: application/json" \
+              --data '{"mainCompanySlug":"mecit-hakan"}' \
+              "http://127.0.0.1:8789/api/isnet/$route")"
+            test "$HTTP_CODE" = 410
+            jq -e '.ok == false and .error.code == "CANONICAL_EBELGE_REQUIRED" and .error.replacement == "/api/e-belge/operator-drafts"' /tmp/isnet-retired.json
+          done
 
-          DRAFT_ID="$(cat /tmp/isnet-draft-id.txt)"
-          curl --config /tmp/isnet-curl.conf --fail --silent \
-            -X POST \
-            -H "Content-Type: application/json" \
-            --data '{"mainCompanySlug":"mecit-hakan"}' \
-            "http://127.0.0.1:8789/api/isnet/drafts/${DRAFT_ID}/validate" \
-            > /tmp/isnet-draft-validation.json
-          jq -e '.ok == true' /tmp/isnet-draft-validation.json
-          jq -e '.data.verified == true' /tmp/isnet-draft-validation.json
-
-          curl --config /tmp/isnet-curl.conf --fail --silent \
-            -X POST \
-            -H "Content-Type: application/json" \
-            --data '{"mainCompanySlug":"mecit-hakan","approved":true,"confirmationText":"FATURAYI GÖNDER"}' \
-            "http://127.0.0.1:8789/api/isnet/drafts/${DRAFT_ID}/approve" \
-            > /tmp/isnet-draft-approval.json
-          jq -e '.ok == true' /tmp/isnet-draft-approval.json
-          jq -e '.data.status == "APPROVED_LOCAL_DRAFT"' /tmp/isnet-draft-approval.json
-
-      - name: Adaptör yokken resmî gönderimi engelle
+      - name: Güncel ofis aktarım okuma rotalarını doğrula
         run: |
-          DRAFT_ID="$(cat /tmp/isnet-draft-id.txt)"
-          HTTP_CODE=$(curl --config /tmp/isnet-curl.conf --silent --output /tmp/isnet-submit.json --write-out '%{http_code}' \
-            -X POST \
-            -H "Content-Type: application/json" \
-            --data '{"mainCompanySlug":"mecit-hakan"}' \
-            "http://127.0.0.1:8789/api/isnet/drafts/${DRAFT_ID}/submit")
-          test "$HTTP_CODE" = "409"
-          jq -e '.error.code == "OFFICIAL_SUBMIT_ADAPTER_NOT_CONFIGURED"' /tmp/isnet-submit.json
-
-          curl --config /tmp/isnet-curl.conf --fail --silent \
-            "http://127.0.0.1:8789/api/isnet/drafts/${DRAFT_ID}/status?mainCompanySlug=mecit-hakan" \
-            > /tmp/isnet-draft-status.json
-          jq -e '.ok == true' /tmp/isnet-draft-status.json
-          jq -e '.data.status == "APPROVED_LOCAL_DRAFT"' /tmp/isnet-draft-status.json
-          jq -e '.data.officialInvoiceNumber == ""' /tmp/isnet-draft-status.json
+          for route in read-job intake-job; do
+            curl --config /tmp/isnet-curl.conf --fail --silent \
+              "http://127.0.0.1:8789/api/isnet/office/$route?mainCompanySlug=mecit-hakan" > /tmp/isnet-office-job.json
+            jq -e '.ok == true and .data.mainCompanySlug == "mecit-hakan" and .data.job == null' /tmp/isnet-office-job.json
+          done
 
       - name: Okundu ve çıktı durumlarını doğrula
         run: |
