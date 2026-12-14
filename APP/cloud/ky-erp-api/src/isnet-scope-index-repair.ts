@@ -7,7 +7,7 @@ import {officeFenceCondition,type OfficeFence} from "./isnet-office-coordinator.
 type DB=Cloudflare.Env["DB"];
 type Row=Record<string,any>;
 export type RepairSource=ScopeSource&{file:(id:string)=>Promise<Row>;bytes:(id:string,size:number)=>Promise<ArrayBuffer>};
-const EXACT_ROOT="MUHASEBE/e-Belgeler",PROOF_SCOPE="ISNET_EBELGE_ROOT_PROOF_V1",MAX_REPAIRS=100;
+const EXACT_ROOT="MUHASEBE/e-Belgeler",PROOF_SCOPE="ISNET_EBELGE_ROOT_PROOF_V1",MAX_REPAIRS=12000,INLINE_REPAIRS=100;
 const str=(x:unknown)=>String(x??"");
 const hex=(x:unknown,n:number)=>typeof x==="string"&&new RegExp("^[0-9a-f]{"+n+"}$","i").test(x);
 const sha=async(b:ArrayBuffer)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",b)),x=>x.toString(16).padStart(2,"0")).join("");
@@ -50,7 +50,7 @@ async function verifyXmlPath(db:DB,tenant:string,p:ScopeProof,source:RepairSourc
 }
 async function applyOne(db:DB,tenant:string,p:ScopeProof,source:RepairSource,item:ScopeCandidate,lease?:OfficeFence){
  const first=await source.file(item.node[0]),m=validateScopeRepairMetadata(p,item,first),cid=p.config.connectionId;
- const locations=(await db.prepare("SELECT l.id,l.relative_path,l.provider_file_id,l.file_asset_id,l.is_available,a.status,a.mime_type,a.size_bytes,a.metadata asset_metadata,a.extension FROM file_hub_locations l LEFT JOIN file_hub_assets a ON a.id=l.file_asset_id AND a.main_company_slug=l.main_company_slug WHERE l.main_company_slug=? AND l.storage_connection_id=? AND (l.provider_file_id=? OR lower(l.relative_path)=lower(?)) LIMIT 3").bind(tenant,cid,m.id,m.path).all<Row>()).results;
+ const locations=(await db.prepare("SELECT l.id,l.relative_path,l.provider_file_id,l.file_asset_id,l.is_available,a.status,a.mime_type,a.size_bytes,a.metadata asset_metadata,a.extension,a.file_name asset_file_name FROM file_hub_locations l LEFT JOIN file_hub_assets a ON a.id=l.file_asset_id AND a.main_company_slug=l.main_company_slug WHERE l.main_company_slug=? AND l.storage_connection_id=? AND (l.provider_file_id=? OR lower(l.relative_path)=lower(?)) LIMIT 3").bind(tenant,cid,m.id,m.path).all<Row>()).results;
  let row:Row|undefined,verifiedXml:Awaited<ReturnType<typeof verifyXmlPath>>|undefined;
  if(item.kind==="PDF_INDEX"){if(locations.length)throw Error("DRIVE_SCOPE_REPAIR_EXISTING_CONFLICT")}
  else{
@@ -65,9 +65,14 @@ async function applyOne(db:DB,tenant:string,p:ScopeProof,source:RepairSource,ite
  const xmlGate=verifiedXml?" AND (SELECT COUNT(*) FROM file_hub_relations r JOIN accounting_documents d ON d.id=r.entity_id AND d.main_company_slug=r.main_company_slug AND d.deleted_at IS NULL AND d.xml_file_asset_id=r.file_asset_id WHERE r.main_company_slug=? AND r.file_asset_id=? AND r.entity_type=\'DOCUMENT\' AND r.relation_type=\'XML\' AND d.id=? AND lower(d.uuid)=? AND d.document_no=? AND d.issue_date=? AND d.direction=?)=1 AND (SELECT COUNT(*) FROM accounting_documents d WHERE d.main_company_slug=? AND lower(d.uuid)=? AND d.deleted_at IS NULL)=1":"";
  const xmlArgs=verifiedXml?[tenant,row?.file_asset_id,verifiedXml.id,verifiedXml.ettn,verifiedXml.no,verifiedXml.date,verifiedXml.direction,tenant,verifiedXml.ettn]:[];
  if(row){
-  const result=await db.prepare("UPDATE file_hub_locations SET relative_path=?,last_seen_at=?,updated_at=? WHERE id=? AND main_company_slug=? AND storage_connection_id=? AND provider_file_id=? AND relative_path=? AND file_asset_id=? AND is_available=1 AND EXISTS(SELECT 1 FROM file_hub_assets a WHERE a.id=? AND a.main_company_slug=? AND a.status='AVAILABLE' AND a.mime_type=? AND a.size_bytes=? AND COALESCE(a.metadata,'')=?) AND NOT EXISTS(SELECT 1 FROM file_hub_locations q WHERE q.main_company_slug=? AND q.storage_connection_id=? AND q.id<>? AND (q.provider_file_id=? OR lower(q.relative_path)=lower(?))) AND "+gate+xmlGate)
-  .bind(m.path,stamp,stamp,row.id,tenant,cid,m.id,item.oldPath,row.file_asset_id,row.file_asset_id,tenant,m.mime,m.size,str(row.asset_metadata),tenant,cid,row.id,m.id,m.path,...args,...xmlArgs).run();
-  if(Number(result.meta.changes)!==1)throw Error("DRIVE_SCOPE_REPAIR_RACE");
+  // The verified provider ID is the same. Keep the asset, document relation and bytes;
+  // refresh its canonical name and the location path together in one D1 batch.
+  const locationUpdate=db.prepare("UPDATE file_hub_locations SET relative_path=?,provider_modified_at=?,last_seen_at=?,updated_at=? WHERE id=? AND main_company_slug=? AND storage_connection_id=? AND provider_file_id=? AND relative_path=? AND file_asset_id=? AND is_available=1 AND EXISTS(SELECT 1 FROM file_hub_assets a WHERE a.id=? AND a.main_company_slug=? AND a.status='AVAILABLE' AND a.mime_type=? AND a.size_bytes=? AND COALESCE(a.metadata,'')=? AND COALESCE(a.file_name,'')=?) AND NOT EXISTS(SELECT 1 FROM file_hub_locations q WHERE q.main_company_slug=? AND q.storage_connection_id=? AND q.id<>? AND (q.provider_file_id=? OR lower(q.relative_path)=lower(?))) AND "+gate+xmlGate)
+   .bind(m.path,m.modified,stamp,stamp,row.id,tenant,cid,m.id,item.oldPath,row.file_asset_id,row.file_asset_id,tenant,m.mime,m.size,str(row.asset_metadata),str(row.asset_file_name),tenant,cid,row.id,m.id,m.path,...args,...xmlArgs);
+  const assetUpdate=db.prepare("UPDATE file_hub_assets SET file_name=?,last_seen_at=?,updated_at=? WHERE id=? AND main_company_slug=? AND status='AVAILABLE' AND mime_type=? AND size_bytes=? AND COALESCE(metadata,'')=? AND COALESCE(file_name,'')=? AND EXISTS(SELECT 1 FROM file_hub_locations l WHERE l.id=? AND l.main_company_slug=? AND l.storage_connection_id=? AND l.provider_file_id=? AND l.file_asset_id=? AND l.relative_path=? AND l.is_available=1 AND l.last_seen_at=? AND l.updated_at=?) AND "+gate+xmlGate)
+   .bind(m.name,stamp,stamp,row.file_asset_id,tenant,m.mime,m.size,str(row.asset_metadata),str(row.asset_file_name),row.id,tenant,cid,m.id,row.file_asset_id,m.path,stamp,stamp,...args,...xmlArgs);
+  const result=await db.batch([locationUpdate,assetUpdate]);
+  if(result.length!==2||result.some(x=>Number(x.meta.changes)!==1))throw Error("DRIVE_SCOPE_REPAIR_RACE");
   return;
  }
  const asset=crypto.randomUUID(),location=crypto.randomUUID(),logical="GOOGLE_DRIVE:"+cid+":"+m.id,metadata=JSON.stringify({provider:"GOOGLE_DRIVE",providerFileId:m.id,checksum:m.md5||null,providerSha256:m.sha,providerCreatedAt:str(first.createdTime)||null,webUrl:str(first.webViewLink)||null});
@@ -81,6 +86,11 @@ async function applyOne(db:DB,tenant:string,p:ScopeProof,source:RepairSource,ite
 // relation, move a Drive original, or silently mark the proof READY.
 export type ScopeRepairRequest={proofId:string;expectedMissingPdf?:number;expectedPathDiff?:number;resumeOnly?:boolean;lease?:OfficeFence};
 const sameItem=(a:ScopeCandidate,b:ScopeCandidate)=>a.kind===b.kind&&a.oldPath===b.oldPath&&JSON.stringify(a.node)===JSON.stringify(b.node);
+// Compact fingerprints retain the exact approved identity and old/new paths.
+export async function scopeRepairCandidateKey(x:ScopeCandidate){
+ const bytes=new TextEncoder().encode(JSON.stringify([x.kind,x.node,x.oldPath??null]));
+ return sha(bytes.buffer as ArrayBuffer);
+}
 export async function repairScopeIndexStep(db:DB,tenant:string,sourceOrFactory:RepairSource|(()=>Promise<RepairSource>),input:ScopeRepairRequest){
  let record=await loadScopeRecord(db,tenant);
  if(!record)throw Error("DRIVE_SCOPE_NOT_READY");
@@ -100,12 +110,16 @@ export async function repairScopeIndexStep(db:DB,tenant:string,sourceOrFactory:R
   // D1 change may block the plan; it cannot expand it without a new proof.
   if(!Number.isSafeInteger(input.expectedMissingPdf)||!Number.isSafeInteger(input.expectedPathDiff)||input.expectedMissingPdf!==plan.diff.missingPdf||input.expectedPathDiff!==plan.diff.pathDiff||plan.candidates.length<1)throw Error("DRIVE_SCOPE_REPAIR_CONFIRM_REQUIRED");
   if(plan.candidates.length>MAX_REPAIRS)throw Error("DRIVE_SCOPE_LIMIT");
-  p.repair={id:crypto.randomUUID(),state:"ACTIVE",items:plan.candidates,authorizedAt:Date.now(),lastProgressAt:Date.now(),remaining:plan.candidates.length};
+  const compact=plan.candidates.length>INLINE_REPAIRS?await Promise.all(plan.candidates.map(scopeRepairCandidateKey)):undefined;
+  p.repair={id:crypto.randomUUID(),state:"ACTIVE",items:compact?[]:plan.candidates,...(compact?{approvedKeys:compact}:{}),authorizedAt:Date.now(),lastProgressAt:Date.now(),remaining:plan.candidates.length};
   if(!await replaceScopeRecord(db,tenant,record.data,p,record.updated_at))throw Error("DRIVE_SCOPE_REPAIR_RACE");
   record={data:JSON.stringify(p),updated_at:""};
  }
  if(!input.resumeOnly)return {scope:scopeView(p),remaining:plan.candidates.length,repaired:0};
-  if(plan.candidates.some(x=>!p.repair!.items.some(y=>sameItem(x,y))))throw Error("DRIVE_SCOPE_REPAIR_PLAN_CHANGED");
+  if(p.repair.approvedKeys){
+   const allowed=new Set(p.repair.approvedKeys),current=await Promise.all(plan.candidates.map(scopeRepairCandidateKey));
+   if(current.some(x=>!allowed.has(x)))throw Error("DRIVE_SCOPE_REPAIR_PLAN_CHANGED");
+  }else if(plan.candidates.some(x=>!p.repair!.items.some(y=>sameItem(x,y))))throw Error("DRIVE_SCOPE_REPAIR_PLAN_CHANGED");
   const item=plan.candidates[0];
   if(!item){
    // Only a brand-new complete traversal is allowed to establish READY.

@@ -2,7 +2,8 @@
 import type { Context, Hono } from "hono";
 import { getAuthenticatedUser } from "./auth-cloud";
 import { archiveFileToCloudConnection } from "./file-hub-cloud-oauth";
-import { buildEBelgeArchiveRelativePath } from "./e-belge-model-archive-path";
+import { buildEBelgeArchiveRelativePath,usesOutgoingModelArchiveName } from "./e-belge-model-archive-path";
+import {assertOutgoingArchiveNumberAvailable,outgoingNamesFromCanonicalDocument} from "./e-belge-outgoing-archive-names.ts";
 
 type Bindings = Cloudflare.Env & { FILE_HUB_AGENT_KEY?: string; AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT?: string; AZURE_DOCUMENT_INTELLIGENCE_KEY?: string; KYERP_DOCINTEL_ENDPOINT?: string; KYERP_DOCINTEL_KEY?: string; KYERP_DOCINTEL_INVOICE_MODEL?: string; KYERP_DOCINTEL_DISPATCH_MODEL?: string; KYERP_DOCINTEL_API_VERSION?: string };
 type Variables = { requestId: string };
@@ -61,10 +62,16 @@ async function archiveRelative(c:Context<AppEnv>,slug:string,job:Row,target:Row,
   if(siblings.length){const p=text(siblings[0].relative_path);if(!within(p)||!p.toLowerCase().endsWith("."+siblingExt))throw Error("ARCHIVE_SIBLING_INVALID");return p.slice(0,-3)+ext}
  }
  const date=text(job.issue_date)||text(job.document_created_at).slice(0,10)||ts.slice(0,10);
+ const no=text(job.document_no),ettn=text(job.uuid),source=/IRSALIYE|İRSALİYE|DISPATCH|DESPATCH/i.test(text(job.document_type))?"DISPATCH_OUT":"INVOICE_OUT";
+ let verifiedModelNames:unknown[]|undefined;
+ if(text(job.direction)==="OUTGOING"&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(ettn)&&usesOutgoingModelArchiveName(root,source,no)){
+  await assertOutgoingArchiveNumberAvailable(c.env.DB,slug,connectionId,root,source,no,ettn,text(job.document_id));
+  verifiedModelNames=await outgoingNamesFromCanonicalDocument(c.env.DB,slug,text(job.document_id),no,ettn,text(job.file_name));
+ }
  return buildEBelgeArchiveRelativePath({
    root:text(target.root_path),date,party:job.party_name,direction:job.direction,
    documentType:job.document_type,documentNo:job.document_no||text(job.document_id).slice(0,8),
-   documentIdentity:/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(text(job.uuid))?text(job.uuid):text(job.document_id),originalFileName:job.file_name,
+   documentIdentity:/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(text(job.uuid))?text(job.uuid):text(job.document_id),originalFileName:job.file_name,verifiedModelNames,
  });
 }
 async function completeCloudLocation(c:Context<AppEnv>,slug:string,job:Row,target:Row,result:Row,relative:string,ts:string,claimAt:string){
@@ -85,7 +92,7 @@ async function completeCloudLocation(c:Context<AppEnv>,slug:string,job:Row,targe
   }
   let meta:Row={};try{meta=JSON.parse(text(job.metadata)||"{}")}catch{}
   const keepPreview=previewRetainable(job.mime_type,job.size_bytes),stagingKey=text(job.preview_storage_key),provider=upper(target.provider_type);
-  const asset=c.env.DB.prepare(`UPDATE file_hub_assets SET source_type=?,status='AVAILABLE',preview_status=?,preview_storage_key=?,metadata=?,last_seen_at=?,updated_at=? WHERE id=? AND main_company_slug=? AND ${guard}`).bind(provider,keepPreview&&stagingKey?"READY":"NONE",keepPreview&&stagingKey?stagingKey:null,JSON.stringify({...meta,temporary:false,requiresCanonicalArchive:false,archivedAt:ts,r2Role:keepPreview&&stagingKey?"PREVIEW_CACHE":"NONE",cloudDirect:true,providerFileId,providerSha256:text(result.sha256)||null,webUrl:text(result.webUrl)||null}),ts,ts,job.file_asset_id,slug,...claim);
+  const asset=c.env.DB.prepare(`UPDATE file_hub_assets SET file_name=?,source_type=?,status='AVAILABLE',preview_status=?,preview_storage_key=?,metadata=?,last_seen_at=?,updated_at=? WHERE id=? AND main_company_slug=? AND ${guard}`).bind(relative.split('/').at(-1),provider,keepPreview&&stagingKey?"READY":"NONE",keepPreview&&stagingKey?stagingKey:null,JSON.stringify({...meta,temporary:false,requiresCanonicalArchive:false,archivedAt:ts,r2Role:keepPreview&&stagingKey?"PREVIEW_CACHE":"NONE",cloudDirect:true,providerFileId,providerSha256:text(result.sha256)||null,webUrl:text(result.webUrl)||null}),ts,ts,job.file_asset_id,slug,...claim);
   const receipt=c.env.DB.prepare(`UPDATE accounting_document_archive_jobs SET status='COMPLETED',completed_at=?,last_error=NULL,updated_at=? WHERE id=? AND main_company_slug=? AND status='CLAIMED' AND claimed_by='CLOUD_API' AND claimed_at=? AND storage_connection_id=? AND relative_path=?`).bind(ts,ts,...claim);
   const committed=await c.env.DB.batch([loc,asset,receipt]);
   if(committed.length!==3||committed.some(r=>Number(r.meta?.changes||0)!==1))throw Error("ARCHIVE_CLAIM_CHANGED");
@@ -201,7 +208,7 @@ export function registerAccountingDocumentArchiveRoutes(app: Hono<AppEnv>) {
     let meta:Row={}; try{meta=JSON.parse(text(job.metadata)||"{}")}catch{}
     const keepPreview=previewRetainable(job.mime_type,job.size_bytes), stagingKey=text(job.preview_storage_key);
     if(!keepPreview&&stagingKey) await c.env.FILES.delete(stagingKey).catch(()=>{});
-    await c.env.DB.prepare(`UPDATE file_hub_assets SET source_type=?,status='AVAILABLE',preview_status=?,preview_storage_key=?,metadata=?,last_seen_at=?,updated_at=? WHERE id=? AND main_company_slug=?`).bind(upper(conn.provider_type),keepPreview&&stagingKey?"READY":"NONE",keepPreview&&stagingKey?stagingKey:null,JSON.stringify({...meta,temporary:false,requiresCanonicalArchive:false,archivedAt:ts,r2Role:keepPreview&&stagingKey?"PREVIEW_CACHE":"NONE"}),ts,ts,job.file_asset_id,slug).run();
+    await c.env.DB.prepare(`UPDATE file_hub_assets SET file_name=?,source_type=?,status='AVAILABLE',preview_status=?,preview_storage_key=?,metadata=?,last_seen_at=?,updated_at=? WHERE id=? AND main_company_slug=?`).bind(relative.split('/').at(-1),upper(conn.provider_type),keepPreview&&stagingKey?"READY":"NONE",keepPreview&&stagingKey?stagingKey:null,JSON.stringify({...meta,temporary:false,requiresCanonicalArchive:false,archivedAt:ts,r2Role:keepPreview&&stagingKey?"PREVIEW_CACHE":"NONE"}),ts,ts,job.file_asset_id,slug).run();
     await c.env.DB.prepare(`UPDATE accounting_document_archive_jobs SET status='COMPLETED',storage_connection_id=?,relative_path=?,completed_at=?,last_error=NULL,updated_at=? WHERE id=? AND main_company_slug=?`).bind(connectionId,relative,ts,ts,id,slug).run();
     await c.env.DB.prepare(`UPDATE accounting_document_issues SET is_resolved=1,resolved_by='FILE_HUB_AGENT',resolved_at=? WHERE main_company_slug=? AND document_id=? AND issue_code='CANONICAL_ARCHIVE_PENDING' AND is_resolved=0`).bind(ts,slug,job.document_id).run().catch(()=>{});
     await event(c,slug,"CANONICAL_ARCHIVED",{deviceName:device,storageConnectionId:connectionId,fileAssetId:job.file_asset_id,details:{documentId:job.document_id,relativePath:relative,sha256:text(b.sha256),r2PreviewRetained:keepPreview&&Boolean(stagingKey)}});

@@ -34,3 +34,14 @@ test("legacy model label helper stays available; Windows-safe name",()=>{
  assert.equal(modelArchiveFileStem("DOC",["M1","M1","M2"]),"DOC M1 - M2");
  assert.equal(safeArchiveSegment("CON"),"BELIRTILMEDI");
 });
+
+test("new verified HKN and DDM original paths have only their own number and model names",()=>{
+ const hkn="HKN2026000000001",ddm="DDM2026000000002",models=["DİO","DİO","MODEL-A"];
+ const invoice=flatArchiveOriginalPath(base.root,"INVOICE_OUT",hkn,identity,"pdf",models);
+ const dispatch=flatArchiveOriginalPath(base.root,"DISPATCH_OUT",ddm,identity,"xml",models);
+ assert.equal(invoice,base.root+"/Giden e-Fatura/"+hkn+" DİO - MODEL-A.pdf");
+ assert.equal(dispatch,base.root+"/Giden e-İrsaliye/"+ddm+" DİO - MODEL-A.xml");
+ assert.equal(flatArchiveOriginalPath(base.root,"INVOICE_OUT",hkn,identity,"xml",[]),base.root+"/Giden e-Fatura/"+hkn+".xml");
+ assert.equal(flatArchiveOriginalPath(base.root,"INVOICE_OUT",hkn,identity,"xml"),base.root+"/Giden e-Fatura/"+hkn+"_"+identity+".xml");
+ assert.throws(()=>flatArchiveOriginalPath(base.root,"INVOICE_OUT",hkn,"../invalid","xml",models),/ARCHIVE_DOCUMENT_ID_REQUIRED/);
+});

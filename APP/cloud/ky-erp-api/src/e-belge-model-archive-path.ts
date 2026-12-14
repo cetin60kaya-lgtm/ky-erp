@@ -25,22 +25,44 @@ export function modelArchiveFileStem(documentNo:unknown,modelNames:unknown[]){
  // Keep Windows paths short; full model links are always in ERP, not the filename.
  return (number+(suffix?" "+suffix+rest:"")).slice(0,188).replace(/[. ]+$/g,"");
 }
+// The HKN/DDM official outgoing archive uses the user-visible document number
+// and verified canonical model names only. The ETTN remains the internal key.
+export function usesOutgoingModelArchiveName(root:unknown,source:ArchiveDirection,documentNo:unknown){
+ const bound=val(root).replace(/\\/g,"/").replace(/^\/+|\/+$/g,"");
+ const no=val(documentNo);
+ return bound==="MUHASEBE/e-Belgeler"&&((source==="INVOICE_OUT"&&/^HKN[0-9]{13}$/.test(no))||(source==="DISPATCH_OUT"&&/^DDM[0-9]{13}$/.test(no)));
+}
+export function outgoingModelArchiveFileStem(documentNo:unknown,modelNames:unknown[]){
+ const no=safeArchiveSegment(documentNo,"BELGE",90),seen=new Set<string>();
+ let stem=no;
+ for(const value of modelNames||[]){
+  const model=safeArchiveSegment(value,"",80),key=model.toLocaleUpperCase("tr-TR");
+  if(!model||seen.has(key))continue;
+  seen.add(key);
+  const next=stem+(stem===no?" ":" - ")+model;
+  if(next.length>188)break;
+  stem=next;
+ }
+ return stem;
+}
 // Same immutable file stem for direct intake, manual XML/PDF, and office archive.
 export function flatArchiveFileStem(documentNo:unknown,identity:unknown){
  const id=val(identity).toLowerCase();
  if(!/^[a-z0-9_-]{8,90}$/.test(id))throw Error("ARCHIVE_DOCUMENT_ID_REQUIRED");
  return safeArchiveSegment(documentNo,"BELGE",90)+"_"+id;
 }
-export function flatArchiveOriginalPath(root:unknown,source:ArchiveDirection,documentNo:unknown,identity:unknown,extension:unknown){
+export function flatArchiveOriginalPath(root:unknown,source:ArchiveDirection,documentNo:unknown,identity:unknown,extension:unknown,verifiedModelNames?:unknown[]){
  const bound=val(root).replace(/\\/g,"/").replace(/^\/+|\/+$/g,"");
  if(bound.split("/").filter(Boolean).some(p=>p==="."||p===".."||/[\x00-\x1f]/.test(p)))throw Error("ARCHIVE_PATH_INVALID");
  const ext=val(extension).toLowerCase();
  if(!/^(xml|pdf|png|jpg|jpeg|webp|tif|tiff|bin)$/.test(ext))throw Error("ARCHIVE_PATH_INVALID");
- return [bound,archiveDirectionFolder(bound,source),flatArchiveFileStem(documentNo,identity)+"."+ext].filter(Boolean).join("/");
+ const identityStem=flatArchiveFileStem(documentNo,identity);
+ const stem=Array.isArray(verifiedModelNames)&&usesOutgoingModelArchiveName(bound,source,documentNo)?outgoingModelArchiveFileStem(documentNo,verifiedModelNames):identityStem;
+ return [bound,archiveDirectionFolder(bound,source),stem+"."+ext].filter(Boolean).join("/");
 }
 export function buildEBelgeArchiveRelativePath(input:{
  root:string;date:unknown;party:unknown;direction:unknown;documentType:unknown;
- documentNo:unknown;documentIdentity:unknown;modelNames?:unknown[];originalFileName:unknown;
+ documentNo:unknown;documentIdentity:unknown;modelNames?:unknown[];verifiedModelNames?:unknown[];originalFileName:unknown;
 }){
  const direction=/OUTGOING|GIDEN/i.test(val(input.direction))?"GIDEN":"GELEN";
  const docType=val(input.documentType).normalize("NFKD").replace(/[\u0300-\u036f]/g,"").replace(/ı/g,"i").toUpperCase();
@@ -49,5 +71,5 @@ export function buildEBelgeArchiveRelativePath(input:{
  const extension=/^(xml|pdf|png|jpg|jpeg|webp|tif|tiff)$/i.test(ext||"")?ext:"bin";
  const root=val(input.root).replace(/\\/g,"/").replace(/^\/+|\/+$/g,"");
  const source=kind==="IRSALIYE"?(direction==="GIDEN"?"DISPATCH_OUT":"DISPATCH_IN"):(direction==="GIDEN"?(/E.?ARSIV|ARCHIVE/.test(docType)?"ARCHIVE_OUT":"INVOICE_OUT"):"INVOICE_IN");
- return flatArchiveOriginalPath(root,source,input.documentNo,input.documentIdentity,extension);
+ return flatArchiveOriginalPath(root,source,input.documentNo,input.documentIdentity,extension,input.verifiedModelNames);
 }

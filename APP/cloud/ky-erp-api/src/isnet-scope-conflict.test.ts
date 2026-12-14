@@ -47,7 +47,7 @@ function fixture(rows:ReturnType<typeof index>[],patch:Partial<ScopeProof>={},ch
     assert.deepEqual(args,[SCOPE_PROOF+":"+tenant,SCOPE_PROOF,tenant]);
     return {first:async()=>({data:JSON.stringify(snapshot),updated_at:changed&&++reads===2?"changed":"same"})};
    }
-   assert.deepEqual(args,[tenant,p.config.connectionId,root.length+1,root+"/"]);
+   assert.deepEqual(args,[tenant,p.config.connectionId,root+"/",root+"0"]);
    return {all:async()=>({results:rows})};
   }};
  }};
