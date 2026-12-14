@@ -4,7 +4,7 @@ import {getOfficeIntakeJob,queueOfficeIntakeJob,officeIntakeTick,acceptOfficeInt
 import {authorizeOfficeDevice,heartbeatOfficeDevice,officeRegistry} from "./isnet-office-coordinator.ts";
 class DB{sql=new DatabaseSync(":memory:");constructor(){this.sql.exec("CREATE TABLE json_store(id TEXT PRIMARY KEY,scope TEXT,main_company_slug TEXT,file_name TEXT,data TEXT,created_at TEXT,updated_at TEXT); CREATE TABLE main_companies(slug TEXT,tax_number TEXT,is_active INTEGER); INSERT INTO main_companies VALUES('firm-a','1234567890',1),('firm-b','2345678901',1); CREATE TABLE accounting_documents(main_company_slug TEXT,uuid TEXT,direction TEXT,document_type TEXT,deleted_at TEXT,xml_file_asset_id TEXT,pdf_file_asset_id TEXT,posted_at TEXT);");}prepare(q:string){return{bind:(...a:any[])=>({run:async()=>({meta:{changes:this.sql.prepare(q).run(...a).changes}}),first:async()=>this.sql.prepare(q).get(...a)||null,all:async()=>({results:this.sql.prepare(q).all(...a)})})}}}
 const sha=async(s:string)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(s))),n=>n.toString(16).padStart(2,"0")).join("");
-async function fixture(){const db=new DB(),now=Date.now(),token="a".repeat(43),registry=officeRegistry(JSON.stringify([{tenant:"firm-a",deviceId:"PC1",enabled:true,secretHash:await sha(token),allowedIp:"8.8.8.8"}])),d=await authorizeOfficeDevice(registry,{tenant:"firm-a",deviceId:"PC1",instanceId:crypto.randomUUID(),presentedSecret:token,trustedEdgeIp:"8.8.8.8"}),lease=(await heartbeatOfficeDevice(db,d,now)).lease!;return {db:db as unknown as Cloudflare.Env["DB"],sql:db.sql,lease,now}}
+async function fixture(){const db=new DB(),now=Date.now(),token="a".repeat(43),registry=officeRegistry(JSON.stringify([{tenant:"firm-a",deviceId:"PC1",enabled:true,secretHash:await sha(token),allowedIp:"8.8.8.8"}])),d=await authorizeOfficeDevice(registry,{tenant:"firm-a",deviceId:"PC1",instanceId:crypto.randomUUID(),presentedSecret:token,trustedEdgeIp:"8.8.8.8"}),lease=(await heartbeatOfficeDevice(db,d,now)).lease!;return {db:db as unknown as Cloudflare.Env["DB"],sql:db.sql,lease,now,device:d}}
 test("dates are real and at most 31 days",()=>{assert.throws(()=>validateOfficeReadRange("2026-02-30","2026-03-01"));assert.throws(()=>validateOfficeReadRange("2026-01-01","2026-02-01"));assert.deepEqual(validateOfficeReadRange("2026-11-01","2026-11-28"),{from:"2026-11-01",to:"2026-11-28"})});
 test("one tenant job, live fence, exact page, existing document match, no sensitive public fields",async()=>{const{db,sql,lease,now}=await fixture();const req={from:"2026-11-01",to:"2026-11-28",sources:["INVOICE_IN"]};await queueOfficeReadJob(db,"firm-a",req,now);await assert.rejects(()=>queueOfficeReadJob(db,"firm-a",req,now));assert.equal(await getOfficeReadJob(db,"firm-b",now),null);const first=(await officeReadTick(db,lease,null,now))!;assert.equal(first.source,"COMPANY");const report={jobId:first.jobId,source:first.source,page:first.page,fence:first.fence,ok:true,companyVerified:true};const next=(await officeReadTick(db,lease,report,now))!;assert.equal(next.source,"INVOICE_IN");const id=crypto.randomUUID();sql.prepare("INSERT INTO accounting_documents VALUES('firm-a',?,'INCOMING','GELEN_FATURA',NULL,'xml','pdf',NULL)").run(id);sql.prepare("INSERT INTO accounting_documents VALUES('firm-b',?,'INCOMING','GELEN_FATURA',NULL,'xml','pdf','yes')").run(id);const done={jobId:next.jobId,source:next.source,page:next.page,fence:next.fence,ok:true,total:1,ids:[id]};assert.equal(await officeReadTick(db,lease,done,now),null);const pub=await getOfficeReadJob(db,"firm-a",now);assert.equal(pub?.state,"COMPLETE");assert.equal(pub?.counts[0]?.matched,1);assert.equal(pub?.counts[0]?.posted,0);assert.equal(pub?.counts[0]?.withPdf,1);assert.doesNotMatch(JSON.stringify(pub),new RegExp(id+"|1234567890|taxHash|fence"));});
 test("stale fence cannot advance job and duplicate provider page is review only",async()=>{const{db,sql,lease,now}=await fixture();await queueOfficeReadJob(db,"firm-a",{from:"2026-11-01",to:"2026-11-28",sources:["INVOICE_OUT"]},now);const first=(await officeReadTick(db,lease,null,now))!;const next=(await officeReadTick(db,lease,{jobId:first.jobId,source:first.source,page:1,fence:first.fence,ok:true,companyVerified:true},now))!;const id=crypto.randomUUID();const bad={jobId:next.jobId,source:next.source,page:1,fence:next.fence,ok:true,total:2,ids:[id,id]};assert.equal(await officeReadTick(db,lease,bad,now),null);assert.equal((await getOfficeReadJob(db,"firm-a",now))?.state,"REVIEW_REQUIRED");await queueOfficeReadJob(db,"firm-a",{from:"2026-11-01",to:"2026-11-28",sources:["INVOICE_OUT"]},now);sql.prepare("UPDATE json_store SET data=json_set(data,'$.expiresAt',?) WHERE scope='ISNET_OFFICE_LEASE_V1'").run(now-1);assert.equal(await officeReadTick(db,lease,null,now),null);assert.equal((await getOfficeReadJob(db,"firm-a",now))?.state,"QUEUED")});
@@ -332,4 +332,107 @@ test("strict single selection cannot replace a prior partial review tail",async(
  await assert.rejects(authorizeOfficeReadIntake(db,"firm-a",j.id,diff.fingerprint,now,{source:"INVOICE_OUT",ettn}),/READ_JOB_ALREADY_RUNNING/);
  assert.equal(sql.prepare("SELECT data FROM json_store WHERE id=?").get(id)?.data,held);
  assert.equal((await getOfficeReadJob(db,"firm-a",now))?.autoArchive,false);
+});
+
+test("independent source-period scopes, same-scope lock, and manifest isolation through real SQLite",async()=>{
+ const {db,lease,now}=await fixture();
+ const incoming={from:"2026-12-14",to:"2026-12-14",sources:["DISPATCH_IN"]};
+ const outgoing={from:"2026-12-14",to:"2026-12-14",sources:["INVOICE_OUT"]};
+ const a=(await queueOfficeReadJob(db,"firm-a",incoming,now))!;
+ const b=(await queueOfficeReadJob(db,"firm-a",outgoing,now+1))!;
+ assert.notEqual(a.id,b.id);
+ await assert.rejects(queueOfficeReadJob(db,"firm-a",incoming,now+2),/READ_JOB_ALREADY_RUNNING/);
+ const company=(await officeReadTick(db,lease,null,now+2))!;
+ assert.equal(company.jobId,a.id);
+ const first=(await officeReadTick(db,lease,{...company,ok:true,companyVerified:true},now+3))!;
+ const ettn=crypto.randomUUID();
+ await officeReadTick(db,lease,{...first,ok:true,total:1,ids:[ettn]},now+4);
+ const other=(await officeReadTick(db,lease,null,now+5))!;
+ assert.equal(other.jobId,b.id);
+ const second=(await officeReadTick(db,lease,{...other,ok:true,companyVerified:true},now+6))!;
+ await officeReadTick(db,lease,{...second,ok:true,total:0,ids:[]},now+7);
+ assert.equal((await getOfficeReadJob(db,"firm-a",now+8,{jobId:a.id}))?.counts[0]?.read,1);
+ assert.equal((await getOfficeReadJob(db,"firm-a",now+8,{scope:{from:incoming.from,to:incoming.to,sources:["DISPATCH_IN"]}}))?.id,a.id);
+ assert.equal((await getOfficeReadJob(db,"firm-a",now+8,{jobId:b.id}))?.counts[0]?.read,0);
+ assert.equal(await getOfficeReadJob(db,"firm-b",now+8,{jobId:a.id}),null);
+ assert.deepEqual((await completedOfficeReadManifest(db,"firm-a",a.id,now+8)).entries,[{source:"DISPATCH_IN",ettn}]);
+});
+
+test("one conflicting ETTN is isolated while other page candidates proceed",async()=>{
+ const {db,sql,lease,now}=await fixture();
+ const ids=[crypto.randomUUID(),crypto.randomUUID(),crypto.randomUUID()];
+ const q=sql.prepare("INSERT INTO accounting_documents VALUES('firm-a',?,?,?,NULL,'xml','pdf',NULL)");
+ q.run(ids[0],"INCOMING","GELEN_FATURA");q.run(ids[0],"INCOMING","GELEN_FATURA");
+ q.run(ids[1],"OUTGOING","GIDEN_FATURA");
+ const j=await queueOfficeReadJob(db,"firm-a",{from:"2026-12-14",to:"2026-12-14",sources:["INVOICE_IN"]},now);
+ const first=(await officeReadTick(db,lease,null,now))!;
+ const next=(await officeReadTick(db,lease,{...first,ok:true,companyVerified:true},now))!;
+ await officeReadTick(db,lease,{...next,ok:true,total:3,ids},now);
+ const pub=await getOfficeReadJob(db,"firm-a",now,{jobId:j.id});
+ assert.equal(pub?.state,"COMPLETE");assert.equal(pub?.counts[0]?.conflicts,2);assert.equal(pub?.counts[0]?.missing,1);
+ assert.deepEqual((await completedOfficeReadManifest(db,"firm-a",j.id,now)).entries,[{source:"INVOICE_IN",ettn:ids[2]}]);
+ assert.equal(sql.prepare("SELECT count(*) n FROM accounting_documents").get()?.n,3);
+});
+
+test("clock simulation executes real source reports for two rotations; measured source gaps include work time, no overwrite or duplicate candidates",async()=>{
+ const {db,sql,now,device}=await fixture(),minute=60000,gap=4*minute,work=2000;
+ await saveOfficeAutomation(db,"firm-a",{enabled:true,autoArchive:true,startDate:"2026-12-01"},now);
+ const srcs=OFFICE_AUTOMATION_POLICY.directSources,ids=new Map<string,string>(),events:Record<string,number[]>={},last=new Map<string,string>();
+ for(const source of new Set(srcs)){const id=crypto.randomUUID();ids.set(source,id);const direction=source.endsWith("_IN")?"INCOMING":"OUTGOING",kind=source.startsWith("DISPATCH")?"IRSALIYE":source==="ARCHIVE_OUT"?"ARSIV":"FATURA";sql.prepare("INSERT INTO accounting_documents VALUES('firm-a',?,?,?,NULL,'xml','pdf',NULL)").run(id,direction,kind)}
+ let t=now;
+ for(let i=0;i<19;i++){
+  const lease=(await heartbeatOfficeDevice(db,device,t)).lease!;
+  const j=(await maybeQueueOfficeScheduledRead(db,"firm-a",null,t,lease,true))!;assert.ok(j);
+  const source=srcs[i%srcs.length]!;assert.equal(j.counts[0]?.source,source);
+  (events[source]??=[]).push(t);
+  for(const [other,id] of last)if(other!==source)assert.equal((await getOfficeReadJob(db,"firm-a",t,{jobId:id}))?.id,id);
+  const c=(await officeReadTick(db,lease,null,t))!;
+  const page=(await officeReadTick(db,lease,{...c,ok:true,companyVerified:true},t+1000))!;
+  const report={...page,ok:true,total:1,ids:[ids.get(source)!]};
+  await officeReadTick(db,lease,report,t+work);
+  await officeReadTick(db,lease,report,t+work);
+  const done=(await getOfficeReadJob(db,"firm-a",t+work,{jobId:j.id}))!;
+  assert.equal(done.counts[0]?.matched,1);assert.equal(done.counts[0]?.missing,0);
+  assert.equal((await completedOfficeReadManifest(db,"firm-a",j.id,t+work)).entries.length,0);
+  assert.equal(await settleOfficeAutoArchive(db,lease,j.id,"NOTHING","",t+work),true);
+  last.set(source,j.id);
+  assert.equal(await maybeQueueOfficeScheduledRead(db,"firm-a",null,t+work+gap-1,undefined,true),null);
+  t+=work+gap;
+ }
+ const observed=Object.fromEntries(Object.entries(events).map(([source,ts])=>[source,{queries:ts.length,maxGapSeconds:Math.max(...ts.slice(1).map((x,i)=>(x-ts[i]!)/1000))}]));
+ for(const source of ["INVOICE_IN","DISPATCH_IN"])assert.equal(observed[source]?.maxGapSeconds,726);
+ for(const source of ["INVOICE_OUT","DISPATCH_OUT","ARCHIVE_OUT"])assert.equal(observed[source]?.maxGapSeconds,2178);
+ assert.equal(sql.prepare("SELECT COUNT(*) n FROM accounting_documents").get()?.n,5);
+ assert.equal(OFFICE_AUTOMATION_POLICY.directIdealMaxSourceGapMinutes.INVOICE_IN,12);
+ assert.equal(OFFICE_AUTOMATION_POLICY.directIdealMaxSourceGapMinutes.ARCHIVE_OUT,36);
+ console.log("SOURCE_TIMING_PROOF",JSON.stringify({observed,workSeconds:2,minJobGapSeconds:240,providerCapacityVerified:false}));
+});
+
+test("clock simulation keeps the minimum gap after rate-limited retry, preserves other source receipts and excludes repeated ETTN",async()=>{
+ const {db,sql,device,now}=await fixture();
+ await saveOfficeAutomation(db,"firm-a",{enabled:true,autoArchive:true,startDate:"2026-12-01"},now);
+ const lease=(await heartbeatOfficeDevice(db,device,now)).lease!,id=crypto.randomUUID();
+ sql.prepare("INSERT INTO accounting_documents VALUES('firm-a',?,'INCOMING','GELEN_FATURA',NULL,'xml','pdf',NULL)").run(id);
+ const j=(await maybeQueueOfficeScheduledRead(db,"firm-a",null,now,lease,true))!;
+ const company=(await officeReadTick(db,lease,null,now))!,page=(await officeReadTick(db,lease,{...company,ok:true,companyVerified:true},now+1000))!;
+ const failure={...page,ok:false,error:"NETWORK_RATE_LIMIT",diagnostic:{phase:"SOAP_HTTP",httpStatus:429}};
+ assert.equal(await officeReadTick(db,lease,failure,now+2000),null);
+ const wait=(await getOfficeReadJob(db,"firm-a",now+2000,{jobId:j.id}))!.retry!;
+ assert.equal(wait.code,"NETWORK_RATE_LIMIT");assert.equal(wait.attempts,1);assert.equal(wait.nextAt,now+12000);
+ assert.equal(await officeReadTick(db,lease,failure,wait.nextAt-1),null);
+ assert.equal(await maybeQueueOfficeScheduledRead(db,"firm-a",null,wait.nextAt-1,lease,true),null);
+ const retry=(await officeReadTick(db,lease,failure,wait.nextAt))!;assert.notEqual(retry.attemptId,page.attemptId);assert.equal(retry.jobId,j.id);assert.equal(retry.source,"INVOICE_IN");
+ const replay=(await officeReadTick(db,lease,{...page,ok:true,total:1,ids:[id]},wait.nextAt+1))!;
+ assert.equal(replay.attemptId,retry.attemptId);
+ const doneAt=wait.nextAt+2000;
+ await officeReadTick(db,lease,{...retry,ok:true,total:1,ids:[id]},doneAt);
+ assert.equal((await completedOfficeReadManifest(db,"firm-a",j.id,doneAt)).entries.length,0);
+ assert.equal(await settleOfficeAutoArchive(db,lease,j.id,"NOTHING","",doneAt),true);
+ const gap=OFFICE_AUTOMATION_POLICY.directIntervalMinutes*60000;
+ assert.equal(await maybeQueueOfficeScheduledRead(db,"firm-a",null,doneAt+gap-1,undefined,true),null);
+ const t=doneAt+gap,l=(await heartbeatOfficeDevice(db,device,t)).lease!;
+ const next=(await maybeQueueOfficeScheduledRead(db,"firm-a",null,t,l,true))!;
+ assert.equal(next.counts[0]?.source,"DISPATCH_IN");assert.equal((await getOfficeReadJob(db,"firm-a",t,{jobId:j.id}))?.counts[0]?.matched,1);
+ assert.equal(sql.prepare("SELECT COUNT(*) n FROM accounting_documents").get()?.n,1);
+ console.log("RATE_LIMIT_RETRY_PROOF",JSON.stringify({source:"INVOICE_IN",httpStatus:429,retryWaitSeconds:10,oldReportIgnored:true,afterCompletionGapSeconds:240,nextSource:"DISPATCH_IN",duplicateCandidates:0,providerLimitVerified:false}));
 });

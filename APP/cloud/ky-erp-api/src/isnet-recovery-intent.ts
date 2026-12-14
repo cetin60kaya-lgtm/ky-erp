@@ -27,8 +27,8 @@ export async function queueRecoveryIntent<T extends RecoveryIntentJob>(db:DB,ten
  if(plan.kind==="REPLAY")return plan;
  // CAS and read-job interlock in one statement; no new table.
  const result=await db.prepare(`UPDATE json_store SET data=?,updated_at=? WHERE id=? AND scope=? AND main_company_slug=? AND data=?
- AND NOT EXISTS(SELECT 1 FROM json_store readjob WHERE readjob.id=? AND readjob.scope=? AND readjob.main_company_slug=? AND json_extract(readjob.data,'$.state') IN ('QUEUED','RUNNING') AND json_extract(readjob.data,'$.expiresAt')>?)`)
- .bind(JSON.stringify(plan.job),new Date(plan.job.updatedAt).toISOString(),id,ARCHIVE_RECOVERY_SCOPE,tenant,row!.data,READ_SCOPE+":"+tenant,READ_SCOPE,tenant,now).run();
+ AND NOT EXISTS(SELECT 1 FROM json_store readjob WHERE readjob.scope=? AND readjob.main_company_slug=? AND json_extract(readjob.data,'$.state') IN ('QUEUED','RUNNING') AND json_extract(readjob.data,'$.expiresAt')>?)`)
+ .bind(JSON.stringify(plan.job),new Date(plan.job.updatedAt).toISOString(),id,ARCHIVE_RECOVERY_SCOPE,tenant,row!.data,READ_SCOPE,tenant,now).run();
  if(Number(result.meta.changes)===1)return plan;
  const after=await get(),current=after?JSON.parse(after.data) as T:null;
  if(current?.id===input.jobId&&(current.recovery?.id===input.requestId||active(current.recovery,now)))return {kind:"REPLAY" as const,job:current};

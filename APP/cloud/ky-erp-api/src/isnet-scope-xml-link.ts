@@ -96,7 +96,7 @@ export const LINK_EXISTING_SCOPE_XML_SQL = `UPDATE accounting_documents AS d SET
  AND json_extract(q.data,'$.id')=? AND json_extract(q.data,'$.state')='REVIEW_REQUIRED' AND json_extract(q.data,'$.error')='DRIVE_SCOPE_UNLINKED_XML'
  AND json_array_length(q.data,'$.queue')=0 AND json_extract(q.data,'$.diff.unlinkedXml')=1 AND COALESCE(json_extract(q.data,'$.repair.state'),'')<>'ACTIVE')
  AND NOT EXISTS(SELECT 1 FROM json_store q WHERE q.main_company_slug=d.main_company_slug
- AND q.id IN ('ISNET_OFFICE_READ_V1:'||d.main_company_slug,'ISNET_OFFICE_ARCHIVE_V1:'||d.main_company_slug)
+ AND q.scope IN ('ISNET_OFFICE_READ_V1','ISNET_OFFICE_ARCHIVE_V1')
  AND (json_extract(q.data,'$.state') IN ('QUEUED','RUNNING') OR json_extract(q.data,'$.recovery.state') IN ('QUEUED','RUNNING') OR json_extract(q.data,'$.claim.id') IS NOT NULL OR json_extract(q.data,'$.error')='ARCHIVE_RESULT_UNCERTAIN'))
  RETURNING id`;
 

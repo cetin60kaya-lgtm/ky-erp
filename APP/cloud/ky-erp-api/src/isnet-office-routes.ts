@@ -1,3 +1,5 @@
+import {readStoredScopeInventory} from "./isnet-scope-inventory-export.ts";
+import {listScopeRepairGroups,listScopeRepairReceipts,undoScopeIndexRepair} from "./isnet-scope-index-repair.ts";
 // Narrow heartbeat route, separate from user sessions and existing File Hub keys.
 // Native send endpoints accept only an existing server-owned immutable claim, never arbitrary SOAP or remote shell.
 import type {Context,Hono} from "hono";
@@ -8,7 +10,7 @@ import {authorizeOfficeDevice,heartbeatOfficeDevice,officeRegistry,officeStatus,
 import {getOfficeArchiveJob,queueOfficeArchiveJob,queueOfficeArchiveRecovery,officeArchiveTick,maybeQueueOfficeAutoArchive,acceptOfficeArchiveDocument,OFFICE_ARCHIVE_MAX_BYTES} from "./isnet-office-archive-jobs.ts";
 import {continueIntakeTail,getOfficeIntakeJob,isOfficeIntakeTask,officeIntakeTick,maybeQueueOfficeDirectIntake,acceptOfficeIntakeDocument} from "./isnet-office-intake-jobs.ts";
 import {ingestVerifiedOfficeEBelge} from "./e-belge-center-cloud.ts";
-import {canResumeNewPeriod,getOfficeReadJob,getOfficeReadDifference,authorizeOfficeReadIntake,queueOfficeReadJob,officeReadTick,getOfficeAutomation,saveOfficeAutomation,maybeQueueOfficeScheduledRead,OFFICE_AUTOMATION_POLICY} from "./isnet-office-read-jobs.ts";
+import {canResumeNewPeriod,getOfficeReadJob,getOfficeActiveReadJob,officeReadSelection,getOfficeReadDifference,authorizeOfficeReadIntake,queueOfficeReadJob,officeReadTick,getOfficeAutomation,saveOfficeAutomation,maybeQueueOfficeScheduledRead,OFFICE_AUTOMATION_POLICY} from "./isnet-office-read-jobs.ts";
 import {LIVE_ENDPOINTS,LIVE_NOT_BEFORE,normalizeLiveProbe} from "./isnet-live-contract.ts";
 import {nextLiveOfficeSend,grantQueuedLiveSend,settleQueuedLiveSend,liveSendStatus,nextLiveReconcileTask,isLiveReconcileTask,acceptLiveReconcileOriginal} from "./isnet-prod-send-queue.ts";
 import {processLiveDocumentArchive} from "./isnet-prod-drive-proof.ts";
@@ -71,7 +73,7 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
    // Only the verified idle leader can advance an existing read-only proof.
    // It cannot initiate a repair or financial movement. It may resume only an
    // already owner-approved, immutable repair plan under its existing fence.
-   if(result.lease&&readProtocol===1&&!readTask&&!archiveBusy){try{const [a,r]=await Promise.all([getOfficeArchiveJob(c.env.DB,d.tenant),getOfficeReadJob(c.env.DB,d.tenant)]);if(!["QUEUED","RUNNING"].includes(a?.state||"")&&!["QUEUED","RUNNING"].includes(a?.recovery?.state||""))c.executionCtx.waitUntil(maintainIsnetDriveScope(c,d.tenant,a?.state==="COMPLETE"?a.updatedAt:0,["QUEUED","RUNNING"].includes(r?.state||"")?undefined:result.lease).catch(e=>scopeLog("OFFICE_SLICE_FAILED",c.get("requestId")||crypto.randomUUID(),/^DRIVE_SCOPE_[A-Z_]{1,55}$/.test(String(e?.message))?String(e.message):"DRIVE_SCOPE_STORAGE_UNAVAILABLE")))}catch{/* Headless proof is independent of heartbeat. */}}
+   if(result.lease&&readProtocol===1&&!readTask&&!archiveBusy){try{const [a,r]=await Promise.all([getOfficeArchiveJob(c.env.DB,d.tenant),getOfficeActiveReadJob(c.env.DB,d.tenant)]);if(!["QUEUED","RUNNING"].includes(a?.state||"")&&!["QUEUED","RUNNING"].includes(a?.recovery?.state||""))c.executionCtx.waitUntil(maintainIsnetDriveScope(c,d.tenant,a?.state==="COMPLETE"?a.updatedAt:0,["QUEUED","RUNNING"].includes(r?.state||"")?undefined:result.lease).catch(e=>scopeLog("OFFICE_SLICE_FAILED",c.get("requestId")||crypto.randomUUID(),/^DRIVE_SCOPE_[A-Z_]{1,55}$/.test(String(e?.message))?String(e.message):"DRIVE_SCOPE_STORAGE_UNAVAILABLE")))}catch{/* Headless proof is independent of heartbeat. */}}
    // A heartbeat or lease is never proof that the live provider is authorized.
    return c.json({ok:true,data:{...result,readTask,archiveTask,providerAuthorized:false,sendEnabled:false,pollAfterMs:readTask||archiveTask?1000:30000}});
   }catch{return c.json({ok:false,error:{code:"OFFICE_STORAGE_UNAVAILABLE",message:"Ofis cihazı doğrulandı ancak KYERP bağlantı kaydı geçici olarak okunamadı veya güncellenemedi. Cihaz yetkisini değiştirmeyin."}},503)}
@@ -134,6 +136,23 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
   c.header("Cache-Control","no-store");c.header("X-KYERP-ISNET-Scope","root-proof-v3");
   const user=await getAuthenticatedUser(c),tenants=accountingTenantCandidates(c.req.query("mainCompanySlug")||"",c.req.header("X-KYERP-Tenant-Slug")||"",{});
   if(tenants.length!==1||!user||!accountingTenantReadAllowed(user,tenants[0]!)||!accountingAccess(user,"GET",c.req.path))return c.json(error("FORBIDDEN"),403);
+  const inventoryProofId=c.req.query("inventoryProofId");
+  if(inventoryProofId!==undefined){
+   const tenant=tenants[0]!;
+   if(!canReadScopeConflictDetails(user,tenant))return c.json(error("FORBIDDEN"),403);
+   try{return c.json({ok:true,data:{mainCompanySlug:tenant,inventory:await readStoredScopeInventory(c.env.DB,tenant,inventoryProofId)}})}
+   catch(e){const code=String((e as Error).message);
+    if(code==="DRIVE_SCOPE_EXPORT_INPUT_INVALID")return c.json(error(code),400);
+    if(code==="DRIVE_SCOPE_EXPORT_STALE"||code==="DRIVE_SCOPE_EXPORT_LIMIT")return c.json(error(code),409);
+    return c.json(error("DRIVE_SCOPE_EXPORT_UNAVAILABLE"),503);
+   }
+  }
+  if(c.req.query("repairReceipts")==="1"){
+   const tenant=tenants[0]!;
+   if(!canManageOwnCompanyStorage(user,tenant)||!accountingAccess(user,"PUT","/api/isnet/office/archive-job"))return c.json(error("FORBIDDEN"),403);
+   try{return c.json({ok:true,data:{mainCompanySlug:tenant,groups:await listScopeRepairGroups(c.env.DB,tenant),receipts:await listScopeRepairReceipts(c.env.DB,tenant,c.req.query("repairId"))}})}
+   catch{return c.json(error("DRIVE_SCOPE_RECEIPTS_UNAVAILABLE"),503)}
+  }
   const conflictProofId=c.req.query("conflictProofId");
   if(conflictProofId!==undefined){
    const tenant=tenants[0]!;
@@ -187,6 +206,17 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
   const tenants=accountingTenantCandidates(c.req.query("mainCompanySlug")||"",c.req.header("X-KYERP-Tenant-Slug")||"",body||{});
   if(tenants.length!==1||!user||!accountingTenantReadAllowed(user,tenants[0]!)||!accountingAccess(user,"POST",c.req.path))return c.json(error("FORBIDDEN"),403);
   const tenant=tenants[0]!,reconcile=body?.action==="RECONCILE";
+  if(body?.action==="UNDO_SCOPE_INDEX"){
+   if(!canManageOwnCompanyStorage(user,tenant)||!accountingAccess(user,"PUT",c.req.path))return c.json(error("FORBIDDEN"),403);
+   if(typeof body.receiptId!=="string"||body.confirm!==true)return c.json(error("DRIVE_SCOPE_UNDO_CONFIRM_REQUIRED"),400);
+   try{
+    const result=await undoScopeIndexRepair(c.env.DB,tenant,String(user.id),()=>isnetScopeConflictEvidenceSource(c,tenant),body.receiptId);
+    return c.json({ok:true,data:{mainCompanySlug:tenant,...result}});
+   }catch(e){
+    const code=String((e as Error).message);
+    return c.json(error(/^DRIVE_SCOPE_UNDO_[A-Z_]+$/.test(code)?code:"DRIVE_SCOPE_UNDO_EVIDENCE_CHANGED"),409);
+   }
+  }
   if(body?.action==="RETIRE_STALE_PDF_LOCATION"){
    if(!canReadScopeConflictDetails(user,tenant)||!accountingAccess(user,"PUT",c.req.path))return c.json(error("FORBIDDEN"),403);
    if(typeof body.proofId!=="string"||typeof body.nonce!=="string"||typeof body.digest!=="string"||typeof body.expiresAt!=="number")return c.json(error("ISNET_RETIRE_CONFIRMATION_REQUIRED"),400);
@@ -238,7 +268,7 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
      return c.json({ok:false,error:{code,message:messages[code]||"XML kanıtı doğrulanamadı. Kaynakları ve e-Belge taramasını yeniden kontrol edin."}},409);
     }
    }
-   if(body?.action==="REPAIR_SCOPE_INDEX"){if(!canManageOwnCompanyStorage(user,tenant)||!accountingAccess(user,"PUT",c.req.path))return c.json(error("FORBIDDEN"),403);const enabled=await selections(c,tenant);if(enabled.selected.ISNET!==true||enabled.enabled.ISNET!==true)return c.json(error("ISNET_ADAPTER_INACTIVE"),409);const repaired=await repairIsnetDriveScopeStep(c,tenant,{proofId:String(body?.proofId||""),expectedMissingPdf:body?.expectedMissingPdf,expectedPathDiff:body?.expectedPathDiff});return c.json({ok:true,data:{mainCompanySlug:tenant,...repaired}})}
+   if(body?.action==="REPAIR_SCOPE_INDEX"||body?.action==="PREVIEW_SCOPE_INDEX"){if(!canManageOwnCompanyStorage(user,tenant)||!accountingAccess(user,"PUT",c.req.path))return c.json(error("FORBIDDEN"),403);const enabled=await selections(c,tenant);if(enabled.selected.ISNET!==true||enabled.enabled.ISNET!==true)return c.json(error("ISNET_ADAPTER_INACTIVE"),409);const repaired=await repairIsnetDriveScopeStep(c,tenant,{proofId:String(body?.proofId||""),expectedMissingPdf:body?.expectedMissingPdf,expectedPathDiff:body?.expectedPathDiff,previewOnly:body?.action==="PREVIEW_SCOPE_INDEX",previewDigest:body?.previewDigest,previewLimit:body?.previewLimit,approvedIds:body?.approvedIds});return c.json({ok:true,data:{mainCompanySlug:tenant,...repaired}})}
    if(body?.action==="VERIFY_SCOPE"){
     scopeLog("AUTHORIZED",serverRequestId);
     const enabled=await selections(c,tenant);if(enabled.selected.ISNET!==true||enabled.enabled.ISNET!==true)return c.json(error("ISNET_ADAPTER_INACTIVE"),409);
@@ -312,7 +342,11 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
   c.header("Cache-Control","no-store");
   const user=await getAuthenticatedUser(c),candidates=accountingTenantCandidates(c.req.query("mainCompanySlug")||"",c.req.header("X-KYERP-Tenant-Slug")||"",{});
   if(candidates.length!==1||!user||!accountingTenantReadAllowed(user,candidates[0]!)||!accountingAccess(user,"GET",c.req.path))return c.json(error("FORBIDDEN"),403);
-  try{return c.json({ok:true,data:{mainCompanySlug:candidates[0],job:await getOfficeReadJob(c.env.DB,candidates[0]!),...(c.req.query("difference")==="1"?{difference:await getOfficeReadDifference(c.env.DB,candidates[0]!)}:{})}})}catch{return c.json(error("OFFICE_READ_UNAVAILABLE"),503)}
+  try{
+   const selection=officeReadSelection({jobId:c.req.query("jobId"),from:c.req.query("from"),to:c.req.query("to"),sources:c.req.query("sources")});
+   const now=Date.now(),job=await getOfficeReadJob(c.env.DB,candidates[0]!,now,selection);
+   return c.json({ok:true,data:{mainCompanySlug:candidates[0],job,...(c.req.query("difference")==="1"?{difference:job?await getOfficeReadDifference(c.env.DB,candidates[0]!,now,{jobId:job.id}):null}:{})}});
+  }catch(e){const code=(e as Error).message;return c.json(error(["DATE_INVALID","DATE_RANGE_MAX_31_DAYS","SOURCE_INVALID","READ_SELECTION_INVALID"].includes(code)?code:"OFFICE_READ_UNAVAILABLE"),["DATE_INVALID","DATE_RANGE_MAX_31_DAYS","SOURCE_INVALID","READ_SELECTION_INVALID"].includes(code)?400:503)}
  });
  app.post("/api/isnet/office/read-job",async c=>{
   c.header("Cache-Control","no-store");
@@ -327,9 +361,10 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
    const autoArchive=body?.autoArchive===true,intakeCanary=body?.intakeCanary===true;
    if(intakeCanary&&(!autoArchive||!Array.isArray(body?.sources)||body.sources.length!==1||!["INVOICE_IN","DISPATCH_IN"].includes(body.sources[0])))return c.json(error("INTAKE_CANARY_INVALID"),400);
    if(autoArchive&&!accountingAccess(user,"POST","/api/isnet/office/archive-job"))return c.json(error("FORBIDDEN"),403);
-   const intake=await getOfficeIntakeJob(c.env.DB,tenant);if(intake&&["QUEUED","RUNNING"].includes(intake.state))return c.json(error("INTAKE_JOB_ALREADY_RUNNING"),409);
-   const previous=await getOfficeArchiveJob(c.env.DB,tenant);if(previous&&["QUEUED","RUNNING"].includes(previous.state))return c.json(error("ARCHIVE_JOB_ALREADY_RUNNING"),409);
-   const current=await getOfficeReadJob(c.env.DB,tenant);if(current?.state==="COMPLETE"&&current.autoArchiveState==="WAITING"&&Date.now()-current.updatedAt<30*60*1000)return c.json(error("ARCHIVE_JOB_ALREADY_RUNNING"),409);
+   if(autoArchive||body?.action!==undefined){
+    const intake=await getOfficeIntakeJob(c.env.DB,tenant);if(intake&&["QUEUED","RUNNING"].includes(intake.state))return c.json(error("INTAKE_JOB_ALREADY_RUNNING"),409);
+    const previous=await getOfficeArchiveJob(c.env.DB,tenant);if(previous&&["QUEUED","RUNNING"].includes(previous.state))return c.json(error("ARCHIVE_JOB_ALREADY_RUNNING"),409);
+   }
    if(body?.action==="CONTINUE_INTAKE_TAIL"){
     if(!accountingAccess(user,"POST","/api/isnet/office/archive-job")||body.confirm!==true)return c.json(error("FORBIDDEN"),403);
     try{
@@ -344,7 +379,7 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
     try{const job=await authorizeOfficeReadIntake(c.env.DB,tenant,body.jobId,body.fingerprint,Date.now(),single?body.selection:undefined);return c.json({ok:true,data:{mainCompanySlug:tenant,job}},202)}catch(e){const code=(e as Error).message;return c.json(error(["READ_MANIFEST_REQUIRED","READ_DIFFERENCE_CHANGED","NO_MISSING_DOCUMENTS","READ_JOB_ALREADY_RUNNING","DATE_BEFORE_SYSTEM_START","READ_SELECTION_INVALID","READ_SELECTION_NOT_CANDIDATE"].includes(code)?code:"OFFICE_READ_UNAVAILABLE"),409)}
    }
    const job=await queueOfficeReadJob(c.env.DB,tenant,{from:body?.from,to:body?.to,sources:body?.sources,autoArchive,directIntake:autoArchive,intakeCanary,canaryScope:body?.canaryScope});return c.json({ok:true,data:{mainCompanySlug:tenant,job}},202);
-  }catch(e){const code=(e as Error).message;const messages:Record<string,string>={INTAKE_CANARY_SCOPE_MISMATCH:"Tek belge testinin tarih ve kaynak kapsamı uyuşmuyor.",DATE_INVALID:"Tarih geçersiz.",DATE_BEFORE_SYSTEM_START:"Entegrasyon başlangıç tarihinden önce sorgu veya aktarım yapılamaz.",DATE_RANGE_MAX_31_DAYS:"En fazla 31 gün seçin.",SOURCE_INVALID:"Belge türü geçersiz.",COMPANY_TAX_REQUIRED:"Ana firma vergi kimliği eksik.",READ_JOB_ALREADY_RUNNING:"Bu firma için devam eden bir sorgu var."};return c.json({ok:false,error:{code:messages[code]?code:"OFFICE_READ_UNAVAILABLE",message:messages[code]||"Sorgu başlatılamadı."}},messages[code]?409:503)}
+  }catch(e){const code=(e as Error).message;const messages:Record<string,string>={INTAKE_CANARY_SCOPE_MISMATCH:"Tek belge testinin tarih ve kaynak kapsamı uyuşmuyor.",DATE_INVALID:"Tarih geçersiz.",DATE_BEFORE_SYSTEM_START:"Entegrasyon başlangıç tarihinden önce sorgu veya aktarım yapılamaz.",DATE_RANGE_MAX_31_DAYS:"En fazla 31 gün seçin.",SOURCE_INVALID:"Belge türü geçersiz.",COMPANY_TAX_REQUIRED:"Ana firma vergi kimliği eksik.",READ_JOB_ALREADY_RUNNING:"Bu firma, belge türü ve dönem için devam eden bir sorgu veya aktarım onayı var."};return c.json({ok:false,error:{code:messages[code]?code:"OFFICE_READ_UNAVAILABLE",message:messages[code]||"Sorgu başlatılamadı."}},messages[code]?409:503)}
  });
  app.get("/api/isnet/office/status",async c=>{
   c.header("Cache-Control","no-store");
