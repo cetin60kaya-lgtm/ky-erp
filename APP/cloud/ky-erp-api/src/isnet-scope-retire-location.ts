@@ -47,7 +47,7 @@ export const RETIRE_GATE=`l.main_company_slug=?1 AND l.storage_connection_id=?2 
    AND replace(trim(b.root_path,'/'),char(92),'/')=?14 AND b.read_enabled=1 AND b.write_enabled=1 AND b.sync_enabled=1
    AND c.is_active=1 AND c.provider_type='GOOGLE_DRIVE' AND c.sync_mode='CLOUD_API' AND coalesce(nullif(c.remote_root_id,''),'root')=?17 AND x.oauth_account_id=?18)
  AND NOT EXISTS(SELECT 1 FROM json_store j WHERE j.main_company_slug=?1 AND
-   ((j.id='ISNET_OFFICE_READ_V1:'||?1 AND j.scope='ISNET_OFFICE_READ_V1' AND json_extract(j.data,'$.state') IN ('QUEUED','RUNNING') AND json_extract(j.data,'$.expiresAt')>?19)
+   ((j.scope='ISNET_OFFICE_READ_V1' AND json_extract(j.data,'$.state') IN ('QUEUED','RUNNING') AND json_extract(j.data,'$.expiresAt')>?19)
    OR (j.id='ISNET_OFFICE_ARCHIVE_V1:'||?1 AND j.scope='ISNET_OFFICE_ARCHIVE_V1' AND
     (json_extract(j.data,'$.claim.id') IS NOT NULL OR json_extract(j.data,'$.error')='ARCHIVE_RESULT_UNCERTAIN'
     OR (json_extract(j.data,'$.state') IN ('QUEUED','RUNNING') AND json_extract(j.data,'$.expiresAt')>?19)

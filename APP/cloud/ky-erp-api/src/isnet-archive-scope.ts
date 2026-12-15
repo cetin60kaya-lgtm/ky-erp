@@ -12,7 +12,7 @@ export type ScopeDiff={missingPdf:number;pathDiff:number;missingOther:number;con
 export type ScopeCandidate={kind:"PDF_INDEX"|"PATH_ONLY";node:ScopeNode;oldPath?:string};
 type Folder={id:string;path:string;token:string};
 type Chain={id:string;parentId:string;name:string};
-export type ScopeProof={id:string;config:ScopeConfig;state:"SCANNING"|"READY"|"REVIEW_REQUIRED";startedAt:number;completedAt?:number;queue:Folder[];nodes:Node[];chain:Chain[];changeToken:string;pages:number;error?:string;diff?:ScopeDiff;checkpoint?:string;requestId?:string;lastProgressAt?:number;retry?:{attempts:number;nextAt:number;phase:string;code:string;httpStatus?:number};repair?:{id:string;state:"ACTIVE"|"REVIEW_REQUIRED";items:ScopeCandidate[];authorizedAt:number;error?:string;lastProgressAt?:number;endedAt?:number;remaining?:number;retry?:ScopeProof["retry"]}};
+export type ScopeProof={id:string;config:ScopeConfig;state:"SCANNING"|"READY"|"REVIEW_REQUIRED";startedAt:number;completedAt?:number;queue:Folder[];nodes:Node[];chain:Chain[];changeToken:string;pages:number;error?:string;diff?:ScopeDiff;checkpoint?:string;requestId?:string;lastProgressAt?:number;retry?:{attempts:number;nextAt:number;phase:string;code:string;httpStatus?:number};repair?:{id:string;state:"ACTIVE"|"REVIEW_REQUIRED";items:ScopeCandidate[];authorizedAt:number;outsideFingerprint?:string;verifiedFingerprints?:Record<string,string>;previewDigest?:string;error?:string;lastProgressAt?:number;endedAt?:number;remaining?:number;retry?:ScopeProof["retry"]}};
 export type ScopeSource={config:ScopeConfig;file?:(id:string)=>Promise<Row>;resolve:()=>Promise<{chain:Chain[];token:string}>;children:(id:string,token:string)=>Promise<{files:Row[];nextPageToken?:string;incompleteSearch?:boolean}>;changes:(token:string)=>Promise<{changes:Row[];nextPageToken?:string;newStartPageToken?:string}>};
 const key=(tenant:string)=>SCOPE_PROOF+":"+tenant;
 const fold=(s:string)=>s.normalize("NFC").toLocaleLowerCase("en-US");
@@ -102,7 +102,7 @@ export function classifyScopeIndex(p:ScopeProof,rows:Row[],includeConflictDetail
    const other=pathNodes.get(fold(String(old.relative_path||"")));
    if(!String(old.relative_path||"").startsWith(p.config.root+"/")){conflict("INDEX_PATH_OUTSIDE_SCOPE",path);continue}
    if(other&&other[0]!==id){conflict("INDEX_PATH_OCCUPIED",path);continue}
-   diff.pathDiff++;candidates.push({kind:"PATH_ONLY",node:n,oldPath:String(old.relative_path)});continue;
+   diff.pathDiff++;if(!xml||Number(old.xml_links)===1)candidates.push({kind:"PATH_ONLY",node:n,oldPath:String(old.relative_path)});continue;
   }
   if(mime==="application/pdf"&&/\.pdf$/i.test(path)){diff.missingPdf++;candidates.push({kind:"PDF_INDEX",node:n})}
   else diff.missingOther++;
