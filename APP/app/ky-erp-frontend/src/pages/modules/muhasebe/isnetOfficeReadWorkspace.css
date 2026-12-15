@@ -35,3 +35,9 @@
 
 /* Daily filters and actions precede status and technical diagnostics. */
 .io-workspace .io-filter-panel{padding:0;border:0;gap:8px}.io-workspace .io-filter-panel .io-dates{grid-template-columns:repeat(2,minmax(0,1fr))}.io-workspace .io-daily-actions{align-items:center}.io-workspace .io-daily-status{padding:10px}.io-workspace .io-daily-status>strong{font-size:16px}
+
+.io-intake-confirm{box-sizing:border-box;width:min(560px,calc(100% - 24px));max-height:calc(100dvh - 24px);overflow:auto;border:1px solid #94a3b8;border-radius:12px;padding:20px;background:#fff;color:#172033;margin:auto}
+.io-intake-confirm::backdrop{background:rgba(15,23,42,.55)}
+.io-intake-confirm h3{margin:0 0 12px}.io-intake-confirm dl{display:grid;grid-template-columns:auto 1fr;gap:6px 14px}.io-intake-confirm dt{font-weight:600}.io-intake-confirm dd{margin:0;overflow-wrap:anywhere}
+.io-intake-confirm-list{max-height:35dvh;overflow:auto;border:1px solid #cbd5e1;border-radius:6px;padding:8px}.io-intake-confirm-list ul{padding-left:20px;margin:0}.io-intake-confirm-list li{padding:6px 0;overflow-wrap:anywhere}
+.io-intake-confirm footer{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:16px}.io-intake-confirm button{padding:10px 14px;border:1px solid #94a3b8;border-radius:6px;cursor:pointer}.io-intake-confirm button:focus-visible{outline:3px solid #2563eb;outline-offset:2px}

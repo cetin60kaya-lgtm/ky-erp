@@ -34,5 +34,14 @@ test("contextual primary never starts direct intake without a reviewed fresh rep
  const empty=decide({matches:true,report:{jobId:"qa",fresh:true,counts:{candidates:0}}});assert.equal(empty.disabled,true);
  decide({matches:true,report:{jobId:"qa",fresh:true,counts:{candidates:1}}}).run();assert.deepEqual(calls.splice(0),["approve"]);
  assert.equal(decide({busy:true}).disabled,true);
- assert.match(jsx,/fingerprint:difference\.fingerprint,confirm:true/);assert.match(jsx,/window\.confirm/);
+ assert.match(jsx,/fingerprint:a\.fingerprint,confirm:true/);assert.match(jsx,/window\.confirm/);
+});
+test("application intake confirmation is accessible, scoped and consumes the snapshot before network IO",()=>{
+ const modal=jsx.slice(jsx.indexOf("function IntakeApprovalDialog("),jsx.indexOf("export default function IsnetOfficeReadWorkspace"));
+ assert.match(modal,/showModal\(\)/);assert.match(modal,/aria-labelledby/);assert.match(modal,/onCancel/);assert.match(modal,/cancel.current\?\.focus/);
+ for(const field of ["approval.slug","approval.from","approval.to","approval.entries.length","r.ettn"])assert.ok(modal.includes(field));
+ const actions=jsx.slice(jsx.indexOf(" function approvalCurrent("),jsx.indexOf(" const nextAction="));
+ assert.doesNotMatch(actions,/window\.confirm/);assert.match(actions,/a\.filterKey===filterKey/);assert.match(actions,/a\.fingerprint===difference\.fingerprint/);assert.match(actions,/a\.epoch===differenceEpoch.current/);
+ assert.ok(actions.indexOf("started.current=true;closeIntakeApproval()")<actions.indexOf("await apiPost"));
+ assert.match(actions,/!disabled&&loaded/);assert.match(actions,/accepted\.id!==a\.jobId/);
 });
