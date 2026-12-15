@@ -8,6 +8,7 @@ import {invoiceMailDocumentFromFile,invoiceMailDispatchKey,invoiceMailLegacyKeyP
 import {ingestIncomingMailDispatch} from "./e-belge-center-cloud";
 import {accountingAccess,accountingTenantReadAllowed} from "./accounting-access-policy";
 
+import { liveProviderRequest } from "./mail-live-provider-events.ts";
 type AnyRow = Record<string, any>;
 
 const GRAPH = "https://graph.microsoft.com/v1.0";
@@ -776,4 +777,12 @@ export function registerMicrosoftMailRoutes(app:any){
       return c.json(err("UNKNOWN_REVIEW_REQUIRED","Microsoft gönderim sonucu belirsiz. Çift gönderimi önlemek için otomatik retry yapılmadı.",{sendJobId:jobId}),409);
     }
   });
+}
+
+// Internal event worker only. Shared/delegated folders are intentionally excluded.
+export async function loadMicrosoftMailLiveRequest(env:Cloudflare.Env,account:AnyRow){
+  const tenant=text(account.main_company_slug);
+  if(account.provider_type!=="MICROSOFT_365"||account.account_type!=="PERSONAL"||!tenant||!text(account.provider_account_id))throw Error("LIVE_MAILBOX_MISMATCH");
+  const token=(await usableToken({env},tenant,account)).text;
+  return liveProviderRequest("MICROSOFT",token);
 }

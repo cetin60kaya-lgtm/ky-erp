@@ -2,6 +2,7 @@
 import { getAuthenticatedUser } from "./auth-cloud.ts";
 import { mailProviderRegistry, normalizeMailProvider } from "./mail-connection-broker.ts";
 import { gmailOAuthClientReadiness } from "./mail-google-client-boundary.ts";
+import { mailLiveRuntimeConfigured } from "./mail-live-engine.ts";
 
 type AnyRow = Record<string, any>;
 
@@ -78,10 +79,23 @@ export function registerMailProviderOverlayRoutes(app:any){
       "SELECT o.account_id,o.state,COUNT(*) AS total,MAX(o.updated_at) AS last_update FROM mail_live_outbox o JOIN mail_accounts a ON a.id=o.account_id AND a.main_company_slug=o.main_company_slug "+
       "WHERE o.main_company_slug=? AND a.provider_type IN ('GMAIL','MICROSOFT_365') AND (?=1 OR a.created_by=? OR EXISTS(SELECT 1 FROM mail_account_members m WHERE m.main_company_slug=a.main_company_slug AND m.account_id=a.id AND m.user_id=? AND m.can_view=1)) GROUP BY o.account_id,o.state"
     ).bind(tenant,elevated?1:0,userId,userId).all<AnyRow>()).results||[]:[];
-    return c.json({ok:true,data:{tenant,revision:"R01",outboxReady,providerEventsReady:false,dotBridgeReady:false,
+    const processingReady=await tableExists(c,"mail_live_processing_state"),subscriptionsReady=await tableExists(c,"mail_live_subscriptions"),wakeReady=await tableExists(c,"mail_live_provider_wakes");
+    const eventSchemaReady=Boolean(outboxReady&&processingReady&&subscriptionsReady&&wakeReady);
+    const runtimeConfigured=mailLiveRuntimeConfigured(c.env);
+    const storageSchemaReady=await tableExists(c,"file_hub_live_subscriptions")&&await tableExists(c,"file_hub_live_wakes");
+    const storageRuntimeConfigured=c.env.FILE_HUB_LIVE_ENABLED==="1"&&typeof c.env.MAIL_LIVE_WAKE_QUEUE?.send==="function";
+    const subscriptions=eventSchemaReady?(await c.env.DB.prepare(
+      "SELECT s.account_id,s.provider,s.expires_at,s.state AS subscription_state,p.state AS processing_state,p.last_processed_at,p.last_error,p.graph_delivery_accepted, "+
+      "(SELECT COUNT(*) FROM mail_live_provider_wakes w WHERE w.subscription_id=s.id AND w.main_company_slug=s.main_company_slug AND w.account_id=s.account_id AND w.state='PENDING') AS pending_wakes, "+
+      "(SELECT COUNT(*) FROM mail_live_provider_wakes w WHERE w.subscription_id=s.id AND w.main_company_slug=s.main_company_slug AND w.account_id=s.account_id AND w.state='REVIEW') AS review_wakes "+
+      "FROM mail_live_subscriptions s JOIN mail_live_processing_state p ON p.subscription_id=s.id AND p.main_company_slug=s.main_company_slug AND p.account_id=s.account_id JOIN mail_accounts a ON a.id=s.account_id AND a.main_company_slug=s.main_company_slug "+
+      "WHERE s.main_company_slug=? AND (?=1 OR a.created_by=? OR EXISTS(SELECT 1 FROM mail_account_members m WHERE m.main_company_slug=a.main_company_slug AND m.account_id=a.id AND m.user_id=? AND m.can_view=1))"
+    ).bind(tenant,elevated?1:0,userId,userId).all<AnyRow>()).results||[]:[];
+    return c.json({ok:true,data:{tenant,revision:"R02",outboxReady,eventSchemaReady,runtimeConfigured,storageSchemaReady,storageRuntimeConfigured,storageEventsReady:false,providerEventsReady:false,dotBridgeReady:false,
       accounts:accounts.map((row:AnyRow)=>({id:row.id,label:row.display_name||row.email_address,provider:row.provider_type,connected:Number(row.provider_connected)===1,status:row.status,approved:row.approval_status==="APPROVED",policyEnabled:Number(row.notify_enabled)===1,
+        subscription:(()=>{const s=subscriptions.find((item:AnyRow)=>item.account_id===row.id);return s?{state:s.subscription_state,processingState:s.processing_state,expiresAt:s.expires_at,lastProcessedAt:s.last_processed_at,lastError:s.last_error,pendingWakes:Number(s.pending_wakes),reviewWakes:Number(s.review_wakes),graphAcceptanceRecorded:Number(s.graph_delivery_accepted)===1}:null;})(),
         delivery:outboxReady?aggregates.filter((item:AnyRow)=>item.account_id===row.id).map((item:AnyRow)=>({state:item.state,count:Number(item.total),lastUpdate:item.last_update})):null})),
-      blockers:["PROVIDER_EVENT_RUNTIME_PENDING","DOT_TARGET_ACCEPTANCE_PENDING",...(!outboxReady?["OUTBOX_SCHEMA_PENDING"]:[])]}});
+      blockers:["REAL_PROVIDER_ACCEPTANCE_PENDING","DOT_TARGET_ACCEPTANCE_PENDING","STORAGE_PROVIDER_ACCEPTANCE_PENDING",...(!storageSchemaReady?["STORAGE_EVENT_SCHEMA_PENDING"]:[]),...(!runtimeConfigured?["PROVIDER_RUNTIME_CONFIG_PENDING"]:[]),...(!eventSchemaReady?["EVENT_SCHEMA_PENDING"]:[])]}});
   });
 
   // Gmail request is intercepted here because the legacy core only knew Microsoft readiness.
