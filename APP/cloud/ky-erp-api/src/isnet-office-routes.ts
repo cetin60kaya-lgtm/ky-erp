@@ -10,7 +10,7 @@ import {authorizeOfficeDevice,heartbeatOfficeDevice,officeRegistry,officeStatus,
 import {getOfficeArchiveJob,queueOfficeArchiveJob,queueOfficeArchiveRecovery,officeArchiveTick,maybeQueueOfficeAutoArchive,acceptOfficeArchiveDocument,OFFICE_ARCHIVE_MAX_BYTES} from "./isnet-office-archive-jobs.ts";
 import {continueIntakeTail,getOfficeIntakeJob,isOfficeIntakeTask,officeIntakeTick,maybeQueueOfficeDirectIntake,acceptOfficeIntakeDocument} from "./isnet-office-intake-jobs.ts";
 import {ingestVerifiedOfficeEBelge} from "./e-belge-center-cloud.ts";
-import {canResumeNewPeriod,getOfficeReadJob,getOfficeActiveReadJob,officeReadSelection,getOfficeReadDifference,authorizeOfficeReadIntake,queueOfficeReadJob,officeReadTick,getOfficeAutomation,saveOfficeAutomation,maybeQueueOfficeScheduledRead,OFFICE_AUTOMATION_POLICY} from "./isnet-office-read-jobs.ts";
+import {canResumeNewPeriod,getOfficeReadJob,getOfficeManualApproval,getOfficeActiveReadJob,officeReadSelection,getOfficeReadDifference,authorizeOfficeReadIntake,queueOfficeReadJob,officeReadTick,getOfficeAutomation,saveOfficeAutomation,maybeQueueOfficeScheduledRead,OFFICE_AUTOMATION_POLICY} from "./isnet-office-read-jobs.ts";
 import {LIVE_ENDPOINTS,LIVE_NOT_BEFORE,normalizeLiveProbe} from "./isnet-live-contract.ts";
 import {nextLiveOfficeSend,grantQueuedLiveSend,settleQueuedLiveSend,liveSendStatus,nextLiveReconcileTask,isLiveReconcileTask,acceptLiveReconcileOriginal} from "./isnet-prod-send-queue.ts";
 import {processLiveDocumentArchive} from "./isnet-prod-drive-proof.ts";
@@ -343,6 +343,11 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
   const user=await getAuthenticatedUser(c),candidates=accountingTenantCandidates(c.req.query("mainCompanySlug")||"",c.req.header("X-KYERP-Tenant-Slug")||"",{});
   if(candidates.length!==1||!user||!accountingTenantReadAllowed(user,candidates[0]!)||!accountingAccess(user,"GET",c.req.path))return c.json(error("FORBIDDEN"),403);
   try{
+   if(c.req.query("manualApproval")==="1"){
+    const tenant=candidates[0]!,now=Date.now(),job=await getOfficeManualApproval(c.env.DB,tenant,now,c.req.query("jobId"));
+    const intake=job?await getOfficeIntakeJob(c.env.DB,tenant,now,job.id):null;
+    return c.json({ok:true,data:{mainCompanySlug:tenant,job,intake}});
+   }
    const selection=officeReadSelection({jobId:c.req.query("jobId"),from:c.req.query("from"),to:c.req.query("to"),sources:c.req.query("sources")});
    const now=Date.now(),job=await getOfficeReadJob(c.env.DB,candidates[0]!,now,selection);
    return c.json({ok:true,data:{mainCompanySlug:candidates[0],job,...(c.req.query("difference")==="1"?{difference:job?await getOfficeReadDifference(c.env.DB,candidates[0]!,now,{jobId:job.id}):null}:{})}});
@@ -354,6 +359,9 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
   const candidates=accountingTenantCandidates(c.req.query("mainCompanySlug")||"",c.req.header("X-KYERP-Tenant-Slug")||"",body||{});
   if(candidates.length!==1||!user||!accountingTenantReadAllowed(user,candidates[0]!)||!accountingAccess(user,"POST",c.req.path))return c.json(error("FORBIDDEN"),403);
   const tenant=candidates[0]!;
+  const manualApproval=body?.action==="APPROVE_DIFFERENCE"||body?.action==="APPROVE_SINGLE_DIFFERENCE";
+  const traceJobId=typeof body?.jobId==="string"&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(body.jobId)?body.jobId:null;
+  if(manualApproval)console.info(JSON.stringify({event:"ISNET_MANUAL_APPROVAL",phase:"POST_RECEIVED",jobId:traceJobId}));
   try{
    const enabled=await selections(c,tenant);if(enabled.selected.ISNET!==true||enabled.enabled.ISNET!==true)return c.json(error("ISNET_ADAPTER_INACTIVE"),409);
    const status=await officeStatus(c.env.DB,tenant,officeRegistry(c.env.ISNET_OFFICE_REGISTRY_JSON));
@@ -376,7 +384,7 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
     if(!accountingAccess(user,"POST","/api/isnet/office/archive-job")||body.confirm!==true)return c.json(error("FORBIDDEN"),403);
     const single=body.action==="APPROVE_SINGLE_DIFFERENCE";
     if(single?body.selection==null:body.selection!==undefined)return c.json(error("READ_SELECTION_INVALID"),400);
-    try{const job=await authorizeOfficeReadIntake(c.env.DB,tenant,body.jobId,body.fingerprint,Date.now(),single?body.selection:undefined);return c.json({ok:true,data:{mainCompanySlug:tenant,job}},202)}catch(e){const code=(e as Error).message;return c.json(error(["READ_MANIFEST_REQUIRED","READ_DIFFERENCE_CHANGED","NO_MISSING_DOCUMENTS","READ_JOB_ALREADY_RUNNING","DATE_BEFORE_SYSTEM_START","READ_SELECTION_INVALID","READ_SELECTION_NOT_CANDIDATE"].includes(code)?code:"OFFICE_READ_UNAVAILABLE"),409)}
+    try{const job=await authorizeOfficeReadIntake(c.env.DB,tenant,body.jobId,body.fingerprint,Date.now(),single?body.selection:undefined);console.info(JSON.stringify({event:"ISNET_MANUAL_APPROVAL",phase:"ACCEPTED",jobId:job?.id,httpStatus:202}));return c.json({ok:true,data:{mainCompanySlug:tenant,job,approvalHttpStatus:202}},202)}catch(e){const code=(e as Error).message;console.info(JSON.stringify({event:"ISNET_MANUAL_APPROVAL",phase:"REJECTED",jobId:traceJobId,httpStatus:409,code:/^[A-Z_]{3,70}$/.test(code)?code:"OFFICE_READ_UNAVAILABLE"}));return c.json(error(["READ_MANIFEST_REQUIRED","READ_DIFFERENCE_CHANGED","NO_MISSING_DOCUMENTS","READ_JOB_ALREADY_RUNNING","DATE_BEFORE_SYSTEM_START","READ_SELECTION_INVALID","READ_SELECTION_NOT_CANDIDATE"].includes(code)?code:"OFFICE_READ_UNAVAILABLE"),409)}
    }
    const job=await queueOfficeReadJob(c.env.DB,tenant,{from:body?.from,to:body?.to,sources:body?.sources,autoArchive,directIntake:autoArchive,intakeCanary,canaryScope:body?.canaryScope});return c.json({ok:true,data:{mainCompanySlug:tenant,job}},202);
   }catch(e){const code=(e as Error).message;const messages:Record<string,string>={INTAKE_CANARY_SCOPE_MISMATCH:"Tek belge testinin tarih ve kaynak kapsamı uyuşmuyor.",DATE_INVALID:"Tarih geçersiz.",DATE_BEFORE_SYSTEM_START:"Entegrasyon başlangıç tarihinden önce sorgu veya aktarım yapılamaz.",DATE_RANGE_MAX_31_DAYS:"En fazla 31 gün seçin.",SOURCE_INVALID:"Belge türü geçersiz.",COMPANY_TAX_REQUIRED:"Ana firma vergi kimliği eksik.",READ_JOB_ALREADY_RUNNING:"Bu firma, belge türü ve dönem için devam eden bir sorgu veya aktarım onayı var."};return c.json({ok:false,error:{code:messages[code]?code:"OFFICE_READ_UNAVAILABLE",message:messages[code]||"Sorgu başlatılamadı."}},messages[code]?409:503)}

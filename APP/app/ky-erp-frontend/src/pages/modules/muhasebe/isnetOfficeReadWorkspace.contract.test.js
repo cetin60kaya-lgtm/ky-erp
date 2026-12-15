@@ -41,7 +41,14 @@ test("application intake confirmation is accessible, scoped and consumes the sna
  assert.match(modal,/showModal\(\)/);assert.match(modal,/aria-labelledby/);assert.match(modal,/onCancel/);assert.match(modal,/cancel.current\?\.focus/);
  for(const field of ["approval.slug","approval.from","approval.to","approval.entries.length","r.ettn"])assert.ok(modal.includes(field));
  const actions=jsx.slice(jsx.indexOf(" function approvalCurrent("),jsx.indexOf(" const nextAction="));
- assert.doesNotMatch(actions,/window\.confirm/);assert.match(actions,/a\.filterKey===filterKey/);assert.match(actions,/a\.fingerprint===difference\.fingerprint/);assert.match(actions,/a\.epoch===differenceEpoch.current/);
+ assert.doesNotMatch(actions,/window\.confirm/);assert.match(actions,/a\.filterKey===filterKey/);assert.match(actions,/fingerprint:a\.fingerprint/);assert.match(actions,/a\.manifestUpdatedAt/);
  assert.ok(actions.indexOf("started.current=true;closeIntakeApproval()")<actions.indexOf("await apiPost"));
- assert.match(actions,/!disabled&&loaded/);assert.match(actions,/accepted\.id!==a\.jobId/);
+ assert.match(actions,/!disabled&&!started.current/);assert.match(actions,/accepted\.id!==a\.jobId/);
+});
+
+test("manual approval status is independent of normal query polling and exact scope readback",()=>{
+ assert.match(jsx,/manualApproval:"1"/);assert.match(jsx,/id&&v.job\?\.id!==id/);assert.match(jsx,/v.intake.queryId!==v.job\?\.id/);
+ assert.match(jsx,/trackRef.current!==initial/);assert.match(jsx,/sessionStorage.getItem\(trackingKey\)/);
+ assert.match(jsx,/readSelection.current=\{filterKey,id:a.jobId\}/);
+ assert.match(jsx,/phase:rejected\?"REJECTED":"UNKNOWN"/);
 });

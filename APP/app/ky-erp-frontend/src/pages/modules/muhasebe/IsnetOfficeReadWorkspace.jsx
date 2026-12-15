@@ -93,11 +93,43 @@ export default function IsnetOfficeReadWorkspace(props){return <OfficeWorkspace 
 function OfficeWorkspace({slug,openModule,quick=false,disabled=false,onVerifiedReceipt}){
  const [from,setFrom]=useState(weekStart),[to,setTo]=useState(day),[selected,setSelected]=useState(()=>sources.map(x=>x[0])),[job,setJob]=useState(null),[intake,setIntake]=useState(null),[archive,setArchive]=useState(null),[error,setError]=useState(""),[busy,setBusy]=useState(false),[loaded,setLoaded]=useState(false),[pollError,setPollError]=useState("");
  const readSelection=useRef(null);
+ const trackingKey="kyerp:isnet:manual:"+slug;
+ const [tracked,setTracked]=useState(null),trackRef=useRef(null),trackDismissed=useRef(false);
+ const updateTrack=(v)=>{trackRef.current=v;setTracked(v);try{if(v?.queryId&&["SENDING","UNKNOWN","WAITING","QUEUED","RUNNING"].includes(v.phase))sessionStorage.setItem(trackingKey,v.queryId);else sessionStorage.removeItem(trackingKey)}catch{}};
+ const trackingBusy=["SENDING","UNKNOWN","WAITING","QUEUED","RUNNING"].includes(tracked?.phase);
+
  const sourceKey=(quick?sources.map(x=>x[0]):selected).slice().sort().join(","),queryFrom=quick?weekStart():from,queryTo=quick?day():to,filterKey=[slug,queryFrom,queryTo,sourceKey].join("|");
- const life=useRef(null),version=useRef(0),started=useRef(false),autoWaiting=job?.state==="COMPLETE"&&job?.autoArchiveState==="WAITING"&&(job.directIntake?intake?.queryId!==job.id:archive?.queryId!==job.id),active=running(job)||running(intake)||running(archive)||running(archive?.recovery)||autoWaiting;
+ const life=useRef(null),version=useRef(0),started=useRef(false),autoWaiting=job?.state==="COMPLETE"&&job?.autoArchiveState==="WAITING"&&(job.directIntake?intake?.queryId!==job.id:archive?.queryId!==job.id),active=running(job)||running(intake)||running(archive)||running(archive?.recovery)||autoWaiting||trackingBusy;
  const [automation,setAutomation]=useState(null),[automationBusy,setAutomationBusy]=useState(false),[automationError,setAutomationError]=useState("");
  const automationLock=useRef(false),pendingRecovery=useRef(null),scopeLock=useRef(false),scopeLife=useRef(null);
  useEffect(()=>{const token={live:true};scopeLife.current=token;return()=>{token.live=false}},[]);
+ useEffect(()=>{
+  let alive=true,loading=false,initialReadDone=false;
+  const refresh=async()=>{
+   if(!alive||loading||started.current||trackDismissed.current||document.visibilityState==="hidden")return;
+   let id=trackRef.current?.queryId;
+   if(!id){try{id=sessionStorage.getItem(trackingKey)||undefined}catch{}}
+   if(trackRef.current?.phase==="LOCAL_REJECT"||!id&&initialReadDone||["COMPLETE","EXPIRED","NOTHING","REVIEW"].includes(trackRef.current?.phase))return;
+   loading=true;const initial=trackRef.current;
+   try{
+    const raw=await apiGet("/isnet/office/read-job",{mainCompanySlug:slug,manualApproval:"1",...(id?{jobId:id}:{})},{forceFresh:true});
+    const v=raw?.ok===true?raw.data:raw;
+    if(!alive||trackRef.current!==initial||trackDismissed.current)return;
+    if(v?.mainCompanySlug!==slug||!("job" in v)||!("intake" in v)||id&&v.job?.id!==id||v.intake&&v.intake.queryId!==v.job?.id)throw Error("APPROVAL_READBACK_MISMATCH");
+    const j=v.job,i=v.intake;initialReadDone=true;
+    if(!j?.manualApprovedAt&&!j?.autoArchive){
+     if(id&&initial?.phase!=="REJECTED")updateTrack({...initial,queryId:id,phase:"UNKNOWN",detail:"Onay kaydı henüz doğrulanmadı. Otomatik yeniden gönderim yok."});
+     return;
+    }
+    if(!j?.manualApprovedAt&&!id)return;
+    const phase=i?.state||j.autoArchiveState||"UNKNOWN";
+    updateTrack({queryId:j.id,phase,job:j,intake:i,detail:j.autoArchiveError||i?.error||i?.haltReason||null,http:initial?.http??null});
+   }catch(e){if(alive&&trackRef.current===initial&&id&&initial?.phase!=="REJECTED")updateTrack({...initial,queryId:id,phase:initial?.phase||"UNKNOWN",detail:"İş durumu okunamadı: "+(e.code||e.message||"READ_FAILED")})}
+   finally{loading=false}
+  };
+  void refresh();const timer=setInterval(refresh,5000);return()=>{alive=false;clearInterval(timer)};
+ },[slug]); // eslint-disable-line react-hooks/exhaustive-deps
+ function dismissTracked(){if(trackingBusy)return;trackDismissed.current=true;updateTrack(null)}
  const [technicalOpen,setTechnicalOpen]=useState(false);
  const [scopeProof,setScopeProof]=useState(null),[scopeBusy,setScopeBusy]=useState(false),[scopeError,setScopeError]=useState(""),[scopeKnown,setScopeKnown]=useState(false);
  const [scopePreview,setScopePreview]=useState(null),[groupLimit,setGroupLimit]=useState(100),[repairGroups,setRepairGroups]=useState([]),[undoProgress,setUndoProgress]=useState(null);
@@ -341,35 +373,57 @@ function OfficeWorkspace({slug,openModule,quick=false,disabled=false,onVerifiedR
  const [intakeApproval,setIntakeApproval]=useState(null),intakeApprovalRef=useRef(null);
  function closeIntakeApproval(){intakeApprovalRef.current=null;setIntakeApproval(null)}
  function approvalCurrent(a){
-  return Boolean(a&&!disabled&&loaded&&!busy&&!active&&!started.current&&!scopeLock.current&&reportMatches&&difference?.fresh&&difference.jobId===job?.id&&!job?.autoArchive&&
-   a.slug===slug&&a.filterKey===filterKey&&a.jobId===job.id&&a.fingerprint===difference.fingerprint&&a.epoch===differenceEpoch.current&&
-   a.from===difference.from&&a.to===difference.to&&Date.now()-job.updatedAt<=30*60*1000);
+  // The dialog is an immutable user-reviewed scope. An unrelated read poll
+  // must not cancel it; the server revalidates the exact ID and fingerprint.
+  return Boolean(a&&!disabled&&!started.current&&!scopeLock.current&&!trackingBusy&&a.slug===slug&&a.filterKey===filterKey&&
+   Date.now()>=a.manifestUpdatedAt&&Date.now()-a.manifestUpdatedAt<=30*60*1000);
  }
  function approveDifference(selection){
   if(intakeApprovalRef.current||disabled||!loaded||!reportMatches||!difference?.fresh||difference.jobId!==job?.id||job.autoArchive||!difference.counts.candidates||busy||active||started.current||scopeLock.current)return;
   const candidates=difference.rows.filter(r=>r.candidate);
   const entries=selection?candidates.filter(r=>r.source===selection.source&&r.ettn===selection.ettn&&r.state==="MISSING"):candidates;
   if(candidates.length!==difference.counts.candidates||!entries.length||entries.length>500||(selection&&entries.length!==1)||new Set(entries.map(r=>r.ettn)).size!==entries.length||!difference.fingerprint)return;
-  const a={slug,filterKey,jobId:job.id,fingerprint:difference.fingerprint,epoch:differenceEpoch.current,from:difference.from,to:difference.to,entries:entries.map(r=>({source:r.source,ettn:r.ettn})),selection:selection?{source:selection.source,ettn:selection.ettn}:undefined};
-  intakeApprovalRef.current=a;setIntakeApproval(a);
+  const a={slug,filterKey,jobId:job.id,fingerprint:difference.fingerprint,epoch:differenceEpoch.current,manifestUpdatedAt:difference.manifestUpdatedAt,from:difference.from,to:difference.to,entries:entries.map(r=>({source:r.source,ettn:r.ettn})),selection:selection?{source:selection.source,ettn:selection.ettn}:undefined};
+  readSelection.current={filterKey,id:a.jobId};version.current++;intakeApprovalRef.current=a;setIntakeApproval(a);
  }
  async function confirmIntakeApproval(){
   const a=intakeApprovalRef.current;if(!a)return;
-  if(!approvalCurrent(a)){closeIntakeApproval();setDifferenceError("Onay kapsamı değişti veya süresi doldu. Fark dökümünü yeniden okuyun.");return}
-  // Consume synchronously, before any await: double click cannot send a second request.
-  started.current=true;closeIntakeApproval();const epoch=a.epoch;version.current++;setBusy(true);setDifferenceError("");
-  try{const response=await apiPost("/isnet/office/read-job",{mainCompanySlug:a.slug,action:a.selection?"APPROVE_SINGLE_DIFFERENCE":"APPROVE_DIFFERENCE",jobId:a.jobId,fingerprint:a.fingerprint,confirm:true,...(a.selection?{selection:a.selection}:{})},{timeoutMs:15000});if(epoch===differenceEpoch.current){const accepted=unwrap(a.slug,response);if(!accepted||accepted.id!==a.jobId||accepted.autoArchive!==true||accepted.directIntake!==true)throw Error("Aktarım onayı geri okunamadı.");setJob(accepted);setDifference(null)}}
-  catch(e){if(epoch===differenceEpoch.current){setDifferenceError(e.message||"Aktarım onayı doğrulanamadı. İş durumu yeniden okunmalı.");setDifference(null);setLoaded(false)}}
-  finally{started.current=false;if(scopeLife.current?.live)setBusy(false)}
+  if(!approvalCurrent(a)){closeIntakeApproval();updateTrack({queryId:a.jobId,phase:"LOCAL_REJECT",detail:"Onay isteği gönderilmedi: kapsam, yetki veya manifest süresi değişti."});return}
+  started.current=true;closeIntakeApproval();version.current++;setBusy(true);setDifferenceError("");
+  trackDismissed.current=false;readSelection.current={filterKey:a.filterKey,id:a.jobId};
+  updateTrack({queryId:a.jobId,phase:"SENDING",detail:"Onay isteği gönderiliyor."});
+  try{
+   const response=await apiPost("/isnet/office/read-job",{mainCompanySlug:a.slug,action:a.selection?"APPROVE_SINGLE_DIFFERENCE":"APPROVE_DIFFERENCE",jobId:a.jobId,fingerprint:a.fingerprint,confirm:true,...(a.selection?{selection:a.selection}:{})},{timeoutMs:15000});
+   if(!scopeLife.current?.live)return;
+   const accepted=unwrap(a.slug,response);
+   if(!accepted||accepted.id!==a.jobId||accepted.autoArchive!==true||accepted.directIntake!==true)throw Error("APPROVAL_READBACK_MISMATCH");
+   updateTrack({queryId:a.jobId,phase:accepted.autoArchiveState||"WAITING",job:accepted,http:response?.data?.approvalHttpStatus===202?202:null});
+   setJob(accepted);setDifference(null);
+  }catch(e){
+   if(scopeLife.current?.live){
+    const status=Number(e.status||0),rejected=status>=400&&status<500;
+    updateTrack({queryId:a.jobId,phase:rejected?"REJECTED":"UNKNOWN",http:status||null,detail:(e.code||e.message||"APPROVAL_UNKNOWN")});
+    setDifference(null);setLoaded(false);
+   }
+  }finally{started.current=false;if(scopeLife.current?.live)setBusy(false)}
  }
+ const trackedLabel=tracked&&({SENDING:"Onay gönderiliyor",LOCAL_REJECT:"Onay gönderilmedi",REJECTED:"Onay reddedildi",UNKNOWN:"Onay sonucu belirsiz — salt okunur kontrol",WAITING:"Onay kaydedildi — ofis ajanı bekleniyor",QUEUED:"ERP işi sırada",RUNNING:"XML/PDF doğrulama ve ERP kaydı sürüyor",COMPLETE:"ERP alımı tamamlandı",REVIEW:"Onay incelemede",REVIEW_REQUIRED:"ERP alımı incelemede",NOTHING:"Yeni belge gerekmiyor",EXPIRED:"İş süresi doldu"})[tracked.phase];
+ const trackedPanel=tracked&&<section className="io-alert" aria-label="İşNet onay takip kaydı" role="status" aria-live="polite">
+  <strong>{trackedLabel||tracked.phase}</strong>
+  <p style={{overflowWrap:"anywhere"}}>Sorgu işi: {tracked.queryId}{tracked.http?" · HTTP "+tracked.http:""}</p>
+  {tracked.job&&<p>{tracked.job.from} – {tracked.job.to} · Onaylanan aday: {tracked.job.approvedCount??"—"}</p>}
+  {tracked.detail&&<p role="alert">{tracked.detail}</p>}
+  {tracked.intake&&<><p style={{overflowWrap:"anywhere"}}>ERP aktarım makbuzu: {tracked.intake.id}</p>{running(tracked.intake)&&<><progress aria-label="Onaylanan ERP işi" max={Math.max(1,tracked.intake.total)} value={tracked.intake.processed}/><p>{tracked.intake.processed} / {tracked.intake.total} · {tracked.intake.claimPending?"ERP kayıt ve orijinal doğrulama aşaması":"Ofis ajanı belge okuma aşaması"}</p></>}<OfficeIntakeReceipt intake={tracked.intake}/></>}
+  {!trackingBusy&&<button type="button" onClick={dismissTracked}>Takibi kapat</button>}
+ </section>;
  const intakeApprovalDialog=intakeApproval&&<IntakeApprovalDialog approval={intakeApproval} onCancel={closeIntakeApproval} onConfirm={()=>void confirmIntakeApproval()}/>;
  const nextAction=busy||active||differenceBusy?{label:"İşlem devam ediyor",disabled:true}:!loaded?{label:"Belge bağlantısı okunuyor",disabled:true}:intake?.autoPaused?{label:"Tek Fatura ile Test",run:()=>start("canary-invoice"),disabled:invalid}:reportMatches?difference?.jobId===job.id&&difference?.fresh?job.autoArchive?{label:"Yeni fark sorgusu",run:()=>start("query"),disabled:invalid}:{label:difference.counts.candidates?"Doğrulanacak eksikleri ERP'ye al":"Fark dökümü hazır",run:()=>approveDifference(),disabled:!difference.counts.candidates||invalid}:{label:"Eşitleme farkını göster",run:openDifference,disabled:invalid}:{label:"Belgeleri eşitle · önce sorgula",run:()=>start("query"),disabled:invalid};
- const differenceControl=<section className="io-alert">{intakeApprovalDialog}<button type="button" disabled={differenceBusy||busy||active||job?.state!=="COMPLETE"} onClick={()=>void openDifference()}>Salt okunur eşitleme farkı</button>{differenceError&&<small role="alert">{differenceError}</small>}{difference&&<details open><summary>{difference.from} – {difference.to} · Eşleşen {difference.counts.matched} · Eksik {difference.counts.missing} · Çelişkili {difference.counts.conflict} · Alım adayı {difference.counts.candidates} · İnceleme {difference.counts.quarantined} · Yalnız ERP {difference.counts.erpOnly}</summary><p>Mevcut yetkili sorgu manifesti. Sağlayıcının tekil tarihi ve orijinal dosya baytları bu listede doğrulanmaz. Eksik tarih tahmin edilmez.</p><div className="ebo-table-scroll"><table className="ebo-draft-table"><thead><tr><th>ETTN</th><th>Yön / tür</th><th>ERP tarihi</th><th>Durum</th><th>XML/PDF indeks</th><th>İşlem</th></tr></thead><tbody>{difference.rows.map((r,i)=><tr key={r.source+":"+r.ettn+":"+i}><td>{r.ettn}</td><td>{r.direction} / {r.kind}</td><td>{r.erpDate||"Doğrulanmadı"}</td><td>{r.state}{r.quarantined?" · XML inceleme":r.candidate?" · Alım adayı":""}</td><td>{r.xml} / {r.pdf}</td><td>{r.candidate&&r.state==="MISSING"&&<button type="button" disabled={!reportMatches||!difference.fresh||job?.autoArchive||busy||active||disabled} onClick={()=>void approveDifference({source:r.source,ettn:r.ettn})}>Yalnız bu ETTN</button>}</td></tr>)}</tbody></table></div>{difference.erpOnly?.length>0&&<details><summary>Yalnız ERP (aktarılmaz veya silinmez)</summary>{difference.erpOnly.map((r,i)=><p key={r.source+":"+r.ettn+":"+i}>{r.ettn||"ETTN doğrulanmadı"} · {r.direction} / {r.kind} · {r.erpDate} · {r.xml} / {r.pdf}</p>)}</details>}</details>}{intake?.heldXmlReviews?.length>0&&<details><summary>Önceki XML incelemeleri</summary>{intake.heldXmlReviews.map((r,i)=><p key={r.ettn+":"+i}>{r.source} · {r.ettn} · {r.reasons.join(", ")||r.code}</p>)}</details>}{intake?.documentReviews?.length>0&&<details><summary>Belge bazlı inceleme</summary>{intake.documentReviews.map((r,i)=><p key={r.ettn+":"+i}>{r.source} · {r.ettn} · {r.code} · {r.reasons.join(", ")||"Alt neden kaydedilmedi"}</p>)}</details>}</section>;
+ const differenceControl=<section className="io-alert">{intakeApprovalDialog}{trackedPanel}<button type="button" disabled={differenceBusy||busy||active||job?.state!=="COMPLETE"} onClick={()=>void openDifference()}>Salt okunur eşitleme farkı</button>{differenceError&&<small role="alert">{differenceError}</small>}{difference&&<details open><summary>{difference.from} – {difference.to} · Eşleşen {difference.counts.matched} · Eksik {difference.counts.missing} · Çelişkili {difference.counts.conflict} · Alım adayı {difference.counts.candidates} · İnceleme {difference.counts.quarantined} · Yalnız ERP {difference.counts.erpOnly}</summary><p>Mevcut yetkili sorgu manifesti. Sağlayıcının tekil tarihi ve orijinal dosya baytları bu listede doğrulanmaz. Eksik tarih tahmin edilmez.</p><div className="ebo-table-scroll"><table className="ebo-draft-table"><thead><tr><th>ETTN</th><th>Yön / tür</th><th>ERP tarihi</th><th>Durum</th><th>XML/PDF indeks</th><th>İşlem</th></tr></thead><tbody>{difference.rows.map((r,i)=><tr key={r.source+":"+r.ettn+":"+i}><td>{r.ettn}</td><td>{r.direction} / {r.kind}</td><td>{r.erpDate||"Doğrulanmadı"}</td><td>{r.state}{r.quarantined?" · XML inceleme":r.candidate?" · Alım adayı":""}</td><td>{r.xml} / {r.pdf}</td><td>{r.candidate&&r.state==="MISSING"&&<button type="button" disabled={!reportMatches||!difference.fresh||job?.autoArchive||busy||active||disabled} onClick={()=>void approveDifference({source:r.source,ettn:r.ettn})}>Yalnız bu ETTN</button>}</td></tr>)}</tbody></table></div>{difference.erpOnly?.length>0&&<details><summary>Yalnız ERP (aktarılmaz veya silinmez)</summary>{difference.erpOnly.map((r,i)=><p key={r.source+":"+r.ettn+":"+i}>{r.ettn||"ETTN doğrulanmadı"} · {r.direction} / {r.kind} · {r.erpDate} · {r.xml} / {r.pdf}</p>)}</details>}</details>}{intake?.heldXmlReviews?.length>0&&<details><summary>Önceki XML incelemeleri</summary>{intake.heldXmlReviews.map((r,i)=><p key={r.ettn+":"+i}>{r.source} · {r.ettn} · {r.reasons.join(", ")||r.code}</p>)}</details>}{intake?.documentReviews?.length>0&&<details><summary>Belge bazlı inceleme</summary>{intake.documentReviews.map((r,i)=><p key={r.ettn+":"+i}>{r.source} · {r.ettn} · {r.code} · {r.reasons.join(", ")||"Alt neden kaydedilmedi"}</p>)}</details>}</section>;
 
  const intakeFailures=Object.entries(intake?.failureCodes||{}).filter(([code,n])=>/^[A-Z][A-Z0-9_]{1,79}$/.test(code)&&Number.isSafeInteger(n)&&n>0).sort((a,b)=>b[1]-a[1]);
  const allFailed=Boolean(intake?.state==="REVIEW_REQUIRED"&&intake.total>0&&intake.failed===intake.total&&intake.registered===0&&intake.existing===0);
- const priorIntake=Boolean(intake&&job&&intake.queryId!==job.id&&!running(intake));
- const dailyStatus=running(intake)?"Belgeler ERP’ye alınıyor":running(job)?"İşNet belgeleri okunuyor":autoWaiting?"ERP aktarım sırası hazırlanıyor":running(archive)?"Önceki arşiv işlemi tamamlanıyor":!loaded?"Belge bağlantısı okunuyor":priorIntake&&complete?"Son sorgu tamamlandı":allFailed?"ERP aktarımı başarısız — hiçbir belge doğrulanmadı":intake?.autoPaused?"ERP aktarımı durduruldu — ortak hata veya belirsiz kayıt":intake?.state==="REVIEW_REQUIRED"?"ERP aktarımı: bazı belgeler kontrol bekliyor":intake?.state==="COMPLETE"?"ERP aktarımı tamamlandı":complete&&missing>0?"Eksik belgeler bulundu":complete?"Sorgu tamamlandı":"Aktarım başlatılabilir";
+ const priorIntake=Boolean(intake&&(tracked?intake.queryId!==tracked.queryId:job&&intake.queryId!==job.id)&&!running(intake));
+ const dailyStatus=trackedLabel|| (running(intake)?"Belgeler ERP’ye alınıyor":running(job)?"İşNet belgeleri okunuyor":autoWaiting?"ERP aktarım sırası hazırlanıyor":running(archive)?"Önceki arşiv işlemi tamamlanıyor":!loaded?"Belge bağlantısı okunuyor":priorIntake&&complete?"Son sorgu tamamlandı":allFailed?"ERP aktarımı başarısız — hiçbir belge doğrulanmadı":intake?.autoPaused?"ERP aktarımı durduruldu — ortak hata veya belirsiz kayıt":intake?.state==="REVIEW_REQUIRED"?"ERP aktarımı: bazı belgeler kontrol bekliyor":intake?.state==="COMPLETE"?"ERP aktarımı tamamlandı":complete&&missing>0?"Eksik belgeler bulundu":complete?"Sorgu tamamlandı":"Aktarım başlatılabilir");
  const receiptRef=useRef(undefined);
  const receiptKey=loaded&&job?.state==="COMPLETE"&&job?.directIntake
   ?job.autoArchiveState==="NOTHING"?job.id+":NOTHING"
@@ -384,10 +438,10 @@ function OfficeWorkspace({slug,openModule,quick=false,disabled=false,onVerifiedR
   <button type="button" className="eb-primary" title="İşNet: son 7 gün, tüm belge türleri. Muhasebe onayı ve resmî gönderim ayrı." disabled={disabled||nextAction.disabled===true} onClick={nextAction.run}>{busy||active?"Belgeler güncelleniyor…":nextAction.label}</button>
   <div className="io-quick-status" role="status" aria-live="polite"><small>{dailyStatus}</small>
    {running(intake)&&<progress aria-label="ERP belge aktarımı" max={Math.max(1,intake.total)} value={intake.processed}/>}
-   {intake&&intake.queryId===job?.id&&<small>{intake.registered} yeni · {intake.existing} mevcut · {intake.failed} kontrol · {intake.pdfPending} PDF bekliyor</small>}
+   {intake&&!tracked&&intake.queryId===job?.id&&<small>{intake.registered} yeni · {intake.existing} mevcut · {intake.failed} kontrol · {intake.pdfPending} PDF bekliyor</small>}
    {intake?.autoPaused&&<small>Otomatik aktarım duraklatıldı. Ortak hata: {intake.haltReason||intake.error||"İnceleme gerekli"}</small>}
    {intake?.failed>0&&<details><summary>Hata nedenleri</summary>{intakeFailures.length?intakeFailures.map(([code,n])=><small key={code}>{n} belge · {code} · {intakeFailureLabels[code]||"Teknik inceleme gerekli."}</small>):<small>Hata nedenleri okunamadı.</small>}</details>}
-   {intake?.id&&<p>ERP aktarım makbuzu · {intake.id}</p>}
+   {intake?.id&&!tracked&&<p>ERP aktarım makbuzu · {intake.id}</p>}
    {intake?.canContinueTail&&<button type="button" disabled={disabled||!loaded||active||busy} onClick={()=>void continueTail()}>Yalnız denenmemiş belgelere devam et ({intake.remaining})</button>}
    {differenceControl}{error&&<small role="alert">{error}</small>}{pollError&&<small role="alert">{pollError}</small>}
   </div>
@@ -405,7 +459,7 @@ function OfficeWorkspace({slug,openModule,quick=false,disabled=false,onVerifiedR
   <div className="io-daily-actions"><button type="button" className="io-primary" disabled={nextAction.disabled===true} onClick={nextAction.run}>{nextAction.label}</button><button type="button" disabled={!loaded||locked||!selected.length||Boolean(rangeError)} onClick={()=>start("query")}>Yalnız Sorgula (Aktarım Yok)</button><button type="button" disabled={!loaded||locked||disabled||Boolean(rangeError)||!selected.includes("INVOICE_IN")} onClick={()=>start("canary-invoice")}>Tek Fatura ile Test</button><button type="button" disabled={!loaded||locked||disabled||Boolean(rangeError)||!selected.includes("DISPATCH_IN")} onClick={()=>start("canary-dispatch")}>Tek İrsaliye ile Test</button><button type="button" aria-expanded={technicalOpen} onClick={()=>setTechnicalOpen(v=>!v)}> {technicalOpen?"Ayrıntıları gizle":"Aktarım ayrıntıları"} </button></div>
   <div className="io-daily-status" role="status" aria-live="polite"><strong>{dailyStatus}</strong>
    {running(intake)&&<><progress aria-label="ERP belge aktarımı" max={Math.max(1,intake.total)} value={intake.processed}/><span>{intake.processed} / {intake.total} belge</span></>}
-   {intake&&!priorIntake&&<OfficeIntakeReceipt intake={intake}/> }{intake&&<OfficeXmlReviewReceipt intake={intake}/>}
+   {intake&&!priorIntake&&!tracked?.intake&&<OfficeIntakeReceipt intake={intake}/> }{intake&&<OfficeXmlReviewReceipt intake={intake}/>}
    {running(archive)&&<><progress aria-label="Belge aktarım ilerlemesi" max={Math.max(1,archive.total)} value={archive.processed}/><span>{archive.processed} / {archive.total} belge</span></>}
    {running(job)&&<span>{job.counts.filter(c=>c.complete).length} / {job.counts.length} belge türü tamamlandı · {job.counts.reduce((n,c)=>n+c.read,0)} belge okundu</span>}
    {intake&&<small>Son ERP aktarımı: {intake.from} – {intake.to} · {intake.processed} / {intake.total} · {showTime(intake.updatedAt)}</small>}
