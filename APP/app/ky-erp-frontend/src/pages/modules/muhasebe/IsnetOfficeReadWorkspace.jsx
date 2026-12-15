@@ -1,4 +1,5 @@
-import {useEffect,useRef,useState} from "react";
+import {useEffect,useRef,useState,useId} from "react";
+import {createPortal} from "react-dom";
 import {apiFetch,apiGet,apiPost,apiPut} from "../../../utils/api";
 import {recoveryRequestFor,submitRecoveryIntent} from "../../../utils/isnetRecoveryRequest.js";
 import "./isnetOfficeReadWorkspace.css";
@@ -78,6 +79,16 @@ const states={QUEUED:"Sırada",RUNNING:"Devam ediyor",COMPLETE:"Tamamlandı",REV
 const stageNames={XML_ARCHIVE_INDEX:"XML Drive yazma / hash / indeks",PDF_ARCHIVE_INDEX:"PDF Drive yazma / hash / indeks",VALIDATE_SOURCE:"İşNet orijinal doğrulaması",PDF_SOURCE:"İşNet PDF kaynağı"};
 const running=j=>["QUEUED","RUNNING"].includes(j?.state);
 const unwrap=(slug,r)=>{const v=r?.ok===true?r.data:r;if(!v||v.mainCompanySlug!==slug||!("job" in v))throw Error("Firma sorgu sonucu doğrulanamadı.");return v.job};
+function IntakeApprovalDialog({approval,onCancel,onConfirm}){
+ const dialog=useRef(null),cancel=useRef(null),titleId=useId(),descriptionId=useId();
+ useEffect(()=>{const el=dialog.current,previous=document.activeElement;if(!el)return;el.showModal();cancel.current?.focus();return()=>{if(el.open)el.close();if(previous?.isConnected)previous.focus()}},[]);
+ return createPortal(<dialog ref={dialog} className="io-intake-confirm" aria-labelledby={titleId} aria-describedby={descriptionId} onCancel={e=>{e.preventDefault();onCancel()}}>
+ <h3 id={titleId}>ERP belge alımını onayla</h3><p id={descriptionId}>Yalnız aşağıdaki adayların XML/PDF doğrulaması başlatılır. Çelişkiler incelemede kalır. Drive yazımı, muhasebe onayı ve resmî gönderim yok.</p>
+ <dl><dt>Firma</dt><dd>{approval.slug}</dd><dt>Dönem</dt><dd>{approval.from} – {approval.to}</dd><dt>Aday sayısı</dt><dd>{approval.entries.length}</dd></dl>
+ <div className="io-intake-confirm-list" tabIndex={0} aria-label="Onay kapsamındaki ETTN listesi"><ul>{approval.entries.map(r=><li key={r.source+":"+r.ettn}><strong>{sources.find(x=>x[0]===r.source)?.[1]||r.source}</strong><br/>{r.ettn}</li>)}</ul></div>
+ <footer><button ref={cancel} type="button" onClick={onCancel}>Vazgeç</button><button type="button" className="io-primary" onClick={onConfirm}>Onayla ve ERP alımını başlat</button></footer>
+ </dialog>,document.body);
+}
 export default function IsnetOfficeReadWorkspace(props){return <OfficeWorkspace key={props.slug} {...props}/>;}
 function OfficeWorkspace({slug,openModule,quick=false,disabled=false,onVerifiedReceipt}){
  const [from,setFrom]=useState(weekStart),[to,setTo]=useState(day),[selected,setSelected]=useState(()=>sources.map(x=>x[0])),[job,setJob]=useState(null),[intake,setIntake]=useState(null),[archive,setArchive]=useState(null),[error,setError]=useState(""),[busy,setBusy]=useState(false),[loaded,setLoaded]=useState(false),[pollError,setPollError]=useState("");
@@ -327,18 +338,33 @@ function OfficeWorkspace({slug,openModule,quick=false,disabled=false,onVerifiedR
   }catch{if(token?.live){setLoaded(false);setError("Devam durumu doğrulanamadı. Makbuzu yenileyin.")}}
   finally{started.current=false;if(token?.live)setBusy(false)}
  }
- async function approveDifference(selection){
-  if(!reportMatches||!difference?.fresh||difference.jobId!==job?.id||job.autoArchive||!difference.counts.candidates||busy||active||started.current)return;
-  if(selection&&!difference.rows.some(r=>r.candidate&&r.source===selection.source&&r.ettn===selection.ettn))return;
-  const description=selection?"Yalnız "+selection.ettn+" ETTN":"Bu fark dökümündeki "+difference.counts.candidates+" aday";
-  if(!window.confirm(description+" · "+difference.from+" – "+difference.to+" · doğrulanmış XML/PDF alımı başlasın mı? Çelişkiler incelemede kalır. Drive yazımı, muhasebe onayı ve resmî gönderim yok."))return;
-  const epoch=differenceEpoch.current;started.current=true;version.current++;setBusy(true);setDifferenceError("");
-  try{const response=await apiPost("/isnet/office/read-job",{mainCompanySlug:slug,action:selection?"APPROVE_SINGLE_DIFFERENCE":"APPROVE_DIFFERENCE",jobId:job.id,fingerprint:difference.fingerprint,confirm:true,...(selection?{selection:{source:selection.source,ettn:selection.ettn}}:{})},{timeoutMs:15000});if(epoch===differenceEpoch.current){setJob(unwrap(slug,response));setDifference(null)}}
-  catch(e){if(epoch===differenceEpoch.current){setDifferenceError(e.message||"Aktarım onayı doğrulanamadı. İş durumu yeniden okunmalı.");setDifference(null);setLoaded(false)}}
-  finally{started.current=false;if(epoch===differenceEpoch.current)setBusy(false)}
+ const [intakeApproval,setIntakeApproval]=useState(null),intakeApprovalRef=useRef(null);
+ function closeIntakeApproval(){intakeApprovalRef.current=null;setIntakeApproval(null)}
+ function approvalCurrent(a){
+  return Boolean(a&&!disabled&&loaded&&!busy&&!active&&!started.current&&!scopeLock.current&&reportMatches&&difference?.fresh&&difference.jobId===job?.id&&!job?.autoArchive&&
+   a.slug===slug&&a.filterKey===filterKey&&a.jobId===job.id&&a.fingerprint===difference.fingerprint&&a.epoch===differenceEpoch.current&&
+   a.from===difference.from&&a.to===difference.to&&Date.now()-job.updatedAt<=30*60*1000);
  }
+ function approveDifference(selection){
+  if(intakeApprovalRef.current||disabled||!loaded||!reportMatches||!difference?.fresh||difference.jobId!==job?.id||job.autoArchive||!difference.counts.candidates||busy||active||started.current||scopeLock.current)return;
+  const candidates=difference.rows.filter(r=>r.candidate);
+  const entries=selection?candidates.filter(r=>r.source===selection.source&&r.ettn===selection.ettn&&r.state==="MISSING"):candidates;
+  if(candidates.length!==difference.counts.candidates||!entries.length||entries.length>500||(selection&&entries.length!==1)||new Set(entries.map(r=>r.ettn)).size!==entries.length||!difference.fingerprint)return;
+  const a={slug,filterKey,jobId:job.id,fingerprint:difference.fingerprint,epoch:differenceEpoch.current,from:difference.from,to:difference.to,entries:entries.map(r=>({source:r.source,ettn:r.ettn})),selection:selection?{source:selection.source,ettn:selection.ettn}:undefined};
+  intakeApprovalRef.current=a;setIntakeApproval(a);
+ }
+ async function confirmIntakeApproval(){
+  const a=intakeApprovalRef.current;if(!a)return;
+  if(!approvalCurrent(a)){closeIntakeApproval();setDifferenceError("Onay kapsamı değişti veya süresi doldu. Fark dökümünü yeniden okuyun.");return}
+  // Consume synchronously, before any await: double click cannot send a second request.
+  started.current=true;closeIntakeApproval();const epoch=a.epoch;version.current++;setBusy(true);setDifferenceError("");
+  try{const response=await apiPost("/isnet/office/read-job",{mainCompanySlug:a.slug,action:a.selection?"APPROVE_SINGLE_DIFFERENCE":"APPROVE_DIFFERENCE",jobId:a.jobId,fingerprint:a.fingerprint,confirm:true,...(a.selection?{selection:a.selection}:{})},{timeoutMs:15000});if(epoch===differenceEpoch.current){const accepted=unwrap(a.slug,response);if(!accepted||accepted.id!==a.jobId||accepted.autoArchive!==true||accepted.directIntake!==true)throw Error("Aktarım onayı geri okunamadı.");setJob(accepted);setDifference(null)}}
+  catch(e){if(epoch===differenceEpoch.current){setDifferenceError(e.message||"Aktarım onayı doğrulanamadı. İş durumu yeniden okunmalı.");setDifference(null);setLoaded(false)}}
+  finally{started.current=false;if(scopeLife.current?.live)setBusy(false)}
+ }
+ const intakeApprovalDialog=intakeApproval&&<IntakeApprovalDialog approval={intakeApproval} onCancel={closeIntakeApproval} onConfirm={()=>void confirmIntakeApproval()}/>;
  const nextAction=busy||active||differenceBusy?{label:"İşlem devam ediyor",disabled:true}:!loaded?{label:"Belge bağlantısı okunuyor",disabled:true}:intake?.autoPaused?{label:"Tek Fatura ile Test",run:()=>start("canary-invoice"),disabled:invalid}:reportMatches?difference?.jobId===job.id&&difference?.fresh?job.autoArchive?{label:"Yeni fark sorgusu",run:()=>start("query"),disabled:invalid}:{label:difference.counts.candidates?"Doğrulanacak eksikleri ERP'ye al":"Fark dökümü hazır",run:()=>approveDifference(),disabled:!difference.counts.candidates||invalid}:{label:"Eşitleme farkını göster",run:openDifference,disabled:invalid}:{label:"Belgeleri eşitle · önce sorgula",run:()=>start("query"),disabled:invalid};
- const differenceControl=<section className="io-alert"><button type="button" disabled={differenceBusy||busy||active||job?.state!=="COMPLETE"} onClick={()=>void openDifference()}>Salt okunur eşitleme farkı</button>{differenceError&&<small role="alert">{differenceError}</small>}{difference&&<details open><summary>{difference.from} – {difference.to} · Eşleşen {difference.counts.matched} · Eksik {difference.counts.missing} · Çelişkili {difference.counts.conflict} · Alım adayı {difference.counts.candidates} · İnceleme {difference.counts.quarantined} · Yalnız ERP {difference.counts.erpOnly}</summary><p>Mevcut yetkili sorgu manifesti. Sağlayıcının tekil tarihi ve orijinal dosya baytları bu listede doğrulanmaz. Eksik tarih tahmin edilmez.</p><div className="ebo-table-scroll"><table className="ebo-draft-table"><thead><tr><th>ETTN</th><th>Yön / tür</th><th>ERP tarihi</th><th>Durum</th><th>XML/PDF indeks</th><th>İşlem</th></tr></thead><tbody>{difference.rows.map((r,i)=><tr key={r.source+":"+r.ettn+":"+i}><td>{r.ettn}</td><td>{r.direction} / {r.kind}</td><td>{r.erpDate||"Doğrulanmadı"}</td><td>{r.state}{r.quarantined?" · XML inceleme":r.candidate?" · Alım adayı":""}</td><td>{r.xml} / {r.pdf}</td><td>{r.candidate&&r.state==="MISSING"&&<button type="button" disabled={!reportMatches||!difference.fresh||job?.autoArchive||busy||active||disabled} onClick={()=>void approveDifference({source:r.source,ettn:r.ettn})}>Yalnız bu ETTN</button>}</td></tr>)}</tbody></table></div>{difference.erpOnly?.length>0&&<details><summary>Yalnız ERP (aktarılmaz veya silinmez)</summary>{difference.erpOnly.map((r,i)=><p key={r.source+":"+r.ettn+":"+i}>{r.ettn||"ETTN doğrulanmadı"} · {r.direction} / {r.kind} · {r.erpDate} · {r.xml} / {r.pdf}</p>)}</details>}</details>}{intake?.heldXmlReviews?.length>0&&<details><summary>Önceki XML incelemeleri</summary>{intake.heldXmlReviews.map((r,i)=><p key={r.ettn+":"+i}>{r.source} · {r.ettn} · {r.reasons.join(", ")||r.code}</p>)}</details>}{intake?.documentReviews?.length>0&&<details><summary>Belge bazlı inceleme</summary>{intake.documentReviews.map((r,i)=><p key={r.ettn+":"+i}>{r.source} · {r.ettn} · {r.code} · {r.reasons.join(", ")||"Alt neden kaydedilmedi"}</p>)}</details>}</section>;
+ const differenceControl=<section className="io-alert">{intakeApprovalDialog}<button type="button" disabled={differenceBusy||busy||active||job?.state!=="COMPLETE"} onClick={()=>void openDifference()}>Salt okunur eşitleme farkı</button>{differenceError&&<small role="alert">{differenceError}</small>}{difference&&<details open><summary>{difference.from} – {difference.to} · Eşleşen {difference.counts.matched} · Eksik {difference.counts.missing} · Çelişkili {difference.counts.conflict} · Alım adayı {difference.counts.candidates} · İnceleme {difference.counts.quarantined} · Yalnız ERP {difference.counts.erpOnly}</summary><p>Mevcut yetkili sorgu manifesti. Sağlayıcının tekil tarihi ve orijinal dosya baytları bu listede doğrulanmaz. Eksik tarih tahmin edilmez.</p><div className="ebo-table-scroll"><table className="ebo-draft-table"><thead><tr><th>ETTN</th><th>Yön / tür</th><th>ERP tarihi</th><th>Durum</th><th>XML/PDF indeks</th><th>İşlem</th></tr></thead><tbody>{difference.rows.map((r,i)=><tr key={r.source+":"+r.ettn+":"+i}><td>{r.ettn}</td><td>{r.direction} / {r.kind}</td><td>{r.erpDate||"Doğrulanmadı"}</td><td>{r.state}{r.quarantined?" · XML inceleme":r.candidate?" · Alım adayı":""}</td><td>{r.xml} / {r.pdf}</td><td>{r.candidate&&r.state==="MISSING"&&<button type="button" disabled={!reportMatches||!difference.fresh||job?.autoArchive||busy||active||disabled} onClick={()=>void approveDifference({source:r.source,ettn:r.ettn})}>Yalnız bu ETTN</button>}</td></tr>)}</tbody></table></div>{difference.erpOnly?.length>0&&<details><summary>Yalnız ERP (aktarılmaz veya silinmez)</summary>{difference.erpOnly.map((r,i)=><p key={r.source+":"+r.ettn+":"+i}>{r.ettn||"ETTN doğrulanmadı"} · {r.direction} / {r.kind} · {r.erpDate} · {r.xml} / {r.pdf}</p>)}</details>}</details>}{intake?.heldXmlReviews?.length>0&&<details><summary>Önceki XML incelemeleri</summary>{intake.heldXmlReviews.map((r,i)=><p key={r.ettn+":"+i}>{r.source} · {r.ettn} · {r.reasons.join(", ")||r.code}</p>)}</details>}{intake?.documentReviews?.length>0&&<details><summary>Belge bazlı inceleme</summary>{intake.documentReviews.map((r,i)=><p key={r.ettn+":"+i}>{r.source} · {r.ettn} · {r.code} · {r.reasons.join(", ")||"Alt neden kaydedilmedi"}</p>)}</details>}</section>;
 
  const intakeFailures=Object.entries(intake?.failureCodes||{}).filter(([code,n])=>/^[A-Z][A-Z0-9_]{1,79}$/.test(code)&&Number.isSafeInteger(n)&&n>0).sort((a,b)=>b[1]-a[1]);
  const allFailed=Boolean(intake?.state==="REVIEW_REQUIRED"&&intake.total>0&&intake.failed===intake.total&&intake.registered===0&&intake.existing===0);

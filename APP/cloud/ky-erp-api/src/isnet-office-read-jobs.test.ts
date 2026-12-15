@@ -1,3 +1,5 @@
+import {accountingAccess,accountingTenantReadAllowed,accountingTenantCandidates} from "./accounting-access-policy.ts";
+import {readFileSync} from "node:fs";
 import test from "node:test";import assert from "node:assert/strict";import {DatabaseSync} from "node:sqlite";
 import {canResumeNewPeriod,queueOfficeReadJob,getOfficeReadJob,officeReadTick,validateOfficeReadRange,selectOfficeIntakeCandidates,getOfficeReadDifference,authorizeOfficeReadIntake,completedOfficeReadManifest,getOfficeAutoArchiveCandidate,settleOfficeAutoArchive,getOfficeAutomation,saveOfficeAutomation,maybeQueueOfficeScheduledRead,officeAutomationRange,resumePartialOfficeRead,officeAutomationWeekday,OFFICE_AUTOMATION_POLICY} from "./isnet-office-read-jobs.ts";
 import {getOfficeIntakeJob,queueOfficeIntakeJob,officeIntakeTick,acceptOfficeIntakeDocument,maybeQueueOfficeDirectIntake} from "./isnet-office-intake-jobs.ts";
@@ -435,4 +437,22 @@ test("clock simulation keeps the minimum gap after rate-limited retry, preserves
  assert.equal(next.counts[0]?.source,"DISPATCH_IN");assert.equal((await getOfficeReadJob(db,"firm-a",t,{jobId:j.id}))?.counts[0]?.matched,1);
  assert.equal(sql.prepare("SELECT COUNT(*) n FROM accounting_documents").get()?.n,1);
  console.log("RATE_LIMIT_RETRY_PROOF",JSON.stringify({source:"INVOICE_IN",httpStatus:429,retryWaitSeconds:10,oldReportIgnored:true,afterCompletionGapSeconds:240,nextSource:"DISPATCH_IN",duplicateCandidates:0,providerLimitVerified:false}));
+});
+
+test("operator bulk approval retains route tenant and write permission plus explicit confirmation gates",()=>{
+ const route=readFileSync(new URL("./isnet-office-routes.ts",import.meta.url),"utf8");
+ const post=route.slice(route.indexOf('app.post("/api/isnet/office/read-job"'),route.indexOf('app.get("/api/isnet/office/status"'));
+ assert.match(post,/!user\|\|!accountingTenantReadAllowed\(user,candidates\[0\]!\)\|\|!accountingAccess\(user,"POST",c.req.path\)/);
+ const approve=post.slice(post.indexOf('if(body?.action==="APPROVE_DIFFERENCE"'));
+ assert.match(approve,/!accountingAccess\(user,"POST","\/api\/isnet\/office\/archive-job"\)\|\|body.confirm!==true/);
+ assert.match(approve,/authorizeOfficeReadIntake\(c.env.DB,tenant,body.jobId,body.fingerprint/);
+});
+
+test("real accounting policy denies read-only users, cross-tenant approval and mixed tenant inputs",()=>{
+ const readOnly={role:"ACCOUNTING",mainCompanySlug:"firm-a",permissions:[{moduleKey:"MUHASEBE",canView:true,canCreate:false}]};
+ const writer={...readOnly,permissions:[{moduleKey:"MUHASEBE",canView:true,canCreate:true}]};
+ assert.equal(accountingAccess(readOnly,"GET","/api/isnet/office/read-job"),true);
+ for(const path of ["/api/isnet/office/read-job","/api/isnet/office/archive-job"]){assert.equal(accountingAccess(readOnly,"POST",path),false);assert.equal(accountingAccess(writer,"POST",path),true)}
+ assert.equal(accountingTenantReadAllowed(writer,"firm-a"),true);assert.equal(accountingTenantReadAllowed(writer,"firm-b"),false);
+ assert.equal(accountingTenantCandidates("firm-a","firm-b",{mainCompanySlug:"firm-a"}).length,2);
 });
