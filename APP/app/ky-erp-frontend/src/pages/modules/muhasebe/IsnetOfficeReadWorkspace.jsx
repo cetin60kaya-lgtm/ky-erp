@@ -95,7 +95,7 @@ function OfficeWorkspace({slug,openModule,quick=false,disabled=false,onVerifiedR
  const readSelection=useRef(null);
  const trackingKey="kyerp:isnet:manual:"+slug;
  const [tracked,setTracked]=useState(null),trackRef=useRef(null),trackDismissed=useRef(false);
- const updateTrack=(v)=>{trackRef.current=v;setTracked(v);try{if(v?.queryId&&["SENDING","UNKNOWN","WAITING","QUEUED","RUNNING"].includes(v.phase))sessionStorage.setItem(trackingKey,v.queryId);else sessionStorage.removeItem(trackingKey)}catch{}};
+ const updateTrack=(v)=>{trackRef.current=v;setTracked(v);try{if(v?.queryId&&["SENDING","UNKNOWN","WAITING","QUEUED","RUNNING"].includes(v.phase))sessionStorage.setItem(trackingKey,v.queryId);else sessionStorage.removeItem(trackingKey)}catch{/* Browser storage may be unavailable; server readback remains authoritative. */}};
  const trackingBusy=["SENDING","UNKNOWN","WAITING","QUEUED","RUNNING"].includes(tracked?.phase);
 
  const sourceKey=(quick?sources.map(x=>x[0]):selected).slice().sort().join(","),queryFrom=quick?weekStart():from,queryTo=quick?day():to,filterKey=[slug,queryFrom,queryTo,sourceKey].join("|");
@@ -108,7 +108,7 @@ function OfficeWorkspace({slug,openModule,quick=false,disabled=false,onVerifiedR
   const refresh=async()=>{
    if(!alive||loading||started.current||trackDismissed.current||document.visibilityState==="hidden")return;
    let id=trackRef.current?.queryId;
-   if(!id){try{id=sessionStorage.getItem(trackingKey)||undefined}catch{}}
+   if(!id){try{id=sessionStorage.getItem(trackingKey)||undefined}catch{/* Browser storage may be unavailable; server readback remains authoritative. */}}
    if(trackRef.current?.phase==="LOCAL_REJECT"||!id&&initialReadDone||["COMPLETE","EXPIRED","NOTHING","REVIEW"].includes(trackRef.current?.phase))return;
    loading=true;const initial=trackRef.current;
    try{
