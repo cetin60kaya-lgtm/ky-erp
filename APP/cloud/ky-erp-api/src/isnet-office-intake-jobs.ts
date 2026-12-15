@@ -47,12 +47,20 @@ export async function continueIntakeTail(db:DB,tenant:string,id:unknown,cursor:u
 }
 function view(j:Job|null,now=Date.now()){return j?{canContinueTail:partialTailReady(j,now),id:j.id,queryId:j.queryId,from:j.from,to:j.to,state:["QUEUED","RUNNING"].includes(j.state)&&j.expiresAt<=now?"EXPIRED":j.state,total:j.entries.length,canary:j.canary===true,strictOriginalPair:j.strictOriginalPair===true,strictPairReceipt:j.strictPairReceipt||null,manifestTotal:j.manifestTotal??j.entries.length,processed:j.cursor,remaining:j.entries.length-j.cursor,haltReason:j.haltReason||null,autoPaused:officeIntakeAutoPaused(j),claimPending:!!j.claim,preflightVerified:j.registered+j.existing>0,registered:j.registered,existing:j.existing,pdf:j.pdf,pdfPending:j.pdfPending,pdfMatched:j.pdfMatched??0,pdfReadbackOnly:j.pdfReadbackOnly??0,pdfPendingCodes:j.pdfPendingCodes||{},failed:j.failed,error:j.error||null,failureCodes:j.failureCodes,documentReviews:j.documentReviews||[],heldXmlReviews:j.heldXmlReviews||[],updatedAt:j.updatedAt}:null}
 async function stored(db:DB,tenant:string):Promise<Saved|null>{const row=await db.prepare("SELECT data FROM json_store WHERE id=? AND scope=? AND main_company_slug=?").bind(key(tenant),SCOPE,tenant).first<{data:string}>();return row?{raw:row.data,job:JSON.parse(row.data) as Job}:null}
-export async function getOfficeIntakeJob(db:DB,tenant:string,now=Date.now()){return view((await stored(db,tenant))?.job||null,now)}
+const receiptScope="ISNET_OFFICE_INTAKE_RECEIPT_V1",receiptKey=(tenant:string,queryId:string)=>receiptScope+":"+encodeURIComponent(tenant)+":"+queryId;
+export async function getOfficeIntakeJob(db:DB,tenant:string,now=Date.now(),queryId?:string){
+ const current=(await stored(db,tenant))?.job;
+ if(!queryId||current?.queryId===queryId)return view(current||null,now);
+ if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(queryId))throw Error("READ_SELECTION_INVALID");
+ const row=await db.prepare("SELECT data FROM json_store WHERE id=? AND scope=? AND main_company_slug=?").bind(receiptKey(tenant,queryId),receiptScope,tenant).first<{data:string}>();
+ const prior=row?JSON.parse(row.data) as Job:null;
+ return view(prior?.queryId===queryId?prior:null,now);
+}
 export async function isOfficeIntakeTask(db:DB,tenant:string,jobId:unknown){return typeof jobId==="string"&&(await stored(db,tenant))?.job.id===jobId}
 async function save(db:DB,lease:OfficeFence,s:Saved,now:number){const g=officeFenceCondition(lease,lease.tenant,now);s.job.updatedAt=now;const x=await db.prepare("UPDATE json_store SET data=?,updated_at=? WHERE id=? AND scope=? AND main_company_slug=? AND data=?"+g.sql).bind(JSON.stringify(s.job),new Date(now).toISOString(),key(lease.tenant),SCOPE,lease.tenant,s.raw,...g.args).run();return Number(x.meta.changes)===1}
 export async function queueOfficeIntakeJob(db:DB,lease:OfficeFence,queryId:string,now=Date.now(),canary=false){
  const m=await completedOfficeReadManifest(db,lease.tenant,queryId,now);
- const previous=(await stored(db,lease.tenant))?.job,held=new Map<string,{source:Source;ettn:string;code:string;reasons:string[]}>();
+ const previousSaved=await stored(db,lease.tenant),previous=previousSaved?.job,held=new Map<string,{source:Source;ettn:string;code:string;reasons:string[]}>();
  if(m.strictOriginalPair&&previous?.state==="REVIEW_REQUIRED"&&previous.haltReason==="INTAKE_PARTIAL_REVIEW"&&previous.cursor<previous.entries.length)throw Error("INTAKE_JOB_ALREADY_RUNNING");
  for(const r of [...(previous?.heldXmlReviews||[]),...(previous?.documentReviews||[])])if(isOfficeXmlReviewCode(r.code))held.set(r.ettn.toLowerCase(),r);
  m.entries=m.entries.filter(e=>!held.has(e.ettn.toLowerCase()));
@@ -61,7 +69,12 @@ export async function queueOfficeIntakeJob(db:DB,lease:OfficeFence,queryId:strin
  if(canary&&m.entries.some(e=>!["INVOICE_IN","DISPATCH_IN"].includes(e.source)))throw Error("INTAKE_CANARY_INVALID");
  const j:Job={id:crypto.randomUUID(),queryId,...m,...(canary?{entries:m.entries.slice(0,1),canary:true,manifestTotal:m.entries.length}:{}),cursor:0,state:"QUEUED",expiresAt:now+TTL,updatedAt:now,registered:0,existing:0,pdf:0,pdfPending:0,failed:0,failureCodes:{},heldXmlReviews:[...held.values()]};
  const id=key(lease.tenant),ts=new Date(now).toISOString(),g=officeFenceCondition(lease,lease.tenant,now);
- const x=await db.prepare("INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) SELECT ?,?,?,?,?,?,? WHERE 1=1"+g.sql+" ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE scope=excluded.scope AND main_company_slug=excluded.main_company_slug AND json_extract(data,'$.queryId')<>json_extract(excluded.data,'$.queryId') AND json_extract(data,'$.claim.id') IS NULL AND (json_extract(data,'$.state') NOT IN ('QUEUED','RUNNING') OR json_extract(data,'$.expiresAt')<=?)"+(m.strictOriginalPair?" AND NOT (json_extract(data,'$.state')='REVIEW_REQUIRED' AND COALESCE(json_extract(data,'$.haltReason'),'')='INTAKE_PARTIAL_REVIEW' AND json_extract(data,'$.cursor')<json_array_length(json_extract(data,'$.entries')))":"")).bind(id,SCOPE,lease.tenant,id,JSON.stringify(j),ts,ts,...g.args,now).run();
+ if(previousSaved&&previous&&previous.queryId!==queryId&&!previous.claim&&!active(previous,now)){
+  const oldId=receiptKey(lease.tenant,previous.queryId);
+  const kept=await db.prepare("INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM json_store WHERE id=? AND scope=? AND main_company_slug=? AND data=?)"+g.sql+" ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE scope=excluded.scope AND main_company_slug=excluded.main_company_slug").bind(oldId,receiptScope,lease.tenant,oldId,previousSaved.raw,ts,ts,id,SCOPE,lease.tenant,previousSaved.raw,...g.args).run();
+  if(Number(kept.meta.changes)!==1)throw Error("INTAKE_JOB_ALREADY_RUNNING");
+ }
+ const x=await db.prepare("INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) SELECT ?,?,?,?,?,?,? WHERE 1=1"+g.sql+" ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE scope=excluded.scope AND main_company_slug=excluded.main_company_slug AND json_extract(data,'$.queryId')<>json_extract(excluded.data,'$.queryId') AND data=? AND json_extract(data,'$.claim.id') IS NULL AND (json_extract(data,'$.state') NOT IN ('QUEUED','RUNNING') OR json_extract(data,'$.expiresAt')<=?)"+(m.strictOriginalPair?" AND NOT (json_extract(data,'$.state')='REVIEW_REQUIRED' AND COALESCE(json_extract(data,'$.haltReason'),'')='INTAKE_PARTIAL_REVIEW' AND json_extract(data,'$.cursor')<json_array_length(json_extract(data,'$.entries')))":"")).bind(id,SCOPE,lease.tenant,id,JSON.stringify(j),ts,ts,...g.args,previousSaved?.raw??"",now).run();
  if(Number(x.meta.changes)!==1)throw Error("INTAKE_JOB_ALREADY_RUNNING");
  return view(j,now);
 }

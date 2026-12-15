@@ -8,7 +8,7 @@ import {build} from "esbuild";
 import {root,tenant,date,ettn,xml,pdf,fixture} from "./isnet-preaccept-fixture.ts";
 import {officePairSha} from "../src/isnet-office-strict-pair.ts";
 import {authorizeOfficeDevice,heartbeatOfficeDevice,officeRegistry} from "../src/isnet-office-coordinator.ts";
-import {queueOfficeReadJob,officeReadTick,getOfficeReadJob,getOfficeReadDifference,authorizeOfficeReadIntake,officeReadSelection,getOfficeAutomation} from "../src/isnet-office-read-jobs.ts";
+import {queueOfficeReadJob,officeReadTick,getOfficeReadJob,getOfficeManualApproval,getOfficeReadDifference,authorizeOfficeReadIntake,officeReadSelection,getOfficeAutomation} from "../src/isnet-office-read-jobs.ts";
 import {maybeQueueOfficeDirectIntake,officeIntakeTick,acceptOfficeIntakeDocument,getOfficeIntakeJob} from "../src/isnet-office-intake-jobs.ts";
 import {validateOfficeArchiveXml} from "../src/isnet-office-archive-identity.ts";
 import {stepScopeProof,getScopeProofView} from "../src/isnet-archive-scope.ts";
@@ -31,7 +31,27 @@ const newPath=folder+"/"+name+".pdf",oldPath=folder+"/"+name+"-old.pdf";
 const files=new Map<string,any>(),bytes=new Map<string,ArrayBuffer>();
 const folderFile={id:"qa-dir",name:"Gelen e-Fatura",mimeType:"application/vnd.google-apps.folder",parents:["qa-root"]};
 const drive={config,resolve:async()=>({chain:[{id:"qa-m",name:"MUHASEBE",parentId:"qa-base"},{id:"qa-root",name:"e-Belgeler",parentId:"qa-m"}],token:"token"}),children:async(id:string)=>({files:id==="qa-root"?[folderFile]:[...files.values()]}),changes:async()=>({changes:[],newStartPageToken:"next"}),file:async(id:string)=>files.get(id),bytes:async(id:string)=>bytes.get(id)!};
-const bulk=process.argv.includes("--bulk"),confirmation=process.argv.includes("--confirm");const secondEttn="abcdef12-abcd-4abc-8def-abcdef123457";let approvalPosts=0,nativeDialogs=0,staleRejected=0;let repeatCode="",seeded=false,lastDiff:any=null;const httpErrors:string[]=[];
+const bulk=process.argv.includes("--bulk"),tracking=process.argv.includes("--track"),confirmation=process.argv.includes("--confirm")||tracking;const secondEttn="abcdef12-abcd-4abc-8def-abcdef123457";let approvalPosts=0,nativeDialogs=0,staleRejected=0;let repeatCode="",seeded=false,lastDiff:any=null;const httpErrors:string[]=[];let pollFault=false,approvedQueryId="",oldRows:any[]=[];
+ const trackingDate="2026-12-14",trackingTo="2026-12-15";
+ const dispatchIds=Array.from({length:7},(_,i)=>"abcdef12-abcd-4abc-8def-abcdef1234"+String(70+i));
+ async function seedTrackedDispatches(){
+  for(let i=0;i<dispatchIds.length;i++){
+   const sourceXml=new TextEncoder().encode(new TextDecoder().decode(xml("QA existing "+i,"DespatchAdvice")).replace(ettn,dispatchIds[i]!).replace("QA12026000000001","QA2202600000000"+(i+1)).replace(date,trackingDate)).buffer;
+   const identity=validateOfficeArchiveXml(sourceXml,{source:"DISPATCH_IN",ettn:dispatchIds[i]},owner,trackingDate,trackingTo);
+   await ingest(f.c,tenant,{entry:{source:"DISPATCH_IN",ettn:dispatchIds[i]},identity,xml:sourceXml,pdf});
+  }
+  oldRows=f.sql.prepare("SELECT * FROM accounting_documents ORDER BY id").all();
+  assert.equal(oldRows.length,7);
+  const now=Date.now(),prior={id:crypto.randomUUID(),queryId:crypto.randomUUID(),from:trackingDate,to:trackingTo,taxHash:await officePairSha(owner),entries:dispatchIds.map(ettn=>({source:"DISPATCH_IN",ettn})),cursor:7,state:"COMPLETE",expiresAt:now+3600000,updatedAt:now,registered:7,existing:0,pdf:7,pdfPending:0,failed:0,failureCodes:{}};
+  f.sql.prepare("INSERT INTO json_store VALUES(?,?,?,?,?,?,?)").run("ISNET_OFFICE_INTAKE_V1:"+tenant,"ISNET_OFFICE_INTAKE_V1",tenant,"prior",JSON.stringify(prior),new Date(now).toISOString(),new Date(now).toISOString());
+ }
+ async function completeQuery(from:string,to:string,sources:string[],entries:Record<string,string[]>){
+  const l=await lease(),now=Date.now(),j=(await queueOfficeReadJob(db,tenant,{from,to,sources},now))!;
+  let t=await officeReadTick(db,l,null,now);
+  for(let i=0;t&&i<10;i++){const ids=entries[t.source]||[];t=await officeReadTick(db,l,t.source==="COMPANY"?{...t,ok:true,companyVerified:true}:{...t,ok:true,total:ids.length,ids},now);}
+  return getOfficeReadJob(db,tenant,now,{jobId:j.id});
+ }
+
 async function seedDrive(){
  if(seeded)return;seeded=true;const ts=new Date().toISOString();
  f.sql.exec("CREATE TABLE file_hub_cloud_connection_accounts(connection_id TEXT,main_company_slug TEXT,oauth_account_id TEXT)");
@@ -52,20 +72,21 @@ async function seedDrive(){
  }
 }
 async function intake(b:any){
- const now=Date.now(),l=await lease();await authorizeOfficeReadIntake(db,tenant,b.jobId,b.fingerprint,now,b.selection);
+ const now=Date.now(),l=await lease();
+ if(!b.approved)await authorizeOfficeReadIntake(db,tenant,b.jobId,b.fingerprint,now,b.selection);
  await maybeQueueOfficeDirectIntake(db,l,now);
  const expected=confirmation?[ettn,secondEttn]:[ettn],seen=new Set<string>();
  for(let i=0;i<expected.length;i++){
  const task=(await officeIntakeTick(db,l,now)).task!;assert.ok(expected.includes(task.ettn)&&!seen.has(task.ettn));seen.add(task.ettn);
- const second=task.ettn===secondEttn,sourceXml=second?new TextEncoder().encode(new TextDecoder().decode(original).replace(ettn,secondEttn).replace("QA12026000000001","QA12026000000002")).buffer:original,sourcePdf=second?new TextEncoder().encode("%PDF-1.4\nQA second original\n%%EOF\n").buffer:pdf;
- const identity=validateOfficeArchiveXml(sourceXml,{source:provider,ettn:task.ettn},owner,date,date);
- const pair={version:1,jobId:task.jobId,fence:task.fence,source:provider,ettn:task.ettn,date,documentNo:identity.no,taxHash:await officePairSha(owner),xmlSha256:await officePairSha(sourceXml),pdfSha256:await officePairSha(sourcePdf)};
- const form=()=>{const x=new FormData();for(const [k,v] of Object.entries({jobId:task.jobId,source:provider,ettn:task.ettn,fence:task.fence,result:"OK",pdfState:"AVAILABLE",originalPairProof:JSON.stringify(pair),qrPdfSha256:pair.pdfSha256,qrText:JSON.stringify({vkntckn:"2345678901",avkntckn:owner,no:identity.no,tarih:date,ettn:task.ettn})}))x.set(k,String(v));x.set("xml",new Blob([sourceXml],{type:"application/xml"}),"qa.xml");x.set("pdf",new Blob([sourcePdf],{type:"application/pdf"}),"qa.pdf");return x};
+ const second=task.ettn===secondEttn,rawXml=second?new TextEncoder().encode(new TextDecoder().decode(original).replace(ettn,secondEttn).replace("QA12026000000001","QA12026000000002")).buffer:original,sourceXml=tracking?new TextEncoder().encode(new TextDecoder().decode(rawXml).replace(date,trackingDate)).buffer:rawXml,sourcePdf=second?new TextEncoder().encode("%PDF-1.4\nQA second original\n%%EOF\n").buffer:pdf;
+ const identity=validateOfficeArchiveXml(sourceXml,{source:provider,ettn:task.ettn},owner,tracking?trackingDate:date,tracking?trackingTo:date);
+ const pair={version:1,jobId:task.jobId,fence:task.fence,source:provider,ettn:task.ettn,date:tracking?trackingDate:date,documentNo:identity.no,taxHash:await officePairSha(owner),xmlSha256:await officePairSha(sourceXml),pdfSha256:await officePairSha(sourcePdf)};
+ const form=()=>{const x=new FormData();for(const [k,v] of Object.entries({jobId:task.jobId,source:provider,ettn:task.ettn,fence:task.fence,result:"OK",pdfState:"AVAILABLE",originalPairProof:JSON.stringify(pair),qrPdfSha256:pair.pdfSha256,qrText:JSON.stringify({vkntckn:"2345678901",avkntckn:owner,no:identity.no,tarih:tracking?trackingDate:date,ettn:task.ettn})}))x.set(k,String(v));x.set("xml",new Blob([sourceXml],{type:"application/xml"}),"qa.xml");x.set("pdf",new Blob([sourcePdf],{type:"application/pdf"}),"qa.pdf");return x};
  const accept=(x:FormData)=>acceptOfficeIntakeDocument(db,l,x,input=>ingest(f.c,tenant,input),now);
  const result=await accept(form());if(i===expected.length-1)assert.equal(result?.state,"COMPLETE");
  await assert.rejects(accept(form()),e=>{repeatCode=String((e as Error).message);return repeatCode.includes("INTAKE_CLAIM_UNAVAILABLE")||repeatCode.includes("INTAKE_TASK_MISMATCH")});
  }
- assert.equal(f.count("accounting_documents"),expected.length);assert.equal(f.puts(),2*expected.length);if(!confirmation)await seedDrive();
+ assert.equal(f.count("accounting_documents"),expected.length+(tracking?7:0));assert.equal(f.puts(),2*expected.length+(tracking?14:0));if(!confirmation)await seedDrive();
  return getOfficeReadJob(db,tenant,Date.now(),{jobId:b.jobId});
 }
 async function stats(){return {documents:f.count("accounting_documents"),ledger:f.count("accounting_ledger_entries"),assets:f.count("file_hub_assets"),relations:f.count("file_hub_relations"),puts:f.puts(),docId:f.doc()?.id,ettn:f.doc()?.uuid,posted:f.doc()?.posted_at,xmlSha:f.asset("XML")?.sha256,pdfSha:f.asset("PDF")?.sha256,pdfPath:f.sql.prepare("SELECT relative_path FROM file_hub_locations WHERE id='qa-loc-PDF'").get()?.relative_path,receipt:await getOfficeIntakeJob(db,tenant),repairReceipts:await listScopeRepairReceipts(db,tenant),repeatCode,lastDiff:lastDiff?.counts}}
@@ -81,10 +102,15 @@ const api=async(req:any,res:any,next:any)=>{
  else if(path==="intake-job")data.job=await getOfficeIntakeJob(db,tenant);
  else if(path==="archive-job"&&req.method==="GET")data.job=null;
  else if(path==="archive-scope"){if(u.searchParams.get("repairReceipts")==="1"){data.groups=await listScopeRepairGroups(db,tenant);data.receipts=await listScopeRepairReceipts(db,tenant,u.searchParams.get("repairId")||undefined);}else data.scope=await getScopeProofView(db,tenant)}
- else if(path==="read-job"&&req.method==="GET"){const arg=Object.fromEntries(u.searchParams);const sel=officeReadSelection(arg);data.job=await getOfficeReadJob(db,tenant,Date.now(),sel);if(arg.difference==="1"){lastDiff=await getOfficeReadDifference(db,tenant,Date.now(),sel);data.difference=lastDiff}}
+ else if(path==="read-job"&&req.method==="GET"){
+ const arg=Object.fromEntries(u.searchParams);
+ if(arg.manualApproval==="1"){data.job=await getOfficeManualApproval(db,tenant,Date.now(),arg.jobId);data.intake=data.job?await getOfficeIntakeJob(db,tenant,Date.now(),data.job.id):null;}
+ else {if(tracking&&pollFault&&arg.difference!=="1")return send({ok:false,error:{code:"QA_POLL_UNAVAILABLE",message:"QA poll temporarily unavailable"}},503);
+ const sel=officeReadSelection(arg);data.job=await getOfficeReadJob(db,tenant,Date.now(),sel);if(arg.difference==="1"){lastDiff=await getOfficeReadDifference(db,tenant,Date.now(),sel);data.difference=lastDiff}}
+ }
  else if(path==="read-job"&&req.method==="POST"){
- if(b.action==="APPROVE_SINGLE_DIFFERENCE"||b.action==="APPROVE_DIFFERENCE"){approvalPosts++;assert.equal(b.confirm,true);data.job=await intake(b);}
- else {assert.equal(b.autoArchive||false,false);const l=await lease(),now=Date.now(),j=(await queueOfficeReadJob(db,tenant,{from:b.from,to:b.to,sources:b.sources},now))!;let t=await officeReadTick(db,l,null,now);for(let i=0;t&&i<10;i++)t=await officeReadTick(db,l,t.source==="COMPANY"?{...t,ok:true,companyVerified:true}:{...t,ok:true,total:t.source===provider?(confirmation?2:1):0,ids:t.source===provider?(confirmation?[ettn,secondEttn]:[ettn]):[]},now);data.job=await getOfficeReadJob(db,tenant,now,{jobId:j.id});assert.equal(data.job?.state,"COMPLETE")}
+ if(b.action==="APPROVE_SINGLE_DIFFERENCE"||b.action==="APPROVE_DIFFERENCE"){approvalPosts++;assert.equal(b.confirm,true);if(tracking){data.job=await authorizeOfficeReadIntake(db,tenant,b.jobId,b.fingerprint,Date.now(),b.selection);approvedQueryId=data.job.id;data.approvalHttpStatus=202;return send({ok:true,data},202);}else data.job=await intake(b);}
+ else {assert.equal(b.autoArchive||false,false);data.job=await completeQuery(b.from,b.to,b.sources,{[provider]:confirmation?[ettn,secondEttn]:[ettn],...(tracking?{DISPATCH_IN:dispatchIds}:{})});assert.equal(data.job?.state,"COMPLETE")}
  }
  else if(path==="archive-job"&&req.method==="POST"){
  if(b.action==="PREVIEW_SCOPE_INDEX")Object.assign(data,await repairScopeIndexStep(db,tenant,drive,{...b,previewOnly:true}));
@@ -99,6 +125,7 @@ process.env.VITE_API_URL="http://127.0.0.1:5193";
 const server=await createServer({root:frontend,configFile:false,plugins:[react(),{name:"qa-only",configureServer(s:any){s.middlewares.use(api)}}],server:{host:"127.0.0.1",port:5193,strictPort:true,hmr:false},define:{"import.meta.env.VITE_API_URL":JSON.stringify("http://127.0.0.1:5193")}});
 let chrome:any,ws:any;const sleep=(n:number)=>new Promise(r=>setTimeout(r,n));
 try{
+ if(tracking)await seedTrackedDispatches();
  await server.listen();
  chrome=spawn("C:/Program Files/Google/Chrome/Application/chrome.exe",["--headless=new","--remote-debugging-port=9233","--remote-debugging-address=127.0.0.1","--user-data-dir="+join(dir,"chrome"),"--disable-background-networking","--disable-sync","--disable-extensions","--no-first-run","--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1","--window-size=1440,1000","about:blank"],{stdio:"ignore"});
  const wait=async(fn:any,label:string)=>{const end=Date.now()+30000;while(Date.now()<end){try{const v=await fn();if(v)return v}catch{}await sleep(150)}throw Error("WAIT "+label)};
@@ -154,7 +181,39 @@ try{
  writeFileSync(join(evidence,"bulk-result.json"),JSON.stringify({pass:true,start,first,afterFirstChanged:100,rejected:reject,rejectedApplied:false,applied,final,docId,originals:originalHashes.length,originalsPreserved:true,remainingChanged:1,errors,external,httpErrors},null,2));
  console.log("BULK_PREACCEPT_PASS",JSON.stringify({start,applied,final,originals:originalHashes.length}));
  }else{
- if(confirmation){
+ if(tracking){
+ await click("Bu ay");await evaluate("(()=>{const d=document.querySelectorAll('input[type=date]'),set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;set.call(d[0],'2026-12-14');d[0].dispatchEvent(new Event('input',{bubbles:true}));set.call(d[1],'2026-12-15');d[1].dispatchEvent(new Event('input',{bubbles:true}));})()");await click("Seçimi kaldır");
+ await evaluate("Array.from(document.querySelectorAll('label')).filter(e=>['Gelen e-Fatura','Gelen e-İrsaliye'].includes(e.textContent.trim())).forEach(e=>e.querySelector('input').click())");
+ await click("Yalnız Sorgula (Aktarım Yok)");await click("Salt okunur eşitleme farkı");
+ await wait(()=>lastDiff?.counts?.matched===7&&lastDiff?.counts?.candidates===2&&lastDiff.from===trackingDate&&lastDiff.to===trackingTo,"7+2 manifest");await shot("01-7-es-2-aday");
+ await click("Doğrulanacak eksikleri ERP");await click("Vazgeç");assert.equal(approvalPosts,0);
+ await click("Doğrulanacak eksikleri ERP");f.sql.prepare("UPDATE json_store SET data=json_set(data,'$.updatedAt',json_extract(data,'$.updatedAt')-1) WHERE scope='ISNET_OFFICE_READ_V1' AND main_company_slug=?").run(tenant);
+ await click("Onayla ve ERP alımını başlat");await wait(()=>staleRejected===1,"stale rejected");
+ await wait(async()=>String(await body()).includes("Onay reddedildi")&&String(await body()).includes("READ_DIFFERENCE_CHANGED"),"visible rejection");await shot("02-kalici-ret");
+ assert.equal(f.count("accounting_documents"),7);await click("Takibi kapat");
+ await click("Yalnız Sorgula (Aktarım Yok)");await click("Salt okunur eşitleme farkı");await click("Doğrulanacak eksikleri ERP");await shot("03-onay-kapsami");
+ // Reproduce previous local gate: ordinary polling becomes unavailable while the user reviews the immutable dialog.
+ pollFault=true;await wait(async()=>String(await body()).includes("Durum doğrulanmadı"),"ordinary poll failure");await shot("04-poll-hatasi-acik-onay");
+ pollFault=false;
+ await evaluate("(()=>{const b=Array.from(document.querySelectorAll('dialog[open] button')).find(x=>x.textContent.includes('Onayla ve ERP'));b.click();b.click()})()");
+ await wait(()=>!!approvedQueryId,"accepted POST");await wait(async()=>String(await body()).includes("Onay kaydedildi"),"waiting visible");await shot("05-bekleyen-is");
+ assert.equal(approvalPosts,2);assert.equal(f.count("accounting_documents"),7);
+ const exact=await getOfficeManualApproval(db,tenant,Date.now(),approvedQueryId);assert.equal(exact?.autoArchiveState,"WAITING");assert.equal(exact?.approvedCount,2);
+ await assert.rejects(authorizeOfficeReadIntake(db,tenant,approvedQueryId,lastDiff.fingerprint),/READ_MANIFEST_REQUIRED/);
+ // Close the document entirely; office work remains durable. Reload without browser cache/session tracking.
+ await evaluate("sessionStorage.clear()");await call("Page.navigate",{url:"about:blank"});await sleep(300);
+ const other=await completeQuery(date,date,["ARCHIVE_OUT"],{});assert.ok(other&&other.id!==approvedQueryId);
+ await call("Page.navigate",{url:"http://127.0.0.1:5193/qa/isnet-filehub-preaccept/"});
+ await wait(async()=>String(await body()).includes("Onay kaydedildi")&&String(await body()).includes(approvedQueryId),"cold pending restore");await shot("06-soguk-baslat-bekleyen");
+ await intake({approved:true,jobId:approvedQueryId});
+ await wait(async()=>String(await body()).includes("ERP alımı tamamlandı")&&String(await body()).includes("2 yeni ERP"),"exact receipt");await shot("07-tek-makbuz");
+ const receipt=await getOfficeIntakeJob(db,tenant,Date.now(),approvedQueryId);assert.ok(String(await body()).includes(receipt!.id));assert.equal(receipt?.registered,2);assert.equal(receipt?.state,"COMPLETE");assert.equal(receipt?.queryId,approvedQueryId);
+ const previous=await getOfficeReadJob(db,tenant,Date.now(),{jobId:approvedQueryId});assert.equal(previous?.id,approvedQueryId);
+ const after=await stats();assert.equal(after.documents,9);assert.equal(after.puts,18);assert.equal(after.ledger,0);
+ for(const r of oldRows)assert.deepEqual(f.sql.prepare("SELECT * FROM accounting_documents WHERE id=?").get(r.id),r);
+ assert.equal(approvalPosts,2);assert.equal(nativeDialogs,0);assert.deepEqual(errors,[]);assert.deepEqual(external,[]);assert.deepEqual(httpErrors,[]);
+ writeFileSync(join(evidence,"tracking-result.json"),JSON.stringify({pass:true,matched:7,candidates:2,approvalPosts,nativeDialogs,staleRejected,queryId:approvedQueryId,otherQueryId:other.id,receipt,after,oldRowsPreserved:7,errors,external,httpErrors},null,2));console.log("TRACKING_PASS",JSON.stringify({queryId:approvedQueryId,receiptId:receipt?.id,documents:after.documents,oldRowsPreserved:7}));
+ }else if(confirmation){
  await click("Bu ay");await click("Seçimi kaldır");await evaluate("Array.from(document.querySelectorAll('label')).find(e=>e.textContent.trim()==='Gelen e-Fatura').querySelector('input').click()");
  await click("Yalnız Sorgula (Aktarım Yok)");await click("Salt okunur eşitleme farkı");
  await click("Doğrulanacak eksikleri ERP");await wait(()=>evaluate("!!document.querySelector('dialog[open]')"),"app dialog");

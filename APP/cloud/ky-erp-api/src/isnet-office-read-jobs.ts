@@ -12,10 +12,10 @@ type DB=Cloudflare.Env["DB"];
 type ReadDiagnostic={phase?:string;httpStatus?:number;providerResult?:string;providerCode?:string};
 type ReadRetry={source:Source|"COMPANY";page:number;attempts:number;nextAt:number;code:string;diagnostic?:ReadDiagnostic};
 type Counts={source:Source;total:number|null;seen:string[];missingIds?:string[];conflictIds?:string[];repairPdfIds?:string[];matched:number;withXml:number;withPdf:number;posted:number;complete:boolean;error?:string;diagnostic?:ReadDiagnostic;retryExhausted?:boolean};
-type Job={id:string;from:string;to:string;expiresAt:number;state:"QUEUED"|"RUNNING"|"COMPLETE"|"REVIEW_REQUIRED";taxHash:string;companyVerified:boolean;index:number;page:number;counts:Counts[];updatedAt:number;error?:string;autoArchive?:boolean;directIntake?:boolean;autoArchiveState?:"WAITING"|"QUEUED"|"NOTHING"|"REVIEW";autoArchiveError?:string;autoArchiveNextAt?:number;retry?:ReadRetry;inflight?:{id:string;source:Source|"COMPANY";page:number};resumedAt?:number;resumeRequiresFreshManifest?:boolean;scheduledSlot?:number;intakeCanary?:boolean;strictOriginalPair?:true;approvedEntries?:{source:Source;ettn:string}[]};
+type Job={id:string;from:string;to:string;expiresAt:number;state:"QUEUED"|"RUNNING"|"COMPLETE"|"REVIEW_REQUIRED";taxHash:string;companyVerified:boolean;index:number;page:number;counts:Counts[];updatedAt:number;error?:string;autoArchive?:boolean;directIntake?:boolean;autoArchiveState?:"WAITING"|"QUEUED"|"NOTHING"|"REVIEW";autoArchiveError?:string;autoArchiveNextAt?:number;retry?:ReadRetry;inflight?:{id:string;source:Source|"COMPANY";page:number};resumedAt?:number;resumeRequiresFreshManifest?:boolean;scheduledSlot?:number;intakeCanary?:boolean;strictOriginalPair?:true;approvedEntries?:{source:Source;ettn:string}[];manualApprovedAt?:number};
 type Task={jobId:string;source:Source|"COMPANY";page:number;from:string;to:string;taxCode:string;fence:string;attemptId:string};
 type ReadScope={from:string;to:string;sources:readonly Source[]};
-type ReadSelection={jobId?:string;scope?:ReadScope;purpose?:"active"|"handoff"|"scheduled";now?:number};
+type ReadSelection={jobId?:string;scope?:ReadScope;purpose?:"active"|"handoff"|"scheduled"|"manual";now?:number};
 const key=(tenant:string,range:{from:string;to:string},sources:readonly Source[])=>[SCOPE,encodeURIComponent(tenant),range.from,range.to,[...sources].sort().join(",")].join(":");
 function validatedSources(raw:unknown):Source[]{
  if(!Array.isArray(raw)||!raw.length||raw.length>READ_SOURCES.length||new Set(raw).size!==raw.length||raw.some(s=>!READ_SOURCES.includes(s)))throw Error("SOURCE_INVALID");
@@ -49,6 +49,8 @@ async function current(db:DB,tenant:string,selection:ReadSelection={}){
  }else if(selection.purpose==="handoff"){
   filter+=" AND json_extract(data,'$.state')='COMPLETE' AND json_extract(data,'$.companyVerified')=1 AND json_extract(data,'$.autoArchive')=1 AND json_extract(data,'$.autoArchiveState')='WAITING' AND COALESCE(json_extract(data,'$.autoArchiveNextAt'),0)<=?";
   args.push(selection.now??Date.now());order="CAST(json_extract(data,'$.updatedAt') AS INTEGER) ASC, rowid ASC";
+ }else if(selection.purpose==="manual"){
+  filter+=" AND json_type(data,'$.manualApprovedAt')='integer'";order="CAST(json_extract(data,'$.manualApprovedAt') AS INTEGER) DESC,rowid DESC";
  }else if(selection.purpose==="scheduled"){
   filter+=" AND json_type(data,'$.scheduledSlot')='integer'";
  }
@@ -56,8 +58,13 @@ async function current(db:DB,tenant:string,selection:ReadSelection={}){
  return row?{id:row.id,raw:row.data,job:JSON.parse(row.data) as Job}:null;
 }
 const active=(job:Job,now:number)=>["QUEUED","RUNNING"].includes(job.state)&&job.expiresAt>now;
-export function publicOfficeReadJob(job:Job|null,now=Date.now()){if(!job)return null;const handoffExpired=job.state==="COMPLETE"&&job.autoArchiveState==="WAITING"&&(now-job.updatedAt>TTL||now<job.updatedAt);return {id:job.id,from:job.from,to:job.to,companyVerified:job.companyVerified,state:["QUEUED","RUNNING"].includes(job.state)&&job.expiresAt<=now?"EXPIRED":job.state,updatedAt:job.updatedAt,error:job.error||null,autoArchive:job.autoArchive===true,directIntake:job.directIntake===true,intakeCanary:job.intakeCanary===true,autoArchiveState:handoffExpired?"REVIEW":job.autoArchiveState||null,autoArchiveError:handoffExpired?"READ_MANIFEST_REQUIRED":job.autoArchiveError||null,retry:job.retry||null,resumedAt:job.resumedAt||null,resumeRequiresFreshManifest:job.resumeRequiresFreshManifest===true,counts:job.counts.map(({seen,missingIds:_missingIds,conflictIds,repairPdfIds,...c})=>({...c,read:seen.length,missing:seen.length-c.matched-(conflictIds?.length??0),conflicts:conflictIds?.length??0,missingXml:c.matched-c.withXml,missingPdf:c.matched-c.withPdf,unposted:c.matched-c.posted,repairPdf:repairPdfIds?.length??0}))}}
+export function publicOfficeReadJob(job:Job|null,now=Date.now()){if(!job)return null;const handoffExpired=job.state==="COMPLETE"&&job.autoArchiveState==="WAITING"&&(now-job.updatedAt>TTL||now<job.updatedAt);return {id:job.id,from:job.from,to:job.to,companyVerified:job.companyVerified,state:["QUEUED","RUNNING"].includes(job.state)&&job.expiresAt<=now?"EXPIRED":job.state,updatedAt:job.updatedAt,error:job.error||null,autoArchive:job.autoArchive===true,directIntake:job.directIntake===true,intakeCanary:job.intakeCanary===true,autoArchiveState:handoffExpired?"REVIEW":job.autoArchiveState||null,manualApprovedAt:job.manualApprovedAt??null,approvedCount:job.approvedEntries?.length??null,autoArchiveError:handoffExpired?"READ_MANIFEST_REQUIRED":job.autoArchiveError||null,retry:job.retry||null,resumedAt:job.resumedAt||null,resumeRequiresFreshManifest:job.resumeRequiresFreshManifest===true,counts:job.counts.map(({seen,missingIds:_missingIds,conflictIds,repairPdfIds,...c})=>({...c,read:seen.length,missing:seen.length-c.matched-(conflictIds?.length??0),conflicts:conflictIds?.length??0,missingXml:c.matched-c.withXml,missingPdf:c.matched-c.withPdf,unposted:c.matched-c.posted,repairPdf:repairPdfIds?.length??0}))}}
 export async function getOfficeReadJob(db:DB,tenant:string,now=Date.now(),selection:ReadSelection={}){return publicOfficeReadJob((await current(db,tenant,selection))?.job||null,now)}
+export async function getOfficeManualApproval(db:DB,tenant:string,now=Date.now(),jobId?:string){
+ if(jobId!==undefined&&!UUID.test(jobId))throw Error("READ_SELECTION_INVALID");
+ if(jobId){const row=await db.prepare("SELECT data FROM json_store WHERE id=? AND scope=? AND main_company_slug=?").bind(SCOPE+":MANUAL:"+encodeURIComponent(tenant)+":"+jobId,SCOPE,tenant).first<{data:string}>();if(row){const j=JSON.parse(row.data) as Job;return j.id===jobId?publicOfficeReadJob(j,now):null}}
+ return getOfficeReadJob(db,tenant,now,jobId?{jobId}:{purpose:"manual"});
+}
 export async function getOfficeActiveReadJob(db:DB,tenant:string,now=Date.now()){return getOfficeReadJob(db,tenant,now,{purpose:"active",now})}
 export async function queueOfficeReadJob(db:DB,tenant:string,input:{from:unknown;to:unknown;sources?:unknown;autoArchive?:boolean;directIntake?:boolean;scheduledSlot?:number;intakeCanary?:boolean;canaryScope?:unknown},now=Date.now()){
  const range=validateOfficeReadRange(input.from,input.to),sources=validatedSources(input.sources??READ_SOURCES);
@@ -273,9 +280,10 @@ export async function authorizeOfficeReadIntake(db:DB,tenant:string,jobId:unknow
  if(!chosen.length)throw Error("NO_MISSING_DOCUMENTS");
  if(chosen.length>500||new Set(chosen.map(r=>r.ettn)).size!==chosen.length)throw Error("READ_MANIFEST_REQUIRED");
  if(selection!==undefined){if(!report.rows.some(r=>r.source===chosen[0]?.source&&r.ettn===chosen[0]?.ettn&&r.state==="MISSING"))throw Error("READ_SELECTION_NOT_CANDIDATE");j.strictOriginalPair=true;}
- j.approvedEntries=chosen;j.autoArchive=true;j.directIntake=true;j.autoArchiveState="WAITING";
+ j.approvedEntries=chosen;j.manualApprovedAt=now;j.autoArchive=true;j.directIntake=true;j.autoArchiveState="WAITING";
  const idle="NOT EXISTS(SELECT 1 FROM json_store x WHERE x.main_company_slug=? AND x.scope IN ('ISNET_OFFICE_INTAKE_V1','ISNET_OFFICE_ARCHIVE_V1') AND (json_extract(x.data,'$.claim.id') IS NOT NULL OR "+(selection!==undefined?"(x.scope='ISNET_OFFICE_INTAKE_V1' AND json_extract(x.data,'$.state')='REVIEW_REQUIRED' AND json_extract(x.data,'$.haltReason')='INTAKE_PARTIAL_REVIEW' AND json_extract(x.data,'$.cursor')<json_array_length(json_extract(x.data,'$.entries'))) OR ":"")+"(json_extract(x.data,'$.state') IN ('QUEUED','RUNNING') AND json_extract(x.data,'$.expiresAt')>?)))";
- const x=await db.prepare("UPDATE json_store SET data=?,updated_at=? WHERE id=? AND scope=? AND main_company_slug=? AND data=? AND "+idle+" AND "+NO_ACTIVE_RECOVERY_SQL).bind(JSON.stringify(j),new Date(now).toISOString(),saved.id,SCOPE,tenant,saved.raw,tenant,now,...noActiveRecoveryArgs(tenant,now)).run();
+ const approvedKey=SCOPE+":MANUAL:"+encodeURIComponent(tenant)+":"+j.id;
+ const x=await db.prepare("UPDATE json_store SET id=?,file_name=?,data=?,updated_at=? WHERE id=? AND scope=? AND main_company_slug=? AND data=? AND "+idle+" AND "+NO_ACTIVE_RECOVERY_SQL).bind(approvedKey,approvedKey,JSON.stringify(j),new Date(now).toISOString(),saved.id,SCOPE,tenant,saved.raw,tenant,now,...noActiveRecoveryArgs(tenant,now)).run();
  if(Number(x.meta.changes)!==1)throw Error("READ_JOB_ALREADY_RUNNING");
  return publicOfficeReadJob(j,now);
 }

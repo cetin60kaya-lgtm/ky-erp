@@ -1,7 +1,7 @@
 import {accountingAccess,accountingTenantReadAllowed,accountingTenantCandidates} from "./accounting-access-policy.ts";
 import {readFileSync} from "node:fs";
 import test from "node:test";import assert from "node:assert/strict";import {DatabaseSync} from "node:sqlite";
-import {canResumeNewPeriod,queueOfficeReadJob,getOfficeReadJob,officeReadTick,validateOfficeReadRange,selectOfficeIntakeCandidates,getOfficeReadDifference,authorizeOfficeReadIntake,completedOfficeReadManifest,getOfficeAutoArchiveCandidate,settleOfficeAutoArchive,getOfficeAutomation,saveOfficeAutomation,maybeQueueOfficeScheduledRead,officeAutomationRange,resumePartialOfficeRead,officeAutomationWeekday,OFFICE_AUTOMATION_POLICY} from "./isnet-office-read-jobs.ts";
+import {canResumeNewPeriod,queueOfficeReadJob,getOfficeReadJob,getOfficeManualApproval,officeReadTick,validateOfficeReadRange,selectOfficeIntakeCandidates,getOfficeReadDifference,authorizeOfficeReadIntake,completedOfficeReadManifest,getOfficeAutoArchiveCandidate,settleOfficeAutoArchive,getOfficeAutomation,saveOfficeAutomation,maybeQueueOfficeScheduledRead,officeAutomationRange,resumePartialOfficeRead,officeAutomationWeekday,OFFICE_AUTOMATION_POLICY} from "./isnet-office-read-jobs.ts";
 import {getOfficeIntakeJob,queueOfficeIntakeJob,officeIntakeTick,acceptOfficeIntakeDocument,maybeQueueOfficeDirectIntake} from "./isnet-office-intake-jobs.ts";
 import {authorizeOfficeDevice,heartbeatOfficeDevice,officeRegistry} from "./isnet-office-coordinator.ts";
 class DB{sql=new DatabaseSync(":memory:");constructor(){this.sql.exec("CREATE TABLE json_store(id TEXT PRIMARY KEY,scope TEXT,main_company_slug TEXT,file_name TEXT,data TEXT,created_at TEXT,updated_at TEXT); CREATE TABLE main_companies(slug TEXT,tax_number TEXT,is_active INTEGER); INSERT INTO main_companies VALUES('firm-a','1234567890',1),('firm-b','2345678901',1); CREATE TABLE accounting_documents(main_company_slug TEXT,uuid TEXT,direction TEXT,document_type TEXT,deleted_at TEXT,xml_file_asset_id TEXT,pdf_file_asset_id TEXT,posted_at TEXT);");}prepare(q:string){return{bind:(...a:any[])=>({run:async()=>({meta:{changes:this.sql.prepare(q).run(...a).changes}}),first:async()=>this.sql.prepare(q).get(...a)||null,all:async()=>({results:this.sql.prepare(q).all(...a)})})}}}
@@ -455,4 +455,38 @@ test("real accounting policy denies read-only users, cross-tenant approval and m
  for(const path of ["/api/isnet/office/read-job","/api/isnet/office/archive-job"]){assert.equal(accountingAccess(readOnly,"POST",path),false);assert.equal(accountingAccess(writer,"POST",path),true)}
  assert.equal(accountingTenantReadAllowed(writer,"firm-a"),true);assert.equal(accountingTenantReadAllowed(writer,"firm-b"),false);
  assert.equal(accountingTenantCandidates("firm-a","firm-b",{mainCompanySlug:"firm-a"}).length,2);
+});
+
+test("manual approval survives same-scope query refresh, cold lookup and next receipt; concurrent approval and replay fail closed",async()=>{
+ const {db,sql,lease,now}=await fixture(),tenant="firm-a";
+ sql.exec("ALTER TABLE accounting_documents ADD COLUMN id TEXT; ALTER TABLE accounting_documents ADD COLUMN issue_date TEXT; ALTER TABLE accounting_documents ADD COLUMN document_no TEXT; ALTER TABLE accounting_documents ADD COLUMN raw_metadata TEXT; ALTER TABLE accounting_documents ADD COLUMN record_scope TEXT; CREATE TABLE file_hub_relations(main_company_slug TEXT,file_asset_id TEXT,entity_type TEXT,entity_id TEXT,relation_type TEXT); CREATE TABLE file_hub_assets(id TEXT,main_company_slug TEXT,extension TEXT,status TEXT);");
+ await saveOfficeAutomation(db,tenant,{enabled:true,autoArchive:false,startDate:"2026-12-01"},now);
+ const req={from:"2026-12-14",to:"2026-12-15",sources:["INVOICE_IN"]},a=crypto.randomUUID(),b=crypto.randomUUID();
+ async function query(ids:string[]){
+  const j=(await queueOfficeReadJob(db,tenant,req,now))!,c=(await officeReadTick(db,lease,null,now))!,t=(await officeReadTick(db,lease,{...c,ok:true,companyVerified:true},now))!;
+  await officeReadTick(db,lease,{...t,ok:true,total:ids.length,ids},now);return j.id;
+ }
+ const first=await query([a]),diff=await getOfficeReadDifference(db,tenant,now,{jobId:first});
+ const approved=await authorizeOfficeReadIntake(db,tenant,first,diff!.fingerprint,now);
+ assert.equal(approved?.approvedCount,1);assert.equal((await getOfficeManualApproval(db,tenant,now))?.id,first);
+ await assert.rejects(authorizeOfficeReadIntake(db,tenant,first,diff!.fingerprint,now),/READ_MANIFEST_REQUIRED/);
+ await assert.rejects(queueOfficeReadJob(db,tenant,req,now),/READ_JOB_ALREADY_RUNNING/);
+ await maybeQueueOfficeDirectIntake(db,lease,now);
+ const firstReceipt=await getOfficeIntakeJob(db,tenant,now,first);assert.equal(firstReceipt?.queryId,first);
+ const second=await query([b]);assert.notEqual(second,first);
+ assert.equal((await getOfficeReadJob(db,tenant,now,{jobId:first}))?.id,first);
+ assert.equal((await getOfficeManualApproval(db,tenant,now))?.id,first);
+ const diff2=await getOfficeReadDifference(db,tenant,now,{jobId:second});
+ await assert.rejects(authorizeOfficeReadIntake(db,tenant,second,diff2!.fingerprint,now),/READ_JOB_ALREADY_RUNNING/);
+ assert.equal((await getOfficeIntakeJob(db,tenant,now,first))?.id,firstReceipt?.id);
+ // Simulate the already-tested terminal ingest receipt at the DB boundary.
+ sql.prepare("UPDATE json_store SET data=json_set(data,'$.state','COMPLETE','$.cursor',1,'$.registered',1,'$.pdf',1) WHERE id=?").run("ISNET_OFFICE_INTAKE_V1:"+tenant);
+ const completed=await getOfficeIntakeJob(db,tenant,now,first);
+ await authorizeOfficeReadIntake(db,tenant,second,diff2!.fingerprint,now);await maybeQueueOfficeDirectIntake(db,lease,now);
+ const newReceipt=await getOfficeIntakeJob(db,tenant,now,second);
+ assert.notEqual(newReceipt?.id,completed?.id);assert.equal(newReceipt?.queryId,second);
+ assert.deepEqual(await getOfficeIntakeJob(db,tenant,now,first),completed);
+ assert.equal((await getOfficeManualApproval(db,tenant,now,first))?.id,first);
+ assert.equal(await getOfficeIntakeJob(db,"firm-b",now,first),null);
+ assert.equal(sql.prepare("SELECT COUNT(*) n FROM accounting_documents").get()?.n,0);
 });
