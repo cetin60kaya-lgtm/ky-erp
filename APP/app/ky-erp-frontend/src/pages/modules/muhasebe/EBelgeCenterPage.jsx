@@ -659,6 +659,8 @@ function DetailDrawer({ id, onClose, onChanged, mainCompanySlug, onOpenMailDraft
   </div>;
 }
 
+function CompanyBrowserExistingOperations({folded,children,label="Mevcut belge listesi ve muhasebe işlemleri"}){return folded?<details className="cdb-legacy"><summary>{label}</summary>{children}</details>:<>{children}</>;}
+
 export default function EBelgeCenterPage({ activeMainCompany, initialView = "overview", openModule, moduleActionContext }) {
   const allowedViews = ["overview", "incoming", "outgoing", ...Object.keys(FOUR_DOCUMENT_FILTERS), "pool", "matching", "issues", "workflow", "archive", "integrations", "visual-templates", "receive", "invoice-drafts", "dispatch-drafts", "archive-drafts", "file-inbox", "other-documents", "responses", "send-queue", "reports", "directory", "archive-cancel", "create-hub", "smart-center"];
   const view = allowedViews.includes(initialView) ? initialView : "overview";
@@ -1081,7 +1083,7 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
   const chooseOperationFilter=key=>{setFilter(key);setStatusFilter("ALL");setPage(1);setBulkIds([])};
   const chooseDocumentFamily=key=>{setDocumentFamily(key);setOnlyPrintPending(false);setPrintStatuses({});setPrintStatusError("");setPage(1);setBulkIds([])};
   const openDraft=(kind)=>{setDraftRequest({nonce:crypto.randomUUID(),targetModule:"e-belge",targetTab:kind==="INVOICE"?"fatura-taslaklari":"irsaliye-taslaklari",createDraft:true});setOperationModal(kind)};
-  return <section className={"eb-page"+(view==="overview"?" eb-overview-compact":"")+(operations?" eb-operation-center":"")}>
+  return <section className={"eb-page"+(view==="overview"?" eb-overview-compact":"")+(operations?" eb-operation-center":"")+(["incoming-invoices","outgoing-invoices","incoming-dispatches","outgoing-dispatches"].includes(view)?" eb-company-browser-route":"")}>
     <div className="eb-company-context" aria-label={`Belge sahibi: ${companyName}`}><span>Belge sahibi</span><strong>{companyName}</strong></div>
 
     {view !== "integrations" && <div className="eb-hero">
@@ -1163,11 +1165,13 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
     </div></section></div>}
 
     {['incoming-invoices','outgoing-invoices','incoming-dispatches','outgoing-dispatches'].includes(view)&&<CompanyDocumentBrowserWorkspace key={mainCompanySlug+':'+view} activeMainCompany={activeMainCompany} direction={view.startsWith('incoming')?'INCOMING':'OUTGOING'} family={view.endsWith('invoices')?'INVOICE':'DISPATCH'}/>}
+    <CompanyBrowserExistingOperations folded={view === "incoming-dispatches"} label="İrsaliye / fatura işlem takibi">
     {view === "incoming-dispatches" && <IncomingDispatchBillingWorkspace key={mainCompanySlug} onOpenReviewDrafts={()=>openModule?.("e-belge",{tabKey:"fatura-taslaklari",actionContext:{draftState:"REVIEW_REQUIRED"}})} onConvertIncomingDispatch={row=>openModule?.("e-belge",{tabKey:"irsaliye-taslaklari",actionContext:{createDraft:true,dispatchSource:{partyId:row.companyId,documentId:row.id}}})} onConvertOutgoingDispatch={(row,candidate)=>openModule?.("e-belge",{tabKey:"fatura-taslaklari",actionContext:{createDraft:true,fromDispatch:true,dispatchSource:{partyId:row.companyId,documentId:candidate.documentId}}})}
       activeMainCompany={activeMainCompany} actionContext={moduleActionContext}
       onOpenDocument={documentId => {setAutoPdfDocumentId(String(documentId));setSelectedId(String(documentId));}} />}
+    </CompanyBrowserExistingOperations>
 
-    {showPool && <>
+    {showPool && <CompanyBrowserExistingOperations folded={["incoming-invoices","outgoing-invoices","incoming-dispatches","outgoing-dispatches"].includes(view)}>
       {operations?<div className="eb-operation-families" role="group" aria-label="Belge türleri">{OPERATION_FAMILIES.map(([key,label,countKey])=><button type="button" key={key} className={documentFamily===key?"active":""} aria-pressed={documentFamily===key} disabled={operationDisabled} onClick={()=>chooseDocumentFamily(key)}><span>{label}</span><strong>{operationCount(pool.stats?.[countKey])}</strong></button>)}<div className="eb-operation-posted"><span>Muhasebeleşen</span><strong>{operationCount(pool.stats?.posted)}</strong></div></div>:<div className="eb-stats">
         <StatCard label="Toplam Belge" value={pool.stats?.total} hint="Canonical havuz" />
         <StatCard label="Gelen Fatura" value={pool.stats?.incomingInvoices} hint="Tedarikçi faturası" />
@@ -1266,7 +1270,7 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
           </div>
         </nav> : null}
       </section>
-    </>}
+    </CompanyBrowserExistingOperations>}
 
     {view === "receive" && <EBelgeReceiveWorkspace key={mainCompanySlug} activeMainCompany={activeMainCompany} openModule={openModule} />}
     {["invoice-drafts", "dispatch-drafts", "archive-drafts"].includes(view) && <EBelgeDraftWorkspace key={mainCompanySlug+":"+view} activeMainCompany={activeMainCompany} kind={view==="dispatch-drafts"?"DISPATCH":"INVOICE"} family={view==="archive-drafts"?"ARCHIVE":view==="invoice-drafts"?"EINVOICE":"ALL"} actionContext={moduleActionContext} />}
