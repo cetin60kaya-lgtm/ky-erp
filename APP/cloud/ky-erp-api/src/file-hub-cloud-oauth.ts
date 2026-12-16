@@ -20,6 +20,9 @@ import {stepScopeProof,requireScopeProof,type ScopeSource,SCOPE_PROOF,loadScopeR
 import {repairScopeIndexStep,type RepairSource,type ScopeRepairRequest} from "./isnet-scope-index-repair.ts";
 import type {OfficeFence} from "./isnet-office-coordinator.ts";
 
+import {createMicrosoftFolder,inspectMicrosoftFolder} from "./file-hub-microsoft-folders";
+import {mergeFolderReview} from "./file-hub-folder-review";
+import {readBoundedFileBody,supportedThumbnailSignature} from "./file-hub-bounded-read";
 type Bindings = Cloudflare.Env & {
   GOOGLE_DRIVE_CLIENT_ID?: string;
   GOOGLE_DRIVE_CLIENT_SECRET?: string;
@@ -828,7 +831,7 @@ export async function streamPublishedDesignViewerFile(c:Context<AppEnv>,slug:str
 // Google Drive orijinalini R2'ye kopyalamadan, sağlayıcının küçük JPEG önizlemesini cache'le.
 export async function ensureCloudModelImagePreview(c: Context<AppEnv>, slug: string, assetId: string, connectionId=""): Promise<boolean> {
   const row = await c.env.DB.prepare(
-    `SELECT a.extension,a.mime_type,l.provider_file_id,x.oauth_account_id
+    `SELECT a.extension,a.mime_type,a.metadata asset_metadata,l.provider_file_id,l.provider_modified_at,l.storage_connection_id,x.oauth_account_id
        FROM file_hub_assets a
        JOIN file_hub_locations l ON l.file_asset_id=a.id AND l.main_company_slug=a.main_company_slug AND l.is_available=1
        JOIN file_hub_connections sc ON sc.id=l.storage_connection_id AND sc.main_company_slug=l.main_company_slug
@@ -841,9 +844,12 @@ export async function ensureCloudModelImagePreview(c: Context<AppEnv>, slug: str
   if (!row || ![...basicImageExtensions,...documentPreviewExtensions].includes(upper(row.extension))) return false;
   const { accessToken } = await usableAccount(c,slug,text(row.oauth_account_id));
   const metadata = await providerJson(
-    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(text(row.provider_file_id))}?fields=thumbnailLink,mimeType`,
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(text(row.provider_file_id))}?fields=thumbnailLink,mimeType,modifiedTime,md5Checksum,sha256Checksum,trashed`,
     accessToken,
   );
+  const stamp=text(row.provider_modified_at),indexed=json(row.asset_metadata);
+  const matchesSource=(m:Row)=>Boolean(stamp&&m.trashed!==true&&text(m.modifiedTime)===stamp&&(!indexed.checksum||text(m.md5Checksum)===text(indexed.checksum))&&(!indexed.providerSha256||text(m.sha256Checksum).toLowerCase()===text(indexed.providerSha256).toLowerCase()));
+  if(!matchesSource(metadata))return false;
   const link = text(metadata.thumbnailLink);
   if (!link) return false;
   const thumbnail = new URL(link);
@@ -853,16 +859,26 @@ export async function ensureCloudModelImagePreview(c: Context<AppEnv>, slug: str
   if (!response.ok) return false;
   const mime = text(response.headers.get("content-type")).split(";")[0].toLowerCase();
   if (!["image/jpeg","image/png","image/webp"].includes(mime)) return false;
-  if (Number(response.headers.get("content-length") || 0) > 2_000_000) return false;
-  const bytes = await response.arrayBuffer();
-  if (!bytes.byteLength || bytes.byteLength > 2_000_000) return false;
-  const key = `file-hub/previews/cloud/${encodeURIComponent(slug)}/${encodeURIComponent(assetId)}`;
+  let bytes:Uint8Array;
+  try{bytes=await readBoundedFileBody(response.body,2_000_000,Number(response.headers.get("content-length")||0))}catch{return false}
+  if(!supportedThumbnailSignature(bytes,mime))return false;
+  // Recheck the provider revision before publishing the small cache object.
+  // An immutable revision key and a conditional D1 update prevent a late
+  // thumbnail request from overwriting an approved newer/full-canvas preview.
+  const current=await providerJson(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(text(row.provider_file_id))}?fields=modifiedTime,md5Checksum,sha256Checksum,trashed`,accessToken);
+  if(!matchesSource(current))return false;
+  const revision=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify([row.storage_connection_id,row.provider_file_id,stamp,text(current.md5Checksum),text(current.sha256Checksum)])))),b=>b.toString(16).padStart(2,"0")).join("");
+  const key = `file-hub/previews/cloud/${encodeURIComponent(slug)}/${encodeURIComponent(assetId)}/${revision}`;
   await c.env.FILES.put(key,bytes,{httpMetadata:{contentType:mime}});
-  await c.env.DB.prepare(
+  const written=await c.env.DB.prepare(
     `UPDATE file_hub_assets SET preview_storage_key=?,preview_status='READY',updated_at=?
-       WHERE id=? AND main_company_slug=?`,
-  ).bind(key,now(),assetId,slug).run();
-  return true;
+       WHERE id=? AND main_company_slug=? AND status='AVAILABLE'
+         AND COALESCE(metadata,'')=COALESCE(?,'')
+         AND (preview_storage_key IS NULL OR preview_storage_key='' OR preview_storage_key LIKE 'file-hub/previews/cloud/%')
+         AND EXISTS(SELECT 1 FROM file_hub_locations l WHERE l.file_asset_id=file_hub_assets.id AND l.main_company_slug=file_hub_assets.main_company_slug AND l.storage_connection_id=? AND l.provider_file_id=? AND l.provider_modified_at=? AND l.is_available=1)`,
+  ).bind(key,now(),assetId,slug,row.asset_metadata??null,row.storage_connection_id,row.provider_file_id,stamp).run();
+  return Number(written.meta?.changes||0)===1;
 }
 
 /** Stream an authorized PSD/PSB directly from its provider to the existing
@@ -912,16 +928,15 @@ export async function readFileHubAssetForMail(c:any,slug:string,assetId:string,m
   if(upper(asset.source_type)==="ACCOUNTING_STAGING"&&text(asset.preview_storage_key)){
     const object=await c.env.FILES.get(text(asset.preview_storage_key));
     if(!object)throw Object.assign(new Error("Muhasebe belge eki R2 intake alanında bulunamadı."),{code:"MAIL_ATTACHMENT_R2_MISSING",status:404});
-    const buffer=await object.arrayBuffer();
-    if(buffer.byteLength>maxBytes)throw Object.assign(new Error("Mail eki 25 MB sınırını aşıyor."),{code:"MAIL_ATTACHMENT_TOO_LARGE",status:413,sizeBytes:buffer.byteLength,maxBytes});
-    return{fileAssetId:assetId,fileName,mimeType,sizeBytes:buffer.byteLength,bytes:new Uint8Array(buffer),source:"R2_INTAKE"};
+    const bytes=await readBoundedFileBody(object.body,maxBytes,Number(object.size||0));
+    return{fileAssetId:assetId,fileName,mimeType,sizeBytes:bytes.byteLength,bytes,source:"R2_INTAKE"};
   }
 
   const row=await c.env.DB.prepare(`SELECT l.provider_file_id,l.storage_connection_id,x.oauth_account_id,x.provider_drive_id,c.provider_type
     FROM file_hub_locations l
     JOIN file_hub_connections c ON c.id=l.storage_connection_id AND c.main_company_slug=l.main_company_slug
     JOIN file_hub_cloud_connection_accounts x ON x.connection_id=c.id AND x.main_company_slug=c.main_company_slug
-    WHERE l.file_asset_id=? AND l.main_company_slug=? AND l.is_available=1
+    WHERE l.file_asset_id=? AND l.main_company_slug=? AND l.is_available=1 AND c.is_active=1
     ORDER BY CASE WHEN l.location_role='PRIMARY' THEN 0 ELSE 1 END,l.updated_at DESC LIMIT 1`).bind(assetId,slug).first<Row>();
   if(!row)throw Object.assign(new Error("Bu File Hub dosyasının Worker tarafından okunabilir bulut kaynağı yok. Yerel/NAS dosyasını önce bağlı bulut arşivine veya belge yükleme alanına alın."),{code:"MAIL_ATTACHMENT_SOURCE_OFFLINE",status:409});
   const {accessToken}=await usableAccount(c,slug,text(row.oauth_account_id));
@@ -931,13 +946,10 @@ export async function readFileHubAssetForMail(c:any,slug:string,assetId:string,m
     :driveId
       ?`https://graph.microsoft.com/v1.0/drives/${encodeURIComponent(driveId)}/items/${encodeURIComponent(fileId)}/content`
       :`https://graph.microsoft.com/v1.0/me/drive/items/${encodeURIComponent(fileId)}/content`;
-  const response=await fetch(url,{headers:{Authorization:`Bearer ${accessToken}`},redirect:"follow"});
+  const response=provider==="DROPBOX"?await fetch("https://content.dropboxapi.com/2/files/download",{method:"POST",headers:{Authorization:`Bearer ${accessToken}`,"Dropbox-API-Arg":JSON.stringify({path:fileId})}}):await fetch(url,{headers:{Authorization:`Bearer ${accessToken}`},redirect:"follow"});
   if(!response.ok)throw Object.assign(new Error(`File Hub eki sağlayıcıdan alınamadı (HTTP ${response.status}).`),{code:"MAIL_ATTACHMENT_DOWNLOAD_FAILED",status:502});
-  const length=Number(response.headers.get("Content-Length")||0);
-  if(length>maxBytes)throw Object.assign(new Error("Mail eki 25 MB sınırını aşıyor."),{code:"MAIL_ATTACHMENT_TOO_LARGE",status:413,sizeBytes:length,maxBytes});
-  const buffer=await response.arrayBuffer();
-  if(buffer.byteLength>maxBytes)throw Object.assign(new Error("Mail eki 25 MB sınırını aşıyor."),{code:"MAIL_ATTACHMENT_TOO_LARGE",status:413,sizeBytes:buffer.byteLength,maxBytes});
-  return{fileAssetId:assetId,fileName,mimeType:text(response.headers.get("Content-Type"))||mimeType,sizeBytes:buffer.byteLength,bytes:new Uint8Array(buffer),source:provider};
+  const bytes=await readBoundedFileBody(response.body,maxBytes,Number(response.headers.get("Content-Length")||0));
+  return{fileAssetId:assetId,fileName,mimeType:provider==="DROPBOX"?mimeType:text(response.headers.get("Content-Type"))||mimeType,sizeBytes:bytes.byteLength,bytes,source:provider};
 }
 
 
@@ -1189,6 +1201,53 @@ async function googleRelativeFolderPath(
   }
   return null;
 }
+// A newly selected folder is checked against the server-owned connection root.
+// Path-based legacy bindings remain readable; a new selection cannot silently
+// target a renamed folder or a duplicate sibling path.
+export async function inspectSelectedMicrosoftBindingFolder(c:Context<AppEnv>,slug:string,connectionId:string,folderId:string,expectedPath?:string){
+ const {link,accessToken}=await connectionAccount(c,slug,connectionId);
+ const provider=upper(link.provider_type);
+ if(!["ONEDRIVE","SHAREPOINT"].includes(provider)||Number(link.is_active)!==1||upper(link.sync_mode)!=="CLOUD_API"||provider==="SHAREPOINT"&&!text(link.provider_drive_id))throw Error("FOLDER_CONNECTION_INVALID");
+ return inspectMicrosoftFolder((url,init)=>providerJson(url,accessToken,init),text(link.provider_drive_id),text(link.remote_root_id)||"root",folderId,expectedPath);
+}
+export async function verifySelectedGoogleBindingFolder(c:Context<AppEnv>,slug:string,connectionId:string,folderId:string,expectedPath:string){
+  const result=await inspectSelectedGoogleBindingFolder(c,slug,connectionId,folderId,expectedPath);
+  return result.folderId;
+}
+export async function inspectSelectedGoogleBindingFolder(c:Context<AppEnv>,slug:string,connectionId:string,folderId:string,expectedPath?:string){
+  const {link,accessToken}=await connectionAccount(c,slug,connectionId);
+  if(upper(link.provider_type)!=="GOOGLE_DRIVE"||Number(link.is_active)!==1||upper(link.sync_mode)!=="CLOUD_API")throw Error("FOLDER_CONNECTION_INVALID");
+  const configured=text(link.remote_root_id)||"root";
+  const rootId=configured==="root"?text((await providerJson("https://www.googleapis.com/drive/v3/files/root?fields=id",accessToken)).id):configured;
+  if(!rootId||(folderId==="root"&&configured!=="root"))throw Error("FOLDER_OUTSIDE_ROOT");
+  const actualId=folderId==="root"?rootId:folderId;
+  const path=await googleRelativeFolderPath(accessToken,actualId,rootId,new Map());
+  if(path===null)throw Error("FOLDER_OUTSIDE_ROOT");
+  if(expectedPath!==undefined&&path!==expectedPath)throw Error("FOLDER_PATH_CHANGED");
+  const target=await providerJson("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(actualId)+"?fields=id,mimeType,trashed&supportsAllDrives=true",accessToken);
+  if(target.id!==actualId||target.trashed||target.mimeType!=="application/vnd.google-apps.folder")throw Error("FOLDER_NOT_AVAILABLE");
+  let parent=rootId;
+  for(const part of path?path.split("/"):[]){
+    if(!part||part==="."||part==="..")throw Error("FOLDER_PATH_INVALID");
+    const q="'"+googleQueryValue(parent)+"' in parents and name='"+googleQueryValue(part)+"' and mimeType='application/vnd.google-apps.folder' and trashed=false";
+    const params=new URLSearchParams({q,fields:"nextPageToken,incompleteSearch,files(id,name)",pageSize:"100",spaces:"drive",supportsAllDrives:"true",includeItemsFromAllDrives:"true"});
+    const result=await providerJson("https://www.googleapis.com/drive/v3/files?"+params,accessToken);
+    if(result.nextPageToken||result.incompleteSearch||!Array.isArray(result.files)||result.files.length!==1||result.files[0].name!==part)throw Error("FOLDER_PATH_AMBIGUOUS");
+    parent=text(result.files[0].id);
+  }
+  if(parent!==actualId)throw Error("FOLDER_IDENTITY_CHANGED");
+  return {folderId:actualId,path};
+}
+// Only a current version-bound audit proof can identify a bound folder outside the selected root.
+async function isRecordedBindingFolder(c:Context<AppEnv>,slug:string,connectionId:string,folderId:string){
+ return Boolean(await c.env.DB.prepare(`SELECT 1 AS known FROM file_hub_bindings b JOIN file_hub_events e
+  ON e.main_company_slug=b.main_company_slug AND e.storage_connection_id=b.storage_connection_id AND e.created_at=b.updated_at
+  AND e.event_type='BINDING_SAVED'
+  WHERE b.main_company_slug=? AND b.storage_connection_id=?
+  AND json_extract(CASE WHEN json_valid(e.details) THEN e.details ELSE '{}' END,'$.bindingId')=b.id
+  AND json_extract(CASE WHEN json_valid(e.details) THEN e.details ELSE '{}' END,'$.rootPath')=b.root_path
+  AND json_extract(CASE WHEN json_valid(e.details) THEN e.details ELSE '{}' END,'$.verifiedFolderId')=? LIMIT 1`).bind(slug,connectionId,folderId).first<Row>());
+}
 async function runGoogleDeltaBatch(
   c: Context<AppEnv>, slug: string, connectionId: string, link: Row, accessToken: string,
   raw: string, metadata: Row,
@@ -1207,6 +1266,7 @@ async function runGoogleDeltaBatch(
   if(Number(claim.meta?.changes||0)!==1)return {inProgress:true,busy:true};
 
   let changed=0, unlinked=0, conflicts=0, folderChanges=false;
+  const reviewSignals:Array<{id:string;path:string|null;state:"OBSERVED"|"UNAVAILABLE"}>=[];
   try {
     const scopedRootId=rootId==="root"
       ? text((await providerJson("https://www.googleapis.com/drive/v3/files/root?fields=id",accessToken)).id)||rootId
@@ -1237,18 +1297,22 @@ async function runGoogleDeltaBatch(
         await remove();
         if(cloudRemovalRequiresFullReconciliation(
           wasIndexedFile,text(file?.mimeType)==="application/vnd.google-apps.folder"
-        ))folderChanges=true;
+        )){folderChanges=true;reviewSignals.push({id:fileId,path:null,state:"UNAVAILABLE"});}
         continue;
       }
       const parents=Array.isArray(file.parents)?file.parents:[];
       const parentId=text(parents[0]);
-      if(!parentId){folderChanges=true;continue;}
+      if(fileId===scopedRootId&&text(file.mimeType)==="application/vnd.google-apps.folder"){folderChanges=true;reviewSignals.push({id:fileId,path:"",state:"OBSERVED"});continue;}
+      if(!parentId){folderChanges=true;reviewSignals.push({id:fileId,path:null,state:"UNAVAILABLE"});continue;}
       const base=await googleRelativeFolderPath(accessToken,parentId,scopedRootId,folderCache);
-      if(base===null){await remove();continue;}
+      if(base===null){
+        if(text(file.mimeType)==="application/vnd.google-apps.folder"&&await isRecordedBindingFolder(c,slug,connectionId,fileId)){folderChanges=true;reviewSignals.push({id:fileId,path:null,state:"UNAVAILABLE"});}
+        await remove();continue;
+      }
       if(text(file.mimeType)==="application/vnd.google-apps.folder"){
         // A changed folder can rename descendants. Schedule a safe full
         // reconciliation rather than silently treating their old paths as new.
-        folderChanges=true;continue;
+        folderChanges=true;reviewSignals.push({id:fileId,path:base?base+"/"+text(file.name):text(file.name),state:"OBSERVED"});continue;
       }
       const relativePath=base?base+"/"+text(file.name):text(file.name);
       const item={id:fileId,name:text(file.name),mimeType:text(file.mimeType),
@@ -1270,6 +1334,7 @@ async function runGoogleDeltaBatch(
       cloudDeltaUnavailable:Number(metadata.cloudDeltaUnavailable||0)+unlinked,
       cloudDesignPathConflicts:Number(metadata.cloudDesignPathConflicts||0)+conflicts,
       cloudNeedsFullRescan:Boolean(metadata.cloudNeedsFullRescan||folderChanges),
+      cloudFolderReview:mergeFolderReview(metadata.cloudFolderReview,reviewSignals,finished),
       cloudDeltaError:null
     };
     const saved=await c.env.DB.prepare(
@@ -1353,6 +1418,7 @@ async function runMicrosoftDeltaBatch(
   ).bind(JSON.stringify({...meta,cloudSyncLeaseId:leaseId,cloudSyncLeaseUntil:leaseUntil}),connectionId,slug,raw).run();
   if(Number(claim.meta?.changes||0)!==1)return{busy:true,inProgress:true};
   let changed=0,unlinked=0,folderChanges=false;
+  const reviewSignals:Array<{id:string;path:string|null;state:"OBSERVED"|"UNAVAILABLE"}>=[];
   try{
     const scopedRootId=rootId==="root"
       ? text((await providerJson(driveId
@@ -1378,14 +1444,15 @@ async function runMicrosoftDeltaBatch(
           "AND storage_connection_id=? AND provider_file_id=? LIMIT 1"
         ).bind(slug,connectionId,fileId).first<Row>());
         await remove();
-        if(cloudRemovalRequiresFullReconciliation(wasIndexedFile,Boolean(item.folder)))folderChanges=true;
+        if(cloudRemovalRequiresFullReconciliation(wasIndexedFile,Boolean(item.folder))){folderChanges=true;reviewSignals.push({id:fileId,path:null,state:"UNAVAILABLE"});}
         continue;
       }
       const parentId=text(item.parentReference?.id);
-      if(!parentId){folderChanges=true;continue;}
+      if(fileId===scopedRootId&&item.folder){folderChanges=true;reviewSignals.push({id:fileId,path:"",state:"OBSERVED"});continue;}
+      if(!parentId){folderChanges=true;reviewSignals.push({id:fileId,path:null,state:"UNAVAILABLE"});continue;}
       const base=await graphRelativeFolderPath(accessToken,parentId,scopedRootId,driveId,folders);
-      if(base===null){await remove();continue;}
-      if(item.folder){folderChanges=true;continue;}
+      if(base===null){if(item.folder&&await isRecordedBindingFolder(c,slug,connectionId,fileId)){folderChanges=true;reviewSignals.push({id:fileId,path:null,state:"UNAVAILABLE"});}await remove();continue;}
+      if(item.folder){folderChanges=true;reviewSignals.push({id:fileId,path:base?base+"/"+text(item.name):text(item.name),state:"OBSERVED"});continue;}
       if(!item.file)continue;
       const relativePath=base?base+"/"+text(item.name):text(item.name);
       const file={id:fileId,name:text(item.name),mimeType:text(item.file.mimeType),
@@ -1402,7 +1469,7 @@ async function runMicrosoftDeltaBatch(
       cloudGraphDeltaLink:last?validateGraphDeltaUrl(last):text(meta.cloudGraphDeltaLink),
       cloudDeltaCheckedAt:updated,cloudDeltaChanges:Number(meta.cloudDeltaChanges||0)+changed,
       cloudDeltaUnavailable:Number(meta.cloudDeltaUnavailable||0)+unlinked,
-      cloudNeedsFullRescan:Boolean(meta.cloudNeedsFullRescan||folderChanges),cloudDeltaError:null};
+      cloudNeedsFullRescan:Boolean(meta.cloudNeedsFullRescan||folderChanges),cloudFolderReview:mergeFolderReview(meta.cloudFolderReview,reviewSignals,updated),cloudDeltaError:null};
     const saved=await c.env.DB.prepare(
       "UPDATE file_hub_connections SET metadata=?,connection_status='CONNECTED',last_error=NULL,last_sync_at=?,updated_at=? " +
       "WHERE id=? AND main_company_slug=? AND json_extract(metadata,'$.cloudSyncLeaseId')=?"
@@ -1804,6 +1871,7 @@ export function registerFileHubCloudOauthRoutes(app: Hono<AppEnv>) {
       sync:{...progress, state:progress.state==="ERROR"?"ERROR":inProgress?(leaseActive?"RUNNING":"WAITING"):progress.state||"NOT_STARTED",
         inProgress, leaseActive, pendingFolders:Number(progress.pendingFolders||metadata.cloudSyncCursor?.queue?.length||0)},
       changeTracking:{checkedAt:text(metadata.cloudDeltaCheckedAt)||null,changes:Number(metadata.cloudDeltaChanges||0),unavailable:Number(metadata.cloudDeltaUnavailable||0),needsFullRescan:Boolean(metadata.cloudNeedsFullRescan),enabled:Boolean(metadata.cloudDeltaToken||metadata.cloudGraphDeltaLink)},
+      folderReview:{observedAt:text(metadata.cloudFolderReview?.observedAt)||null,signalCount:Array.isArray(metadata.cloudFolderReview?.signals)?metadata.cloudFolderReview.signals.length:0,truncated:Boolean(metadata.cloudFolderReview?.truncated)},
       autoIndexEnabled:metadata.cloudIndexAutoStart===true||metadata.cloudIndexAutoStart===1,
       modelImageSync:json(metadata.modelImageFastProgress)
     }});
@@ -1878,6 +1946,51 @@ export function registerFileHubCloudOauthRoutes(app: Hono<AppEnv>) {
       const rows = provider === "GOOGLE_DRIVE" ? await listGoogleChildren(accessToken, parentId, false) : provider==="DROPBOX"?await listDropboxChildren(accessToken,parentId,false):await listMicrosoftChildren(accessToken, parentId, driveId, false);
       return c.json({ ok: true, data: rows.map(({ raw, ...row }) => row) });
     } catch (error: any) { return c.json(err(text(error?.code) || "FOLDER_LIST_FAILED", text(error?.message) || "Klasörler alınamadı."), Number(error?.status) || 502); }
+  });
+
+  // Explicit owner action within the existing approved Google Drive connection.
+  // This creates only a folder; it never changes a binding, index, file or permission.
+  app.post("/api/file-hub/cloud/connections/:id/folders", async (c) => {
+    const b=await bodyOf(c),gate=await assertCompanyOwner(c,b); if(gate.error)return gate.error;
+    const slug=gate.slug!,connectionId=c.req.param("id"),parentId=text(b.parentId),name=text(b.name);
+    if(!parentId||!name||name.length>120||name==="."||name===".."||name.includes("/")||name.includes("\\")||/[\x00-\x1f\x7f]/.test(name))
+      return c.json(err("FOLDER_NAME_INVALID","Tek bir geçerli alt klasör adı girin."),422);
+    try {
+      const {link,accessToken}=await connectionAccount(c,slug,connectionId);
+      const provider=upper(link.provider_type);
+      if(!["GOOGLE_DRIVE","ONEDRIVE","SHAREPOINT"].includes(provider)||Number(link.is_active)!==1||upper(link.sync_mode)!=="CLOUD_API")
+        return c.json(err("FOLDER_CREATE_UNSUPPORTED","Aktif Google Drive, OneDrive veya SharePoint servisi gerekli."),409);
+      if(provider!=="GOOGLE_DRIVE"){
+        if(provider==="SHAREPOINT"&&!text(link.provider_drive_id))return c.json(err("FOLDER_DRIVE_UNVERIFIED","SharePoint belge kitaplığı doğrulanmadı."),409);
+        const made=await createMicrosoftFolder((url,init)=>providerJson(url,accessToken,init),text(link.provider_drive_id),text(link.remote_root_id)||"root",parentId,name);
+        return c.json({ok:true,data:made},made.reused?200:201);
+      }
+      const configuredRoot=text(link.remote_root_id)||"root";
+      const rootId=configuredRoot==="root"?text((await providerJson("https://www.googleapis.com/drive/v3/files/root?fields=id",accessToken)).id):configuredRoot;
+      const actualParent=parentId==="root"?rootId:parentId;
+      if(parentId==="root"&&configuredRoot!=="root")return c.json(err("FOLDER_OUTSIDE_ROOT","Servis dışı klasör."),403);
+      const parentPath=await googleRelativeFolderPath(accessToken,actualParent,rootId,new Map());
+      if(parentPath===null)return c.json(err("FOLDER_OUTSIDE_ROOT","Servis dışı klasör."),403);
+      const parent=await providerJson("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(actualParent)+"?fields=id,mimeType,trashed,capabilities(canAddChildren)&supportsAllDrives=true",accessToken);
+      if(text(parent.id)!==actualParent||parent.trashed||parent.mimeType!=="application/vnd.google-apps.folder"||parent.capabilities?.canAddChildren!==true)
+        return c.json(err("FOLDER_WRITE_FORBIDDEN","Sağlayıcı klasör oluşturma iznini doğrulamadı."),403);
+      const lookup=async()=>{
+        const q="'"+googleQueryValue(actualParent)+"' in parents and name='"+googleQueryValue(name)+"' and trashed=false";
+        const params=new URLSearchParams({q,fields:"nextPageToken,incompleteSearch,files(id,name,mimeType,parents,trashed)",pageSize:"100",spaces:"drive",supportsAllDrives:"true",includeItemsFromAllDrives:"true"});
+        const data=await providerJson("https://www.googleapis.com/drive/v3/files?"+params,accessToken);
+        if(data.nextPageToken||data.incompleteSearch||!Array.isArray(data.files))throw Error("FOLDER_LOOKUP_UNVERIFIED");
+        return data.files;
+      };
+      const before=await lookup();
+      const valid=(rows)=>rows.length===1&&rows[0].mimeType==="application/vnd.google-apps.folder"&&Array.isArray(rows[0].parents)&&rows[0].parents.length===1&&rows[0].parents[0]===actualParent&&rows[0].name===name&&!rows[0].trashed;
+      if(before.length&&!valid(before))return c.json(err("FOLDER_NAME_CONFLICT","Aynı isimde dosya veya birden fazla klasör var; otomatik işlem yapılmadı."),409);
+      if(valid(before))return c.json({ok:true,data:{id:before[0].id,name,path:parentPath?parentPath+"/"+name:name,reused:true}});
+      // No automatic retry of a potentially committed provider write.
+      const made=await providerJson("https://www.googleapis.com/drive/v3/files?fields=id,name&supportsAllDrives=true",accessToken,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name,mimeType:"application/vnd.google-apps.folder",parents:[actualParent]})});
+      const after=await lookup();
+      if(!valid(after)||text(after[0].id)!==text(made.id))return c.json(err("FOLDER_CREATE_UNVERIFIED","Klasör oluşturma sonucu kesinleşmedi. Listeyi yenileyin; tekrar oluşturmayın."),409);
+      return c.json({ok:true,data:{id:made.id,name,path:parentPath?parentPath+"/"+name:name,reused:false}},201);
+    }catch{return c.json(err("FOLDER_CREATE_UNVERIFIED","Klasör işlemi doğrulanamadı. Klasör listesini yenileyin; körlemesine tekrar oluşturmayın."),502)}
   });
 
   app.get("/api/file-hub/cloud/sharepoint/sites", async (c) => {

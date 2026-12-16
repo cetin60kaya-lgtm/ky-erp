@@ -3,6 +3,7 @@ import type { Hono } from "hono";
 import { getAuthenticatedUser } from "./auth-cloud";
 import { ensureCloudModelImagePreview, readFileHubAssetForMail, readVerifiedCloudDesignImage } from "./file-hub-cloud-oauth";
 import {parsePsdProof,psdMetadata,fullCanvasKey} from "./file-hub-psd-proof.ts";
+import {readBoundedFileBody} from "./file-hub-bounded-read";
 
 type Bindings = Cloudflare.Env;
 type Variables = { requestId: string };
@@ -152,7 +153,7 @@ export function registerFileHubPreviewRoutes(app: Hono<AppEnv>) {
             const object = await c.env.FILES.get(text(asset.preview_storage_key));
             if (!object) return c.json({ok:false,error:{code:"ORIGINAL_R2_MISSING",message:"Orijinal PDF/XML dosyası arşivde bulunamadı."}},404);
             if (Number(object.size || 0) > MAX_ORIGINAL) return c.json({ok:false,error:{code:"ORIGINAL_TOO_LARGE",message:"Orijinal belge 25 MB sınırını aşıyor."}},413);
-            bytes = new Uint8Array(await object.arrayBuffer());
+            bytes = await readBoundedFileBody(object.body,MAX_ORIGINAL,Number(object.size||0));
           } else {
             // CLOUD_API assets have no R2 original. Read their real Google/Graph
             // source using the existing tenant/OAuth-aware File Hub reader.
@@ -182,6 +183,11 @@ export function registerFileHubPreviewRoutes(app: Hono<AppEnv>) {
         }
       }
     }
+    if(upper(asset.status)!=="AVAILABLE")return c.json({ok:false,error:{code:"SOURCE_UNAVAILABLE",message:"Kaynak dosya kullanılabilir değil."}},409);
+    if(upper(asset.source_type)==="CLOUD_API"){
+      const active=await c.env.DB.prepare("SELECT 1 ok FROM file_hub_locations l JOIN file_hub_connections s ON s.id=l.storage_connection_id AND s.main_company_slug=l.main_company_slug WHERE l.file_asset_id=? AND l.main_company_slug=? AND l.is_available=1 AND s.is_active=1 LIMIT 1").bind(id,slug).first<Row>();
+      if(!active)return c.json({ok:false,error:{code:"SOURCE_OFFLINE",message:"Etkin dosya kaynağı bulunamadı."}},409);
+    }
     let key = text(asset.preview_storage_key);
     let status = upper(asset.preview_status);
     let object = key && status==="READY" ? await c.env.FILES.get(key) : null;
@@ -210,7 +216,8 @@ export function registerFileHubPreviewRoutes(app: Hono<AppEnv>) {
     const headers = new Headers();
     object.writeHttpMetadata(headers);
     headers.set("etag", object.httpEtag);
-    headers.set("cache-control", ["PSD","PSB"].includes(upper(asset.extension)) ? "private, no-store" : "private, max-age=3600");
+    headers.set("cache-control", ["PSD","PSB","PDF","XML"].includes(upper(asset.extension)) ? "private, no-store" : "private, no-cache");
+    headers.set("x-content-type-options","nosniff");
     const type = headers.get("content-type") || text(asset.mime_type) || "application/octet-stream";
     headers.set("content-type", type);
     if (type === "application/pdf") headers.set("content-disposition", `inline; filename="${text(asset.file_name).replace(/\"/g, "")}"`);
