@@ -34,16 +34,27 @@
  .ky-pro-module-options button{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-height:45px;padding:10px 12px;text-align:left;border:0;border-radius:9px;background:#fff;color:#34536f;font-size:13px;font-weight:700}
  .ky-pro-module-options button[aria-current="page"]{background:#eef5fc;color:var(--ky-mobile-accent)}
  .ky-pro-module-options button+button{border-top:1px solid #f0f3f7}
- .ky-pro-workspace-content{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;min-width:0;width:100%;max-width:100%;overflow:hidden!important}
+ .ky-pro-workspace-content{display:flex;flex-direction:column;flex:1 1 0;min-height:0;min-width:0;width:100%;max-width:100%;overflow:hidden!important}
  .ky-pro-app .ky-pro-workspace-content>.shell-v3{
-   flex:1 1 auto;display:grid;grid-template-columns:minmax(0,1fr)!important;
+   flex:1 1 0;display:grid;grid-template-columns:minmax(0,1fr)!important;grid-template-rows:minmax(0,1fr)!important;grid-auto-rows:0;
    width:100%!important;max-width:100%!important;height:100%!important;
    min-height:0!important;max-height:100%!important;min-width:0!important;
    overflow:hidden!important;zoom:1!important;transform:none!important;
  }
- .ky-pro-workspace-content>.shell-v3 .shell-v3-main{
+ /* PRO hides the desktop tab/crumb/status rows. Do not let a later lazy
+    AppShellV3 grid stylesheet allocate a 42px row to the only workspace. */
+ .ky-pro-app .ky-pro-workspace-content>.shell-v3>.shell-v3-main{
+   grid-column:1!important;grid-row:1!important;display:flex!important;flex-direction:column!important;
    min-width:0!important;min-height:0!important;width:100%!important;max-width:100%!important;
-   height:100%!important;grid-template-rows:51px minmax(0,1fr)!important;overflow:hidden!important;
+   height:100%!important;max-height:100%!important;grid-template-rows:none!important;overflow:hidden!important;
+ }
+ .ky-pro-app .ky-pro-workspace-content>.shell-v3>.shell-v3-main>.shell-v3-topbar{flex:0 0 auto!important}
+ .ky-pro-app .ky-pro-workspace-content>.shell-v3>.shell-v3-main>.shell-v3-workspace{
+   flex:1 1 0!important;min-height:0!important;height:auto!important;max-height:none!important;
+   box-sizing:border-box;overflow-x:hidden!important;overflow-y:auto!important;
+   overscroll-behavior-y:contain;touch-action:pan-x pan-y pinch-zoom;
+   -webkit-overflow-scrolling:touch;scrollbar-width:thin;scrollbar-color:#a0b2c5 transparent;
+   padding:10px 9px 20px!important;scroll-padding-bottom:24px!important;
  }
  .ky-pro-workspace-content>.shell-v3 .shell-v3-topbar{min-width:0;height:51px!important;min-height:51px!important;padding-inline:10px;gap:7px}
  .ky-pro-workspace-content>.shell-v3 .shell-v3-owner-scope{min-width:0;max-width:145px}
@@ -163,3 +174,4 @@
 
 /* A new push never steals an in-progress ERP form; show an actionable indicator. */
 .ky-pro-security-wake{display:inline-flex;align-items:center;justify-content:center;min-width:26px;padding:1px 5px;font-style:normal;font-size:9px;line-height:1.3;border-radius:999px;background:#fef3c7;color:#92400e;font-weight:850}
+

@@ -111,6 +111,7 @@ function keyOf(element) {
 // Mobile/tablet layout owns its geometry; a saved desktop size must never
 // replace responsive CSS or be overwritten by rotation/the virtual keyboard.
 function responsiveDialog(element) {
+  if (document.documentElement.classList.contains("kyerp-pro-mode") && window.matchMedia("(max-width:760px), (max-width:1024px) and (max-height:540px) and (pointer:coarse)").matches) return true;
   const mode = element.closest?.(".shell-v3[data-layout-mode]")?.getAttribute("data-layout-mode")
     || document.documentElement.dataset.kyLayoutMode;
   return mode ? mode !== "pc" : window.matchMedia("(max-width: 1024px)").matches;
@@ -226,6 +227,8 @@ function addHandle(element, key) {
 }
 
 function enhance(rawElement) {
+  // Native PRO navigation has its own viewport and does not persist business-dialog dimensions.
+  if (rawElement.closest?.(".ky-pro-dialog")) return;
   const element = directPanelFromBackdrop(rawElement);
   if (!isUsablePanel(element) || element.dataset.kyResizableDialog === "true") return;
   const owningDialog = element.parentElement?.closest?.("[data-ky-resizable-dialog='true']");
