@@ -1,4 +1,5 @@
 import DesenImageArrivals from "./DesenImageArrivals";
+import DesenIndexQaImport from "./DesenIndexQaImport";
 import {smallDesignPreviewUrl} from "./desenPreviewUrl";
 import DesenArchivePreview from "./DesenArchivePreview";
 import { finishManualDesignImage } from "./desenManualSave";
@@ -242,7 +243,7 @@ export default function DesenModeller({ activeMainCompany, openModule }) {
         <button className="dsg-btn" onClick={goInbox}><ScanLine size={16}/> Gelen Desenler</button>
         <button className="dsg-btn" onClick={analyzeVisible} disabled={analyzing||loading||!dataReady}>{analyzing?<LoaderCircle className="spin" size={16}/>:<ScanLine size={16}/>} AI Kontrol{selectedIds.length?` (${selectedIds.length} seçili)`:""}</button>
         <button className={`dsg-btn ${onlyAiPending?"active":""}`} aria-pressed={onlyAiPending} disabled={!dataReady} onClick={()=>{setOnlyMissingImages(false);setOnlyAiPending(v=>!v);setPage(0);setSelectedIds([]);}}>Görsel analizi ({dataReady?pendingAiCount:"—"})</button>
-        <details className="dsg-daily-more"><summary>Diğer işlemler</summary><div><button className="dsg-btn" disabled={!dataReady} onClick={()=>setArchiveScope(tenantKey)}>Dosya ilişkilerini kontrol et</button>
+        <details className="dsg-daily-more"><summary>Diğer işlemler</summary><div><DesenIndexQaImport key={tenantKey} tenant={tenantKey} onImported={load} onOpenModel={openUnified}/><button className="dsg-btn" disabled={!dataReady} onClick={()=>setArchiveScope(tenantKey)}>Dosya ilişkilerini kontrol et</button>
           <button className="dsg-btn" disabled={!selectedIds.length||!dataReady} onClick={()=>setBulkOpen(true)}><CheckSquare size={16}/> Toplu Düzenle ({selectedIds.length})</button>
           <button className={`dsg-btn ${onlyMissingImages?"active":""}`} aria-pressed={onlyMissingImages} onClick={()=>{setOnlyAiPending(false);setOnlyMissingImages(v=>!v);setPage(0);setSelectedIds([]);}}><FileImage size={16}/> Görselsizler ({dataReady?missingImagesCount:"—"})</button>
           <button className="dsg-btn" onClick={load} disabled={loading}><RefreshCw size={16}/> Yenile</button>
