@@ -1,7 +1,10 @@
 // @ts-nocheck
+import {CLOUD_RGB_PREVIEW_SOURCE_SQL,cloudRgbPreviewSource,verifyCloudRgbPreview} from "./file-hub-preview-revision.ts";
+import {smallPreviewExtensionAllowed,smallPreviewSizeAllowed} from "./file-hub-small-preview-policy.ts";
+import {verifiedDesignImageSignature} from "./desen-source-health-core.ts";
 import type { Hono } from "hono";
 import { getAuthenticatedUser } from "./auth-cloud";
-import { ensureCloudModelImagePreview, readFileHubAssetForMail, readVerifiedCloudDesignImage } from "./file-hub-cloud-oauth";
+import { ensureCloudModelImagePreview, readFileHubAssetForMail, readVerifiedCloudDesignImage, readOrBuildDesenSmallImage } from "./file-hub-cloud-oauth";
 import {parsePsdProof,psdMetadata,fullCanvasKey} from "./file-hub-psd-proof.ts";
 
 type Bindings = Cloudflare.Env;
@@ -134,6 +137,20 @@ export function registerFileHubPreviewRoutes(app: Hono<AppEnv>) {
     // This fast path uses the already-verified document relation and exactly
     // the same viewer permissions checked above. Never rewrite the archive.
     const ext = upper(asset.extension);
+    const smallOnly=c.req.query("variant")==="small";
+    if(smallOnly && (!smallPreviewExtensionAllowed(ext)||upper(asset.status)!=="AVAILABLE")){
+      return c.json({ok:false,error:{code:"SMALL_PREVIEW_NOT_AVAILABLE",message:"Küçük görsel için doğrulanmış kaynak gerekli."}},404);
+    }
+    // ERP and the approved mobile viewer share the existing #842 cloud index.
+    // Private DTF candidates may be cached but a cache hit never publishes them.
+    // Existing R2 previews remain available for details and agent/local files.
+    if(smallOnly&&upper(asset.source_type)==="CLOUD_API"){
+      try{
+        const small=await readOrBuildDesenSmallImage(c,slug,id);
+        if(small)return new Response(small.bytes,{headers:{"content-type":small.mime,"cache-control":"private, no-store","x-content-type-options":"nosniff"}});
+      }catch{/* never download an original or use an alternate cloud small index */}
+      return c.json({ok:false,error:{code:"SMALL_PREVIEW_PENDING",message:"Küçük görsel henüz indekslenmedi."}},404);
+    }
     if (["PDF","XML"].includes(ext)) {
       const originalLink = await c.env.DB.prepare(
         "SELECT 1 ok FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='DOCUMENT' LIMIT 1"
@@ -185,6 +202,23 @@ export function registerFileHubPreviewRoutes(app: Hono<AppEnv>) {
     let key = text(asset.preview_storage_key);
     let status = upper(asset.preview_status);
     let object = key && status==="READY" ? await c.env.FILES.get(key) : null;
+    const cloudRgb=upper(asset.source_type)==="CLOUD_API"&&smallPreviewExtensionAllowed(ext);
+    let verifiedRgbBytes:Uint8Array|null=null;
+    const verifyRgb=async()=>{
+      if(!cloudRgb)return true;
+      verifiedRgbBytes=null;
+      if(!object||object.size<=0||object.size>(smallOnly?160_000:2_000_000))return false;
+      const row=await c.env.DB.prepare(CLOUD_RGB_PREVIEW_SOURCE_SQL).bind(slug,id).first<Row>();
+      const source=cloudRgbPreviewSource(row);
+      if(!source||row?.preview_storage_key!==key||row?.preview_status!=="READY")return false;
+      const bytes=new Uint8Array(await object.arrayBuffer());
+      if(!verifiedDesignImageSignature(bytes,text(object.httpMetadata?.contentType))||!(await verifyCloudRgbPreview(source,key,object.customMetadata,bytes)))return false;
+      const current=await c.env.DB.prepare(CLOUD_RGB_PREVIEW_SOURCE_SQL).bind(slug,id).first<Row>();
+      if(current?.preview_storage_key!==key||current?.preview_status!=="READY"||JSON.stringify(cloudRgbPreviewSource(current))!==JSON.stringify(source))return false;
+      verifiedRgbBytes=bytes;
+      return true;
+    };
+    if(object&&!(await verifyRgb()))object=null;
     if ((!key || status !== "READY" || !object) && upper(asset.source_type) === "CLOUD_API" &&
         ["JPG","JPEG","PNG","WEBP","AI","PDF","TIF","TIFF"].includes(upper(asset.extension))) {
       try {
@@ -195,10 +229,18 @@ export function registerFileHubPreviewRoutes(app: Hono<AppEnv>) {
           key = text(ready?.preview_storage_key);
           status = upper(ready?.preview_status);
           object = key && status==="READY" ? await c.env.FILES.get(key) : null;
+          if(object&&!(await verifyRgb()))object=null;
         }
       } catch {
         // Sağlayıcı önizlemesi geçici erişilemiyorsa ana model kaydı ve dosya ilişkisi korunur.
       }
+    }
+    if(smallOnly){
+      if(!object||!smallPreviewSizeAllowed(object.size))return c.json({ok:false,error:{code:"SMALL_PREVIEW_PENDING",message:"Küçük görsel henüz hazır değil; orijinal yalnız detayda açılır."}},404);
+      const mime=text(object.httpMetadata?.contentType).split(";")[0].toLowerCase();
+      const bytes=verifiedRgbBytes||new Uint8Array(await object.arrayBuffer());
+      if(!smallPreviewSizeAllowed(bytes.byteLength)||!verifiedDesignImageSignature(bytes,mime))return c.json({ok:false,error:{code:"SMALL_PREVIEW_INVALID",message:"Küçük görsel doğrulanamadı."}},404);
+      return new Response(bytes,{headers:{"content-type":mime,"cache-control":"private, no-store","x-content-type-options":"nosniff","etag":object.httpEtag}});
     }
     if (!object && upper(asset.source_type)==="CLOUD_API" && ["JPG","JPEG","PNG","WEBP"].includes(ext)) {
       try {
@@ -214,6 +256,6 @@ export function registerFileHubPreviewRoutes(app: Hono<AppEnv>) {
     const type = headers.get("content-type") || text(asset.mime_type) || "application/octet-stream";
     headers.set("content-type", type);
     if (type === "application/pdf") headers.set("content-disposition", `inline; filename="${text(asset.file_name).replace(/\"/g, "")}"`);
-    return new Response(object.body, { headers });
+    return new Response(verifiedRgbBytes||object.body, { headers });
   });
 }

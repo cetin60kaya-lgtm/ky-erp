@@ -1,0 +1,41 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {latestJobs,jobOptionAllowed,parsePantoneLines,jobSheetSpec,drawJobSheet} from "./desenPrintJobs.js";
+const modelId="qa-model-001",identity={id:modelId,source:"CANONICAL_MODEL_RECORDS",modelName:"SENTETIK QA",qrUrl:"https://kyerp.net/mobile/desen/"+modelId};
+const fields={type:"DTF",stage:"COLLECTION",part:"Ön",size:"43",variant:"V1"};
+const image={kind:"JPEG",current:true,mime:"image/jpeg",sha256:"a".repeat(64)};
+const sheet={kind:"PANTONE_SHEET",current:true,mime:"image/png",sha256:"b".repeat(64)};
+const codes=[{slot:"Renk 1",code:"17-1463 TCX",sample:[0,0,0.5,1]},{slot:"Renk 2",code:"18-1664 TPX",sample:[0.5,0,0.5,1]}];
+const revision={modelId,jobId:"dtf-job",revision:1,fields,status:"OPEN",evidence:[image,sheet],pantone:{status:"OPERATOR_CONFIRMED",codes}};
+test("latest job projection retains two independent jobs and canonical QR",()=>{
+ const emp={...revision,jobId:"emp-job",fields:{...fields,type:"EMP",stage:"PRODUCTION"}};
+ const rows=latestJobs([revision,emp,{...revision,revision:2}]);
+ assert.equal(rows.length,2);assert.equal(rows.find(r=>r.jobId==="dtf-job").revision,2);
+ assert.equal(jobSheetSpec(identity,modelId,revision).qr,identity.qrUrl);
+ assert.equal(jobSheetSpec(identity,modelId,emp).qr,identity.qrUrl);
+ assert.equal(jobSheetSpec(identity,"wrong-id",revision),null);
+ assert.equal(jobSheetSpec(identity,modelId,{...revision,status:"SOURCE_CHANGED_REVIEW"}),null);
+ assert.equal(jobSheetSpec(identity,modelId,{...revision,evidence:[{...image,current:false},sheet]}),null);
+});
+test("evidence picker and Pantone sample parsing are constrained",()=>{
+ assert.equal(jobOptionAllowed("EMP","JPEG",{extension:"JPG",role:"DTF_IMAGE",isDtf:true}),false);
+ assert.equal(jobOptionAllowed("DTF","JPEG",{extension:"JPG",role:"DTF_IMAGE",isDtf:true}),true);
+ assert.equal(jobOptionAllowed("DTF","PRT",{extension:"PDF",role:"RIP_PDF",isDtf:true}),false);
+ assert.deepEqual(parsePantoneLines("Renk 1 | 17-1463 TCX | 0,0,0.5,1"),[codes[0]]);
+ assert.throws(()=>parsePantoneLines("Renk 1 | 17-1463 TCX | 0.8,0,0.5,1"));
+});
+test("canvas command contract: source crop below motif, conflict no swatch, exact QR (mock canvas only)",()=>{
+ const operations=[],ctx={fillRect(){},fillText(){},strokeRect(){},drawImage(...args){operations.push(args);}};
+ const canvas={getContext:()=>ctx},qr={width:180,height:180},motif={width:500,height:400},source={width:200,height:100};
+ const document={createElement:()=>({firstChild:null,querySelector:()=>qr})};
+ class Renderer{constructor(el,opts){assert.equal(opts.text,identity.qrUrl);el.firstChild=qr;}} Renderer.CorrectLevel={M:0};
+ const spec=jobSheetSpec(identity,modelId,revision);
+ drawJobSheet(canvas,spec,motif,source,document,Renderer);
+ const motifDraw=operations.find(a=>a[0]===motif),swatches=operations.filter(a=>a[0]===source);
+ assert.equal(swatches.length,2);assert.ok(motifDraw[2]+motifDraw[4]<swatches[0][6]);
+ assert.deepEqual(swatches[0].slice(1,5),[0,0,100,100]);assert.deepEqual(swatches[1].slice(1,5),[100,0,100,100]);
+ operations.length=0;drawJobSheet(canvas,{...spec,pantone:{status:"CONFLICT",codes}},motif,source,document,Renderer);
+ assert.equal(operations.filter(a=>a[0]===source).length,0);
+ operations.length=0;drawJobSheet(canvas,{...spec,pantone:{status:"PENDING",codes:[]}},motif,null,document,Renderer);
+ assert.equal(operations.filter(a=>a[0]===source).length,0);
+});

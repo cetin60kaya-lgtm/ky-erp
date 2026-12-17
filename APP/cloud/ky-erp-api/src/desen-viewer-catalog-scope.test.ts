@@ -6,11 +6,11 @@ import {readFileSync} from "node:fs";
 const h="a".repeat(64),stamp="2026-12-07T09:00:00Z";
 function db(){
  const d=new DatabaseSync(":memory:");
- d.exec(`CREATE TABLE model_records(id TEXT, main_company_slug TEXT, model_name TEXT, model_code TEXT,customer_name TEXT,company_id TEXT,customer_id TEXT,image_url TEXT,updated_at TEXT,deleted_at TEXT,status TEXT);
+ d.exec(`CREATE TABLE model_records(id TEXT, main_company_slug TEXT, model_name TEXT, model_code TEXT,customer_name TEXT,company_id TEXT,customer_id TEXT,image_url TEXT,updated_at TEXT,deleted_at TEXT,status TEXT,created_at TEXT);
  CREATE TABLE file_hub_assets(id TEXT,main_company_slug TEXT,source_type TEXT,size_bytes INTEGER,metadata TEXT);
  CREATE TABLE file_hub_locations(file_asset_id TEXT,main_company_slug TEXT,provider_file_id TEXT,storage_connection_id TEXT,provider_modified_at TEXT,relative_path TEXT,is_available INTEGER);
  CREATE TABLE file_hub_relations(file_asset_id TEXT,main_company_slug TEXT,entity_id TEXT,relation_type TEXT,source TEXT,metadata TEXT);
- INSERT INTO model_records VALUES ('m','a','PAWAT','','Customer','c','c','/api/file-hub/files/f/preview','2026-12-07',NULL,'ACTIVE'),('no-file','a','NO FILE','','Customer','c','c',NULL,'2026-12-07',NULL,'ACTIVE'),('other','b','OTHER','','Other','x','x',NULL,'2026-12-07',NULL,'ACTIVE'),('archived','a','OLD','','Customer','c','c',NULL,'2026-12-07',NULL,'ARCHIVED');
+ INSERT INTO model_records VALUES ('m','a','PAWAT','','Customer','c','c','/api/file-hub/files/f/preview','2026-12-07',NULL,'ACTIVE','2026-12-01'),('no-file','a','NO FILE','','Customer','c','c',NULL,'2026-12-07',NULL,'ACTIVE','2026-12-01'),('other','b','OTHER','','Other','x','x',NULL,'2026-12-07',NULL,'ACTIVE','2026-12-01'),('archived','a','OLD','','Customer','c','c',NULL,'2026-12-07',NULL,'ARCHIVED','2026-12-01');
  INSERT INTO file_hub_locations VALUES('f','a','provider','connection','${stamp}','folder/PAWAT.jpg',1);
  INSERT INTO file_hub_assets VALUES('f','a','CLOUD_API',100,'{"providerSha256":"${h}","providerFileId":"provider"}');
  INSERT INTO file_hub_relations VALUES('f','a','m','MODEL_IMAGE','CLOUD_RULE','{}');`);
@@ -58,9 +58,11 @@ test("canonical catalogue lists existing same-tenant active models even without 
 test("production routes retain proof, tenant, shared scope and file-read recheck",()=>{
  const s=readFileSync(new URL("./employee-portal-cloud.ts",import.meta.url),"utf8");
  assert.match(s,/const ctx=await prove\(c,true\)/);
- assert.match(s,/viewerCatalogModelsSql\(scope.sharedCatalog\)/);
+ assert.match(s,/viewerCatalogModelsSql\(scope.sharedCatalog,fastPage\)/);
  assert.match(s,/viewerProofConditionSql\(scope.sharedCatalog\)/);
  assert.match(s,/other.entity_id<>r.entity_id/);
  assert.match(s,/current\[0\].row.publication_sha256!==row.publication_sha256/);
  assert.match(s,/viewerDeviceStillAllowed\(c,scope.ctx\)/);
 });
+
+test("page-scoped catalogue never includes models outside the selected page",()=>{const d=db();try{const sql="WITH selected_models AS (SELECT 'no-file' id), published_files AS (SELECT 'm' id,'f' image_id,NULL first_seen_at,NULL created_at,NULL modified_at,NULL file_modified_at,NULL file_added_order,NULL file_added_at,1 placement_count,0 outgoing_count,'' analysis_text), "+viewerCatalogModelsSql(true,true)+" SELECT id,image_id FROM images ORDER BY id";assert.deepEqual(d.prepare(sql).all("a").map(x=>[x.id,x.image_id]),[["no-file",null]]);}finally{d.close();}});

@@ -220,14 +220,14 @@ async function signToken(c: any, signingInput: string) {
   const key = await crypto.subtle.importKey("raw", await sessionSecret(c), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   return bytesToBase64Url(new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(signingInput))));
 }
-async function parseSignedToken(c: any, token: string) {
+async function parseSignedToken(c: any, token: string, allowExpired=false) {
   const parts = text(token).split(".");
   if (parts.length !== 3) return null;
   // A temporary signing-secret storage failure is a service error, not proof
   // that the user logged out. Only malformed, expired or invalid signatures are 401.
   let payload: AnyRow;
   try { payload = decodeJson(parts[1]); } catch { return null; }
-  if (!payload?.sub || !payload?.sid || Number(payload?.exp || 0) <= Math.floor(Date.now() / 1000)) return null;
+  if (!payload?.sub || !payload?.sid || (!allowExpired && Number(payload?.exp || 0) <= Math.floor(Date.now() / 1000))) return null;
   const expected = await signToken(c, `${parts[0]}.${parts[1]}`);
   if (!safeEqual(expected, parts[2])) return null;
   return payload;
@@ -235,6 +235,31 @@ async function parseSignedToken(c: any, token: string) {
 function bearerToken(c: any) {
   const match = text(c.req.header("Authorization")).match(/^Bearer\s+(.+)$/i);
   return match ? match[1].trim() : "";
+}
+// A retired or explicitly revoked session is never resurrected. This helper
+// is used only by the signed DESEN device renewal endpoint, not by ERP auth.
+export async function expiredDesenDeviceSession(c:any){
+ const token=bearerToken(c),p=await parseSignedToken(c,token,true);
+ if(!p||p.policy!==SHARED_DESEN_DEVICE_POLICY||p.role!=="PERSONNEL"||!Number.isFinite(Number(p.exp))||Number(p.exp)>Math.floor(Date.now()/1000))return null;
+ const oldHash=await sha256(token);
+ const session=await c.env.DB.prepare("SELECT * FROM auth_sessions WHERE id=? AND user_id=? AND token_hash=? AND revoked_at IS NULL AND expires_at<=? LIMIT 1").bind(p.sid,p.sub,oldHash,nowIso()).first();
+ if(!session)return null;
+ const user=await findUserById(c,text(p.sub));if(!user||!user.is_active)return null;
+ const security=await securityFor(c,user),principal={...security,...user};
+ if(!await verifiedSharedDesenPrincipal(c,principal))return null;
+ return {principal,session,p,oldHash,header:token.split(".")[0]};
+}
+// Atomic CAS: password reset, logout, device revocation and concurrent rotation
+// must not create a replacement session. Keep the existing session identity.
+export async function renewExpiredDesenDeviceSession(c:any,previous:any,deviceId:string){
+ const {principal:p,session,oldHash,header}=previous;
+ const timestamp=nowIso(),now=Math.floor(Date.now()/1000),ttl=36000,expiresAt=new Date((now+ttl)*1000).toISOString();
+ const payload={sid:session.id,sub:p.id,username:p.username,role:"PERSONNEL",company:p.main_company_slug,policy:SHARED_DESEN_DEVICE_POLICY,iat:now,exp:now+ttl};
+ const encoded=bytesToBase64Url(new TextEncoder().encode(JSON.stringify(payload))),input=header+"."+encoded,token=input+"."+await signToken(c,input);
+ const result=await c.env.DB.prepare(`UPDATE auth_sessions SET token_hash=?,expires_at=?,last_seen_at=? WHERE id=? AND user_id=? AND token_hash=? AND revoked_at IS NULL AND expires_at<=?
+ AND EXISTS(SELECT 1 FROM ky_employee_portal_accounts a JOIN ky_employee_portal_devices d ON d.account_user_id=a.auth_user_id AND d.main_company_slug=a.main_company_slug JOIN auth_users u ON u.id=a.auth_user_id AND u.is_active=1 JOIN main_companies m ON m.slug=a.main_company_slug AND COALESCE(m.is_active,1)<>0 WHERE a.auth_user_id=? AND a.main_company_slug=? AND a.occupation='DESEN_VIEWER' AND a.username_local='desen' AND a.is_active=1 AND a.activated_at IS NOT NULL AND d.id=? AND d.status='APPROVED' AND d.revoked_at IS NULL AND ((d.kind='MOBILE' AND a.mobile_enabled=1) OR (d.kind='WORKPLACE' AND a.workplace_enabled=1)))`).bind(await sha256(token),expiresAt,timestamp,session.id,p.id,oldHash,timestamp,p.id,p.main_company_slug,deviceId).run();
+ if(Number(result?.meta?.changes||0)!==1)return null;
+ return {token,user:{id:p.id,username:p.username,role:"PERSONNEL",mainCompanySlug:p.main_company_slug,fullName:p.full_name||p.username},expiresAt};
 }
 const archiveAuthMemo=archiveRequestAuthMemo<any>();
 export async function getAuthenticatedUser(c: any, explicitToken?: string) {
@@ -294,8 +319,8 @@ async function revokeUserSessions(c: any, userId: string, actorId: string) {
   const timestamp = nowIso();
   await c.env.DB.prepare(
     `UPDATE auth_sessions SET revoked_at=?,revoked_by=?
-      WHERE user_id=? AND revoked_at IS NULL AND expires_at>?`,
-  ).bind(timestamp, actorId || userId, userId, timestamp).run();
+      WHERE user_id=? AND revoked_at IS NULL`,
+  ).bind(timestamp, actorId || userId, userId).run();
 }
 async function invalidateUserLoginArtifacts(c: any, userId: string, actorId: string) {
   const timestamp = nowIso();

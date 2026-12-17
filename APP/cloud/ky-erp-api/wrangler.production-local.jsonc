@@ -1,7 +1,7 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "ky-erp-production-local",
-  "main": "src/main.ts",
+  "main": "src/desen-index-qa-worker.ts",
   "workers_dev": true,
   "compatibility_date": "2026-07-11",
   "compatibility_flags": ["nodejs_compat"],

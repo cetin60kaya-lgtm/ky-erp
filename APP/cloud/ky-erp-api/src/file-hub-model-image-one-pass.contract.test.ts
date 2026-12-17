@@ -31,9 +31,9 @@ test("bound Google model image folders are scanned recursively with a checkpoint
 
 test("new JPEG/PNG creates model only through canonical model identity", () => {
   assert.match(cloud, /\["JPG","JPEG","PNG","WEBP"\]/);
-  assert.match(cloud, /const indexed=await upsertCloudFile\(c,slug,connectionId,"GOOGLE_DRIVE",item,relativePath,now\(\)\)/);
+  assert.match(cloud, /const indexed=await indexGoogleDesignScanFile\(c,slug,connectionId,"GOOGLE_DRIVE",item,relativePath,now\(\)\)/);
   assert.match(cloud, /if\(!indexed\.needsModelSync\)continue/);
-  assert.match(cloud, /await syncCloudDesignBinding\(c,slug,connectionId,indexed\.assetId,item,relativePath,"GOOGLE_DRIVE"\)/);
+  assert.match(cloud, /await syncCloudDesignBinding\(c,slug,connectionId,indexed\.assetId,item,relativePath,"GOOGLE_DRIVE",recent&&indexed\.changed\)/);
   assert.match(cloud, /if\(model\?\.modelId\)linked\+=1/);
   assert.match(design, /await ensureCanonicalModel\(c, slug,/);
   assert.match(design, /!current && !canonical && purposeCode !== "MODEL_IMAGE"/);
