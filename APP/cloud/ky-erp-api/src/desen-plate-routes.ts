@@ -1,4 +1,5 @@
 // @ts-nocheck
+import {lastPsdDevicePoll} from "./file-hub-psd-agent-credential.ts";
 import type { Hono } from "hono";
 import { getAuthenticatedUser } from "./auth-cloud";
 import { readFileHubAssetForMail } from "./file-hub-cloud-oauth";
@@ -113,7 +114,8 @@ export function registerDesenPlateRoutes(app:Hono<AppEnv>) {
       "SELECT device_name,last_seen_at,status FROM file_hub_agent_status " +
       "WHERE main_company_slug=? ORDER BY last_seen_at DESC LIMIT 1"
     ).bind(slug).first<Row>().catch(()=>null);
-    const agentHeartbeatFresh=Boolean(agent && t(agent.last_seen_at)>=recent &&
+    const previewConsumerVerified=(await lastPsdDevicePoll(c.env.DB,slug).catch(()=>""))>=recent;
+    const agentHeartbeatFresh=previewConsumerVerified||Boolean(agent && t(agent.last_seen_at)>=recent &&
       t(agent.status).toUpperCase()==="ONLINE");
     const counts=await c.env.DB.prepare(
       "SELECT COUNT(*) total, "+
@@ -128,7 +130,7 @@ export function registerDesenPlateRoutes(app:Hono<AppEnv>) {
       indexedPsd:Number(counts?.total||0),fullPreviewReady:Number(counts?.ready||0),
       previewPending:Number(counts?.pending||0),previewFailed:Number(counts?.failed||0),
       agentHeartbeatFresh,
-      previewConsumerVerified:false,
+      previewConsumerVerified,
       pdfTextExtractionConfigured:typeof (c.env as any).AI?.toMarkdown==="function",
       livePdfOcrVerified:false,
     }});

@@ -1,5 +1,6 @@
 // @ts-nocheck
 import type { Context, Hono } from "hono";
+import { enrollPsdDevice,readPsdDevice,revokePsdDevice } from "./file-hub-psd-agent-credential.ts";
 import { getAuthenticatedUser } from "./auth-cloud";
 import {
   generateFileHubAgentSecret,
@@ -56,6 +57,34 @@ async function logEvent(c: Context<AppEnv>, slug: string, actorId: string, event
 }
 
 export function registerFileHubAgentAdminRoutes(app: Hono<AppEnv>) {
+  // The owner registers only the fingerprint; the device key never enters the browser.
+  app.get("/api/file-hub/psd-preview-device",async c=>{
+    if(!await requireOwner(c))return c.json({ok:false,error:{code:"OWNER_ONLY"}},403);
+    const slug=tenantOf(c);
+    if(Number((await activeCompany(c,slug))?.is_active??0)!==1)return c.json({ok:false,error:{code:"FILE_HUB_TENANT_NOT_ACTIVE"}},404);
+    return c.json({ok:true,data:{configured:Boolean(await readPsdDevice(c.env.DB,slug))}});
+  });
+  app.post("/api/file-hub/psd-preview-device",async c=>{
+    const owner=await requireOwner(c);
+    if(!owner)return c.json({ok:false,error:{code:"OWNER_ONLY"}},403);
+    const body=await bodyOf(c),slug=tenantOf(c,body);
+    if(Number((await activeCompany(c,slug))?.is_active??0)!==1)return c.json({ok:false,error:{code:"FILE_HUB_TENANT_NOT_ACTIVE"}},404);
+    const result=await enrollPsdDevice(c.env.DB,slug,text(body.fingerprint),nowIso());
+    if(result==="INVALID")return c.json({ok:false,error:{code:"PSD_DEVICE_FINGERPRINT",message:"Geçerli cihaz kodu gerekli."}},422);
+    if(result==="EXISTS")return c.json({ok:false,error:{code:"PSD_DEVICE_EXISTS",message:"Bu firma için bir PSD cihazı zaten kayıtlı."}},409);
+    if(result==="REGISTERED")await logEvent(c,slug,text(owner.id),"PSD_PREVIEW_DEVICE_REGISTERED");
+    return c.json({ok:true,data:{configured:true}});
+  });
+  app.delete("/api/file-hub/psd-preview-device",async c=>{
+    const owner=await requireOwner(c);
+    if(!owner)return c.json({ok:false,error:{code:"OWNER_ONLY"}},403);
+    const slug=tenantOf(c);
+    if(Number((await activeCompany(c,slug))?.is_active??0)!==1)return c.json({ok:false,error:{code:"FILE_HUB_TENANT_NOT_ACTIVE"}},404);
+    await revokePsdDevice(c.env.DB,slug);
+    await logEvent(c,slug,text(owner.id),"PSD_PREVIEW_DEVICE_REVOKED");
+    return c.json({ok:true,data:{configured:false}});
+  });
+
   app.get("/api/file-hub/agent-credential", async (c) => {
     const owner = await requireOwner(c);
     if (!owner) return c.json({ ok:false, error:{ code:"OWNER_ONLY", message:"File Agent anahtarı yalnız uygulama sahibi tarafından yönetilebilir." } }, 403);
