@@ -1,4 +1,5 @@
 import {compactDesenModel} from "./desen-list-summary.ts";
+import {withExactModelSourceCovers} from "./desen-source-cover.ts";
 import {selectDesignCover,isDesignCover,latestDesignFile,technicalPreviewName,modelSourceCreation} from "./desen-cover-policy.ts";
 import {projectRevisionFiles,readRevisionRelations} from "./desen-model-file-revisions";
 import {matchesDesenIssue} from "./desen-issue-filter.ts";
@@ -1316,7 +1317,8 @@ export function registerDesenWorkflowRoutes(app: Hono<AppEnv>) {
       c,
       await listWorkflowModels(c, slug),
     );
-    const selected = allRows.slice(0, limit);
+    const visible = allRows.slice(0, limit);
+    const selected = await withExactModelSourceCovers(c.env.DB,slug,visible).catch(()=>visible);
     const rows = c.req.query("view")==="compact" ? selected.map(compactDesenModel) : selected;
     return c.json({
       ok: true,
@@ -1328,7 +1330,8 @@ export function registerDesenWorkflowRoutes(app: Hono<AppEnv>) {
   app.get("/api/desen/workflow/models/:id", async (c) => {
     const row = await getModel(c, c.req.param("id"), slugOf(c));
     if (!row) return c.json(errorBody("NOT_FOUND", "Desen modeli bulunamadı."), 404);
-    return c.json({ ok: true, success: true, data: row });
+    const [display] = await withExactModelSourceCovers(c.env.DB,slugOf(c),[row]).catch(()=>[row]);
+    return c.json({ ok: true, success: true, data: display });
   });
 
   app.post("/api/desen/workflow/models", async (c) => {

@@ -1,5 +1,6 @@
 // @ts-nocheck
 import {lastPsdDevicePoll} from "./file-hub-psd-agent-credential.ts";
+import {readPlateViewsInBatches} from "./desen-plate-read-batch.ts";
 import type { Hono } from "hono";
 import { getAuthenticatedUser } from "./auth-cloud";
 import { readFileHubAssetForMail } from "./file-hub-cloud-oauth";
@@ -71,10 +72,12 @@ async function existingModels(c:any, slug:string):Promise<Row[]> {
 }
 
 async function plateView(c:any,slug:string,asset:Row) {
-  const stored=objectOf((await readMap(c,slug,t(asset.id)))?.data);
-  const relations=await modelsOnPlate(c,slug,t(asset.id));
+ const [stored,relations,known]=await Promise.all([readMap(c,slug,t(asset.id)),modelsOnPlate(c,slug,t(asset.id)),existingModels(c,slug)]);
+ return projectPlateView(asset,objectOf(stored?.data),relations,known);
+}
+
+function projectPlateView(asset:Row,stored:Row,relations:Row[],known:Row[]) {
   // Filename hint generation only from known canonical models; never invent a model.
-  const known=await existingModels(c,slug);
   const all=suggestPlateMembership(t(asset.file_name),known.map((r:Row)=>({
     modelId:t(r.modelId),modelName:t(r.modelName)
   })));
@@ -170,10 +173,9 @@ export function registerDesenPlateRoutes(app:Hono<AppEnv>) {
       ORDER BY a.id LIMIT 150
     `).bind(slug,modelId,name,"%"+name.replace(/[\\%_]/g,x=>"\\"+x)+"%").all<Row>();
     const plates:Row[]=[];
-    for(const row of (r.results||[])){
-      const asset=await plateAsset(c,slug,t(row.id));
-      if(!asset)continue;
-      const view=await plateView(c,slug,asset);
+    const [batch,known]=await Promise.all([readPlateViewsInBatches(c.env.DB,slug,(r.results||[]).map((row:Row)=>t(row.id))),existingModels(c,slug)]);
+    for(const item of batch){
+      const view=projectPlateView(item.asset,objectOf(item.stored),item.relations,known);
       if (!(view.entries.some((entry:Row)=>t(entry.modelId)===modelId)
          || (view.revision===0 && view.suggestions.some((entry:Row)=>t(entry.modelId)===modelId)))) continue;
       const stats=describeSharedPlate(view.entries,modelId);
