@@ -152,26 +152,16 @@ export function registerDesenPlateRoutes(app:Hono<AppEnv>) {
     const model=await c.env.DB.prepare("SELECT id,model_name FROM model_records WHERE id=? AND main_company_slug=? AND COALESCE(TRIM(deleted_at),'')='' LIMIT 1")
       .bind(modelId,slug).first<Row>();
     if(!model)return c.json(error("MODEL_NOT_FOUND","Model bulunamadı."),404);
-    const name=t(model.model_name);
-    // Include unbound candidate PSD files with the exact known model token,
-    // but keep these as suggestions until sizes and membership are confirmed.
+    // Use the exact canonical model relation as the indexed entry point.
+    // Unlinked name candidates stay in the explicit file-search/review flow.
     const r=await c.env.DB.prepare(`
-      SELECT DISTINCT a.id FROM file_hub_assets a
-      WHERE a.main_company_slug=? AND a.status='AVAILABLE' AND UPPER(a.extension) IN ('PSD','PSB')
-        AND (
-          EXISTS(SELECT 1 FROM file_hub_relations f WHERE f.file_asset_id=a.id
-            AND f.main_company_slug=a.main_company_slug AND f.entity_type='MODEL' AND f.entity_id=?
-            AND COALESCE(f.source,'')<>'SUPERSEDED_MANUAL')
-          OR (length(?)>=4 AND upper(a.file_name) LIKE upper(?) ESCAPE '\\'
-              AND EXISTS(SELECT 1 FROM file_hub_locations loc
-                JOIN file_hub_bindings b ON b.main_company_slug=loc.main_company_slug
-                  AND b.storage_connection_id=loc.storage_connection_id AND b.module_code='DESEN'
-                  AND b.sync_enabled=1
-                WHERE loc.file_asset_id=a.id AND loc.main_company_slug=a.main_company_slug
-                  AND substr(lower(loc.relative_path),1,length(b.root_path)+1)=lower(b.root_path)||'/'))
-        )
+      SELECT DISTINCT a.id FROM file_hub_relations f
+      JOIN file_hub_assets a ON a.id=f.file_asset_id AND a.main_company_slug=f.main_company_slug
+      WHERE f.main_company_slug=? AND f.entity_type='MODEL' AND f.entity_id=?
+      AND COALESCE(f.source,'')<>'SUPERSEDED_MANUAL' AND a.status='AVAILABLE'
+      AND UPPER(a.extension) IN ('PSD','PSB')
       ORDER BY a.id LIMIT 150
-    `).bind(slug,modelId,name,"%"+name.replace(/[\\%_]/g,x=>"\\"+x)+"%").all<Row>();
+    `).bind(slug,modelId).all<Row>();
     const plates:Row[]=[];
     const [batch,known]=await Promise.all([readPlateViewsInBatches(c.env.DB,slug,(r.results||[]).map((row:Row)=>t(row.id))),existingModels(c,slug)]);
     for(const item of batch){
