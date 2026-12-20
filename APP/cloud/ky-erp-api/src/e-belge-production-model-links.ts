@@ -60,6 +60,28 @@ function sourceItemCodes(meta:Row){
  }
  return [...output];
 }
+function exactXmlItemCodeWithPo(row:Row,meta:Row,doc:Row,index:ReturnType<typeof indexProductionModels>){
+ // Provider Item/Name recognizes "model code PO: 1234567 ...". Do not
+ // derive it from edited descriptions, PDF OCR, a bare name or a suggestion.
+ if(row.direction!=="OUTGOING"||row.document_type!=="GIDEN_IRSALIYE"||!["NIU","C62","ADET"].includes(upper(row.unit_code))||
+  row.quantity===null||!val(row.quantity)||!Number.isSafeInteger(Number(row.quantity))||Number(row.quantity)<=0)return null;
+ const raw=codeKey(meta.itemName),rawDetail=codeKey(meta.itemDescription);
+ if(!raw||raw!==codeKey(row.description)||rawDetail&&rawDetail!==raw)return null;
+ const match=/^([A-Z0-9][A-Z0-9_-]*(?: [A-Z0-9][A-Z0-9_-]*){0,3}) PO\s*:\s*([0-9]{6,20})(?=\s|$)(.*)$/.exec(raw);
+ if(!match||match[1].length<3||!/[A-Z]/.test(match[1])||/\bPO\b/.test(match[1])||/\bPO\b/.test(match[3]))return null;
+ const [,itemCode,sourcePo]=match;
+ const fm=index.get(val(row.party_company_id));if(!fm)return null;
+ const matches=fm.codes.get(itemCode)||[];
+ if(matches.length!==1)return null;
+ const candidate=matches[0], displayed=fm.names.get(canonicalModelKey(itemCode))||[];
+ if(displayed.some(m=>m.id!==candidate.id))return null;
+ const orderKeys=["orderNo","order_no","purchaseOrderNo","customerOrderNo","poNumber","buyerOrderId","orderReference"];
+ const explicitOrders=[...pieces(meta,orderKeys),...pieces(doc,orderKeys),codeKey(candidate.order_no)].filter(Boolean);
+ if(explicitOrders.some(value=>value!==sourcePo))return null;
+ const codes=[...pieces(meta,["modelCode","model_code","buyerItemId","sellerItemId"]),codeKey(row.product_code),codeKey(row.supplier_product_code)].filter(Boolean);
+ if(codes.some(value=>value!==itemCode))return null;
+ return {reason:null,model:candidate,basis:"EXACT_XML_ITEM_MODEL_CODE_PO"};
+}
 export function classifyProductionModelLine(row:Row,index:ReturnType<typeof indexProductionModels>){
  const meta=json(row.line_raw),doc=json(row.doc_raw);
  const review=(reason:string)=>({reason} as {reason:string;model?:undefined;basis?:undefined});
@@ -70,6 +92,7 @@ export function classifyProductionModelLine(row:Row,index:ReturnType<typeof inde
  if(row.open_issue||["CONFLICT","REVIEW","MISMATCH"].some(v=>upper(doc.reconciliation?.status).includes(v)))return review("SOURCE_CONFLICT");
  const routeReason=productionModelRoutingBlock(row);
  if(routeReason&&routeReason!=="PACKAGE_UNIT_PENDING")return review("ROUTING_OR_STOCK");
+ if(!routeReason){const coded=exactXmlItemCodeWithPo(row,meta,doc,index);if(coded)return coded;}
  if(routeReason==="PACKAGE_UNIT_PENDING"||!["C62","ADET"].includes(upper(row.unit_code))||row.quantity===null||!val(row.quantity)||!Number.isSafeInteger(Number(row.quantity))||Number(row.quantity)<=0)return review("UNIT_OR_QUANTITY");
  const firmIndex=index.get(val(row.party_company_id));
  if(!firmIndex)return review("MODEL_NOT_FOUND");
