@@ -63,8 +63,54 @@ export function isProductionBoyahaneIntakeReview(row:Row):boolean {
  const documentTax=tax(row.partyTaxNo),supplierTax=tax(row.supplierTaxNo);
  return /^\d{10,11}$/.test(documentTax)&&documentTax===supplierTax&&row.reviewReason==="MODEL_LINE_UNMATCHED"&&Boolean(clean(row.lineId))&&!clean(row.modelId)&&!row.conflict&&
   key(row.kind)==="RECEIVED"&&key(row.direction)==="INCOMING"&&key(row.documentType)==="GELEN IRSALIYE"&&
-  key(row.recordScope)==="OFFICIAL"&&truth(row.ublVerified)&&Boolean(clean(row.companyId))&&
+  key(row.recordScope)==="OFFICIAL"&&truth(row.ublVerified)&&Boolean(clean(row.xmlAssetId))&&Boolean(clean(row.companyId))&&row.supplierActive===true&&
   ["SUPPLIER","TEDARIKCI","SATICI"].includes(key(row.supplierRole))&&key(row.routingType)==="BOYAHANE"&&
-  (truth(row.chemical)||truth(row.lotRequired)||key(row.lotPolicy)==="REQUIRED")&&!clean(row.duplicateOfId)&&
+  truth(row.chemical)&&Boolean(clean(row.status))&&!clean(row.duplicateOfId)&&
   !/CANCEL|IPTAL|REJECT|REDDED|VOID|DRAFT|TASLAK|RETURN|IADE|DUPLICATE|MUKERRER/.test(upper(row.status)+" "+upper(row.invoiceType));
+}
+
+export function boyahaneIntakeReviewReason(row:Row) {
+ if(!row.productMatched)return "BOYAHANE_PRODUCT_REVIEW";
+ const lotRequired=row.lotRequired===true||row.lotRequired===1||row.lotRequired==="1"||upper(row.lotPolicy)==="REQUIRED";
+ if(lotRequired&&!row.sourceLotPresent)return "BOYAHANE_LOT_REVIEW";
+ return "BOYAHANE_RECEIPT_REVIEW";
+}
+
+export function summarizeProductionOpenReviews(modelRows:readonly Row[],boyahaneRows:readonly Row[]){
+ const documents=new Map<string,Row>();
+ for(const row of boyahaneRows){
+   const key=clean(row.documentId);
+   if(!key)continue;
+   const doc=documents.get(key)||{documentId:key,documentNo:clean(row.documentNo),companyName:clean(row.companyName),lineCount:0};
+   doc.lineCount++;
+   documents.set(key,doc);
+ }
+ return {
+   documentReviewCount:modelRows.length,
+   documentReviewReasons:summarizeProductionDocumentReview(modelRows),
+   documentReviewTotalCount:modelRows.length+boyahaneRows.length,
+   boyahaneDocumentReviewCount:boyahaneRows.length,
+   boyahaneDocumentReviewReasons:summarizeProductionDocumentReview(boyahaneRows),
+   boyahaneDocumentReviewDocumentCount:documents.size,
+   boyahaneDocumentReviewDocuments:[...documents.values()].slice(0,100),
+   documentActivitySource:productionDocumentReadMode(modelRows.length),
+ };
+}
+
+// Owner-confirmed chemical LOT desk identities for the existing tenant; this
+// is only review routing, not an inventory profile or a stock/LOT write.
+// An explicitly saved supplier profile overrides these verified identities.
+const ownerConfirmedChemicalLotSuppliers:Readonly<Record<string,readonly string[]>>={
+ "mecit-hakan":[
+   "84d037cd-63d0-4b98-adef-6695d2650af7", // Selvi Kimya
+   "789b52c5-55d9-4fbb-a72b-db050843312b", // Turan Kimya
+   "aee45870-318f-4740-a3ba-b58bf3f6f0e3", // Serimak
+ ],
+};
+export function approvedBoyahaneLotSupplier(tenant:string,companyId:string,profiles:readonly Row[]) {
+ if(!clean(tenant)||!clean(companyId))return false;
+ const matches=profiles.filter(row=>clean(row.companyId||row.fileName)===companyId);
+ if(matches.length)return matches.length===1&&matches[0].isChemicalSupplier===true&&matches[0].requireLot===true&&
+   ![false,0,"0","false"].includes(matches[0].isActive??matches[0].active);
+ return ownerConfirmedChemicalLotSuppliers[tenant]?.includes(companyId)===true;
 }
