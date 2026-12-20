@@ -107,3 +107,64 @@ test("batch receipt is bounded and idempotent across actor and tenant boundaries
   assert.equal(s.prepare("SELECT count(*) n FROM accounting_document_model_links").get()?.n,2);
  }finally{s.close();}
 });
+
+function dispatchFixture(){
+ const f=fixture();
+ const notes=JSON.stringify({itemName:"B-FLEO BOXER",routingType:"EXPENSE"});
+ const allocation={dispatchId:"out",dispatchLineId:"out-line",dispatchNo:"DDM-1",quantity:1200,lotSource:"NONE",lotNo:""};
+ f.s.exec(`INSERT INTO accounting_documents VALUES('out','tenant','firm','1234567890','Taha','DDM-1','2026-12-20','OUTGOING','GIDEN_IRSALIYE','POSTED','{"ublVerified":true}','out-xml','d1','OFFICIAL',NULL,NULL),('inv','tenant','firm','1234567890','Taha','HKN-1','2026-12-20','OUTGOING','GIDEN_FATURA','POSTED','{"ublVerified":true}','inv-xml','d1','OFFICIAL',NULL,NULL);
+ INSERT INTO file_hub_relations VALUES('tenant','DOCUMENT','out','XML','out-xml'),('tenant','DOCUMENT','inv','XML','inv-xml');
+ INSERT INTO file_hub_assets VALUES('out-xml','tenant','XML','AVAILABLE'),('inv-xml','tenant','XML','AVAILABLE');
+ INSERT INTO model_records VALUES('fle','tenant','firm','firm',NULL,'ACTIVE','B-FLEO','B-FLEO',NULL);
+ INSERT INTO accounting_document_model_links VALUES('source-link','tenant','out','out-line','fle','now');
+ `);
+ const line=f.s.prepare("INSERT INTO accounting_document_lines VALUES(?,?,?,?,?,?,?,?,?,?,?)");
+ line.run("out-line","tenant","out","s1",notes,"B-FLEO BOXER",null,null,1200,"NIU",null);
+ line.run("inv-line","tenant","inv","v1",JSON.stringify({...JSON.parse(notes),lotAllocations:[allocation]}),"B-FLEO BOXER",null,null,1200,"NIU",null);
+ return {...f,allocation};
+}
+test("linked dispatch proves exact NIU model without treating NIU as physical piece counts",async()=>{
+ const {s,db}=dispatchFixture();try{
+  const a=await preview(db),r=a.data.ready.find(x=>x.lineId==="inv-line");
+  assert.deepEqual([r?.basis,r?.modelId,r?.dispatchDocuments],["EXACT_LINKED_DISPATCH","fle",["DDM-1"]]);
+  const old=s.prepare("SELECT * FROM accounting_document_lines").all();
+  assert.equal(await applyProductionModelLinks(db,"tenant","operator",a.planned,a.data.token),3);
+  assert.deepEqual(s.prepare("SELECT * FROM accounting_document_lines").all(),old);
+  assert.equal(s.prepare("SELECT model_id FROM accounting_document_model_links WHERE document_line_id='inv-line'").get()?.model_id,"fle");
+  const audit=s.prepare("SELECT after_data FROM activity_logs WHERE entity_id='inv-line'").get();
+  assert.deepEqual(JSON.parse(String(audit?.after_data)).dispatchSources,[{documentId:"out",lineId:"out-line",documentNo:"DDM-1"}]);
+ }finally{s.close()}
+});
+test("linked dispatch rejects lot text, mixed/duplicate pointers, wrong firm, wrong line, differing XML and quantity",async()=>{
+ const cases=[
+  {allocation:{lotNo:"CHEM01"}},{allocation:{lotSource:"XML"}},{allocation:{quantity:1199}},
+  {allocation:{dispatchLineId:"not-found"}},{allocation:{dispatchNo:"different"}},
+  {sql:"UPDATE accounting_documents SET party_tax_no='3333333333' WHERE id='out'"},
+  {sql:"UPDATE accounting_documents SET party_company_id='other' WHERE id='out'"},
+  {sql:"UPDATE accounting_document_lines SET quantity=1201 WHERE id='out-line'"},
+  {sql:"UPDATE accounting_document_lines SET unit_code='C62' WHERE id='out-line'"},
+  {sql:"UPDATE accounting_document_lines SET description='B-ANOTHER BOXER' WHERE id='out-line'"},
+  {sql:"UPDATE accounting_document_model_links SET document_line_id=NULL WHERE id='source-link'"},
+  {sql:"INSERT INTO accounting_document_model_links VALUES('conflict','tenant','out','out-line','2','now')"},
+  {sql:"UPDATE model_records SET status='ARCHIVE' WHERE id='fle'"},
+  {sql:"DELETE FROM file_hub_relations WHERE entity_id='out'"},
+  {duplicate:true}
+ ];
+ for(const c of cases){
+  const {s,db,allocation}=dispatchFixture();try{
+   if(c.sql)s.exec(c.sql);
+   if(c.allocation||c.duplicate){const rows=c.duplicate?[allocation,allocation]:[{...allocation,...c.allocation}];s.prepare("UPDATE accounting_document_lines SET raw_metadata=? WHERE id='inv-line'").run(JSON.stringify({itemName:"B-FLEO BOXER",lotAllocations:rows}));}
+   assert.equal((await preview(db)).data.ready.some(x=>x.lineId==="inv-line"),false,JSON.stringify(c));
+  }finally{s.close()}
+ }
+});
+test("dispatch source change or link race rolls back all other prepared rows",async()=>{
+ for(const sql of ["UPDATE accounting_document_lines SET quantity=1 WHERE id='out-line'","UPDATE accounting_document_model_links SET model_id='2' WHERE id='source-link'","DELETE FROM file_hub_relations WHERE entity_id='out'"]){
+  const {s,db}=dispatchFixture();try{
+   const a=await preview(db);assert.equal(a.planned.length,3);s.exec(sql);
+   await assert.rejects(applyProductionModelLinks(db,"tenant","operator",a.planned,a.data.token));
+   assert.equal(s.prepare("SELECT count(*) n FROM activity_logs").get()?.n,0);
+   assert.equal(s.prepare("SELECT count(*) n FROM accounting_document_model_links").get()?.n,1);
+  }finally{s.close()}
+ }
+});
