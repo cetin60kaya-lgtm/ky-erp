@@ -2323,3 +2323,26 @@ export async function readReadyDesignDrivePng(c:Context<AppEnv>,slug:string,row:
  if(finalSource.trashed!==false||text(finalSource.sha256Checksum).toLowerCase()!==proof.sourceSha256||text(finalSource.modifiedTime)!==proof.sourceModifiedAt||JSON.stringify(finalSource.parents)!==JSON.stringify(sourceMeta.parents)||finalSource.name!==sourceMeta.name||finalPng.trashed!==false||text(finalPng.sha256Checksum).toLowerCase()!==proof.previewSha256||text(finalPng.modifiedTime)!==proof.previewModifiedAt||Number(finalPng.size)!==proof.bytes||finalPng.name!==name||JSON.stringify(finalPng.parents)!==JSON.stringify(png.parents))throw Error("READY_PNG_CHANGED");
  return {proof,bytes};
 }
+
+// Original-only, read-only adapter for the authorized e-Belge source repair.
+// It never searches Drive by name or falls back to a different asset/location.
+export async function readEBelgeRepairDriveRevision(c:Context<AppEnv>,slug:string,storageId:string,fileId:string,size:number){
+ if(!/^[a-zA-Z0-9_-]{8,180}$/.test(fileId)||!Number.isSafeInteger(size)||size<20||size>8*1024*1024)throw Error("SOURCE_ORIGINAL_FILE_INVALID");
+ const {link,accessToken}=await connectionAccount(c,slug,storageId,false);
+ if(Number(link.is_active)!==1||upper(link.provider_type)!=="GOOGLE_DRIVE"||upper(link.sync_mode)!=="CLOUD_API")throw Error("SOURCE_ORIGINAL_CONNECTION_INVALID");
+ const base="https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(fileId);
+ const headers={redirect:"manual",signal:AbortSignal.timeout(12000)} as const;
+ const readMeta=()=>providerJson(base+"?"+new URLSearchParams({fields:"id,name,trashed,size,modifiedTime,sha256Checksum,mimeType,headRevisionId,version",supportsAllDrives:"true"}),accessToken,headers);
+ const provider=await readMeta();
+ if(provider?.id!==fileId||provider.trashed!==false||Number(provider.size)!==size||!text(provider.modifiedTime)||
+    !text(provider.headRevisionId)||!/^[a-f0-9]{64}$/.test(text(provider.sha256Checksum).toLowerCase()))throw Error("SOURCE_ORIGINAL_REVISION_UNVERIFIED");
+ const [history,bytes]=await Promise.all([
+   providerJson(base+"/revisions?"+new URLSearchParams({fields:"nextPageToken,revisions(id,mimeType,modifiedTime,md5Checksum,size)",pageSize:"20"}),accessToken,headers),
+   readBoundedGoogleOriginal(fileId,accessToken,size),
+ ]);
+ const after=await readMeta();
+ for(const field of ["id","trashed","size","modifiedTime","sha256Checksum","headRevisionId","version","mimeType","name"]){
+   if(after[field]!==provider[field])throw Error("SOURCE_ORIGINAL_REVISION_CHANGED");
+ }
+ return {provider,history,bytes:new Uint8Array(bytes)};
+}

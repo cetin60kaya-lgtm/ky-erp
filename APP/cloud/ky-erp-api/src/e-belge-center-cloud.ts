@@ -5,6 +5,7 @@ import { postAccountingDocumentAtomic, readAccountingPostingEvidence } from "./a
 import { postPhysicalReceipt, postPhysicalCostLink, reconcileProvisionalReceipt, readPhysicalDocumentStatus } from "./accounting-physical-journal";
 import { claimEBelgeFinalization, reclaimEBelgeFinalization, markEBelgeFinalization } from "./e-belge-finalize-guard";
 import { getAuthenticatedUser } from "./auth-cloud";
+import {registerOfficialZeroLineRepairRoutes,mayOfferZeroLineRepair} from "./e-belge-zero-line-route.ts";
 import { verifyIsnetReadOnlySession } from "./isnet-runtime-v2";
 import { processCloudArchiveJobs } from "./accounting-document-archive";
 import { readFileHubAssetForMail } from "./file-hub-cloud-oauth";
@@ -1150,6 +1151,7 @@ import { invoiceModelDesenPermission, invoiceModelLineSummary, modelLinkDocument
 
 export function registerEBelgeCenterRoutes(app:Hono<AppEnv>){
   registerEBelgeDraftRoutes(app);
+  registerOfficialZeroLineRepairRoutes(app);
   registerInvoiceLineModelRoutes(app);
   registerProductionUnitEvidenceRoutes(app);
   app.get("/api/e-belge/dashboard",async c=>{
@@ -1285,11 +1287,12 @@ export function registerEBelgeCenterRoutes(app:Hono<AppEnv>){
     catch(e:any){if(text(e?.code)==="PHYSICAL_SCHEMA_APPROVAL_REQUIRED")physicalStatus="SCHEMA_APPROVAL_REQUIRED";
       else throw e}
     const postingEvidence=["POSTED","FINALIZE_RETRY","FINALIZING","APPROVED"].includes(upper(doc.status))?await readAccountingPostingEvidence(c.env.DB,slug,doc).catch(()=>({state:"UNVERIFIED"})):null;
+    const actor=await getAuthenticatedUser(c);
     const allowModelLinks=["GIDEN_FATURA","GIDEN_IRSALIYE","GELEN_IRSALIYE"].includes(doc.document_type)&&
-      invoiceModelDesenPermission(await getAuthenticatedUser(c),"view")&&await modelLinkDocumentForDetail(c.env.DB,slug,id).catch(()=>false);
+      invoiceModelDesenPermission(actor,"view")&&await modelLinkDocumentForDetail(c.env.DB,slug,id).catch(()=>false);
     const lineModels=allowModelLinks?await invoiceModelLineSummary(c.env.DB,slug,id,lines.results||[]).catch(()=>null):null;
     return c.json({ok:true,data:{...doc,raw_metadata:safeJson(doc.raw_metadata),
-      physicalOperations,physicalStatus,postingEvidence,showInvoiceModels:allowModelLinks,
+      physicalOperations,physicalStatus,postingEvidence,showInvoiceModels:allowModelLinks,mayRepairSourceLines:mayOfferZeroLineRepair(doc,(lines.results||[]).length,actor,slug),
       lines:(lines.results||[]).map(x=>({...x,raw_metadata:safeJson(x.raw_metadata),...(lineModels?.has(x.id)?{model_links:lineModels.get(x.id)}:{})})),
       issues:(issues.results||[]).map(issue=>({...issue,production_followup:isModelFollowup(issue,doc.direction)})),relations:relations.results||[],files:files.results||[],
       archiveJobs:archive.results||[]}})});

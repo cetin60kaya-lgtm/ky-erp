@@ -3,6 +3,7 @@ import {parseSoapXml} from "./isnet-soap-read.ts";
 import {verifiedXmlPartyRecoveryDecision} from "./e-belge-xml-party-recovery.ts";
 
 type Row = Record<string, any>;
+type RepairLine = {id:string,lineNo:number,description:string,quantity:number,unitCode:string,productCode:string|null,supplierProductCode:string|null,unitPrice:number,discountTotal:number,taxRate:number,taxAmount:number,lineTotal:number,raw:string};
 type Receipt = {xmlSha256:string,pdfSha256:string,xmlAssetId:string,pdfAssetId:string};
 const text=(v:unknown)=>String(v??"").trim();
 const sha=(v:unknown)=>text(v).toLowerCase();
@@ -46,7 +47,7 @@ export async function planOfficialOutgoingZeroLineRepair(doc:Row, receipt:Receip
  const declared=root.children.filter((n:Row)=>n.uri===b&&n.local==="LineCountNumeric");
  if(nodes.length!==parsed.lines.length||nodes.length<1||nodes.length>30||declared.length!==1||
    text(declared[0].text)!==String(nodes.length))stop("SOURCE_LINE_COUNT_CONFLICT");
- const rows=parsed.lines.map((line:Row,n:number)=>{
+ const rows:RepairLine[]=parsed.lines.map((line:Row,n:number)=>{
    const field=(name:string)=>nodes[n].children.filter((node:Row)=>node.uri===b&&node.local===name);
    const lineIds=field("ID"),qty=field(lineName==="InvoiceLine"?"InvoicedQuantity":"DeliveredQuantity");
    const lineId=text(lineIds[0]?.text);

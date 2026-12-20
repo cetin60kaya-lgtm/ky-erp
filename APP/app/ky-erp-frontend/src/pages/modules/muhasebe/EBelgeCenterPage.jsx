@@ -39,6 +39,7 @@ import {
 } from "../../../services/eBelgeApi";
 import EBelgeLineReview from "./EBelgeLineReview";
 import EBelgeInvoiceModelLink from "./EBelgeInvoiceModelLink";
+import EBelgeSourceLineRepair from "./EBelgeSourceLineRepair.jsx";
 import EBelgeAccountingPrint, { isIncomingAccountingInvoice } from "./EBelgeAccountingPrint";
 import EBelgeManualFallback from "./EBelgeManualFallback";
 import {eBelgeFileKey,splitEBelgeUploadQueue} from "./eBelgeUploadQueue";
@@ -501,6 +502,7 @@ function DetailDrawer({ id, onClose, onChanged, mainCompanySlug, onOpenMailDraft
           <div><span>Durum</span><strong>{statusLabel(detail.status)}</strong><small>{detail.direction === "OUTGOING" ? "Giden" : "Gelen"}</small></div>
         </section>
         {detail.postingEvidence&&<section className="eb-document-control-summary"><header><strong>Muhasebe kayıt kontrolü</strong></header><div className="eb-document-control-row"><strong>{({RECORDED:"Kayıt mevcut",REVIEW:"Mutabakat gerekli",PARTIAL_REVIEW:"Kısmi kayıt incelemesi",NO_CANONICAL_EFFECTS:"Kesin kayıt yok",NOT_POSTED:"Bekliyor",UNVERIFIED:"Doğrulanamadı"})[detail.postingEvidence.state]||"Kontrol gerekli"}</strong><span>{detail.postingEvidence.counts?`Defter: ${detail.postingEvidence.counts.ledger} · Cari: ${detail.postingEvidence.counts.movement} · KDV: ${detail.postingEvidence.counts.vat}`:"Mali kayıt bilgisi okunamadı."}</span></div></section>}
+        {detail.mayRepairSourceLines&&originalPdf&&<EBelgeSourceLineRepair key={mainCompanySlug+":"+id} documentId={id} tenant={mainCompanySlug} pdf={originalPdf} onOpenPdf={preview} onChanged={load} />}
         {openIssues.length>0&&<section className="eb-document-control-summary" aria-label="Belge kontrol özeti"><header><strong>Belge kontrolleri · {openIssues.length}</strong><button type="button" disabled={Boolean(busy)||["FINALIZING","FINALIZE_RETRY","APPROVED","POSTED"].includes(detail.status)} onClick={()=>action("match",()=>reconcileEBelge(id))}>Yeniden Kontrol</button></header>{openIssues.map(issue=><div className="eb-document-control-row" key={issue.id}><strong title={issue.issue_code}>{issue.production_followup?"Üretim takibi":issue.severity==="ERROR"||issue.severity==="CRITICAL"?"Muhasebe engeli":"Uyarı"}</strong><span><b>{issueLabel(issue.issue_code)}</b><small>{issue.production_followup?"Model bağlantısı ayrıca tamamlanmalı; tek başına mali onayı engellemez.":issue.message}</small></span></div>)}</section>}
         <section className="eb-original-archive" aria-label="Orijinal belge arşivi">
           <div className="eb-original-archive-head">

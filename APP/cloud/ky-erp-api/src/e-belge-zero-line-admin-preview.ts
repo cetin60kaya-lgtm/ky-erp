@@ -2,7 +2,7 @@ import {planOfficialOutgoingZeroLineRepair} from "./e-belge-zero-line-evidence-r
 
 type Row=Record<string,any>;
 type Admin={tenant:string,actorId:string,isCompanyOwner:boolean,canAccountingEdit:boolean};
-type LinkedOriginal={asset:Row,relation:Row,location:Row,provider:Row,bytes:Uint8Array};
+type LinkedOriginal={asset:Row,relation:Row,location:Row,provider:Row,history?:Row,bytes:Uint8Array};
 type ReadSnapshot={document:Row,lineCount:number,ownerTaxNos:string[],xml:LinkedOriginal,pdf:LinkedOriginal};
 const text=(v:unknown)=>String(v??"").trim();
 const sha=(v:unknown)=>text(v).toLowerCase();
@@ -19,7 +19,12 @@ export function originalEvidence(document:Row,input:LinkedOriginal,kind:"XML"|"P
  const metadata:Row=typeof asset.metadata==="string"?(()=>{try{return JSON.parse(asset.metadata)||{}}catch{return {}}})():(asset.metadata||{});
  const storedSha=sha(asset.sha256), indexedSha=sha(metadata.providerSha256);
  if((storedSha&&!validSha(storedSha))||(indexedSha&&!validSha(indexedSha))||(storedSha&&indexedSha&&storedSha!==indexedSha))reject("SOURCE_EXPECTED_HASH_CONFLICT");
- const expected=storedSha||indexedSha;
+ const stored=storedSha||indexedSha, observed=sha(provider.sha256Checksum);
+ const history=input.history;
+ const revision=Array.isArray(history?.revisions)&&history.revisions.length===1&&!history.nextPageToken?history.revisions[0]:null;
+ const preserved=Boolean(revision&&revision.id===provider.headRevisionId&&revision.mimeType===provider.mimeType&&
+   revision.modifiedTime===provider.modifiedTime&&Number(revision.size)===Number(provider.size));
+ const expected=stored||(preserved?observed:"");
  if(!validSha(expected))reject("SOURCE_EXPECTED_HASH_MISSING");
  if(!id||asset.id!==id||asset.main_company_slug!==tenant||asset.status!=="AVAILABLE"||text(asset.extension).toUpperCase()!==kind||
    relation.main_company_slug!==tenant||relation.file_asset_id!==id||relation.entity_type!=="DOCUMENT"||relation.relation_type!==kind||relation.entity_id!==document.id||
@@ -29,8 +34,8 @@ export function originalEvidence(document:Row,input:LinkedOriginal,kind:"XML"|"P
    provider.modifiedTime!==location.provider_modified_at||!text(provider.headRevisionId)||sha(provider.sha256Checksum)!==expected||
    Number(provider.size)!==Number(asset.size_bytes)||bytes.length!==Number(asset.size_bytes)||
    (kind==="PDF"?provider.mimeType!=="application/pdf":!["application/xml","text/xml"].includes(provider.mimeType)))reject("ORIGINAL_ASSET_RELATION_OR_REVISION_CONFLICT");
- return {id,sha:expected,proofSource:storedSha?"ASSET_SHA256":"INDEXED_PROVIDER_SHA256",
-   locationId:location.id,providerId:provider.id,revisionId:provider.headRevisionId,providerModifiedAt:provider.modifiedTime,size:bytes.length};
+ return {id,sha:expected,proofSource:storedSha?"ASSET_SHA256":indexedSha?"INDEXED_PROVIDER_SHA256":"UNCHANGED_INDEXED_DRIVE_REVISION",
+   relationId:relation.id,locationId:location.id,storageId:location.storage_connection_id,relativePath:location.relative_path,providerId:provider.id,revisionId:provider.headRevisionId,providerModifiedAt:provider.modifiedTime,size:bytes.length};
 }
 
 function checkAdmin(admin:Admin,document:Row){
