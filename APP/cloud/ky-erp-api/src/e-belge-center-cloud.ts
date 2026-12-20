@@ -5,6 +5,7 @@ import { postAccountingDocumentAtomic, readAccountingPostingEvidence } from "./a
 import { postPhysicalReceipt, postPhysicalCostLink, reconcileProvisionalReceipt, readPhysicalDocumentStatus } from "./accounting-physical-journal";
 import { claimEBelgeFinalization, reclaimEBelgeFinalization, markEBelgeFinalization } from "./e-belge-finalize-guard";
 import { getAuthenticatedUser } from "./auth-cloud";
+import {registerOfficialZeroLineRepairRoutes,mayOfferZeroLineRepair} from "./e-belge-zero-line-route.ts";
 import { verifyIsnetReadOnlySession } from "./isnet-runtime-v2";
 import { processCloudArchiveJobs } from "./accounting-document-archive";
 import { readFileHubAssetForMail } from "./file-hub-cloud-oauth";
@@ -27,6 +28,7 @@ import {documentStart,documentDateScope,documentDateSql,enforceIntakeDay,driveAr
 import { explicitEBelgeDirection, resolveManualEBelgeDirection } from "./e-belge-direction";
 import { eBelgeProductRouting, getEBelgeProduct, getEBelgeSupplierProfile, matchEBelgeProduct, resolveEBelgeExpenseCategory, validateEBelgeChemicalReceipt } from "./e-belge-product-store";
 import { chooseExactCompanyByTax, verifiedContactEmail, verifiedContactPhone } from "./e-belge-company-identity.ts";
+import { archivedRenTarget, repairArchivedRenOriginal } from "./e-belge-archived-ren-repair.ts";
 import { verifiedXmlPartyRecoveryDecision } from "./e-belge-xml-party-recovery";
 import { dispatchRequirement } from "./e-belge-dispatch-policy";
 import { findExistingDocument,attachCanonicalOriginal,originalPresentSql,expenseApprovalSql,expenseRecoverySql,modelFollowupSql,isModelFollowup } from "./e-belge-document-integrity.ts";
@@ -1150,6 +1152,7 @@ import { invoiceModelDesenPermission, invoiceModelLineSummary, modelLinkDocument
 
 export function registerEBelgeCenterRoutes(app:Hono<AppEnv>){
   registerEBelgeDraftRoutes(app);
+  registerOfficialZeroLineRepairRoutes(app);
   registerInvoiceLineModelRoutes(app);
   registerProductionUnitEvidenceRoutes(app);
   app.get("/api/e-belge/dashboard",async c=>{
@@ -1285,11 +1288,12 @@ export function registerEBelgeCenterRoutes(app:Hono<AppEnv>){
     catch(e:any){if(text(e?.code)==="PHYSICAL_SCHEMA_APPROVAL_REQUIRED")physicalStatus="SCHEMA_APPROVAL_REQUIRED";
       else throw e}
     const postingEvidence=["POSTED","FINALIZE_RETRY","FINALIZING","APPROVED"].includes(upper(doc.status))?await readAccountingPostingEvidence(c.env.DB,slug,doc).catch(()=>({state:"UNVERIFIED"})):null;
+    const actor=await getAuthenticatedUser(c);
     const allowModelLinks=["GIDEN_FATURA","GIDEN_IRSALIYE","GELEN_IRSALIYE"].includes(doc.document_type)&&
-      invoiceModelDesenPermission(await getAuthenticatedUser(c),"view")&&await modelLinkDocumentForDetail(c.env.DB,slug,id).catch(()=>false);
+      invoiceModelDesenPermission(actor,"view")&&await modelLinkDocumentForDetail(c.env.DB,slug,id).catch(()=>false);
     const lineModels=allowModelLinks?await invoiceModelLineSummary(c.env.DB,slug,id,lines.results||[]).catch(()=>null):null;
     return c.json({ok:true,data:{...doc,raw_metadata:safeJson(doc.raw_metadata),
-      physicalOperations,physicalStatus,postingEvidence,showInvoiceModels:allowModelLinks,
+      physicalOperations,physicalStatus,postingEvidence,showInvoiceModels:allowModelLinks,mayRepairSourceLines:mayOfferZeroLineRepair(doc,(lines.results||[]).length,actor,slug),
       lines:(lines.results||[]).map(x=>({...x,raw_metadata:safeJson(x.raw_metadata),...(lineModels?.has(x.id)?{model_links:lineModels.get(x.id)}:{})})),
       issues:(issues.results||[]).map(issue=>({...issue,production_followup:isModelFollowup(issue,doc.direction)})),relations:relations.results||[],files:files.results||[],
       archiveJobs:archive.results||[]}})});
@@ -1440,6 +1444,15 @@ export function registerEBelgeCenterRoutes(app:Hono<AppEnv>){
     if(body.confirmed!==true)return c.json(error("RECOVERY_APPROVAL_REQUIRED","XML'den cari oluşturma/eşleştirme için açık kullanıcı onayı gerekli."),400);
     const slug=slugOf(c),id=c.req.param("id");
     if(!slug)return c.json(error("TENANT_REQUIRED","Aktif ana firma seçilmelidir."),400);
+    if(body.repairArchivedOriginal===true){
+      const gate=await operatorAccess(c,"POST",body);
+      if(!gate||gate.tenant!==slug||!canManageOwnCompanyStorage(user,slug))
+        return c.json(error("ARCHIVED_ORIGINAL_OWNER_REQUIRED","Bu işlem yalnız kendi ana firmasının yetkili yöneticisine açıktır."),403);
+      if(!archivedRenTarget(slug,id))
+        return c.json(error("ARCHIVED_ORIGINAL_SCOPE","Bu kaynak onarımı yalnız doğrulanmış tek eski irsaliye içindir."),404);
+      try{return c.json({ok:true,data:await repairArchivedRenOriginal(c,gate.tenant,id,user.id)});}
+      catch{return c.json(error("ARCHIVED_ORIGINAL_REVIEW","Özgün dosya, mevcut kayıt veya cari yeniden doğrulanamadı; işlem sonucunu kontrol edin."),409);}
+    }
     const doc=await c.env.DB.prepare(`SELECT * FROM accounting_documents WHERE id=? AND main_company_slug=? AND deleted_at IS NULL LIMIT 1`).bind(id,slug).first<Row>();
     if(!doc)return c.json(error("NOT_FOUND","Belge bulunamadı."),404);
     if(doc.party_company_id)return c.json({ok:true,data:{documentId:id,status:"ALREADY_LINKED",idempotent:true}});

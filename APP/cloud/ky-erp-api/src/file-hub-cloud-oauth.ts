@@ -915,6 +915,39 @@ export async function streamCloudPsdPreviewSource(c:Context<AppEnv>,slug:string,
   return new Response(response.body,{status:200,headers:{"content-type":"application/octet-stream","cache-control":"private, no-store","x-content-type-options":"nosniff"}});
 }
 
+// Read only an already bound, exact Google Drive revision. Never follow a browser URL,
+ // use a filename search, or rely on an indexed checksum instead of fresh source bytes.
+type PinnedDriveOriginal={providerId:string;fileName:string;mime:string;modifiedAt:string;size:number;sha:string};
+export async function readPinnedDriveOriginal(c:Context<AppEnv>,slug:string,connectionId:string,pin:PinnedDriveOriginal){
+ const row=await c.env.DB.prepare(`SELECT x.oauth_account_id FROM file_hub_cloud_connection_accounts x JOIN file_hub_connections f
+   ON f.id=x.connection_id AND f.main_company_slug=x.main_company_slug
+   WHERE x.main_company_slug=? AND x.connection_id=? AND f.provider_type='GOOGLE_DRIVE' AND f.is_active=1 LIMIT 1`).bind(slug,connectionId).first<Row>();
+ if(!row?.oauth_account_id)throw Error("PINNED_DRIVE_CONNECTION_UNAVAILABLE");
+ const {accessToken}=await usableAccount(c,slug,text(row.oauth_account_id));
+ return downloadPinnedDriveOriginal(accessToken,pin);
+}
+export async function downloadPinnedDriveOriginal(accessToken:string,pin:PinnedDriveOriginal){
+ const path="https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(pin.providerId);
+ const metaUrl=path+"?fields=id,name,mimeType,modifiedTime,size,sha256Checksum,headRevisionId,trashed&supportsAllDrives=true";
+ const requirePin=(m:Row)=>{
+  if(m.trashed!==false||m.id!==pin.providerId||m.name!==pin.fileName||m.mimeType!==pin.mime||
+     m.modifiedTime!==pin.modifiedAt||Number(m.size)!==pin.size||text(m.sha256Checksum).toLowerCase()!==pin.sha||!text(m.headRevisionId))throw Error("PINNED_DRIVE_REVISION_MISMATCH");
+ };
+ const before=await providerJson(metaUrl,accessToken);requirePin(before);
+ const media=await fetch(path+"?alt=media&supportsAllDrives=true",{headers:{Authorization:"Bearer "+accessToken},redirect:"error"});
+ if(!media.ok||Number(media.headers.get("Content-Length")||0)>pin.size||!media.body)throw Error("PINNED_DRIVE_MEDIA_UNAVAILABLE");
+ const reader=media.body.getReader(),bytes=new Uint8Array(pin.size);let offset=0;
+ try{for(;;){const {done,value}=await reader.read();if(done)break;
+  if(offset+value.length>pin.size)throw Error("PINNED_DRIVE_SIZE_MISMATCH");
+  bytes.set(value,offset);offset+=value.length;
+ }}finally{await reader.cancel().catch(()=>{});}
+ if(offset!==pin.size)throw Error("PINNED_DRIVE_SIZE_MISMATCH");
+ const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),v=>v.toString(16).padStart(2,"0")).join("");
+ const after=await providerJson(metaUrl,accessToken);requirePin(after);
+ if(hash!==pin.sha||before.headRevisionId!==after.headRevisionId)throw Error("PINNED_DRIVE_BYTES_MISMATCH");
+ return {bytes:bytes.buffer,revision:text(after.headRevisionId)};
+}
+
 export async function readFileHubAssetForMail(c:any,slug:string,assetId:string,maxBytes=25*1024*1024){
   const asset=await c.env.DB.prepare(`SELECT id,file_name,mime_type,size_bytes,status,source_type,preview_storage_key,metadata
     FROM file_hub_assets WHERE id=? AND main_company_slug=? LIMIT 1`).bind(assetId,slug).first<Row>();
@@ -2322,4 +2355,27 @@ export async function readReadyDesignDrivePng(c:Context<AppEnv>,slug:string,row:
  const [finalSource,finalPng]=await Promise.all([fileMeta(proof.sourceFileId),fileMeta(proof.previewFileId)]);
  if(finalSource.trashed!==false||text(finalSource.sha256Checksum).toLowerCase()!==proof.sourceSha256||text(finalSource.modifiedTime)!==proof.sourceModifiedAt||JSON.stringify(finalSource.parents)!==JSON.stringify(sourceMeta.parents)||finalSource.name!==sourceMeta.name||finalPng.trashed!==false||text(finalPng.sha256Checksum).toLowerCase()!==proof.previewSha256||text(finalPng.modifiedTime)!==proof.previewModifiedAt||Number(finalPng.size)!==proof.bytes||finalPng.name!==name||JSON.stringify(finalPng.parents)!==JSON.stringify(png.parents))throw Error("READY_PNG_CHANGED");
  return {proof,bytes};
+}
+
+// Original-only, read-only adapter for the authorized e-Belge source repair.
+// It never searches Drive by name or falls back to a different asset/location.
+export async function readEBelgeRepairDriveRevision(c:Context<AppEnv>,slug:string,storageId:string,fileId:string,size:number){
+ if(!/^[a-zA-Z0-9_-]{8,180}$/.test(fileId)||!Number.isSafeInteger(size)||size<20||size>8*1024*1024)throw Error("SOURCE_ORIGINAL_FILE_INVALID");
+ const {link,accessToken}=await connectionAccount(c,slug,storageId,false);
+ if(Number(link.is_active)!==1||upper(link.provider_type)!=="GOOGLE_DRIVE"||upper(link.sync_mode)!=="CLOUD_API")throw Error("SOURCE_ORIGINAL_CONNECTION_INVALID");
+ const base="https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(fileId);
+ const headers={redirect:"manual",signal:AbortSignal.timeout(12000)} as const;
+ const readMeta=()=>providerJson(base+"?"+new URLSearchParams({fields:"id,name,trashed,size,modifiedTime,sha256Checksum,mimeType,headRevisionId,version",supportsAllDrives:"true"}),accessToken,headers);
+ const provider=await readMeta();
+ if(provider?.id!==fileId||provider.trashed!==false||Number(provider.size)!==size||!text(provider.modifiedTime)||
+    !text(provider.headRevisionId)||!/^[a-f0-9]{64}$/.test(text(provider.sha256Checksum).toLowerCase()))throw Error("SOURCE_ORIGINAL_REVISION_UNVERIFIED");
+ const [history,bytes]=await Promise.all([
+   providerJson(base+"/revisions?"+new URLSearchParams({fields:"nextPageToken,revisions(id,mimeType,modifiedTime,md5Checksum,size)",pageSize:"20"}),accessToken,headers),
+   readBoundedGoogleOriginal(fileId,accessToken,size),
+ ]);
+ const after=await readMeta();
+ for(const field of ["id","trashed","size","modifiedTime","sha256Checksum","headRevisionId","version","mimeType","name"]){
+   if(after[field]!==provider[field])throw Error("SOURCE_ORIGINAL_REVISION_CHANGED");
+ }
+ return {provider,history,bytes:new Uint8Array(bytes)};
 }
