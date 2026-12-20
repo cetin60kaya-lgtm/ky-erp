@@ -8,7 +8,7 @@ import {KOZBEY,kozIdentity,readKozbeyXml,matchKozbeySourceItem,sameKozbeyItem,se
 import {exactProductKey} from "./e-belge-exact-product.ts";
 type Env={Bindings:Cloudflare.Env;Variables:{requestId:string}};
 type Row=Record<string,any>;
-const st=(x:unknown)=>String(x??"").trim(),idOk=(x:unknown)=>/^[0-9a-f-]{36}$/i.test(st(x)),shaOk=(x:unknown)=>/^[a-f0-9]{64}$/.test(st(x));
+const st=(x:unknown)=>String(x??"").trim(),idOk=(x:unknown)=>/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(st(x)),dispatchNoOk=(x:unknown)=>/^[A-Z0-9][A-Z0-9-]{7,23}$/.test(st(x)),shaOk=(x:unknown)=>/^[a-f0-9]{64}$/.test(st(x));
 const tenant=KOZBEY.tenant,route="/api/e-belge/kozbey-xml-catalog";
 const tableGuard="main_company_slug=? AND id=? AND updated_at=?";
 const sha=async(value:unknown)=>officePairSha(Uint8Array.from(new TextEncoder().encode(JSON.stringify(value))).buffer);
@@ -115,7 +115,7 @@ async function apply(c:Context<Env>,plan:Awaited<ReturnType<typeof prepare>>,act
     tenant,product,code,exactProductKey(v.item.name),tenant,code));
    writes.push(db.prepare(`INSERT INTO products(id,main_company_slug,legacy_id,name,normalized_name,unit,default_vat_rate,is_active,raw,created_at,updated_at)
     VALUES(?,?,?,?,?,'ADET',?,1,?,?,?)`).bind(product,tenant,code,v.item.name,exactProductKey(v.item.name),v.vatRate,
-      JSON.stringify({lotPolicy:"NONE",supplierTax:KOZBEY.tax,supplierCompanyId:KOZBEY.companyId,packageWeightKg:v.item.packKg,source:KOZBEY.scope}),ts,ts));
+      JSON.stringify({lotPolicy:"NONE",supplierTax:KOZBEY.tax,supplierCompanyId:KOZBEY.companyId,packageWeightKg:v.item.packKg,supplierItemCode:v.item.sellerCode,source:KOZBEY.scope}),ts,ts));
   }
   checks.push(assertion(db,`NOT EXISTS(SELECT 1 FROM json_store WHERE id=? AND (scope IS NOT ? OR main_company_slug IS NOT ? OR CASE WHEN json_valid(data) THEN json_extract(data,'$.productId') IS NOT ? OR json_extract(data,'$.supplierCode') IS NOT ? OR json_extract(data,'$.unit') IS NOT ? OR json_extract(data,'$.packKg') IS NOT ? ELSE 1 END))`,key,KOZBEY.scope,tenant,product,v.item.sellerCode,v.item.unit,v.item.packKg));
   const evidence={productId:product,productSource:v.choice.source,status:action==="REFERENCE_PENDING"?"PENDING_BOYAHANE_APPROVAL":"CATALOG_VERIFIED",lotPolicy:"NONE",catalogCode:code,supplierCode:v.item.sellerCode,unit:v.item.unit,packKg:v.item.packKg,sourceInvoice:plan.invoice.d.id,sourceDispatch:plan.dispatch.d.id,invoiceSha:plan.invoice.sourceSha,dispatchSha:plan.dispatch.sourceSha,actor,verifiedAt:ts};
@@ -125,7 +125,15 @@ async function apply(c:Context<Env>,plan:Awaited<ReturnType<typeof prepare>>,act
    const line=ref.line;
    checks.push(assertion(db,`EXISTS(SELECT 1 FROM accounting_document_lines WHERE ${tableGuard} AND document_id=? AND product_id IS ? AND raw_metadata IS ? AND quantity=? AND unit_code=?)`,
     tenant,line.id,line.updated_at,ref.doc.d.id,line.product_id??null,line.raw_metadata??null,line.quantity,v.item.unit));
-   if(!statusEditable(ref.doc.d)||action==="REFERENCE_PENDING"||v.choice.source!=="PRODUCTS")continue;
+   if(!statusEditable(ref.doc.d))continue;
+   if(action==="REFERENCE_PENDING"){
+    const pending=json(line.raw_metadata);
+    if(pending.kozbeyCatalogProof!==key||pending.lotRequired!==false||pending.lotPolicy!=="NONE")
+     writes.push(db.prepare("UPDATE accounting_document_lines SET raw_metadata=?,updated_at=? WHERE main_company_slug=? AND id=?")
+       .bind(JSON.stringify({...pending,lotPolicy:"NONE",lotRequired:false,routingType:"EXPENSE",chemicalComplianceReview:true,kozbeyCatalogProof:key}),ts,tenant,line.id));
+    continue;
+   }
+   if(v.choice.source!=="PRODUCTS")continue;
    const raw=json(line.raw_metadata);
    if(line.product_id===product&&raw.kozbeyCatalogProof===key)continue;
    // Do not rewrite source quantity/unit or routing/stock state.
@@ -133,20 +141,41 @@ async function apply(c:Context<Env>,plan:Awaited<ReturnType<typeof prepare>>,act
     .bind(product,JSON.stringify({...raw,lotPolicy:"NONE",lotRequired:false,kozbeyCatalogProof:key}),ts,tenant,line.id));
   }
  }
+ for(const d of [plan.invoice.d,plan.dispatch.d].filter(statusEditable)){
+  if(plan.items.some(v=>v.choice.action==="REFERENCE_PENDING"))writes.push(db.prepare(`UPDATE accounting_document_issues SET is_resolved=1,resolved_at=?
+   WHERE main_company_slug=? AND document_id=? AND issue_code='LOT_REQUIRED' AND is_resolved=0 AND NOT EXISTS(
+     SELECT 1 FROM accounting_document_lines l WHERE l.main_company_slug=? AND l.document_id=? AND (json_extract(l.raw_metadata,'$.lotRequired')=1 OR upper(COALESCE(json_extract(l.raw_metadata,'$.lotPolicy'),''))='REQUIRED')
+   )`).bind(ts,tenant,d.id,tenant,d.id));
+ }
  const results=writes.length?await db.batch([...checks,...writes]):[];
  return {wroteCatalog:results.slice(checks.length).some(r=>Number(r.meta?.changes)>0),stockWrites:false,financialPosting:false};
 }
 export function registerKozbeyXmlCatalogRoutes(app:Hono<Env>){
  app.put(route,async c=>{
   const input=await c.req.json<Row>().catch(()=>null);
-  if(!input||!idOk(input.invoiceId)||!idOk(input.dispatchId)||input.invoiceId===input.dispatchId)return c.json({ok:false,error:{code:"KOZBEY_DOCUMENT_PAIR_REQUIRED"}},400);
+  if(!input||!idOk(input.invoiceId)||(input.dispatchId&&!idOk(input.dispatchId))||(input.dispatchNumber&&!dispatchNoOk(input.dispatchNumber))||(input.dispatchId&&input.dispatchNumber)||(input.confirm===true&&!input.dispatchId&&!input.dispatchNumber)||st(input.invoiceId).toLowerCase()===st(input.dispatchId).toLowerCase())return c.json({ok:false,error:{code:"KOZBEY_DOCUMENT_PAIR_REQUIRED"}},400);
   const [gate,user]=await Promise.all([operatorAccess(c,"PUT",input),getAuthenticatedUser(c)]);
   if(gate?.tenant!==tenant||!user?.id||!canManageOwnCompanyStorage(user,tenant))return c.json({ok:false,error:{code:"KOZBEY_OWNER_REQUIRED"}},403);
   try{
-   const plan=await prepare(c,input.invoiceId,input.dispatchId);
+   let dispatchId=st(input.dispatchId);
+   if(!dispatchId&&input.dispatchNumber){
+    const matches=(await c.env.DB.prepare(`SELECT id FROM accounting_documents WHERE main_company_slug=? AND party_company_id=? AND party_tax_no=? AND document_no=? AND direction='INCOMING' AND document_type='GELEN_IRSALIYE' AND record_scope='OFFICIAL' AND deleted_at IS NULL AND duplicate_of_id IS NULL LIMIT 2`).bind(tenant,KOZBEY.companyId,KOZBEY.tax,st(input.dispatchNumber)).all<Row>()).results;
+    if(matches.length!==1||st(matches[0]!.id).toLowerCase()===st(input.invoiceId).toLowerCase())stop("KOZBEY_DISPATCH_NOT_UNIQUE");
+    dispatchId=st(matches[0]!.id);
+   }
+   if(!dispatchId){
+    const owner=await c.env.DB.prepare("SELECT tax_number FROM main_companies WHERE slug=? AND is_active=1").bind(tenant).first<Row>();
+    const invoice=await fromDocument(c,input.invoiceId,st(owner?.tax_number));
+    if(invoice.d.document_type!=="GELEN_FATURA"||invoice.references.length!==1)stop("KOZBEY_DISPATCH_REFERENCE_REQUIRED");
+    const ref=invoice.references[0]!;
+    const matches=(await c.env.DB.prepare(`SELECT id FROM accounting_documents WHERE main_company_slug=? AND party_company_id=? AND party_tax_no=? AND document_no=? AND issue_date=? AND direction='INCOMING' AND document_type='GELEN_IRSALIYE' AND record_scope='OFFICIAL' AND deleted_at IS NULL AND duplicate_of_id IS NULL LIMIT 2`).bind(tenant,KOZBEY.companyId,KOZBEY.tax,ref.no,ref.date).all<Row>()).results;
+    if(matches.length!==1)stop("KOZBEY_DISPATCH_NOT_UNIQUE");
+    dispatchId=st(matches[0]!.id);
+   }
+   const plan=await prepare(c,input.invoiceId,dispatchId);
    if(input.confirm===true&&input.fingerprint!==plan.fingerprint)return c.json({ok:false,error:{code:"KOZBEY_PREVIEW_STALE"}},409);
    const status=input.confirm===true?await apply(c,plan,user.id):{wroteCatalog:false,stockWrites:false,financialPosting:false};
-   return c.json({ok:true,data:{...status,fingerprint:plan.fingerprint,rows:plan.items.map(v=>({code:v.item.catalogCode,sellerCode:v.item.sellerCode,name:v.item.name,unit:v.item.unit,packKg:v.item.packKg,action:v.choice.action,productId:"productId" in v.choice?v.choice.productId:null}))}});
+   return c.json({ok:true,data:{...status,status:input.confirm===true?"CATALOG_APPLIED":"PREVIEW_READY",fingerprint:plan.fingerprint,invoiceNo:plan.invoice.d.document_no,dispatchId,dispatchNo:plan.dispatch.d.document_no,rows:plan.items.map(v=>({code:v.item.catalogCode,sellerCode:v.item.sellerCode,name:v.item.name,unit:v.item.unit,packKg:v.item.packKg,action:v.choice.action,productId:"productId" in v.choice?v.choice.productId:null}))}});
   }catch{return c.json({ok:false,error:{code:"KOZBEY_SOURCE_OR_CATALOG_REVIEW"}},409);}
  });
 }

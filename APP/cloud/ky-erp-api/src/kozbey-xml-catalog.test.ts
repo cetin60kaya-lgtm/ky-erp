@@ -67,7 +67,8 @@ test("real Hono + SQLite: preview only, idempotent open line catalog binding, im
   CREATE TABLE file_hub_relations(main_company_slug,file_asset_id,id,entity_type,relation_type,entity_id);
   CREATE TABLE products(id PRIMARY KEY,main_company_slug,legacy_id,name,normalized_name,unit,default_vat_rate,is_active,raw,created_at,updated_at);
   CREATE TABLE json_store(id PRIMARY KEY,scope,main_company_slug,file_name,data,created_at,updated_at);
-  CREATE TABLE stock_movements(id);CREATE TABLE accounting_ledger_entries(id);`);
+  CREATE TABLE stock_movements(id);CREATE TABLE accounting_ledger_entries(id);
+  CREATE TABLE accounting_document_issues(main_company_slug,document_id,issue_code,is_resolved,resolved_at);`);
   put("INSERT INTO main_companies VALUES(?,?,1)",t,own);
   put("INSERT INTO companies VALUES(?,?,?,NULL,1,'SUPPLIER','SUPPLIER')",t,KOZBEY.companyId,KOZBEY.tax);
   for(const yes of [true,false]){
@@ -89,6 +90,10 @@ test("real Hono + SQLite: preview only, idempotent open line catalog binding, im
   const go=async(extra={},tenant=t,actor="ADMIN")=>{const r=await app.request("/api/e-belge/kozbey-xml-catalog",{method:"PUT",headers:{"content-type":"application/json","x-qa-actor":actor,"x-qa-tenant":tenant},body:JSON.stringify({...body,...extra})},env);return{status:r.status,body:await r.json() as any};};
   assert.equal((await go({},"not-main")).status,403);
   assert.equal((await go({},t,"ACCOUNTING")).status,403);
+  assert.equal((await go({dispatchNumber:dispatch})).status,400,"Both dispatch selectors are rejected");
+  const auto=await go({dispatchId:undefined});assert.equal(auto.status,200);assert.equal(auto.body.data.invoiceNo,invoice);assert.equal(auto.body.data.dispatchNo,dispatch);
+  const byNumber=await go({dispatchId:undefined,dispatchNumber:dispatch});assert.equal(byNumber.status,200);assert.equal(byNumber.body.data.status,"PREVIEW_READY");
+  assert.equal((await go({dispatchId:undefined,dispatchNumber:"WRONG00000"})).status,409);
   const p=await go();assert.equal(p.status,200,JSON.stringify(p));assert.equal(p.body.data.rows[0].action,"CREATE_AMB");
   assert.equal(rows("SELECT * FROM products").length,0);
   assert.equal((await go({confirm:true,fingerprint:"wrong"})).status,409);
@@ -105,5 +110,25 @@ test("real Hono + SQLite: preview only, idempotent open line catalog binding, im
   const repeated=await go({confirm:true,fingerprint:replay.body.data.fingerprint});
   assert.equal(repeated.status,200,JSON.stringify(repeated));assert.equal(repeated.body.data.wroteCatalog,false);
   assert.equal(rows("SELECT * FROM products").length,1);
+  const chemicalCode="TKB.100226",chemicalName="KOZBEY SU BAZLI SİM TUTKALI 30 KG";
+  for(const yes of [true,false]){
+   const d=yes?a:b, x="xml"+d, bytes=xml(yes,chemicalCode,"C62",chemicalName);
+   blobs.set(x,new Uint8Array(bytes));
+   put("UPDATE file_hub_assets SET sha256=?,size_bytes=?,updated_at='chemical' WHERE id=?",createHash("sha256").update(new Uint8Array(bytes)).digest("hex"),bytes.byteLength,x);
+   put("UPDATE accounting_document_lines SET description=?,product_code=?,product_id=NULL,updated_at='chemical',raw_metadata=? WHERE document_id=?",chemicalName,chemicalCode,JSON.stringify({lotRequired:true,lotPolicy:"REQUIRED",routingType:"BOYAHANE"}),d);
+  }
+  put("INSERT INTO json_store VALUES('pending','BOYAHANE_APPROVED_PRODUCT',?,'pending',?,'v','v')",t,JSON.stringify({id:"pending",isActive:true,code:chemicalCode,name:"KOZBEY SU BAZLI SİM TUTKALI",unit:"KG",lotPolicy:"NONE",approvalStatus:"REVIEW_REQUIRED",supplierName:"Kozbey"}));
+  put("INSERT INTO accounting_document_issues VALUES(?,?,'LOT_REQUIRED',0,NULL),(?,?,'LOT_CONFLICT',0,NULL)",t,b,t,b);
+  const chemicalPreview=await go();
+  assert.equal(chemicalPreview.status,200,JSON.stringify(chemicalPreview));
+  assert.equal(chemicalPreview.body.data.rows[0].action,"REFERENCE_PENDING");
+  const chemicalResult=await go({confirm:true,fingerprint:chemicalPreview.body.data.fingerprint});
+  assert.equal(chemicalResult.status,200,JSON.stringify(chemicalResult));
+  const fixed=rows("SELECT raw_metadata,product_id FROM accounting_document_lines WHERE document_id=?",b)[0]!;
+  assert.equal(fixed.product_id,null);assert.equal(JSON.parse(String(fixed.raw_metadata)).lotRequired,false);
+  assert.equal(JSON.parse(String(fixed.raw_metadata)).chemicalComplianceReview,true);
+  assert.equal(JSON.parse(String(rows("SELECT data FROM json_store WHERE id='pending'")[0]!.data)).approvalStatus,"REVIEW_REQUIRED");
+  assert.deepEqual(rows("SELECT issue_code,is_resolved FROM accounting_document_issues ORDER BY issue_code").map(x=>[x.issue_code,x.is_resolved]),[["LOT_CONFLICT",0],["LOT_REQUIRED",1]]);
+  assert.equal(rows("SELECT * FROM stock_movements").length,0);assert.equal(rows("SELECT * FROM accounting_ledger_entries").length,0);
  }finally{sql.close();}
 });

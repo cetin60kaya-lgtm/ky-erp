@@ -227,7 +227,7 @@ export function registerEBelgeLotToolRoutes(app: Hono<AppEnv>) {
           WHERE id=? AND document_id=? AND main_company_slug=? LIMIT 1`,
       ).bind(lineId, documentId, slug).first<Row>(),
       c.env.DB.prepare(
-        `SELECT party_company_id FROM accounting_documents
+        `SELECT party_company_id,direction,party_tax_no FROM accounting_documents
           WHERE id=? AND main_company_slug=? LIMIT 1`,
       ).bind(documentId, slug).first<Row>(),
     ]);
@@ -248,8 +248,8 @@ export function registerEBelgeLotToolRoutes(app: Hono<AppEnv>) {
     }
 
     const supplier = await getEBelgeSupplierProfile(c, slug, text(document?.party_company_id));
-    const routing = eBelgeProductRouting(product, line, supplier);
-    const lotPolicy = resolveProductLotPolicy(product, routing.routing);
+    const routing = eBelgeProductRouting(product, {...line,documentDirection:document?.direction,documentPartyTaxNo:document?.party_tax_no}, supplier);
+    const lotPolicy = routing.kozbeyNoLot?"NONE":resolveProductLotPolicy(product, routing.routing);
     const invoiceLotNo = body.invoiceLotNo !== undefined
       ? text(body.invoiceLotNo)
       : text(raw.invoiceLotNo || raw.lotNo);

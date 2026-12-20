@@ -76,3 +76,13 @@ export function selectKozbeyCatalog(item:KozItem,candidates:Row[],vatRate?:numbe
  if(item.unit!=="C62"||typeof vatRate!=="number")return {action:"REVIEW_VAT_OR_UNIT"} as const;
  return {action:"CREATE_AMB",productId:`kozbey-xml:${item.catalogCode}`,source:"PRODUCTS"} as const;
 }
+export function verifiedKozbeySupplier(slug:string,row:Row|null){
+ return slug===KOZBEY.tenant&&row?.id===KOZBEY.companyId&&row.tax_no===KOZBEY.tax&&Number(row.is_active)===1&&text(row.company_type||row.type).toUpperCase()==="SUPPLIER";
+}
+export function kozInbound(line:Row,profile:Row){
+ return profile.kozbeyNoLotVerified===true&&text(line.documentDirection)==="INCOMING"&&text(line.documentPartyTaxNo)===KOZBEY.tax;
+}
+export function kozScopedCard(product:Row|null){
+ const raw=product?.raw||{};
+ return raw.supplierCompanyId===KOZBEY.companyId&&raw.supplierTax===KOZBEY.tax&&raw.lotPolicy==="NONE";
+}
