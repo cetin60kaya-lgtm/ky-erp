@@ -36,6 +36,7 @@ import { loadModuleData, moduleLoadMessage } from "../../utils/resilientDataLoad
 import ProductionSmartEntryDrawer from "./ProductionSmartEntryDrawer";
 import ProductionHistoryImportDrawer from "./ProductionHistoryImportDrawer";
 import ProductionDirectEntryPanel from "./ProductionDirectEntryPanel";
+import ProductionModelLinkQueue from "./ProductionModelLinkQueue.jsx";
 import { productionImagePath } from "./productionModelImage";
 import {openModel360Card} from "../../components/shared/model360Bridge";
 import "./productionControlCenterV2.css";
@@ -621,6 +622,7 @@ export default function ProductionControlCenterPageV2({ activeMainCompany, pool 
             </div></details>
           </> : null}
           {pool === "IRSALIYE" ? <a className="pc2-link-action" href="/e-belge/eslestirmeler"><FileCheck2 size={16}/> İrsaliye Eşleştirme</a> : null}
+          {pool === "FATURA" && auditTenant ? <ProductionModelLinkQueue key={auditTenant} tenant={auditTenant} onChanged={load} /> : null}
           {pool === "FATURA" ? <a className="pc2-link-action" href="/e-belge/giden-faturalar"><FileText size={16}/> Giden Faturalara Git</a> : null}
           {pool === "TAMAMLANAN" ? <a className="pc2-link-action" href="/uretim/uretim-raporlari"><History size={16}/> Üretim Raporlarını Aç</a> : null}
           {pool === "ARSIV" ? <button type="button" onClick={() => setHistoryOpen(true)}><FileSpreadsheet size={16}/> Geçmiş CSV Aktar</button> : null}
