@@ -16,7 +16,7 @@ const modelScope="m.deleted_at IS NULL AND UPPER(TRIM(COALESCE(m.status,''))) IN
 const activeCompany="co.id=d.party_company_id AND co.main_company_slug=d.main_company_slug AND co.deleted_at IS NULL AND COALESCE(co.is_active,1)=1";
 const src="accounting_documents d JOIN accounting_document_lines l ON l.main_company_slug=d.main_company_slug AND l.document_id=d.id JOIN companies co ON "+activeCompany;
 const modelFields="m.id,m.model_name,m.model_code,m.order_no";
-const lineFields="d.party_company_id,d.party_tax_no,d.direction,d.document_type,d.status,d.raw_metadata,d.xml_file_asset_id,d.updated_at,l.updated_at,l.raw_metadata,l.description,l.product_code,l.supplier_product_code,l.quantity,l.unit_code,l.product_id";
+const lineFields="d.party_company_id,d.party_tax_no,d.direction,d.document_type,d.status,d.raw_metadata,d.xml_file_asset_id,d.updated_at,l.updated_at,l.raw_metadata,l.description,l.product_code,l.supplier_product_code,l.quantity,l.unit_code,l.product_id,d.record_scope,d.duplicate_of_id";
 const canonicalXML=originalPresentSql("XML");
 const sortCompare=(a:string,b:string)=>a<b?-1:a>b?1:0;
 const linkSet="SELECT x.model_id FROM accounting_document_model_links x WHERE x.main_company_slug=d.main_company_slug AND x.document_id=d.id AND (x.document_line_id=l.id OR x.document_line_id IS NULL)";
@@ -115,26 +115,73 @@ async function digest(value:string){
  const bytes=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value));
  return Array.from(new Uint8Array(bytes),v=>v.toString(16).padStart(2,"0")).join("");
 }
+const modelIds=(meta:Row)=>pieces(meta,["modelId","model_id","modelRecordId"],val);
+const sourceRowsOnly="SELECT x.model_id FROM accounting_document_model_links x WHERE x.main_company_slug=d.main_company_slug AND x.document_id=d.id AND x.document_line_id=l.id";
+const sourceHeaderLinks="SELECT 1 FROM accounting_document_model_links x WHERE x.main_company_slug=d.main_company_slug AND x.document_id=d.id AND x.document_line_id IS NULL";
+const dispatchProofSql="SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM json_each(?) proof WHERE NOT EXISTS(SELECT 1 FROM "+src+" WHERE d.main_company_slug=? AND d.party_company_id=? AND d.id=json_extract(proof.value,'$.documentId') AND l.id=json_extract(proof.value,'$.lineId') AND d.deleted_at IS NULL AND d.direction='OUTGOING' AND d.document_type='GIDEN_IRSALIYE' AND "+strictTax+" AND "+canonicalXML+" AND NOT "+reviewIssue+" AND json_array("+lineFields+")=json_extract(proof.value,'$.snapshot') AND NOT EXISTS("+sourceHeaderLinks+") AND (SELECT count(*) FROM ("+sourceRowsOnly+"))=1 AND EXISTS("+sourceRowsOnly+" AND x.model_id=?))) THEN 1 ELSE abs(-9223372036854775808) END";
+const verifiedProductionSource=(l:Row,d:Row)=>l.tax_ok&&l.xml_ok&&!l.open_issue&&l.record_scope==="OFFICIAL"&&!val(l.duplicate_of_id)&&(d.ublVerified===true||d.ublVerified===1)&&!(/CANCEL|IPTAL|REJECT|REDDED|VOID|DRAFT|TASLAK|RETURN|IADE|FINALIZ|DUPLICATE|MUKERRER/.test(upper(l.status)+" "+upper(d.invoiceType||d.invoiceTypeCode)))&&!(/CONFLICT|REVIEW|MISMATCH/.test(upper(d.reconciliation?.status)));
+const exactItemSignature=(line:Row,raw:Row)=>{
+ const description=canonicalModelKey(line.description),structured=[...new Set([raw.itemName,raw.itemDescription].map(canonicalModelKey).filter(Boolean))].sort();
+ // A linked counterpart only proves the same positively identified source line.
+ // Missing parsed fields can be the provider's normal XML import shape; when
+ // present they must agree, not merely contain the same guessed model word.
+ return description.length>=4?{description,structured}:null;
+};
+function linkedDispatchEvidence(target:Row,index:ReturnType<typeof indexProductionModels>,lineById:Map<string,Row>){
+ const tm=json(target.line_raw),td=json(target.doc_raw);
+ if(!tm||!td||target.direction!=="OUTGOING"||target.document_type!=="GIDEN_FATURA"||!verifiedProductionSource(target,td)||Number(target.existing)>0||modelIds(tm).length||modelIds(td).length)return null;
+ const allocations=tm.lotAllocations;
+ if(!Array.isArray(allocations)||!allocations.length||allocations.length>8||productionModelRoutingBlock({...target,line_raw:JSON.stringify({...tm,lotAllocations:[]})}))return null;
+ const unit=upper(target.unit_code),targetQty=Number(target.quantity),targetItem=exactItemSignature(target,tm);
+ if(!["NIU","C62"].includes(unit)||!targetItem||!Number.isSafeInteger(targetQty)||targetQty<=0)return null;
+ const sources:Row[]=[],seen=new Set<string>();
+ let modelId="",sum=0;
+ for(const a of allocations){
+  if(!a||typeof a!=="object"||Array.isArray(a)||a.lotSource!=="NONE"||val(a.lotNo)||!idOk(a.dispatchId)||!idOk(a.dispatchLineId))return null;
+  const key=val(a.dispatchId)+":"+val(a.dispatchLineId),source=lineById.get(key);
+  if(!source||seen.has(key)||source.direction!=="OUTGOING"||source.document_type!=="GIDEN_IRSALIYE"||source.party_company_id!==target.party_company_id||val(source.party_tax_no)!==val(target.party_tax_no)||val(source.documentNo)!==val(a.dispatchNo)||upper(source.unit_code)!==unit)return null;
+  const sm=json(source.line_raw),sd=json(source.doc_raw),sourceItem=sm&&exactItemSignature(source,sm);
+  if(!sm||!sd||!sourceItem||!verifiedProductionSource(source,sd)||productionModelRoutingBlock(source)||sourceItem.description!==targetItem.description)return null;
+  if(sourceItem.structured.length&&targetItem.structured.length&&JSON.stringify(sourceItem.structured)!==JSON.stringify(targetItem.structured))return null;
+  const poKeys=["orderNo","order_no","purchaseOrderNo","customerOrderNo","poNumber","buyerOrderId","orderReference"];
+  if(new Set([...pieces(tm,poKeys),...pieces(td,poKeys),...pieces(sm,poKeys),...pieces(sd,poKeys)]).size>1)return null;
+  const aq=Number(a.quantity),sq=Number(source.quantity);
+  if(!Number.isSafeInteger(aq)||aq<=0||!Number.isSafeInteger(sq)||sq!==aq)return null;
+  const ids=JSON.parse(source.link_ids||"[]") as string[];
+  if(Number(source.direct_links)!==1||Number(source.existing)!==1||ids.length!==1||!idOk(ids[0])||[...modelIds(sm),...modelIds(sd)].some(v=>v!==ids[0])||modelId&&modelId!==ids[0])return null;
+  modelId=ids[0];seen.add(key);sum+=aq;
+  if(!Number.isSafeInteger(sum)||sum>targetQty)return null;
+  sources.push({documentId:source.documentId,lineId:source.lineId,documentNo:source.documentNo,snapshot:source.snapshot});
+ }
+ if(sum!==targetQty)return null;
+ const model=index.get(val(target.party_company_id))?.rows.find(r=>r.id===modelId);
+ return model?{reason:null,model,basis:"EXACT_LINKED_DISPATCH",sources}:null;
+}
 export async function productionModelLinkPreview(db:D1Database,tenant:string,from:string,to:string){
  const [docRows,modelRows]=await Promise.all([
-  db.prepare("SELECT d.id documentId,d.document_no documentNo,d.party_name companyName,d.party_company_id,d.raw_metadata doc_raw,d.status,d.record_scope,d.duplicate_of_id,l.id lineId,l.description,l.raw_metadata line_raw,l.product_code,l.supplier_product_code,l.product_id,l.quantity,l.unit_code,("+strictTax+") tax_ok,"+canonicalXML+" xml_ok,"+reviewIssue+" open_issue,(SELECT count(*) FROM ("+linkSet+")) existing,(SELECT json_group_array(DISTINCT model_id) FROM ("+linkSet+")) link_ids,json_array("+lineFields+") snapshot FROM "+src+" WHERE d.main_company_slug=? AND d.issue_date BETWEEN ? AND ? AND d.deleted_at IS NULL AND UPPER(TRIM(COALESCE(NULLIF(co.company_type,''),co.type,''))) IN ('CUSTOMER','MUSTERI','MÜŞTERİ') AND "+trackTypes+" ORDER BY d.issue_date,d.id,l.id LIMIT "+(maxLines+1)).bind(tenant,from,to).all<Row>(),
+  db.prepare("SELECT d.id documentId,d.document_no documentNo,d.party_name companyName,d.party_company_id,d.party_tax_no,d.direction,d.document_type,d.raw_metadata doc_raw,d.status,d.record_scope,d.duplicate_of_id,l.id lineId,l.description,l.raw_metadata line_raw,l.product_code,l.supplier_product_code,l.product_id,l.quantity,l.unit_code,("+strictTax+") tax_ok,"+canonicalXML+" xml_ok,"+reviewIssue+" open_issue,(SELECT json_group_array(json_array(x.model_id,x.document_line_id)) FROM accounting_document_model_links x WHERE x.main_company_slug=d.main_company_slug AND x.document_id=d.id AND (x.document_line_id=l.id OR x.document_line_id IS NULL)) all_links,json_array("+lineFields+") snapshot FROM "+src+" WHERE d.main_company_slug=? AND d.issue_date BETWEEN ? AND ? AND d.deleted_at IS NULL AND UPPER(TRIM(COALESCE(NULLIF(co.company_type,''),co.type,''))) IN ('CUSTOMER','MUSTERI','MÜŞTERİ') AND "+trackTypes+" ORDER BY d.issue_date,d.id,l.id LIMIT "+(maxLines+1)).bind(tenant,from,to).all<Row>(),
   db.prepare("SELECT "+modelFields+","+firm+" firm FROM model_records m WHERE m.main_company_slug=? AND "+modelScope+" ORDER BY m.id COLLATE BINARY LIMIT "+(maxModels+1)).bind(tenant).all<Row>()
  ]);
- const lines=docRows.results||[],models=modelRows.results||[];
+ const lines=(docRows.results||[]).map(line=>{
+  const links=JSON.parse(line.all_links||"[]") as [string,string|null][];
+  return {...line,existing:links.length,direct_links:links.filter(x=>x[1]===line.lineId).length,link_ids:JSON.stringify([...new Set(links.map(x=>x[0]))])} as Row;
+ }),models=modelRows.results||[];
  if(lines.length>maxLines||models.length>maxModels)throw Error("SCOPE_LIMIT");
- const index=indexProductionModels(models);
+ const index=indexProductionModels(models), indexedLines=new Map(lines.map(x=>[val(x.documentId)+":"+val(x.lineId),x]));
  const ready:Row[]=[],review:Row[]=[],linked:Row[]=[],planned:Row[]=[];
  let alreadyLinked=0,exactCount=0;
  for(const line of lines){
-  const verdict=classifyProductionModelLine(line,index);
+  const standard=classifyProductionModelLine(line,index);
+  const pointer=standard.reason==="ROUTING_OR_STOCK"?linkedDispatchEvidence(line,index,indexedLines):null;
+  const verdict=pointer||standard;
   const publicLine={documentId:line.documentId,lineId:line.lineId,documentNo:line.documentNo,companyName:line.companyName,description:line.description};
   if(verdict.reason==="ALREADY_LINKED"){alreadyLinked++;if(linked.length<100){const modelIds=[...new Set([...JSON.parse(line.link_ids||"[]"),...pieces(json(line.line_raw)||{},["modelId","model_id","modelRecordId"],val)])];linked.push({...publicLine,modelIds});}continue;}
   if(!verdict.model){review.push({...publicLine,reason:verdict.reason,reasonDetail:verdict.reason==="ROUTING_OR_STOCK"?productionModelRoutingBlock(line):undefined,suggestions:(["MODEL_NOT_FOUND","SOURCE_MODEL_EVIDENCE_REQUIRED","MULTIPLE_MODELS"].includes(verdict.reason||"")||verdict.reason==="UNIT_OR_QUANTITY"&&["C62","ADET","NIU"].includes(upper(line.unit_code))&&Number.isSafeInteger(Number(line.quantity))&&Number(line.quantity)>0)?suggestProductionModels(line,index):[]});continue;}
   exactCount++;
   if(ready.length>=maxApply)continue;
   const model=verdict.model;
-  ready.push({...publicLine,modelId:model.id,modelName:model.model_name,basis:verdict.basis});
-  planned.push({documentId:line.documentId,lineId:line.lineId,modelId:model.id,basis:verdict.basis,snapshot:line.snapshot,firm:line.party_company_id,modelSnapshot:JSON.stringify((index.get(val(line.party_company_id))?.rows||[]).map(m=>[m.id,m.model_name,m.model_code,m.order_no]))});
+  ready.push({...publicLine,modelId:model.id,modelName:model.model_name,basis:verdict.basis,...(pointer?{dispatchDocuments:pointer.sources.map(a=>a.documentNo)}:{})});
+  planned.push({documentId:line.documentId,lineId:line.lineId,modelId:model.id,basis:verdict.basis,snapshot:line.snapshot,firm:line.party_company_id,sources:pointer?.sources,modelSnapshot:JSON.stringify((index.get(val(line.party_company_id))?.rows||[]).map(m=>[m.id,m.model_name,m.model_code,m.order_no]))});
  }
  const token=await digest(JSON.stringify([tenant,from,to,planned]));
  return {data:{ready,review,linked,alreadyLinked,total:lines.length,exactCount,remainingExact:exactCount-ready.length,token},planned};
@@ -150,10 +197,14 @@ export async function applyProductionModelLinks(db:D1Database,tenant:string,acto
  }
  for(const item of planned){
   const lid=crypto.randomUUID(),aid=crypto.randomUUID();
+  if(item.basis==="EXACT_LINKED_DISPATCH"){
+   if(!Array.isArray(item.sources)||!item.sources.length||item.sources.length>8)throw Error("INVALID_PROOF");
+   batch.push(db.prepare(dispatchProofSql).bind(JSON.stringify(item.sources),tenant,item.firm,item.modelId));
+  }
   const select="SELECT ?,d.main_company_slug,d.id,l.id,?,? FROM "+src+" WHERE d.main_company_slug=? AND d.id=? AND l.id=? AND d.deleted_at IS NULL AND UPPER(TRIM(COALESCE(NULLIF(co.company_type,''),co.type,''))) IN ('CUSTOMER','MUSTERI','MÜŞTERİ') AND "+trackTypes+" AND "+strictTax+" AND "+canonicalXML+" AND NOT "+reviewIssue+" AND NOT EXISTS("+linkSet+") AND json_array("+lineFields+")=?";
   batch.push(db.prepare("INSERT INTO accounting_document_model_links(id,main_company_slug,document_id,document_line_id,model_id,created_at) "+select).bind(lid,item.modelId,ts,tenant,item.documentId,item.lineId,item.snapshot));
   batch.push(db.prepare("SELECT CASE WHEN EXISTS(SELECT 1 FROM accounting_document_model_links WHERE id=? AND main_company_slug=?) THEN 1 ELSE abs(-9223372036854775808) END").bind(lid,tenant));
-  const payload=JSON.stringify({documentId:item.documentId,lineId:item.lineId,modelId:item.modelId,basis:item.basis,linkId:lid});
+  const payload=JSON.stringify({documentId:item.documentId,lineId:item.lineId,modelId:item.modelId,basis:item.basis,linkId:lid,...(item.basis==="EXACT_LINKED_DISPATCH"?{dispatchSources:item.sources.map((a:Row)=>({documentId:a.documentId,lineId:a.lineId,documentNo:a.documentNo}))}:{})});
   batch.push(db.prepare("INSERT INTO activity_logs(id,main_company_slug,module,entity_type,entity_id,action,action_type,description,old_value,new_value,after_data,actor,created_at) VALUES(?,?,'IMALAT','DOCUMENT_LINE',?,'DOCUMENT_LINE_MODEL_BATCH_LINK','DOCUMENT_LINE_MODEL_BATCH_LINK','İndeks ile doğrulanan belge-model bağı','{}',?,?,?,?)").bind(aid,tenant,item.lineId,payload,payload,actor,ts));
  }
  if(token){
