@@ -55,6 +55,7 @@ export function exactOfficialPieceLine(xml:string,kind:string,lineNo:number,qty:
  }catch{return false;}
 }
 type ProofStage="DOCUMENT_LOOKUP"|"LINE_SCOPE"|"MANIFEST_MATCH"|"TENANT_IDENTITY"|"FILE_READ"|"FILE_DIGEST"|"XML_IDENTITY"|"XML_LINE"|"PREVIEW_STORE";
+const proofStageLabel:Record<ProofStage,string>={DOCUMENT_LOOKUP:"belge kimliği",LINE_SCOPE:"satır veya Desen bağlantısı",MANIFEST_MATCH:"liste ile belge bilgileri",TENANT_IDENTITY:"firma kimliği",FILE_READ:"özgün dosyaya erişim",FILE_DIGEST:"özgün dosyanın sürümü",XML_IDENTITY:"XML belge kimliği",XML_LINE:"XML kalemi ve miktarı",PREVIEW_STORE:"önizleme kaydı"};
 async function officialPair(c:Context<Env>,tenant:string,v:Row,stage?:(stage:ProofStage)=>void){
  stage?.("TENANT_IDENTITY");
  const company=await c.env.DB.prepare("SELECT tax_number FROM main_companies WHERE slug=? AND is_active=1").bind(tenant).first<Row>();
@@ -150,7 +151,7 @@ function registerBatch(app:Hono<Env>){
    return c.json({ok:true,data:{token,rows:all.map(publicRow)}});
   }catch{
    // Stable stage only; no provider/D1 exception, internal path or private source content.
-   const failure=err("PRODUCTION_UNIT_SOURCE_MISMATCH",`${docNo}: Özgün PDF/XML ya da satır bilgisi doğrulanamadı; birim kaydı oluşturulmadı.`);
+   const failure=err("PRODUCTION_UNIT_SOURCE_MISMATCH",`${docNo}: ${proofStageLabel[stage]} doğrulanamadı; birim kaydı oluşturulmadı.`);
    return c.json({...failure,error:{...failure.error,stage}},409);
   }
  });
