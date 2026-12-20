@@ -403,6 +403,14 @@ export function registerBoyahaneInventoryRoutes(app: Hono<AppEnv>) {
       );
     }
 
+    const lotPolicy = text(body.lotPolicy || "REQUIRED").toUpperCase();
+    const unit = text(body.unit || "KG").toUpperCase();
+    const currency = text(body.currency || "TRY").toUpperCase();
+    const currentPrice = body.currentPrice === undefined || body.currentPrice === "" ? 0 : Number(body.currentPrice);
+    if (!["REQUIRED", "OPTIONAL", "NONE"].includes(lotPolicy) || !["KG", "LT", "ADET"].includes(unit)
+        || !/^[A-Z]{3}$/.test(currency) || !Number.isFinite(currentPrice) || currentPrice < 0) {
+      return c.json(jsonError("INVALID_PRODUCT_SETTINGS", "Birim, LOT politikası veya fiyat bilgisi geçersiz."), 400);
+    }
     const products = await approvedProducts(c, slug);
     const duplicate = products.find(
       (row) => normalize(row.productName) === normalize(productName),
@@ -429,13 +437,19 @@ export function registerBoyahaneInventoryRoutes(app: Hono<AppEnv>) {
           name: productName,
           code: text(body.code),
           dyeType: text(body.dyeType || body.category || "GENEL"),
-          unit: text(body.unit || "KG"),
+          unit,
+          tradeName: text(body.tradeName),
+          currentPrice,
+          currency,
+          isRecipeDefault: body.isRecipeDefault === true && numberValue(body.defaultRecipeOrder) > 0,
+          defaultRecipeOrder: body.isRecipeDefault === true ? Math.max(0, Math.floor(numberValue(body.defaultRecipeOrder))) : 0,
           minStockKg: numberValue(body.minStockKg),
           approvalStatus: "REVIEW_REQUIRED",
           isActive: body.isActive !== false,
           supplierName: text(body.supplierName),
           supplierId: text(body.supplierId),
-          lotPolicy: text(body.lotPolicy || "REQUIRED"),
+          lotPolicy,
+          lotRequired: lotPolicy === "REQUIRED",
           documents: Array.isArray(body.documents) ? body.documents.map((doc: Row) => ({
             name: text(doc.name), status: ["AVAILABLE", "MISSING", "WAITING", "EXPIRED"].includes(text(doc.status)) ? text(doc.status) : "WAITING",
             fileName: text(doc.fileName), fileHubAssetId: text(doc.fileHubAssetId),
@@ -445,7 +459,7 @@ export function registerBoyahaneInventoryRoutes(app: Hono<AppEnv>) {
           archiveStatus: "FILE_HUB_BINDING_PENDING",
           note: text(body.note),
           source: text(body.source || "MANUAL"),
-          approvedAt: now,
+          approvedAt: null,
           createdAt: now,
         },
         slug,

@@ -3,7 +3,7 @@ import { ensureCanonicalModel } from "./canonical-model-identity.ts";
 import { isHistoricalProduction, matchesProductionPool, PRODUCTION_POOL_CONTRACT } from "./production-pool-classification.ts";
 import { productionIdentity, writeProductionEntryAtomic } from "./production-idempotency";
 import { model360Kind, model360Unit } from "./model-360-document-lines-core";
-import { productionDocumentLineDecision, productionDocumentReadMode, isProductionFoodServiceExpenseLine } from "./production-document-line-policy";
+import { productionDocumentLineDecision, productionDocumentReadMode, isProductionFoodServiceExpenseLine, summarizeProductionDocumentReview } from "./production-document-line-policy";
 import {validateSerialInput} from "./production-serial-input";
 import { productionBillingDisplay } from "./production-billing-display";
 import { buildIncomingDispatchBilling } from "./accounting-dispatch-control-canonical";
@@ -969,7 +969,7 @@ export async function buildCenter(
         const reason=decision.ok?"MODEL_UNVERIFIED":decision.reason;
         if(reason==="MODEL_LINK_CONFLICT"||reason==="COMPANY_CONFLICT")ambiguousMatchCount+=1;
         else unmatchedSourceCount+=1;
-        documentReview.push({documentId:document.id,documentNo:document.documentNo,lineId:line.id,reason});
+        documentReview.push({documentId:document.id,documentNo:document.documentNo,lineId:line.id,reason,unit:text(line.unit).slice(0,12),label:text(line.rawName).slice(0,120)});
         continue;
       }
       const mapped={documentId:document.id,lineId:line.id,documentNo:document.documentNo,
@@ -1148,6 +1148,7 @@ export async function buildCenter(
     ambiguousMatchCount,
     unmatchedSourceCount,
     documentReviewCount: documentReview.length,
+    documentReviewReasons: summarizeProductionDocumentReview(documentReview),
     documentActivitySource,
     canonicalDocumentTotals,
     documentTotalsVerified:documentActivitySource==="CANONICAL_ACCOUNTING_LINES",

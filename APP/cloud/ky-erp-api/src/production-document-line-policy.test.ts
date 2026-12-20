@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { productionDocumentLineDecision as decide, productionDocumentReadMode, isProductionFoodServiceExpenseLine } from "./production-document-line-policy.ts";
+import { productionDocumentLineDecision as decide, productionDocumentReadMode, isProductionFoodServiceExpenseLine, summarizeProductionDocumentReview } from "./production-document-line-policy.ts";
 const line={documentKind:"RECEIVED",status:"APPROVED",recordScope:"OFFICIAL",lineId:"line-1",modelId:"model-1",companyId:"customer-1",modelCompanyId:"customer-1",quantity:100,unit:"ADET"};
 test("exact model/customer line accepted; quantities remain separate by direction",()=>{
  assert.deepEqual(decide(line),{ok:true,quantity:100});
@@ -35,4 +35,12 @@ test("only verified Can Yemek food-service receipts bypass production; no model 
    assert.equal(isProductionFoodServiceExpenseLine({...expense,description:"YEMEK",...patch}),false,JSON.stringify(patch));
  }
  assert.deepEqual(decide(expense),{ok:false,reason:"MODEL_LINE_UNMATCHED"});
+});
+
+test("all outstanding reasons count even though only twelve examples per reason are shown",()=>{
+ const xs=Array.from({length:484},(_,i)=>({reason:i<19?"UNIT_REVIEW":"MODEL_LINE_UNMATCHED",unit:i<19?"NIU":"C62",lineId:String(i)}));
+ const groups=summarizeProductionDocumentReview(xs);
+ assert.deepEqual(groups.map(g=>[g.reason,g.count,g.samples.length]),[["MODEL_LINE_UNMATCHED",465,12],["UNIT_REVIEW",19,12]]);
+ assert.equal(groups[1].samples[0].unit,"NIU");
+ assert.equal(groups.reduce((sum,g)=>sum+g.count,0),xs.length);
 });

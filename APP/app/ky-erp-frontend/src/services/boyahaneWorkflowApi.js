@@ -218,32 +218,13 @@ export async function setBoyahaneProductLotPolicy(company, id, lotPolicy) {
 }
 
 export async function createBoyahaneProduct(company, body) {
-  const approvalStatus = body?.approvalStatus || "REVIEW_REQUIRED";
-  const created = unwrap(
-    await apiPost(
-      "/boyahane/products",
-      companyParams(company, { ...body, approvalStatus }),
-    ),
-    null,
-  );
-  if (!created?.id) return created;
-
-  let result = await updateBoyahaneProduct(company, created.id, {
-    ...body,
-    approvalStatus,
-    approvedAt: approvalStatus === "APPROVED" ? new Date().toISOString() : null,
-  });
-
-  if (body?.lotPolicy) {
-    const lotPolicy = String(body.lotPolicy).toUpperCase();
-    await setBoyahaneProductLotPolicy(company, created.id, lotPolicy);
-    result = {
-      ...result,
-      lotPolicy,
-      lotRequired: lotPolicy === "REQUIRED",
-    };
+  const lotPolicy = String(body?.lotPolicy || "REQUIRED").toUpperCase();
+  const data = unwrap(await apiPost("/boyahane/products",
+    companyParams(company, { ...body, lotPolicy, approvalStatus: "REVIEW_REQUIRED" })), null);
+  if (!data?.id || data.lotPolicy !== lotPolicy || data.approvalStatus !== "REVIEW_REQUIRED") {
+    throw Error("Ürün kartı veya LOT tercihi doğrulanamadı. Yeniden oluşturmadan önce listeyi yenileyin.");
   }
-  return result;
+  return data;
 }
 
 export async function updateBoyahaneProduct(company, id, body) {

@@ -247,7 +247,12 @@ function defaultEntry(model, dictionaries, source = null, preferences = {}) {
   };
 }
 
+const productionReviewLabel=(reason)=>({
+          LEGACY_DOCUMENT_REVIEW:"Eski belge kaynağı",DOCUMENT_WITHOUT_LINES:"Kalem eksik",MODEL_LINE_UNMATCHED:"Model bağlantısı eksik",MODEL_LINK_CONFLICT:"Birden fazla model",COMPANY_CONFLICT:"Cari uyuşmuyor",COMPANY_UNVERIFIED:"Cari doğrulanmadı",DOCUMENT_UNVERIFIED:"Belge doğrulanmadı",DOCUMENT_STATE_REVIEW:"Belge durumu kontrol edilmeli",DOCUMENT_DUPLICATE_REVIEW:"Mükerrer belge",UNIT_REVIEW:"Birim uyuşmuyor",QUANTITY_REVIEW:"Adet geçersiz"
+        })[reason] || "İnceleme gerekli";
+
 export default function ProductionControlCenterPageV2({ activeMainCompany, pool = "IMALATTA" }) {
+  const auditTenant=String(activeMainCompany?.slug||"");
   const {user}=useAuth();
   const ownerId=String(user?.id||user?.userId||"");
   const [center, setCenter] = useState({ rows: [], summary: {}, pagination: {} });
@@ -635,9 +640,9 @@ export default function ProductionControlCenterPageV2({ activeMainCompany, pool 
         <p>{summary.documentActivitySource==="LEGACY_TRANSITION"?"Yeni belge hesapları henüz devrede değil. Mevcut İmalat hesapları korunuyor; bu adetler resmî belge mutabakatı olarak kullanılamaz. Canonical doğrulanmış satırlar eski toplamlarla birleştirilmez.":"Bu sayı seçili ana firmanın tamamına aittir. Eski veya belirsiz belgeler kesin model adedi olarak kullanılmadı."}</p>
         {summary.documentActivitySource==="LEGACY_TRANSITION"&&summary.canonicalDocumentTotals ? <p>Yeni kaynaktan kesin doğrulanan: Gelen {qty(summary.canonicalDocumentTotals.received)} · Sevk {qty(summary.canonicalDocumentTotals.shipped)} · Fatura {qty(summary.canonicalDocumentTotals.invoiced)} adet (kısmi kontrol; toplam değildir).</p>:null}
         <a href="/e-belge/eslestirmeler">Belge eşleştirme merkezine git</a>
-        <ul>{(summary.documentReview||[]).slice(0,20).map((item,index)=><li key={item.documentId+":"+(item.lineId||index)}>{item.documentNo||"Belge numarası yok"} · {({
+        {Array.isArray(summary.documentReviewReasons) ? <div className="pc2-review-groups">{summary.documentReviewReasons.map(group=><details key={group.reason}><summary>{productionReviewLabel(group.reason)}: {group.count}</summary><ul>{group.samples.map((item,index)=><li key={item.documentId+":"+(item.lineId||index)}>{item.reason!=="LEGACY_DOCUMENT_REVIEW" && /^[a-f0-9-]{36}$/i.test(item.documentId||"") && auditTenant?<a href={"/e-belge/eslestirmeler?firma="+encodeURIComponent(auditTenant)+"&documentId="+encodeURIComponent(item.documentId)}>{item.documentNo||"Belgeyi aç"}</a>:item.documentNo||"Belge numarası yok"}{item.unit?" · XML birimi: "+item.unit:""}{item.label?" · "+item.label:""}</li>)}</ul>{group.count>group.samples.length?<small>İlk {group.samples.length} örnek gösteriliyor; sayaç tüm grubu kapsıyor.</small>:null}</details>)}</div> : <ul>{(summary.documentReview||[]).slice(0,20).map((item,index)=><li key={item.documentId+":"+(item.lineId||index)}>{item.documentNo||"Belge numarası yok"} · {({
           LEGACY_DOCUMENT_REVIEW:"Eski belge kaynağı",DOCUMENT_WITHOUT_LINES:"Kalem eksik",MODEL_LINE_UNMATCHED:"Model bağlantısı eksik",MODEL_LINK_CONFLICT:"Birden fazla model",COMPANY_CONFLICT:"Cari uyuşmuyor",COMPANY_UNVERIFIED:"Cari doğrulanmadı",DOCUMENT_UNVERIFIED:"Belge doğrulanmadı",DOCUMENT_STATE_REVIEW:"Belge durumu kontrol edilmeli",DOCUMENT_DUPLICATE_REVIEW:"Mükerrer belge",UNIT_REVIEW:"Birim uyuşmuyor",QUANTITY_REVIEW:"Adet geçersiz"
-        })[item.reason]||"İnceleme gerekli"}</li>)}</ul>
+        })[item.reason]||"İnceleme gerekli"}</li>)}</ul>}
       </details> : null}
       <ProductionDirectEntryPanel key={directDraftKey} draftKey={directDraftKey} activeMainCompany={activeMainCompany} models={dictionaries.models} machines={dictionaries.machines} companies={dictionaries.companies} preselectModelId={quickSelectedModel} openRequestToken={openRequestToken} modalOpen={directEntryModalOpen} onClose={() => setDirectEntryModalOpen(false)} optionsLoading={loading} onRefreshOptions={load} onSaved={load} onModelCreated={load} />
 

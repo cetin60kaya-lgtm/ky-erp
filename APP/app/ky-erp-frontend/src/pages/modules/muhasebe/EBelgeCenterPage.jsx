@@ -889,6 +889,11 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
     if (moduleActionContext?.targetModule !== "e-belge" || !moduleActionContext?.documentId) return;
     setSelectedId(String(moduleActionContext.documentId));
   }, [moduleActionContext?.nonce, moduleActionContext?.documentId, moduleActionContext?.targetModule]);
+  useEffect(() => {
+    const params=new URLSearchParams(window.location.search);
+    const id=params.get("documentId")||"";
+    if(mainCompanySlug && params.get("firma")===mainCompanySlug && /^[a-f0-9-]{36}$/i.test(id))setSelectedId(id);
+  },[mainCompanySlug,view]);
 
   useEffect(()=>{
     const targetByView={"incoming-invoices":"gelen-faturalar","unread-invoices":"okunmamis-faturalar","outgoing-invoices":"giden-faturalar","incoming-dispatches":"gelen-irsaliyeler","unread-dispatches":"okunmamis-irsaliyeler","outgoing-dispatches":"giden-irsaliyeler","outgoing-archive":"earchive-out","matching":"eslestirmeler","issues":"onay-sorunlar","review-documents":"muhasebe-onayi","missing-originals":"eksik-orijinaller"};
