@@ -1,6 +1,7 @@
 import type {Context,Hono} from "hono";
 import {getAuthenticatedUser} from "./auth-cloud";
 import {operatorAccess} from "./e-belge-draft-routes";
+import {registerProductionModelLinkRoutes} from "./e-belge-production-model-link-routes";
 import {canonicalModelKey} from "./canonical-model-identity";
 type Env={Bindings:Cloudflare.Env;Variables:{requestId:string}};
 type Row=Record<string,any>;
@@ -48,6 +49,7 @@ export function suggestedInvoiceModels(rows:Row[],line:Row,search:string){
  }).filter(x=>!q||norm(x.name).includes(q)||norm(x.code).includes(q)).sort((a,b)=>b.rank-a.rank||a.name.localeCompare(b.name,"tr")).slice(0,35);
 }
 export function registerInvoiceLineModelRoutes(app:Hono<Env>){
+ registerProductionModelLinkRoutes(app,invoiceModelDesenPermission);
  app.get(modelBase,async c=>{
   const [gate,actor]=await Promise.all([operatorAccess(c,"GET"),getAuthenticatedUser(c)]);
   if(!gate||!invoiceModelDesenPermission(actor,"view"))return c.json(err("MODEL_LINK_FORBIDDEN","Muhasebe ve Desen görüntüleme yetkisi gerekli."),403);
