@@ -1,4 +1,5 @@
 // @ts-nocheck
+import {uniqueDriveChanges} from "./file-hub-drive-changes.ts";
 import {DESIGN_PREVIEW_FOLDER,designPreviewName,type ReadyDrivePreview} from "./desen-drive-ready-preview.ts";
 import {pngCanvasInfo,psdSha256,PSD_PREVIEW_MAX_BYTES} from "./file-hub-psd-proof.ts";
 import {technicalPreviewName} from "./desen-cover-policy.ts";
@@ -1218,7 +1219,7 @@ async function runGoogleDeltaBatch(
     });
     const response=await providerJson("https://www.googleapis.com/drive/v3/changes?"+params,accessToken);
     const folderCache=new Map<string,Row|null>();
-    for(const change of (Array.isArray(response.changes)?response.changes:[]) as Row[]){
+    for(const change of uniqueDriveChanges((Array.isArray(response.changes)?response.changes:[]) as Row[])){
       const fileId=text(change.fileId || change.file?.id),file=change.file as Row|undefined;
       if(!fileId)continue;
       const remove=async()=>{
