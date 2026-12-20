@@ -21,7 +21,8 @@ export default function EBelgeKozbeyCatalogReview({invoiceId,invoiceNo,tenant,on
   const check=()=>{if(tenant!==getApiActiveMainCompanySlug())throw Error("Aktif firma değişti. Belgeyi yeniden açın.");};
   try{
    check();
-   const result=unpack(await apiPut(path,{mainCompanySlug:tenant,invoiceId,...(clean?{dispatchNumber:clean}:{}),...(apply?{confirm:true,fingerprint:preview.fingerprint}:{})},{timeoutMs:90_000}));
+   const dispatchNumber=apply?preview.dispatchNo:clean;
+   const result=unpack(await apiPut(path,{mainCompanySlug:tenant,invoiceId,...(dispatchNumber?{dispatchNumber}:{}),...(apply?{confirm:true,fingerprint:preview.fingerprint}:{})},{timeoutMs:90_000}));
    check();
    if(result.invoiceNo!==invoiceNo||!/^[A-Z0-9]{7,30}$/.test(result.dispatchNo||"")||(clean&&result.dispatchNo!==clean)||(apply&&result.dispatchNo!==preview.dispatchNo)||result.stockWrites!==false||result.financialPosting!==false)throw Error("Belge numarası doğrulanamadı.");
    if(apply){setReceipt(result);setPreview(null);setConfirmed(false);}
