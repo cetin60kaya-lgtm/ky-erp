@@ -1,3 +1,4 @@
+import { supplierBoyahaneRouteFromSnapshot } from "./supplier-lot-preference.ts";
 import type { Context, Hono } from "hono";
 import { ensureCanonicalModel } from "./canonical-model-identity.ts";
 import { isHistoricalProduction, matchesProductionPool, PRODUCTION_POOL_CONTRACT } from "./production-pool-classification.ts";
@@ -848,7 +849,7 @@ async function loadDocuments(c: Context<AppEnv>, slug: string, companyById: Map<
       id:text(line.id),modelId,modelName:"",quantity:line.quantity,unit:text(line.unit_code),productionUnit:line.verified_production_unit,
       rawName:text(line.description),orderNo:text(raw.orderNo),dispatchNo:text(raw.dispatchNo),
       routingType:raw.routingType,chemical:raw.chemical,lotRequired:raw.lotRequired,lotPolicy:raw.lotPolicy,
-      lineNo:Number(line.line_no),purchaseProductMatched:Boolean(text(line.product_id)),sourceLotPresent:Boolean(text(raw.dispatchLotNo||raw.lotNo)||(Array.isArray(raw.lotAllocations)&&raw.lotAllocations.some((allocation:Row)=>Boolean(text(allocation?.lotNo))))),
+      supplierLotMode:text(raw.supplierLotMode),supplierLotScope:text(raw.supplierLotScope),lineNo:Number(line.line_no),purchaseProductMatched:Boolean(text(line.product_id)),sourceLotPresent:Boolean(text(raw.dispatchLotNo||raw.lotNo)||(Array.isArray(raw.lotAllocations)&&raw.lotAllocations.some((allocation:Row)=>Boolean(text(allocation?.lotNo))))),
       conflict,source:"CANONICAL",
     };
     const list=byDoc.get(text(line.document_id))||[];list.push(mapped);byDoc.set(text(line.document_id),list);
@@ -981,7 +982,7 @@ export async function buildCenter(
           supplierActive:Boolean(supplier)&&![false,0,"0","false"].includes(supplier?.is_active),reviewReason:sourceReason,
         });
         const review={documentId:document.id,documentNo:document.documentNo,lineId:line.id,unit:text(line.unit).slice(0,12),label:text(line.rawName).slice(0,120)};
-        if(chemicalCandidate&&approvedBoyahaneLotSupplier(slug,document.companyId,chemicalSupplierProfiles)){
+        if(chemicalCandidate&&supplierBoyahaneRouteFromSnapshot(line,document.raw.supplierProfile?.supplierLotCompanyId===document.companyId&&document.raw.supplierProfile?.supplierLotTaxNo===document.partyTaxNo?document.raw.supplierProfile:{},approvedBoyahaneLotSupplier(slug,document.companyId,chemicalSupplierProfiles))){
           const metadata={productMatched:line.purchaseProductMatched,sourceLotPresent:line.sourceLotPresent,lotRequired:line.lotRequired,lotPolicy:line.lotPolicy};
           boyahaneDocumentReview.push({...review,...metadata,companyName:document.companyName,lineNo:line.lineNo,reason:boyahaneIntakeReviewReason(metadata)});
         }else{

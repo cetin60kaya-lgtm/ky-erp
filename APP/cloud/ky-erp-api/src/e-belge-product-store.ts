@@ -1,5 +1,6 @@
 // @ts-nocheck
 import type { Context } from "hono";
+import { activeSupplierRole, lotDecisionForIncoming, readSupplierLotMode, supplierLotId, supplierLotName, SUPPLIER_LOT_SCOPE } from "./supplier-lot-preference.ts";
 import { KOZBEY, kozInbound, kozScopedCard, verifiedKozbeySupplier } from "./kozbey-xml-catalog-core.ts";
 import { chooseExactEBelgeProduct, exactProductKey, exactPackageKg } from "./e-belge-exact-product.ts";
 import {newProductFields,insertProductSql} from "./e-belge-new-product.ts";
@@ -43,7 +44,9 @@ export async function matchEBelgeProduct(c:Context<AppEnv>,slug:string,line:Row,
       const rows=found.results||[];
       // Never select an arbitrary first result if one exact identity maps to >250 catalog rows.
       if(rows.length>250)return{productId:"",product:null,status:"AMBIGUOUS",source:"PRODUCT_CANDIDATE_OVERFLOW",packageReviewRequired:false};
-      candidates.push(...rows.map(row=>productView(row,"PRODUCTS")).filter(product=>!kozScopedCard(product)||(slug===KOZBEY.tenant&&companyId===KOZBEY.companyId)));
+      candidates.push(...rows.map(row=>productView(row,"PRODUCTS")).filter(product=>
+        (!kozScopedCard(product)||(slug===KOZBEY.tenant&&companyId===KOZBEY.companyId))&&
+        (!product.raw?.supplierCatalogCompanyId||product.raw.supplierCatalogCompanyId===companyId)));
     }
   }
   const boya=await boyahaneProducts(c,slug);
@@ -76,6 +79,13 @@ export async function matchEBelgeProduct(c:Context<AppEnv>,slug:string,line:Row,
   if(!choice.product)return{productId:"",product:null,status:choice.source==="AMBIGUOUS"?"AMBIGUOUS":"UNMATCHED",
     source:choice.source,matchNote:choice.reason,packageReviewRequired:false};
   const product=choice.product;
+  if(product.raw?.catalogSource==="VERIFIED_XML_NO_LOT_V1"&&
+     (product.raw.supplierCatalogCompanyId!==companyId||
+      text(product.raw.supplierItemCode)!==text(line.supplierProductCode)||
+      text(product.raw.supplierItemUnit)!==upper(line.unitCode)||
+      exactProductKey(product.name)!==exactProductKey(line.description)||
+      Number(product.raw.packageWeightKg||0)!==exactPackageKg(line.description)))
+    return{productId:"",product:null,status:"UNMATCHED",source:"SUPPLIER_XML_CODE_REVIEW",packageReviewRequired:false};
   if(kozScopedCard(product) && (slug!==KOZBEY.tenant||companyId!==KOZBEY.companyId||
      text(product.code)!==text(line.productCode)||text(product.raw?.supplierItemCode)!==text(line.supplierProductCode)||upper(line.unitCode)!=="C62"||
      exactProductKey(product.name)!==exactProductKey(line.description)||(Number(product.raw?.packageWeightKg)||0)!==exactPackageKg(line.description)))
@@ -98,11 +108,33 @@ export function eBelgeProductRouting(product:Row|null,line:Row,supplierProfile:R
    expenseCategoryId:null,expenseCategoryName:pendingChemical?"Kimya / Boya":registered?"Stok / Malzeme Alımı":"Mal ve Hizmet Alımı",
    warehouse:null,defaultUnit:null,supplierChemical:false};
  }
- const raw=json(product?.raw),routing=upper(raw.routingType||raw.routing_type),group=upper(raw.productGroup||raw.product_group),name=normalize(`${product?.name||product?.productName||""} ${line.description||""}`),supplierChemical=upper(line.documentDirection)!=="OUTGOING"&&supplierProfile.isChemicalSupplier===true,detectedChemical=product?._source==="BOYAHANE"||routing==="BOYAHANE"||group==="BOYAHANE"||(upper(line.documentDirection)!=="OUTGOING"&&/\b(?:BOYA|PIGMENT|KIMYA|WHITE|RETARDER|FIXATOR|FIXAT|SILIKON|SILICONE|EMULSIYON|TINER|GAZ|SPREY|SIM)\b/.test(name)),chemical=detectedChemical||supplierChemical,effectiveRouting=chemical?"BOYAHANE":routing==="STOCK"?"STOCK":routing||"EXPENSE",explicitLot=raw.requiresLot??raw.requireLot??raw.lotRequired??raw.lot_required,lotRequired=explicitLot===true||effectiveRouting==="BOYAHANE"||supplierChemical&&supplierProfile.requireLot!==false;return{routing:effectiveRouting,chemical,lotRequired,expenseCategoryId:text(raw.expenseCategoryId||raw.expense_category_id)||null,expenseCategoryName:text(raw.expenseCategoryName||raw.expense_category_name||raw.expenseCategory)||(effectiveRouting==="BOYAHANE"?"Kimya / Boya":effectiveRouting==="STOCK"?"Stok / Malzeme Alımı":effectiveRouting==="CONSUMABLE"?"Kumaş / Yardımcı Malzeme":"Mal ve Hizmet Alımı"),warehouse:text(raw.warehouse||supplierProfile.defaultWarehouse)||null,defaultUnit:text(raw.defaultUnit||supplierProfile.defaultUnit)||null,supplierChemical}}
+ const raw=json(product?.raw),routing=upper(raw.routingType||raw.routing_type),group=upper(raw.productGroup||raw.product_group),name=normalize(`${product?.name||product?.productName||""} ${line.description||""}`),supplierChemical=upper(line.documentDirection)!=="OUTGOING"&&supplierProfile.isChemicalSupplier===true,detectedChemical=product?._source==="BOYAHANE"||routing==="BOYAHANE"||group==="BOYAHANE"||(upper(line.documentDirection)!=="OUTGOING"&&/\b(?:BOYA|PIGMENT|KIMYA|WHITE|RETARDER|FIXATOR|FIXAT|SILIKON|SILICONE|EMULSIYON|TINER|GAZ|SPREY|SIM)\b/.test(name)),chemical=detectedChemical||supplierChemical,effectiveRouting=chemical?"BOYAHANE":routing==="STOCK"?"STOCK":routing||"EXPENSE",explicitLot=raw.requiresLot??raw.requireLot??raw.lotRequired??raw.lot_required,lotRequired=explicitLot===true||effectiveRouting==="BOYAHANE"||supplierChemical&&supplierProfile.requireLot!==false;const base={routing:effectiveRouting,chemical,lotRequired,expenseCategoryId:text(raw.expenseCategoryId||raw.expense_category_id)||null,expenseCategoryName:text(raw.expenseCategoryName||raw.expense_category_name||raw.expenseCategory)||(effectiveRouting==="BOYAHANE"?"Kimya / Boya":effectiveRouting==="STOCK"?"Stok / Malzeme Alımı":effectiveRouting==="CONSUMABLE"?"Kumaş / Yardımcı Malzeme":"Mal ve Hizmet Alımı"),warehouse:text(raw.warehouse||supplierProfile.defaultWarehouse)||null,defaultUnit:text(raw.defaultUnit||supplierProfile.defaultUnit)||null,supplierChemical}
+ const lot=lotDecisionForIncoming(product,line,supplierProfile,base);
+ return lot?{...base,routing:lot.routing,lotRequired:lot.lotPolicy==="REQUIRED",supplierLotMode:lot.mode,supplierLotPolicy:lot.lotPolicy,
+   supplierLotNeedsExactProduct:lot.requireExact,chemicalComplianceReview:lot.chemicalComplianceReview,
+   warehouse:lot.routing==="EXPENSE"?null:base.warehouse,defaultUnit:null}:base;
+}
 
 export function inferEBelgeChemicalSupplierName(value:unknown){return /KIMYA|CHEM|BOYA|PIGMENT/.test(normalize(value))}
 
-export async function getEBelgeSupplierProfile(c:Context<AppEnv>,slug:string,companyId:string){const id=text(companyId);if(!id)return{companyId:"",isChemicalSupplier:false,requireLot:false,defaultWarehouse:"BOYAHANE",defaultUnit:"KG"};const rows=await jsonStoreList(c,"MUHASEBE_CHEMICAL_SUPPLIER",slug),stored=rows.find(row=>text(row.companyId||row.fileName)===id),company=await c.env.DB.prepare(`SELECT id,name,tax_no,company_type,type,is_active FROM companies WHERE main_company_slug=? AND id=? AND deleted_at IS NULL LIMIT 1`).bind(slug,id).first<Row>().catch(()=>null),inferred=inferEBelgeChemicalSupplierName(company?.name),hasExplicit=stored&&typeof stored.isChemicalSupplier==="boolean",isChemical=hasExplicit?stored.isChemicalSupplier===true:inferred,kozbeyNoLotVerified=verifiedKozbeySupplier(slug,company),requireLot=kozbeyNoLotVerified?false:stored?stored.requireLot!==false:isChemical;return{companyId:id,isChemicalSupplier:isChemical,requireLot,kozbeyNoLotVerified,defaultWarehouse:text(stored?.defaultWarehouse)||(isChemical?"BOYAHANE":""),defaultUnit:text(stored?.defaultUnit)||(isChemical?"KG":""),allowNegativeStock:stored?.allowNegativeStock===true,inferredFromCompanyName:!stored&&inferred}}
+export async function getEBelgeSupplierProfile(c:Context<AppEnv>,slug:string,companyId:string){
+ const id=text(companyId);
+ if(!id)return{companyId:"",isChemicalSupplier:false,requireLot:false,defaultWarehouse:"BOYAHANE",defaultUnit:"KG"};
+ const [rows,company]=await Promise.all([
+  jsonStoreList(c,SUPPLIER_LOT_SCOPE,slug),
+  c.env.DB.prepare(`SELECT id,name,tax_no,company_type,type,is_active FROM companies WHERE main_company_slug=? AND id=? AND deleted_at IS NULL LIMIT 1`).bind(slug,id).first<Row>().catch(()=>null)
+ ]);
+ const stored=rows.find(row=>text(row.companyId||row.fileName)===id),inferred=inferEBelgeChemicalSupplierName(company?.name);
+ const hasExplicit=stored&&typeof stored.isChemicalSupplier==="boolean",isChemical=hasExplicit?stored.isChemicalSupplier===true:inferred;
+ const kozbeyNoLotVerified=verifiedKozbeySupplier(slug,company),lotEligibleSupplier=activeSupplierRole(company);
+ const pref=lotEligibleSupplier&&!kozbeyNoLotVerified
+  ?await c.env.DB.prepare("SELECT data FROM json_store WHERE id=? AND scope=? AND main_company_slug=? AND file_name=?")
+   .bind(supplierLotId(slug,id),SUPPLIER_LOT_SCOPE,slug,supplierLotName(id)).first<Row>().catch(()=>null):null;
+ const lotTrackingPreference=readSupplierLotMode(json(pref?.data).mode);
+ const requireLot=kozbeyNoLotVerified?false:lotTrackingPreference!=="DEFAULT"?lotTrackingPreference==="TRACK":stored?stored.requireLot!==false:isChemical;
+ return{companyId:id,supplierTaxNo:text(company?.tax_no),isChemicalSupplier:isChemical,requireLot,kozbeyNoLotVerified,lotEligibleSupplier,lotTrackingPreference,
+  legacySupplierLotRule:Boolean(stored),defaultWarehouse:text(stored?.defaultWarehouse)||(isChemical?"BOYAHANE":""),defaultUnit:text(stored?.defaultUnit)||(isChemical?"KG":""),allowNegativeStock:stored?.allowNegativeStock===true,inferredFromCompanyName:!stored&&inferred};
+}
 
 export async function getEBelgeCompanyExpenseDefault(c:Context<AppEnv>,slug:string,companyId:string){const id=text(companyId);if(!id||!(await tableExists(c,"companies")))return{categoryId:null,categoryName:""};const row=await c.env.DB.prepare(`SELECT * FROM companies WHERE main_company_slug=? AND id=? AND deleted_at IS NULL LIMIT 1`).bind(slug,id).first<Row>();if(!row)return{categoryId:null,categoryName:""};const raw=json(row.raw);return{categoryId:text(row.expense_category_id||raw.expenseCategoryId||raw.defaultReportCategoryId||raw.varsayilanRaporKategoriId)||null,categoryName:text(row.expense_category||raw.expenseCategory||raw.giderKategorisi||raw.defaultExpenseCategory)}}
 

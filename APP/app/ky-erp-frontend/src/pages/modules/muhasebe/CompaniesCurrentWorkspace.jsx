@@ -17,6 +17,7 @@ import CompanyFibeSection from "./CompanyFibeSection";
 import CompanyCardDocumentPreview from "./CompanyCardDocumentPreview.jsx";
 import {isPreviewDispatch} from "./companyCardDocumentPreview.js";
 import {canonicalCompanySlug} from "../../../utils/companyIdentity";
+import CompanySupplierLotSection from "./CompanySupplierLotSection.jsx";
 import KyRecordDialog from "../../../components/shared/KyRecordDialog";
 import "./companiesCurrentWorkspace.css";
 import { istanbulReportDay } from "./accountingReportSafety.js";
@@ -999,6 +1000,8 @@ export default function CompaniesCurrentWorkspace({ activeMainCompany, refreshKe
                 </div>
                 <div className="ccw-rule-note">{profileDraft.companyType !== "CUSTOMER" && profileDraft.paymentMode === "CASH" ? "Peşin alış: gider/KDV izlenir, firmaya cari borç yazılmaz." : profileDraft.companyType !== "CUSTOMER" ? "Cari tedarikçi: onaylanan fatura firma borcuna eklenir." : "Müşteri alacağı yalnız kesilen fatura ve tahsilat zincirinden izlenir."}</div>
               </section>
+
+              {["SUPPLIER", "BOTH"].includes(String(selected.companyType || selected.company_type || "").toUpperCase()) && <CompanySupplierLotSection key={(activeMainCompany?.slug || activeMainCompany?.id)+":"+selected.id} activeMainCompany={activeMainCompany} company={selected} />}
 
               <CompanyFibeSection activeMainCompany={activeMainCompany} company={selected} onChanged={async () => { await loadFirms(); await loadMovements(selected); }} />
 
