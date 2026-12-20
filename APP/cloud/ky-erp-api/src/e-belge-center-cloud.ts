@@ -28,6 +28,7 @@ import {documentStart,documentDateScope,documentDateSql,enforceIntakeDay,driveAr
 import { explicitEBelgeDirection, resolveManualEBelgeDirection } from "./e-belge-direction";
 import { eBelgeProductRouting, getEBelgeProduct, getEBelgeSupplierProfile, matchEBelgeProduct, resolveEBelgeExpenseCategory, validateEBelgeChemicalReceipt } from "./e-belge-product-store";
 import { chooseExactCompanyByTax, verifiedContactEmail, verifiedContactPhone } from "./e-belge-company-identity.ts";
+import { archivedRenTarget, repairArchivedRenOriginal } from "./e-belge-archived-ren-repair.ts";
 import { verifiedXmlPartyRecoveryDecision } from "./e-belge-xml-party-recovery";
 import { dispatchRequirement } from "./e-belge-dispatch-policy";
 import { findExistingDocument,attachCanonicalOriginal,originalPresentSql,expenseApprovalSql,expenseRecoverySql,modelFollowupSql,isModelFollowup } from "./e-belge-document-integrity.ts";
@@ -1443,6 +1444,15 @@ export function registerEBelgeCenterRoutes(app:Hono<AppEnv>){
     if(body.confirmed!==true)return c.json(error("RECOVERY_APPROVAL_REQUIRED","XML'den cari oluşturma/eşleştirme için açık kullanıcı onayı gerekli."),400);
     const slug=slugOf(c),id=c.req.param("id");
     if(!slug)return c.json(error("TENANT_REQUIRED","Aktif ana firma seçilmelidir."),400);
+    if(body.repairArchivedOriginal===true){
+      const gate=await operatorAccess(c,"POST",body);
+      if(!gate||gate.tenant!==slug||!canManageOwnCompanyStorage(user,slug))
+        return c.json(error("ARCHIVED_ORIGINAL_OWNER_REQUIRED","Bu işlem yalnız kendi ana firmasının yetkili yöneticisine açıktır."),403);
+      if(!archivedRenTarget(slug,id))
+        return c.json(error("ARCHIVED_ORIGINAL_SCOPE","Bu kaynak onarımı yalnız doğrulanmış tek eski irsaliye içindir."),404);
+      try{return c.json({ok:true,data:await repairArchivedRenOriginal(c,gate.tenant,id,user.id)});}
+      catch{return c.json(error("ARCHIVED_ORIGINAL_REVIEW","Özgün dosya, mevcut kayıt veya cari yeniden doğrulanamadı; işlem sonucunu kontrol edin."),409);}
+    }
     const doc=await c.env.DB.prepare(`SELECT * FROM accounting_documents WHERE id=? AND main_company_slug=? AND deleted_at IS NULL LIMIT 1`).bind(id,slug).first<Row>();
     if(!doc)return c.json(error("NOT_FOUND","Belge bulunamadı."),404);
     if(doc.party_company_id)return c.json({ok:true,data:{documentId:id,status:"ALREADY_LINKED",idempotent:true}});
