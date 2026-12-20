@@ -490,3 +490,25 @@ test("manual approval survives same-scope query refresh, cold lookup and next re
  assert.equal(await getOfficeIntakeJob(db,"firm-b",now,first),null);
  assert.equal(sql.prepare("SELECT COUNT(*) n FROM accounting_documents").get()?.n,0);
 });
+ 
+test("stale partial manual check does not starve the direct scheduler or overwrite its receipt",async()=>{
+ const {db,sql,lease,now}=await fixture();
+ const day=new Intl.DateTimeFormat("sv-SE",{timeZone:"Europe/Istanbul",year:"numeric",month:"2-digit",day:"2-digit"}).format(now);
+ await saveOfficeAutomation(db,"firm-a",{enabled:true,autoArchive:false,startDate:day},now);
+ const manual=await queueOfficeReadJob(db,"firm-a",{from:day,to:day,sources:["INVOICE_OUT","ARCHIVE_OUT"]},now);
+ const row=sql.prepare("SELECT data FROM json_store WHERE scope='ISNET_OFFICE_READ_V1'").get()!;
+ const j=JSON.parse(String(row.data));
+ j.companyVerified=true;j.state="REVIEW_REQUIRED";
+ j.counts=j.counts.map((c:any)=>c.source==="ARCHIVE_OUT"?{...c,total:0,complete:true}:{...c,error:"PROVIDER_READ_FAILED"});
+ sql.prepare("UPDATE json_store SET data=? WHERE scope='ISNET_OFFICE_READ_V1'").run(JSON.stringify(j));
+ const raw=JSON.stringify(j);
+ assert.equal(await maybeQueueOfficeScheduledRead(db,"firm-a",null,now+1000,undefined,true),null);
+ const later=now+3*60*60*1000;
+ const fresh=(await heartbeatOfficeDevice(db,(await fixture()).device,later)).lease!;
+ const launched=await maybeQueueOfficeScheduledRead(db,"firm-a",null,later,fresh,true);
+ assert.deepEqual(launched?.counts.map(c=>c.source),["INVOICE_IN"]);
+ assert.equal(launched?.autoArchive,false);
+ assert.equal((await getOfficeReadJob(db,"firm-a",later,{jobId:manual.id}))?.state,"REVIEW_REQUIRED");
+ assert.equal(sql.prepare("SELECT data FROM json_store WHERE json_extract(data,'$.id')=?").get(manual.id)?.data,raw);
+ assert.equal(await maybeQueueOfficeScheduledRead(db,"firm-a",null,later+1,fresh,true),null);
+});

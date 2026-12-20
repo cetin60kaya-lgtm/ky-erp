@@ -360,7 +360,9 @@ export async function maybeQueueOfficeScheduledRead(db:DB,tenant:string,archive:
  const prior=await current(db,tenant);
  if(prior?.job.state==="REVIEW_REQUIRED"&&(!config.startDate||prior.job.from>=config.startDate)&&prior.job.autoArchive!==true&&prior.job.scheduledSlot===undefined&&prior.job.counts.some(c=>c.complete)&&prior.job.counts.some(c=>!c.complete)){
   if(lease){const resumed=await resumePartialOfficeRead(db,lease,now);if(resumed)return resumed;}
-  return null; // Preserve partial receipts until explicit new query.
+  // Direct rotation queues a separate single-source scope; keep the partial
+  // multi-source receipt available by id but do not starve independent reads.
+  if(!directIntake)return null;
  }
  const cadence=directIntake?OFFICE_AUTOMATION_POLICY.directIntervalMinutes*60000:AUTO_INTERVAL;
  if(prior&&(active(prior.job,now)||now-prior.job.updatedAt<cadence))return null;
