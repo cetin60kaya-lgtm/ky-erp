@@ -1059,8 +1059,11 @@ async function routePhysicalJournal(c:Context<AppEnv>,slug:string,doc:Row,lines:
 
 function poolFilter(filter:string){const f=upper(filter);if(f==="INCOMING_INVOICE")return{sql:`d.direction='INCOMING' AND ${invoiceTypeSql}`};if(f==="OUTGOING_INVOICE")return{sql:`d.direction='OUTGOING' AND ${invoiceTypeSql}`};if(f==="OUTGOING_EINVOICE")return{sql:`d.direction='OUTGOING' AND ${invoiceTypeSql} AND d.document_type NOT LIKE '%ARSIV%'`};if(f==="OUTGOING_ARCHIVE")return{sql:"d.direction='OUTGOING' AND d.document_type LIKE '%ARSIV%'"};if(f==="INCOMING_DISPATCH")return{sql:"d.direction='INCOMING' AND d.document_type LIKE '%IRSALIYE%'"};if(f==="OUTGOING_DISPATCH")return{sql:"d.direction='OUTGOING' AND d.document_type LIKE '%IRSALIYE%'"};if(f==="MATCHING_WAIT")return{sql:"EXISTS(SELECT 1 FROM accounting_document_issues i WHERE i.main_company_slug=d.main_company_slug AND i.document_id=d.id AND i.is_resolved=0 AND i.issue_code LIKE 'DISPATCH_%')"};if(f==="ISSUE")return{sql:"EXISTS(SELECT 1 FROM accounting_document_issues i WHERE i.main_company_slug=d.main_company_slug AND i.document_id=d.id AND i.is_resolved=0 AND UPPER(COALESCE(i.severity,'')) IN ('WARNING','ERROR','CRITICAL'))"};if(f==="REVIEW")return{sql:"d.status IN ('INGESTED','REVIEW_REQUIRED','READY_FOR_APPROVAL','APPROVED')"};if(f==="APPROVAL_WAIT")return{sql:expenseApprovalSql};if(f==="FINANCE_REVIEW")return{sql:"d.posted_at IS NULL AND d.status IN ('FINALIZE_RETRY','FINALIZING','APPROVED')"};if(f==="MISSING_ORIGINAL")return{sql:"(NOT "+originalPresentSql("XML")+" OR NOT "+originalPresentSql("PDF")+")"};if(f==="HISTORY")return{sql:"d.status='POSTED'"};return{sql:"1=1"}}
 
+import { invoiceModelDesenPermission, invoiceModelLineSummary, modelLinkDocumentForDetail, registerInvoiceLineModelRoutes } from "./e-belge-invoice-line-model";
+
 export function registerEBelgeCenterRoutes(app:Hono<AppEnv>){
   registerEBelgeDraftRoutes(app);
+  registerInvoiceLineModelRoutes(app);
   app.get("/api/e-belge/dashboard",async c=>{
     const slug=slugOf(c).toLowerCase();
     if(!slug)return c.json(error("MAIN_COMPANY_REQUIRED","Ana firma seçimi gerekli."),400);
@@ -1194,9 +1197,12 @@ export function registerEBelgeCenterRoutes(app:Hono<AppEnv>){
     catch(e:any){if(text(e?.code)==="PHYSICAL_SCHEMA_APPROVAL_REQUIRED")physicalStatus="SCHEMA_APPROVAL_REQUIRED";
       else throw e}
     const postingEvidence=["POSTED","FINALIZE_RETRY","FINALIZING","APPROVED"].includes(upper(doc.status))?await readAccountingPostingEvidence(c.env.DB,slug,doc).catch(()=>({state:"UNVERIFIED"})):null;
+    const allowModelLinks=["GIDEN_FATURA","GIDEN_IRSALIYE","GELEN_IRSALIYE"].includes(doc.document_type)&&
+      invoiceModelDesenPermission(await getAuthenticatedUser(c),"view")&&await modelLinkDocumentForDetail(c.env.DB,slug,id).catch(()=>false);
+    const lineModels=allowModelLinks?await invoiceModelLineSummary(c.env.DB,slug,id,lines.results||[]).catch(()=>null):null;
     return c.json({ok:true,data:{...doc,raw_metadata:safeJson(doc.raw_metadata),
-      physicalOperations,physicalStatus,postingEvidence,
-      lines:(lines.results||[]).map(x=>({...x,raw_metadata:safeJson(x.raw_metadata)})),
+      physicalOperations,physicalStatus,postingEvidence,showInvoiceModels:allowModelLinks,
+      lines:(lines.results||[]).map(x=>({...x,raw_metadata:safeJson(x.raw_metadata),...(lineModels?.has(x.id)?{model_links:lineModels.get(x.id)}:{})})),
       issues:(issues.results||[]).map(issue=>({...issue,production_followup:isModelFollowup(issue,doc.direction)})),relations:relations.results||[],files:files.results||[],
       archiveJobs:archive.results||[]}})});
   app.get("/api/e-belge/documents/:id/physical-operations",async c=>{

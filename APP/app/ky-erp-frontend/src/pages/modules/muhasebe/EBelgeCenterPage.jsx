@@ -38,6 +38,7 @@ import {
   uploadEBelge,
 } from "../../../services/eBelgeApi";
 import EBelgeLineReview from "./EBelgeLineReview";
+import EBelgeInvoiceModelLink from "./EBelgeInvoiceModelLink";
 import EBelgeAccountingPrint, { isIncomingAccountingInvoice } from "./EBelgeAccountingPrint";
 import EBelgeManualFallback from "./EBelgeManualFallback";
 import {eBelgeFileKey,splitEBelgeUploadQueue} from "./eBelgeUploadQueue";
@@ -542,7 +543,7 @@ function DetailDrawer({ id, onClose, onChanged, mainCompanySlug, onOpenMailDraft
         </section>
         <div className="eb-document-body">
           <section className="eb-document-lines-section">
-            <div className="eb-section-title"><div><strong>Belge Kalemleri</strong><span>Ürün, LOT ve gider bilgilerini satır bazında yönetin.</span></div><span>{detail.lines?.length || 0} satır</span></div>
+            <div className="eb-section-title"><div><strong>Belge Kalemleri</strong><span>Ürün, LOT ve gider bilgilerini satır bazında yönetin.</span></div><span>{detail.lines?.length || 0} satır{detail.showInvoiceModels && detail.lines?.some(line=>Array.isArray(line.model_links)) ? " · "+detail.lines.filter(line=>Array.isArray(line.model_links)&&line.model_links.length===0).length+" model bağı eksik" : ""}</span></div>
             {detail.lines?.length ? <div className="eb-lines">
               <div className="eb-line head"><span>Ürün</span><span>Miktar</span><span>LOT</span><span>Yönlendirme</span><span>İşlem</span></div>
               {detail.lines.map((line) => <div className="eb-line" key={line.id}>
@@ -550,7 +551,7 @@ function DetailDrawer({ id, onClose, onChanged, mainCompanySlug, onOpenMailDraft
                 <span>{Number(line.quantity || 0).toLocaleString("tr-TR")} {line.unit_code || ""}{Number(line.raw_metadata?.calculatedKg || 0) > 0 && <small> · {Number(line.raw_metadata.calculatedKg).toLocaleString("tr-TR")} kg ambalaj karşılığı</small>}</span>
                 <span>{lotLabel(line)}</span>
                 <span><strong>{routingLabel(line)}</strong><small>{line.raw_metadata?.expenseCategoryName ? `Gider: ${line.raw_metadata.expenseCategoryName}` : ""}</small></span>
-                <span><EBelgeLineReview documentId={id} documentType={detail.document_type} line={line} onChanged={async () => { await load(); await onChanged?.(); window.dispatchEvent(new CustomEvent("kyerp:accounting-refresh", { detail: { source: "e-belge", documentId: id, action: "line" } })); }} hasCounterDocument={relationCount > 0} /></span>
+                <div className="eb-line-model-action">{detail.showInvoiceModels && <EBelgeInvoiceModelLink key={mainCompanySlug+":"+id+":"+line.id} documentId={id} line={line} mainCompanySlug={mainCompanySlug} onLinked={load} />}<EBelgeLineReview documentId={id} documentType={detail.document_type} line={line} onChanged={async () => { await load(); await onChanged?.(); window.dispatchEvent(new CustomEvent("kyerp:accounting-refresh", { detail: { source: "e-belge", documentId: id, action: "line" } })); }} hasCounterDocument={relationCount > 0} /></div>
               </div>)}
             </div> : <Empty title="Kalem bulunamadı" text="Belge kalemleri kontrol gerektiriyor." />}
           </section>
@@ -1164,7 +1165,7 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
     {["INVOICE","DISPATCH"].includes(operationModal)&&<EBelgeDraftWorkspace key={mainCompanySlug+operationModal} activeMainCompany={activeMainCompany} kind={operationModal} family={operationModal==="INVOICE"?"EINVOICE":"ALL"} actionContext={draftRequest} onWorkspaceClose={()=>{setOperationModal("");void refreshCurrent()}}/>}
     </div></section></div>}
 
-    {['incoming-invoices','outgoing-invoices','incoming-dispatches','outgoing-dispatches'].includes(view)&&<CompanyDocumentBrowserWorkspace key={mainCompanySlug+':'+view} activeMainCompany={activeMainCompany} direction={view.startsWith('incoming')?'INCOMING':'OUTGOING'} family={view.endsWith('invoices')?'INVOICE':'DISPATCH'}/>}
+    {['incoming-invoices','outgoing-invoices','incoming-dispatches','outgoing-dispatches'].includes(view)&&<CompanyDocumentBrowserWorkspace key={mainCompanySlug+':'+view} activeMainCompany={activeMainCompany} direction={view.startsWith('incoming')?'INCOMING':'OUTGOING'} family={view.endsWith('invoices')?'INVOICE':'DISPATCH'} onOpenDocument={id=>{setAutoPdfDocumentId('');setSelectedId(String(id));}}/>}
     <CompanyBrowserExistingOperations folded={view === "incoming-dispatches"} label="İrsaliye / fatura işlem takibi">
     {view === "incoming-dispatches" && <IncomingDispatchBillingWorkspace key={mainCompanySlug} onOpenReviewDrafts={()=>openModule?.("e-belge",{tabKey:"fatura-taslaklari",actionContext:{draftState:"REVIEW_REQUIRED"}})} onConvertIncomingDispatch={row=>openModule?.("e-belge",{tabKey:"irsaliye-taslaklari",actionContext:{createDraft:true,dispatchSource:{partyId:row.companyId,documentId:row.id}}})} onConvertOutgoingDispatch={(row,candidate)=>openModule?.("e-belge",{tabKey:"fatura-taslaklari",actionContext:{createDraft:true,fromDispatch:true,dispatchSource:{partyId:row.companyId,documentId:candidate.documentId}}})}
       activeMainCompany={activeMainCompany} actionContext={moduleActionContext}
