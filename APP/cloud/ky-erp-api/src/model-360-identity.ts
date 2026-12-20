@@ -2,6 +2,7 @@ import type {Context,Hono} from "hono";
 import {getAuthenticatedUser} from "./auth-cloud";
 import {accountingTenantCandidates,accountingTenantReadAllowed} from "./accounting-access-policy";
 import {model360CanReadIdentity,model360PublicIdentity} from "./model-360-identity-core";
+import {verifiedProductionUnitSql} from "./production-unit-evidence-core";
 import {model360CanonicalLineAudit} from "./model-360-document-lines-core";
 
 type Env={Bindings:Cloudflare.Env;Variables:{requestId:string}};
@@ -45,7 +46,7 @@ export function registerModel360IdentityRoutes(app:Hono<Env>){
    const linkedRows=hasModelLineLinks?(await c.env.DB.prepare(`
      SELECT d.id AS document_id,d.document_no,d.document_type,d.direction,d.party_company_id,
        d.status AS document_status,d.record_scope,d.duplicate_of_id,d.raw_metadata AS document_raw_metadata,l.raw_metadata AS line_raw_metadata,
-       l.id AS line_id,l.description,l.quantity,l.unit_code,x.model_id,
+       l.id AS line_id,l.description,l.quantity,l.unit_code,${verifiedProductionUnitSql()} AS verified_production_unit,x.model_id,
        (SELECT COUNT(DISTINCT x2.model_id) FROM accounting_document_model_links x2
         WHERE x2.main_company_slug=x.main_company_slug AND x2.document_id=x.document_id AND x2.document_line_id=x.document_line_id) AS link_count
      FROM accounting_document_model_links x
@@ -68,7 +69,7 @@ export function registerModel360IdentityRoutes(app:Hono<Env>){
    const directRows=(await c.env.DB.prepare(`
      SELECT d.id AS document_id,d.document_no,d.document_type,d.direction,d.party_company_id,
        d.status AS document_status,d.record_scope,d.duplicate_of_id,d.raw_metadata AS document_raw_metadata,l.raw_metadata AS line_raw_metadata,
-       l.id AS line_id,l.description,l.quantity,l.unit_code,? AS model_id,1 AS link_count
+       l.id AS line_id,l.description,l.quantity,l.unit_code,${verifiedProductionUnitSql()} AS verified_production_unit,? AS model_id,1 AS link_count
      FROM accounting_document_lines l
      JOIN accounting_documents d ON d.main_company_slug=l.main_company_slug AND d.id=l.document_id AND d.deleted_at IS NULL
      WHERE l.main_company_slug=? AND ${rawModel}=?
