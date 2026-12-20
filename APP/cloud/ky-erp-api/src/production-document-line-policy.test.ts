@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { productionDocumentLineDecision as decide, productionDocumentReadMode, isProductionFoodServiceExpenseLine, summarizeProductionDocumentReview } from "./production-document-line-policy.ts";
+import { productionDocumentLineDecision as decide, productionDocumentReadMode, isProductionFoodServiceExpenseLine, summarizeProductionDocumentReview, isProductionBoyahaneIntakeReview } from "./production-document-line-policy.ts";
 const line={documentKind:"RECEIVED",status:"APPROVED",recordScope:"OFFICIAL",lineId:"line-1",modelId:"model-1",companyId:"customer-1",modelCompanyId:"customer-1",quantity:100,unit:"ADET"};
 test("exact model/customer line accepted; quantities remain separate by direction",()=>{
  assert.deepEqual(decide(line),{ok:true,quantity:100});
@@ -43,4 +43,18 @@ test("all outstanding reasons count even though only twelve examples per reason 
  assert.deepEqual(groups.map(g=>[g.reason,g.count,g.samples.length]),[["MODEL_LINE_UNMATCHED",465,12],["UNIT_REVIEW",19,12]]);
  assert.equal(groups[1].samples[0].unit,"NIU");
  assert.equal(groups.reduce((sum,g)=>sum+g.count,0),xs.length);
+});
+
+test("only verified supplier Boyahane receipts get the open product/LOT route and still block canonical switch",()=>{
+ const good={reviewReason:"MODEL_LINE_UNMATCHED",lineId:"physical-line",companyId:"supplier",kind:"RECEIVED",
+  direction:"INCOMING",documentType:"GELEN_IRSALIYE",recordScope:"OFFICIAL",status:"REVIEW_REQUIRED",supplierRole:"SUPPLIER",
+  ublVerified:true,partyTaxNo:"1234567890",supplierTaxNo:"1234567890",routingType:"BOYAHANE",chemical:true,lotRequired:true,lotPolicy:"REQUIRED"};
+ assert.equal(isProductionBoyahaneIntakeReview(good),true);
+ for(const patch of [{supplierRole:"CUSTOMER"},{supplierTaxNo:"different"},{partyTaxNo:""},{companyId:""},{lineId:""},{recordScope:"DRAFT"},{ublVerified:false},{routingType:"STOCK"},{chemical:false,lotRequired:false,lotPolicy:"OPTIONAL"},{conflict:true},{modelId:"linked-model"},{status:"CANCELLED"},{duplicateOfId:"duplicate"},{kind:"INVOICED"},{reviewReason:"UNIT_REVIEW"}]){
+  assert.equal(isProductionBoyahaneIntakeReview({...good,...patch}),false);
+ }
+ const total=[{reason:"BOYAHANE_INTAKE_REVIEW",documentId:"same-source",lineId:good.lineId},
+              {reason:"MODEL_LINE_UNMATCHED",documentId:"actual-model",lineId:"another"}];
+ assert.equal(summarizeProductionDocumentReview(total).reduce((n,g)=>n+g.count,0),2);
+ assert.equal(productionDocumentReadMode(total.length),"LEGACY_TRANSITION");
 });
