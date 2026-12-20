@@ -12,7 +12,7 @@ function unpack(result){
 }
 export default function EBelgeKozbeyCatalogReview({invoiceId,invoiceNo,tenant,onChanged}){
  const [number,setNumber]=useState(""),[preview,setPreview]=useState(null),[confirmed,setConfirmed]=useState(false),[receipt,setReceipt]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState("");
- const flight=useRef(false), clean=number.trim().toUpperCase(), valid=/^[A-Z0-9]{7,30}$/.test(clean);
+ const flight=useRef(false), clean=number.trim().toUpperCase(), valid=clean===""||/^[A-Z0-9]{7,30}$/.test(clean);
  const path="/e-belge/kozbey-xml-catalog";
  const request=async(apply)=>{
   if(flight.current||!valid||apply&&(!confirmed||!preview?.fingerprint))return;
@@ -21,9 +21,9 @@ export default function EBelgeKozbeyCatalogReview({invoiceId,invoiceNo,tenant,on
   const check=()=>{if(tenant!==getApiActiveMainCompanySlug())throw Error("Aktif firma değişti. Belgeyi yeniden açın.");};
   try{
    check();
-   const result=unpack(await apiPut(path,{mainCompanySlug:tenant,invoiceId,dispatchNumber:clean,...(apply?{confirm:true,fingerprint:preview.fingerprint}:{})},{timeoutMs:90_000}));
+   const result=unpack(await apiPut(path,{mainCompanySlug:tenant,invoiceId,...(clean?{dispatchNumber:clean}:{}),...(apply?{confirm:true,fingerprint:preview.fingerprint}:{})},{timeoutMs:90_000}));
    check();
-   if(result.invoiceNo!==invoiceNo||result.dispatchNo!==clean)throw Error("Belge numarası doğrulanamadı.");
+   if(result.invoiceNo!==invoiceNo||!/^[A-Z0-9]{7,30}$/.test(result.dispatchNo||"")||(clean&&result.dispatchNo!==clean)||(apply&&result.dispatchNo!==preview.dispatchNo)||result.stockWrites!==false||result.financialPosting!==false)throw Error("Belge numarası doğrulanamadı.");
    if(apply){setReceipt(result);setPreview(null);setConfirmed(false);}
    else setPreview(result);
   }catch(e){setError(e?.message||"Kozbey ürün önizlemesi tamamlanamadı.");}
@@ -33,8 +33,8 @@ export default function EBelgeKozbeyCatalogReview({invoiceId,invoiceNo,tenant,on
   <header><strong>Kozbey ürün kartları · LOT yok</strong></header>
   <p>Fatura ve bağlı irsaliyenin özgün XML’leri karşılaştırılır. Fatura muhasebeleşmez, stok veya LOT hareketi oluşmaz.</p>
   {!receipt&&<>
-   <label>Belgedeki irsaliye numarası <input value={number} maxLength={30} disabled={busy} onChange={e=>{setNumber(e.target.value);setPreview(null);setConfirmed(false);setError("");}} /></label>
-   <button type="button" disabled={!valid||busy} onClick={()=>void request(false)}>{busy?"Kaynaklar doğrulanıyor…":"Ürünleri önizle"}</button>
+   <label>İrsaliye numarası (isteğe bağlı) <input value={number} maxLength={30} disabled={busy} onChange={e=>{setNumber(e.target.value);setPreview(null);setConfirmed(false);setError("");}} /></label>
+   <button type="button" disabled={!valid||busy} onClick={()=>void request(false)}>{busy?"Kaynaklar doğrulanıyor…":clean?"Ürünleri önizle":"XML ile irsaliyeyi bul ve ürünleri önizle"}</button>
    {preview&&<>
     <p>{preview.invoiceNo} / {preview.dispatchNo} · {preview.rows.length} kalem</p>
     <ul>{preview.rows.map(row=><li key={row.code}>{row.code} · {row.name} · {labels[row.action]||"Ürün kanıtı kontrolü"}</li>)}</ul>
