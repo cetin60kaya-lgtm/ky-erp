@@ -115,3 +115,45 @@ test("strict single ETTN: actual canonical engine and atomic receipt; no legacy 
   }finally{globalThis.fetch=originalFetch}
  }finally{rmSync(dir,{recursive:true,force:true})}
 });
+
+test("file intake keeps a zero-quantity fee for review and verifies the next original without posting",async()=>{
+ const dir=mkdtempSync(join(root,".office-intake-qa-")),out=join(dir,"split.mjs");
+ try{
+  await build({entryPoints:[join(root,"src/e-belge-center-cloud.ts")],outfile:out,bundle:true,platform:"node",format:"esm",packages:"external",logLevel:"silent"});
+  const {ingestVerifiedOfficeEBelge:ingest}=await import(pathToFileURL(out).href);
+  const f=fixture(),now=Date.now(),second="abcdef13-abcd-4abc-8def-abcdef123456",token="a".repeat(43),tax="1234567890";
+  try{
+   const registry=officeRegistry(JSON.stringify([{tenant,deviceId:"PC1",enabled:true,secretHash:await officePairSha(token),allowedIp:"8.8.8.8"}]));
+   const device=await authorizeOfficeDevice(registry,{tenant,deviceId:"PC1",instanceId:crypto.randomUUID(),presentedSecret:token,trustedEdgeIp:"8.8.8.8"});
+   const lease=(await heartbeatOfficeDevice(f.c.env.DB as any,device,now)).lease!;
+   const ids=[ettn,second],source="INVOICE_IN";
+   await queueOfficeReadJob(f.c.env.DB as any,tenant,{from:date,to:date,sources:[source],autoArchive:true,directIntake:true},now);
+   const company=(await officeReadTick(f.c.env.DB as any,lease,null,now))!,page=(await officeReadTick(f.c.env.DB as any,lease,{...company,ok:true,companyVerified:true},now))!;
+   assert.equal(await officeReadTick(f.c.env.DB as any,lease,{...page,ok:true,total:2,ids},now),null);
+   await maybeQueueOfficeDirectIntake(f.c.env.DB as any,lease,now);
+   const fee=enc(new TextDecoder().decode(xml("QA late fee")).replace(">2</cbc:InvoicedQuantity>",">0</cbc:InvoicedQuantity>").replace(">10</cbc:PriceAmount>",">0</cbc:PriceAmount>"));
+   const product=enc(new TextDecoder().decode(xml("QA normal product")).replace(ettn,second).replace("QA12026000000001","QA12026000000002"));
+   const inDb=()=>f.c.env.DB as any;
+   async function receive(original:ArrayBuffer,id:string){
+    const task=(await officeIntakeTick(inDb(),lease,Date.now())).task!;
+    assert.equal(task.ettn,id);
+    const form=new FormData();
+    for(const k of ["jobId","source","ettn","fence"] as const)form.set(k,task[k]);
+    form.set("result","OK");form.set("xml",new Blob([original],{type:"application/xml"}),"original.xml");form.set("pdf",new Blob([pdf],{type:"application/pdf"}),"original.pdf");
+    const result=await acceptOfficeIntakeDocument(inDb(),lease,form,input=>ingest(f.c,tenant,input),Date.now());
+    return {result,form};
+   }
+   const first=await receive(fee,ettn);
+   assert.equal(first.result?.state,"RUNNING");assert.equal(first.result?.pdfMatched,1);assert.equal(first.result?.businessReviewCount,1);assert.equal(first.result?.failed,0);
+   const secondResult=await receive(product,second);
+   assert.equal(secondResult.result?.state,"COMPLETE");assert.equal(secondResult.result?.registered,2);assert.equal(secondResult.result?.pdfMatched,2);assert.equal(secondResult.result?.failed,0);
+   assert.deepEqual(secondResult.result?.businessReviews,[{source,ettn,code:"INTAKE_SOURCE_LINE_REVIEW"}]);
+   const feeDoc=f.sql.prepare("SELECT d.raw_metadata,d.posted_at,d.pdf_file_asset_id,l.quantity,l.line_total FROM accounting_documents d JOIN accounting_document_lines l ON d.id=l.document_id AND d.main_company_slug=l.main_company_slug WHERE d.main_company_slug=? AND d.uuid=?").get(tenant,ettn)!;
+   assert.equal(JSON.parse(String(feeDoc.raw_metadata)).officeDirectIntakePending,true);assert.equal(feeDoc.posted_at,null);assert.ok(feeDoc.pdf_file_asset_id);assert.equal(feeDoc.quantity,0);assert.equal(feeDoc.line_total,20);
+   assert.equal(f.count("accounting_ledger_entries"),0);assert.equal(f.count("stock_movements"),0);assert.equal(f.count("accounting_documents",other),0);
+   const input={entry:{source,ettn},identity:validateOfficeArchiveXml(fee,{source,ettn},tax,date,date),xml:fee,pdf};
+   const repeat=await ingest(f.c,tenant,input);
+   assert.equal(repeat.existing,true);assert.equal(repeat.pdf,true);assert.equal(repeat.businessReviewCode,"INTAKE_SOURCE_LINE_REVIEW");assert.equal(f.count("accounting_documents"),2);assert.equal(f.puts(),4);
+  }finally{f.sql.close()}
+ }finally{rmSync(dir,{recursive:true,force:true})}
+});

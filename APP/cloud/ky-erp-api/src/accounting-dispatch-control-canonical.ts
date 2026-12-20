@@ -77,8 +77,10 @@ async function build(c:Context<AppEnv>){
  * purchase dispatch. Only an explicit, tenant-scoped invoice relation verifies
  * invoicing; the absence of a relation is NOT proof of no official invoice.
  */
-export async function buildIncomingDispatchBilling(c:Context<AppEnv>){
+export async function buildIncomingDispatchBilling(c:Context<AppEnv>,sourceIdsFilter?:readonly string[]){
   const slug=await assertAccountingScope(c);
+  const requested=sourceIdsFilter===undefined?null:[...new Set(sourceIdsFilter)];
+  if(requested&&(!requested.length||requested.length>100||requested.some(id=>typeof id!=="string"||!id||id.length>200)))throw Error("DISPATCH_PROOF_SCOPE_INVALID");
   const records=(await c.env.DB.prepare(`
     SELECT d.id,d.document_no,d.issue_date,d.party_name,d.party_tax_no,
       d.party_company_id,d.created_at,d.xml_file_asset_id,d.raw_metadata,c.company_type,c.type AS company_legacy_type
@@ -88,8 +90,9 @@ export async function buildIncomingDispatchBilling(c:Context<AppEnv>){
     WHERE d.main_company_slug=? AND d.deleted_at IS NULL AND COALESCE(d.record_scope,'OFFICIAL')='OFFICIAL' AND d.direction='INCOMING'
       AND (d.document_type LIKE '%IRSALIYE%' OR d.document_type LIKE '%DISPATCH%'
         OR d.document_type LIKE '%DESPATCH%')
+    ${requested?"AND d.id IN (SELECT value FROM json_each(?))":""}
     ORDER BY COALESCE(d.issue_date,d.created_at) DESC,d.created_at DESC LIMIT 2001
-  `).bind(slug).all<Row>()).results||[];
+  `).bind(slug,...(requested?[JSON.stringify(requested)]:[])).all<Row>()).results||[];
   const truncated=records.length>2000,selected=records.slice(0,2000),ids=selected.map(row=>text(row.id));
   // Real invoice history, not the sender of an incoming dispatch. No company write.
   const taxes=[...new Set(selected.map(row=>normalizedTax(row.party_tax_no)).filter(Boolean))];
@@ -213,7 +216,7 @@ export async function buildIncomingDispatchBilling(c:Context<AppEnv>){
     }
   }
   const candidateDocumentIds=[...new Set(customers.flatMap(row=>row.outgoingDispatchIds))];
-  const reservations=await readInvoiceDraftReservations(c.env.DB,slug,candidateDocumentIds).catch(()=>null);
+  const reservations=requested?null:await readInvoiceDraftReservations(c.env.DB,slug,candidateDocumentIds).catch(()=>null);
   const lifecycleRows=result.map(row=>{
     if(row.companyType!=="CUSTOMER")return {...row,workLifecycle:null};
     const source=workDocs.get(row.id)||{id:row.id,party:row.companyId,tax:"",kind:"INCOMING" as const,valid:false,verified:false,lines:[]};

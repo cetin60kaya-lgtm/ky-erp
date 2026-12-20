@@ -172,3 +172,14 @@ export function selectDesignFileModelCandidates(
   if (purposeCode === "OUTGOING_DESIGN") return matches;
   return matches.length === 1 ? matches : [];
 }
+
+/** An existing model's own exact original in its direct, bound source folder.
+ *  Keep the normal dedicated image-root rule unchanged for all other files. */
+export function isExactModelSourceCover(input:{purpose:string;selectedBinding:string;sourceBinding:string;fileParentId:string;modelFolderId:string;folderPath:string;modelName:string;fileName:string;hasCover:boolean}):boolean{
+ if(input.purpose!=="MODEL_IMAGE"||input.selectedBinding!=="MODEL_SOURCE"||input.sourceBinding!=="MODEL_SOURCE"||input.hasCover||!input.fileParentId||input.fileParentId!==input.modelFolderId)return false;
+ if(!/\.(?:jpe?g|png|webp)$/i.test(input.fileName)||technicalPreviewName(input.fileName))return false;
+ const folder=input.folderPath.replace(/\\/g,"/").replace(/\/+$/,"").split("/").pop()||"";
+ const exact=(s:string)=>s.normalize("NFC").trim().toLocaleUpperCase("tr-TR");
+ const model=exact(input.modelName);
+ return !!model&&!/(?:\s|[-_])DTF$/i.test(folder)&&exact(folder)===model&&exact(input.fileName.replace(/\.[^.]+$/,""))===model;
+}

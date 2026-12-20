@@ -449,13 +449,9 @@ export async function ingestVerifiedOfficeEBelge(c:Context<AppEnv>,slug:string,i
   doc=await c.env.DB.prepare("SELECT * FROM accounting_documents WHERE id=? AND main_company_slug=? AND deleted_at IS NULL").bind(result.documentId,slug).first<Row>();
   if(!doc||text(doc.xml_file_asset_id)!==asset.id)throw Object.assign(Error("Canonical XML link not verified"),{code:"INTAKE_PARTIAL_REVIEW"});
  }
- const id=text(doc.id),lines=(await c.env.DB.prepare("SELECT * FROM accounting_document_lines WHERE main_company_slug=? AND document_id=? ORDER BY line_no").bind(slug,id).all<Row>()).results||[];
+ const id=text(doc.id);
  const verified=await c.env.DB.prepare("SELECT 1 ok FROM accounting_documents d WHERE d.id=? AND d.main_company_slug=? AND "+originalPresentSql("XML")).bind(id,slug).first<Row>();
- if(!verified?.ok||!equalSourceLines(lines,p.lines))throw Object.assign(Error("Canonical line readback needs review"),{code:"INTAKE_PARTIAL_REVIEW"});
- if(safeJson(doc.raw_metadata).officeDirectIntakePending===true){
-  const update=await c.env.DB.prepare("UPDATE accounting_documents SET raw_metadata=json_set(raw_metadata,'$.officeDirectIntakePending',json('false')),updated_at=? WHERE id=? AND main_company_slug=? AND updated_at=? AND posted_at IS NULL AND status NOT IN ('POSTED','FINALIZING','FINALIZE_RETRY','APPROVED')").bind(now(),id,slug,doc.updated_at).run();
-  if(Number(update.meta.changes)!==1)throw Object.assign(Error("Canonical readback changed"),{code:"INTAKE_PARTIAL_REVIEW"});
- }
+ if(!verified?.ok)throw Object.assign(Error("Canonical XML link not verified"),{code:"INTAKE_PARTIAL_REVIEW"});
  let pdfReady=false,pdfReviewCode:OfficePdfPendingCode=pdf?"INTAKE_PDF_LINK_REVIEW":input.pdfInputIssue||"INTAKE_PDF_MISSING";
  let validInput=pdf;
  if(pdf){try{await verifyOfficeIntakePdfReadback(async()=>({bytes:new Uint8Array(pdf),mimeType:"application/pdf"}),null)}
@@ -488,7 +484,20 @@ export async function ingestVerifiedOfficeEBelge(c:Context<AppEnv>,slug:string,i
   if(!stable?.ok)throw Object.assign(Error("INTAKE_RESULT_UNCERTAIN"),{code:"INTAKE_RESULT_UNCERTAIN"});
  }
  if(input.strictPdf&&pdf&&!pdfReady)throw Object.assign(Error(pdfReviewCode),{code:pdfReviewCode});
- return {existing,pdf:pdfReady,documentId:id,...(pdfReady?{pdfVerification:validInput?"PROVIDER_MATCH" as const:"READBACK_ONLY" as const}:{pdfReviewCode})};
+ // A stored original is not accounting approval. File readback above is
+ // authoritative for intake; inconsistent source lines stay in review.
+ let lineReview=false;
+ const lines=(await c.env.DB.prepare("SELECT * FROM accounting_document_lines WHERE main_company_slug=? AND document_id=? ORDER BY line_no").bind(slug,id).all<Row>()).results||[];
+ if(!equalSourceLines(lines,p.lines))lineReview=true;
+ else if(safeJson(current.raw_metadata).officeDirectIntakePending===true){
+  const latest=await c.env.DB.prepare("SELECT updated_at,raw_metadata FROM accounting_documents WHERE id=? AND main_company_slug=? AND deleted_at IS NULL").bind(id,slug).first<Row>();
+  if(!latest)throw Object.assign(Error("INTAKE_RESULT_UNCERTAIN"),{code:"INTAKE_RESULT_UNCERTAIN"});
+  if(safeJson(latest.raw_metadata).officeDirectIntakePending===true){
+   const update=await c.env.DB.prepare("UPDATE accounting_documents SET raw_metadata=json_set(raw_metadata,'$.officeDirectIntakePending',json('false')),updated_at=? WHERE id=? AND main_company_slug=? AND updated_at=? AND COALESCE(raw_metadata,'')=? AND deleted_at IS NULL AND posted_at IS NULL AND status NOT IN ('POSTED','FINALIZING','FINALIZE_RETRY','APPROVED')").bind(now(),id,slug,latest.updated_at,String(latest.raw_metadata??"")).run();
+   if(Number(update.meta.changes)!==1)lineReview=true;
+  }
+ }
+ return {existing,pdf:pdfReady,documentId:id,...(lineReview?{businessReviewCode:"INTAKE_SOURCE_LINE_REVIEW" as const}:{}),...(pdfReady?{pdfVerification:validInput?"PROVIDER_MATCH" as const:"READBACK_ONLY" as const}:{pdfReviewCode})};
 }
 
 async function stageProviderR2Asset(c:Context<AppEnv>,slug:string,input:Row){const providerType=upper(input.providerType)||"ISNET",providerDocumentId=text(input.providerDocumentId||input.sourceId||input.documentNo),storageKey=text(input.storageKey),ext=upper(input.ext),fileName=text(input.fileName)||`${text(input.documentNo)||providerDocumentId||crypto.randomUUID()}.${ext.toLowerCase()}`,logicalKey=`e-belge-provider:${providerType}:${providerDocumentId||normalize(fileName)}:${ext}`;const existing=await c.env.DB.prepare(`SELECT id,main_company_slug,logical_key,file_name,extension,mime_type,size_bytes,status,source_type,preview_status,preview_storage_key FROM file_hub_assets WHERE main_company_slug=? AND logical_key=? LIMIT 1`).bind(slug,logicalKey).first<Row>();if(existing)return{...existing,ext};let sizeBytes=0;try{const head=storageKey?await c.env.FILES.head(storageKey):null;sizeBytes=Number(head?.size||0)}catch{}const id=crypto.randomUUID(),ts=now(),mimeType=text(input.mimeType)||(ext==="XML"?"application/xml":ext==="PDF"?"application/pdf":"application/octet-stream");await c.env.DB.prepare(`INSERT INTO file_hub_assets(id,main_company_slug,logical_key,file_name,extension,mime_type,size_bytes,status,source_type,preview_status,preview_storage_key,metadata,first_seen_at,last_seen_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'AVAILABLE','E_DOCUMENT_PROVIDER','READY',?,?,?,?,?,?)`).bind(id,slug,logicalKey,fileName,ext,mimeType,sizeBytes,storageKey||null,JSON.stringify({providerType,providerDocumentId,providerManaged:true,sourceKey:storageKey||null}),ts,ts,ts,ts).run();return{id,ext,fileName,preview_storage_key:storageKey,mime_type:mimeType,size_bytes:sizeBytes}}
