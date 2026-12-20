@@ -53,7 +53,7 @@ test("prefer a supplier exact existing card; never approve review or merge same-
 test("real Hono + SQLite: preview only, idempotent open line catalog binding, immutable posted/source stock and money",async()=>{
  const pack=await build({entryPoints:[resolve("src/kozbey-xml-catalog-route.ts")],bundle:true,platform:"node",format:"esm",write:false,plugins:[{name:"qa-only-auth-and-file",setup(p){
   p.onResolve({filter:/auth-cloud|e-belge-draft-routes|file-hub-cloud-oauth/},x=>x.importer.endsWith("kozbey-xml-catalog-route.ts")?{path:x.path,namespace:"local"}:undefined);
-  p.onLoad({filter:/.*/,namespace:"local"},()=>({contents:'export const getAuthenticatedUser=c=>c.req.header("x-qa-actor")?{id:"qa",role:c.req.header("x-qa-actor"),mainCompanySlug:c.req.header("x-qa-tenant")}:null;export const operatorAccess=c=>({tenant:c.req.header("x-qa-tenant")});export const readFileHubAssetForMail=(c,t,id)=>({bytes:c.env.contents.get(id)});export const readEBelgeRepairDriveRevision=()=>{throw Error("QA_NETWORK_DISABLED")};'}));
+  p.onLoad({filter:/.*/,namespace:"local"},()=>({contents:'export const getAuthenticatedUser=c=>c.req.header("x-qa-actor")?{id:"qa",role:c.req.header("x-qa-actor"),mainCompanySlug:c.req.header("x-qa-tenant")}:null;export const operatorAccess=c=>({tenant:c.req.header("x-qa-tenant")});export const readFileHubAssetForMail=(c,t,id)=>({bytes:c.env.contents.get(id)});export const readEBelgeRepairDriveRevision=(c,t,connection,id,size)=>{if(id!=="qa-provider" || connection!=="qa-connection" || c.env.drive?.bytes?.length!==size)throw Error("QA_NETWORK_DISABLED"); return c.env.drive;};'}));
  }}]});
  const m=await import("data:text/javascript;base64,"+Buffer.from(pack.outputFiles[0]!.contents).toString("base64"));
  const sql=new DatabaseSync(":memory:"),blobs=new Map();
@@ -63,7 +63,9 @@ test("real Hono + SQLite: preview only, idempotent open line catalog binding, im
   sql.exec(`CREATE TABLE main_companies(slug,tax_number,is_active); CREATE TABLE companies(main_company_slug,id,tax_no,deleted_at,is_active,company_type,type);
   CREATE TABLE accounting_documents(main_company_slug,id,party_company_id,party_tax_no,record_scope,direction,document_type,document_no,uuid,issue_date,status,posted_at,xml_file_asset_id,updated_at,deleted_at,duplicate_of_id,raw_metadata,payable_total);
   CREATE TABLE accounting_document_lines(main_company_slug,id,document_id,line_no,description,quantity,unit_code,product_code,supplier_product_code,product_id,updated_at,raw_metadata,line_total);
-  CREATE TABLE file_hub_assets(main_company_slug,id,file_name,source_type,extension,status,size_bytes,sha256,preview_storage_key,updated_at);
+  CREATE TABLE file_hub_assets(main_company_slug,id,file_name,source_type,extension,status,size_bytes,sha256,preview_storage_key,updated_at,mime_type);
+  CREATE TABLE file_hub_locations(main_company_slug,file_asset_id,id,storage_connection_id,provider_file_id,provider_modified_at,is_available,updated_at);
+  CREATE TABLE file_hub_connections(main_company_slug,id,provider_type,sync_mode,is_active);
   CREATE TABLE file_hub_relations(main_company_slug,file_asset_id,id,entity_type,relation_type,entity_id);
   CREATE TABLE products(id PRIMARY KEY,main_company_slug,legacy_id,name,normalized_name,unit,default_vat_rate,is_active,raw,created_at,updated_at);
   CREATE TABLE json_store(id PRIMARY KEY,scope,main_company_slug,file_name,data,created_at,updated_at);
@@ -76,12 +78,12 @@ test("real Hono + SQLite: preview only, idempotent open line catalog binding, im
    blobs.set(x,new Uint8Array(bytes));
    put("INSERT INTO accounting_documents VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,?,600)",t,i,KOZBEY.companyId,KOZBEY.tax,d.record_scope,d.direction,d.document_type,d.document_no,d.uuid,date,yes?"POSTED":"REVIEW_REQUIRED",yes?date:null,x,"v1",'{"ublVerified":true}');
    put("INSERT INTO accounting_document_lines VALUES(?,?,?,1,?,2,'C62','AMB.100307','309',NULL,'v1','{}',500)",t,"l"+i,i,description);
-   put("INSERT INTO file_hub_assets VALUES(?,?,?,'ACCOUNTING_STAGING','XML','AVAILABLE',?,?,?,'asset-v1')",t,x,d.document_no+".xml",bytes.byteLength,digest,x);
+   put("INSERT INTO file_hub_assets VALUES(?,?,?,'ACCOUNTING_STAGING','XML','AVAILABLE',?,?,?,'asset-v1','application/xml')",t,x,d.document_no+".xml",bytes.byteLength,digest,x);
    put("INSERT INTO file_hub_relations VALUES(?,?,?,'DOCUMENT','XML',?)",t,x,"r"+i,i);
   }
   const prepare=(q:string)=>({bind:(...v:any[])=>({q,v,first:async()=>rows(q,...v)[0]||null,all:async()=>({results:rows(q,...v)})})});
   let stale=false;
-  const env={contents:blobs,DB:{prepare,batch:async(stmts:any[])=>{
+  const env={contents:blobs,drive:null as null|{provider:Record<string,any>;bytes:Uint8Array},DB:{prepare,batch:async(stmts:any[])=>{
    if(stale)put("UPDATE accounting_document_lines SET updated_at='race' WHERE document_id=?",""+b);
    sql.exec("BEGIN");try{const r=stmts.map(({q,v})=>q.startsWith("SELECT")?{results:rows(q,...v)}:{meta:put(q,...v)});sql.exec("COMMIT");return r}catch(x){sql.exec("ROLLBACK");throw x}
   }}};
@@ -91,6 +93,38 @@ test("real Hono + SQLite: preview only, idempotent open line catalog binding, im
   assert.equal((await go({},"not-main")).status,403);
   assert.equal((await go({},t,"ACCOUNTING")).status,403);
   assert.equal((await go({dispatchNumber:dispatch})).status,400,"Both dispatch selectors are rejected");
+  // Production shape: the ERP stores its canonical basename and an archive event
+  // timestamp 2.176 seconds after this exact Drive file's provider timestamp.
+  const invoiceAsset="xml"+a, raw=blobs.get(invoiceAsset) as Uint8Array;
+  const indexedSha=createHash("sha256").update(raw).digest("hex");
+  const provider={id:"qa-provider",name:invoice+"_"+ev+".xml",size:String(raw.length),sha256Checksum:indexedSha,
+   modifiedTime:"2026-12-20T01:45:03.699Z",headRevisionId:"qa-stable",mimeType:"application/xml",trashed:false};
+  put("UPDATE file_hub_assets SET source_type='GOOGLE_DRIVE' WHERE id=?",invoiceAsset);
+  put("INSERT INTO file_hub_connections VALUES(?,'qa-connection','GOOGLE_DRIVE','CLOUD_API',1)",t);
+  put("INSERT INTO file_hub_locations VALUES(?,?,'qa-location','qa-connection','qa-provider','2026-12-20T01:45:05.875Z',1,'v1')",t,invoiceAsset);
+  env.drive={provider,bytes:raw};
+  const alias=await go({dispatchId:undefined});
+  assert.equal(alias.status,200,JSON.stringify(alias));
+  assert.equal(alias.body.data.dispatchNo,dispatch);
+  assert.equal(rows("SELECT * FROM products").length,0);
+  for(const change of [
+   {name:invoice+"_"+ed+".xml"}, {name:"unbound_"+ev+".xml"}, {modifiedTime:"2026-12-20T01:45:00.874Z"},
+   {modifiedTime:"2026-12-20T01:45:06.000Z"},{mimeType:"text/plain"},{sha256Checksum:"a".repeat(64)},{headRevisionId:""}
+  ]){
+   env.drive={provider:{...provider,...change},bytes:raw};
+   assert.equal((await go({dispatchId:undefined})).status,409,JSON.stringify(change));
+  }
+  const changedBytes=Uint8Array.from(raw);
+  changedBytes[changedBytes.length-12]^=1;
+  env.drive={provider,bytes:changedBytes};
+  assert.equal((await go({dispatchId:undefined})).status,409);
+  env.drive={provider,bytes:raw};
+  put("UPDATE file_hub_assets SET sha256=NULL WHERE id=?",invoiceAsset);
+  assert.equal((await go({dispatchId:undefined})).status,409,"Unpinned bytes never get the alias/time exception");
+  env.drive={provider:{...provider,name:invoice+".xml",modifiedTime:"2026-12-20T01:45:05.875Z"},bytes:raw};
+  assert.equal((await go({dispatchId:undefined})).status,200,"Legacy exact name/time stays supported");
+  put("UPDATE file_hub_assets SET source_type='ACCOUNTING_STAGING',sha256=? WHERE id=?",indexedSha,invoiceAsset);
+  env.drive=null;
   const auto=await go({dispatchId:undefined});assert.equal(auto.status,200);assert.equal(auto.body.data.invoiceNo,invoice);assert.equal(auto.body.data.dispatchNo,dispatch);
   const byNumber=await go({dispatchId:undefined,dispatchNumber:dispatch});assert.equal(byNumber.status,200);assert.equal(byNumber.body.data.status,"PREVIEW_READY");
   assert.equal((await go({dispatchId:undefined,dispatchNumber:"WRONG00000"})).status,409);

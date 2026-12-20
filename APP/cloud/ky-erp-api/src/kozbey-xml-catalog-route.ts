@@ -22,6 +22,21 @@ const xmlIndex=`FROM file_hub_assets a JOIN file_hub_relations r ON r.main_compa
  AND NOT EXISTS(SELECT 1 FROM file_hub_relations z WHERE z.main_company_slug=a.main_company_slug AND z.file_asset_id=a.id AND z.entity_type='DOCUMENT' AND z.entity_id<>r.entity_id)`;
 const locIndex=`FROM file_hub_locations l JOIN file_hub_connections c ON c.id=l.storage_connection_id AND c.main_company_slug=l.main_company_slug
  WHERE l.main_company_slug=? AND l.file_asset_id=? AND l.is_available=1 AND c.provider_type='GOOGLE_DRIVE' AND c.is_active=1 AND c.sync_mode='CLOUD_API'`;
+// Provider and ERP intentionally use different names for some canonical İşNet archives.
+ // The bounded skew exception is an indexed-byte proof, never a filename lookup.
+export function sameKozbeyDriveRevision(d:Row,a:Row,l:Row,provider:Row){
+ const actualSha=st(provider.sha256Checksum).toLowerCase(),indexedSha=st(a.sha256).toLowerCase();
+ if(!shaOk(actualSha)||!st(provider.headRevisionId)||st(provider.id)!==st(l.provider_file_id)||
+  provider.trashed!==false||Number(provider.size)!==Number(a.size_bytes)||indexedSha&&indexedSha!==actualSha)return false;
+ const file=st(provider.name),indexedName=st(a.file_name),modified=st(provider.modifiedTime),indexedModified=st(l.provider_modified_at);
+ if(file===indexedName&&modified===indexedModified)return true;
+ const docNo=st(d.document_no),ettn=st(d.uuid).toLowerCase(),mime=st(a.mime_type).toLowerCase();
+ const lag=Date.parse(indexedModified)-Date.parse(modified);
+ return a.source_type==="GOOGLE_DRIVE"&&shaOk(indexedSha)&&indexedSha===actualSha&&
+  /^[A-Z0-9]{3}[0-9]{13}$/.test(docNo)&&idOk(ettn)&&indexedName===docNo+".xml"&&file===docNo+"_"+ettn+".xml"&&
+  ["application/xml","text/xml"].includes(mime)&&st(provider.mimeType).toLowerCase()===mime&&
+  Number.isFinite(lag)&&lag>=0&&lag<=5000;
+}
 async function fromDocument(c:Context<Env>,docId:string,ownTax:string){
  const db=c.env.DB;
  const d=await db.prepare(`SELECT * FROM accounting_documents WHERE main_company_slug=? AND id=? AND deleted_at IS NULL AND duplicate_of_id IS NULL`).bind(tenant,docId).first<Row>();
@@ -33,7 +48,7 @@ async function fromDocument(c:Context<Env>,docId:string,ownTax:string){
  if(assets.results.length!==1||!ls.results.length||ls.results.length>20)stop("KOZBEY_SOURCE_REQUIRED");
  const a=assets.results[0]!,size=Number(a.size_bytes);
  if(!Number.isSafeInteger(size)||size<20||size>8*1024*1024)stop("KOZBEY_SOURCE_SIZE");
- let bytes:ArrayBuffer,providerSha:string,location:Row|null=null,revision:string|null=null;
+ let bytes:ArrayBuffer,providerSha:string,location:Row|null=null,revision:string|null=null,providerStamp:{name:string;modifiedAt:string}|null=null;
  if(a.source_type==="ACCOUNTING_STAGING"&&a.preview_storage_key&&shaOk(a.sha256)){
   providerSha=a.sha256;bytes=Uint8Array.from((await readFileHubAssetForMail(c,tenant,a.id,8*1024*1024)).bytes).buffer;
  }else{
@@ -42,13 +57,14 @@ async function fromDocument(c:Context<Env>,docId:string,ownTax:string){
   location=loc[0]!;
   const result=await readEBelgeRepairDriveRevision(c,tenant,location.storage_connection_id,location.provider_file_id,size);
   const provider=result.provider;providerSha=st(provider.sha256Checksum).toLowerCase();revision=st(provider.headRevisionId);
-  if(!shaOk(providerSha)||!revision||st(provider.name)!==st(a.file_name)||st(provider.modifiedTime)!==st(location.provider_modified_at)||a.sha256&&st(a.sha256).toLowerCase()!==providerSha)stop("KOZBEY_DRIVE_REVISION");
+  if(!sameKozbeyDriveRevision(d,a,location,provider))stop("KOZBEY_DRIVE_REVISION");
+  providerStamp={name:st(provider.name),modifiedAt:st(provider.modifiedTime)};
   bytes=Uint8Array.from(result.bytes).buffer;
  }
  if(bytes.byteLength!==size||await officePairSha(bytes)!==providerSha)stop("KOZBEY_SOURCE_SHA");
  const {items,references}=readKozbeyXml(bytes,d!,ownTax);
  if(items.length!==ls.results.length||items.some((v,i)=>!ls.results[i]||!matchKozbeySourceItem(ls.results[i]!,v)))stop("KOZBEY_CANONICAL_LINES_CHANGED");
- return {d:d!,a,ls:ls.results,items,references,location,revision,sourceSha:providerSha};
+ return {d:d!,a,ls:ls.results,items,references,location,revision,providerStamp,sourceSha:providerSha};
 }
 async function productCandidates(c:Context<Env>,item:KozItem){
  const db=c.env.DB,key=exactProductKey(item.name);
@@ -82,7 +98,7 @@ async function prepare(c:Context<Env>,invoiceId:string,dispatchId:string){
   const offer=opposing?{action:"REVIEW_EXISTING_LINE_PRODUCT" as const}:choice;
   items.push({item,vatRate:other.vatRate,choice:offer,candidate:candidates.find(v=>v.id===proposal),refs});
  }
- const snapshot=async(s:typeof invoice)=>({id:s.d.id,version:s.d.updated_at,xml:s.a.id,xmlVersion:s.a.updated_at,sourceSha:s.sourceSha,revision:s.revision,location:s.location?.id??null,locationVersion:s.location?.updated_at??null});
+ const snapshot=async(s:typeof invoice)=>({id:s.d.id,version:s.d.updated_at,xml:s.a.id,xmlVersion:s.a.updated_at,sourceSha:s.sourceSha,revision:s.revision,providerStamp:s.providerStamp,location:s.location?.id??null,locationVersion:s.location?.updated_at??null});
  const fingerprint=await sha({invoice:await snapshot(invoice),dispatch:await snapshot(dispatch),items:items.map(({item,choice,candidate,refs,vatRate})=>({item,choice,vatRate,candidateVersion:candidate?.index.updated_at,refs:refs.map(x=>[x.line.id,x.line.updated_at,x.line.product_id])}))});
  return{fingerprint,invoice,dispatch,items,ownTax};
 }
