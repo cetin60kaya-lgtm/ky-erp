@@ -3,7 +3,7 @@ import { ensureCanonicalModel } from "./canonical-model-identity.ts";
 import { isHistoricalProduction, matchesProductionPool, PRODUCTION_POOL_CONTRACT } from "./production-pool-classification.ts";
 import { productionIdentity, writeProductionEntryAtomic } from "./production-idempotency";
 import { model360Kind, model360Unit } from "./model-360-document-lines-core";
-import { productionDocumentLineDecision, productionDocumentReadMode } from "./production-document-line-policy";
+import { productionDocumentLineDecision, productionDocumentReadMode, isProductionFoodServiceExpenseLine } from "./production-document-line-policy";
 import {validateSerialInput} from "./production-serial-input";
 import { productionBillingDisplay } from "./production-billing-display";
 import { buildIncomingDispatchBilling } from "./accounting-dispatch-control-canonical";
@@ -951,6 +951,13 @@ export async function buildCenter(
     }
     for(const line of lines){
       const model=modelMap.get(line.modelId);
+      const supplier=companyById.get(document.companyId);
+      if(isProductionFoodServiceExpenseLine({
+        ...document,lineId:line.id,modelId:line.modelId,conflict:line.conflict,description:line.rawName,
+        ublVerified:document.raw.ublVerified,invoiceType:document.raw.invoiceTypeCode||document.raw.invoiceType,
+        supplierIdentity:supplier?.normalized_name,supplierRole:supplier?.company_type||supplier?.type,
+        expenseCategory:supplier?.expense_category,
+      }))continue;
       const decision=productionDocumentLineDecision({
         documentKind:document.kind,documentType:document.documentType,status:document.status,
         recordScope:document.recordScope,duplicateOfId:document.duplicateOfId,invoiceType:document.raw.invoiceTypeCode||document.raw.invoiceType,

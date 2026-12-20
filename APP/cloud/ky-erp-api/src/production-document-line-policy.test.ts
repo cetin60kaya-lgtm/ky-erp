@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { productionDocumentLineDecision as decide, productionDocumentReadMode } from "./production-document-line-policy.ts";
+import { productionDocumentLineDecision as decide, productionDocumentReadMode, isProductionFoodServiceExpenseLine } from "./production-document-line-policy.ts";
 const line={documentKind:"RECEIVED",status:"APPROVED",recordScope:"OFFICIAL",lineId:"line-1",modelId:"model-1",companyId:"customer-1",modelCompanyId:"customer-1",quantity:100,unit:"ADET"};
 test("exact model/customer line accepted; quantities remain separate by direction",()=>{
  assert.deepEqual(decide(line),{ok:true,quantity:100});
@@ -25,4 +25,14 @@ test("unresolved documents retain existing calculation without combining quantit
  assert.equal(productionDocumentReadMode(NaN),"LEGACY_TRANSITION");
  assert.equal(productionDocumentReadMode(0),"CANONICAL_ACCOUNTING_LINES");
  assert.deepEqual(decide({...line,duplicateOfId:"original"}),{ok:false,reason:"DOCUMENT_DUPLICATE_REVIEW"});
+});
+
+test("only verified Can Yemek food-service receipts bypass production; no model quantity is assigned",()=>{
+ const expense={...line,kind:"RECEIVED",direction:"INCOMING",documentType:"GELEN_IRSALIYE",ublVerified:true,
+   modelId:"",supplierRole:"SUPPLIER",expenseCategory:"Yemek",supplierIdentity:"CAN YEMEK HİZMETLERİ SAN. TİC. LTD. ŞTİ."};
+ for(const description of ["YEMEK","YOĞURT","  yogurt  "])assert.equal(isProductionFoodServiceExpenseLine({...expense,description}),true);
+ for(const patch of [{description:"YEMEK TEST NUMUNESİ"},{description:"TEST NUMUNESİ"},{description:"YOĞURT BASKI"},{supplierIdentity:"BAŞKA YEMEK"},{supplierRole:"CUSTOMER"},{expenseCategory:""},{documentType:"GIDEN_IRSALIYE"},{direction:"OUTGOING"},{ublVerified:false},{recordScope:"TEST"},{status:"DUPLICATE"},{duplicateOfId:"prior"},{status:"IPTAL"},{conflict:true},{modelId:"real-model"},{lineId:""}]){
+   assert.equal(isProductionFoodServiceExpenseLine({...expense,description:"YEMEK",...patch}),false,JSON.stringify(patch));
+ }
+ assert.deepEqual(decide(expense),{ok:false,reason:"MODEL_LINE_UNMATCHED"});
 });

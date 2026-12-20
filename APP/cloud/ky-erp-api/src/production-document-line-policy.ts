@@ -21,6 +21,19 @@ export function productionDocumentLineDecision(row:Row):Decision {
  return {ok:true,quantity};
 }
 
+// Food-service receipts are operating expenses, not unfinished production.
+export function isProductionFoodServiceExpenseLine(row:Row):boolean {
+ const exactly=(v:unknown)=>upper(v).replace(/[^A-Z0-9]+/g," ").trim();
+ return Boolean(row.lineId)&&!row.modelId&&!row.conflict&&
+  exactly(row.kind)==="RECEIVED"&&exactly(row.direction)==="INCOMING"&&
+  exactly(row.documentType)==="GELEN IRSALIYE"&&exactly(row.recordScope)==="OFFICIAL"&&
+  (row.ublVerified===true||row.ublVerified===1)&&!clean(row.duplicateOfId)&&
+  !/CANCEL|IPTAL|REJECT|REDDED|VOID|DRAFT|TASLAK|RETURN|IADE|DUPLICATE|MUKERRER/.test(upper(row.status)+" "+upper(row.invoiceType))&&
+  exactly(row.supplierRole)==="SUPPLIER"&&exactly(row.expenseCategory)==="YEMEK"&&
+  exactly(row.supplierIdentity)==="CAN YEMEK HIZMETLERI SAN TIC LTD STI"&&
+  ["YEMEK","YOGURT"].includes(exactly(row.description));
+}
+
 // A review queue is a release gate, not a second quantity source. No automatic
 // promotion while any document or line remains unresolved; legacy read only.
 export function productionDocumentReadMode(reviewCount:number):"LEGACY_TRANSITION"|"CANONICAL_ACCOUNTING_LINES" {
