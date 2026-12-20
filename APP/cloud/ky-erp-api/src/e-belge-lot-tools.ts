@@ -227,7 +227,7 @@ export function registerEBelgeLotToolRoutes(app: Hono<AppEnv>) {
           WHERE id=? AND document_id=? AND main_company_slug=? LIMIT 1`,
       ).bind(lineId, documentId, slug).first<Row>(),
       c.env.DB.prepare(
-        `SELECT party_company_id,direction,party_tax_no FROM accounting_documents
+        `SELECT party_company_id,direction,party_tax_no,raw_metadata FROM accounting_documents
           WHERE id=? AND main_company_slug=? LIMIT 1`,
       ).bind(documentId, slug).first<Row>(),
     ]);
@@ -248,8 +248,10 @@ export function registerEBelgeLotToolRoutes(app: Hono<AppEnv>) {
     }
 
     const supplier = await getEBelgeSupplierProfile(c, slug, text(document?.party_company_id));
-    const routing = eBelgeProductRouting(product, {...line,documentDirection:document?.direction,documentPartyTaxNo:document?.party_tax_no}, supplier);
-    const lotPolicy = routing.kozbeyNoLot?"NONE":resolveProductLotPolicy(product, routing.routing);
+    const recorded=json(document?.raw_metadata).supplierProfile;
+    const recordedMode=recorded?.supplierLotCompanyId===document?.party_company_id&&recorded?.supplierLotTaxNo===document?.party_tax_no?recorded?.supplierLotMode:"DEFAULT";
+    const routing = eBelgeProductRouting(product, {...line,documentDirection:document?.direction,documentPartyTaxNo:document?.party_tax_no},{...supplier,lotTrackingPreference:recordedMode});
+    const lotPolicy = routing.kozbeyNoLot?"NONE":routing.supplierLotPolicy||resolveProductLotPolicy(product, routing.routing);
     const invoiceLotNo = body.invoiceLotNo !== undefined
       ? text(body.invoiceLotNo)
       : text(raw.invoiceLotNo || raw.lotNo);

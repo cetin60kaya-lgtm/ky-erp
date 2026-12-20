@@ -3,6 +3,7 @@ import { getAuthenticatedUser } from "./auth-cloud";
 import { accountingAccess } from "./accounting-access-policy.ts";
 import { COMPANY_PROFILE_CAS_WHERE, companyProfileExpectedVersion, nextCompanyProfileVersion } from "./company-profile-version.ts";
 import { PROFILE_DOCUMENT_CONTEXT_SQL, PROFILE_STORAGE_CONTEXT_SQL, PROFILE_AUDIT_CONTEXT_SQL, profileAuditPaths, profileContextView } from "./company-document-profile-context.ts";
+import { registerAccountingCompanyLotProfile } from "./accounting-company-lot-profile.ts";
 import { registerAccountingFibeRoutes } from "./accounting-fibe";
 
 type Bindings = Cloudflare.Env;
@@ -249,6 +250,7 @@ async function rematchPendingDocuments(
 
 export function registerAccountingCompanyProfileRoutes(app: Hono<AppEnv>) {
   registerAccountingFibeRoutes(app);
+  registerAccountingCompanyLotProfile(app);
 
   app.get("/api/muhasebe/firma-profilleri", async (c) => {
     const slug = slugOf(c);

@@ -54,7 +54,7 @@ export function registerEBelgeLineToolRoutes(app:Hono<AppEnv>){
     const slug=slugOf(c),documentId=c.req.param("id"),lineId=c.req.param("lineId"),body=await c.req.json<Row>().catch(()=>({}));
     const [line,doc]=await Promise.all([
       c.env.DB.prepare(`SELECT * FROM accounting_document_lines WHERE id=? AND document_id=? AND main_company_slug=? LIMIT 1`).bind(lineId,documentId,slug).first<Row>(),
-      c.env.DB.prepare(`SELECT party_company_id,party_tax_no,direction,document_type,status,posted_at FROM accounting_documents WHERE id=? AND main_company_slug=? LIMIT 1`).bind(documentId,slug).first<Row>(),
+      c.env.DB.prepare(`SELECT party_company_id,party_tax_no,direction,document_type,status,posted_at,raw_metadata FROM accounting_documents WHERE id=? AND main_company_slug=? LIMIT 1`).bind(documentId,slug).first<Row>(),
     ]);
     if(!line)return c.json({ok:false,error:{code:"LINE_NOT_FOUND",message:"Belge kalemi bulunamadı."}},404);
     if(!doc||doc.posted_at||["POSTED","FINALIZING","APPROVED","FINALIZE_RETRY"].includes(text(doc.status).toUpperCase()))
@@ -67,8 +67,15 @@ export function registerEBelgeLineToolRoutes(app:Hono<AppEnv>){
     const raw={...json(line.raw_metadata)};
     if(product){
       const supplierProfile=await getEBelgeSupplierProfile(c,slug,text(doc?.party_company_id));
-      const routing=eBelgeProductRouting(product,{...line,documentDirection:doc.direction,documentPartyTaxNo:doc.party_tax_no},supplierProfile);
-      const lotPolicy=routing.kozbeyNoLot?"NONE":resolveProductLotPolicy(product,routing.routing);
+      const recorded=json(doc.raw_metadata).supplierProfile;
+      const recordedMode=recorded?.supplierLotCompanyId===doc.party_company_id&&recorded?.supplierLotTaxNo===doc.party_tax_no?recorded.supplierLotMode:"DEFAULT";
+      const routing=eBelgeProductRouting(product,{...line,documentDirection:doc.direction,documentPartyTaxNo:doc.party_tax_no},{...supplierProfile,lotTrackingPreference:recordedMode});
+      const lotPolicy=routing.kozbeyNoLot?"NONE":routing.supplierLotPolicy||resolveProductLotPolicy(product,routing.routing);
+      if(routing.supplierLotMode){
+        raw.supplierLotMode=routing.supplierLotMode;
+        raw.supplierLotScope="FIRMA_KARTI_V1";
+        raw.chemicalComplianceReview=routing.chemicalComplianceReview;
+      }
       raw.routingType=routing.routing;
       raw.chemical=routing.chemical;
       raw.lotPolicy=lotPolicy;
