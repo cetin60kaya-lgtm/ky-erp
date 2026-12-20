@@ -50,6 +50,8 @@
   letter-spacing: .035em; line-height: 1.4;
 }
 .shell-v3 .ky-pro-sidebar-direct-section { display: grid; min-width: 0; gap: 1px; }
+/* The first e-Belge shortcut is the daily work entry point. */
+.shell-v3 #ky-sidebar-subtabs-e-belge .ky-pro-sidebar-direct-section > button:first-child { font-weight: 750; }
 .shell-v3 .ky-pro-direct-link > span:nth-child(2),
 .shell-v3 .ky-pro-settings-trigger > span:nth-child(2) {
   white-space: normal; overflow-wrap: anywhere;

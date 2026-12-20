@@ -62,8 +62,8 @@ test("Tüm modüllerin ilk ve tek işlem grupları doğrudan, kalanları açıl�
 test("e-Belge tek işlem merkezi; gelen, giden ve taslaklar kendi belge türü altında", () => {
  const module=MODULES.find(m=>m.key==="e-belge");
  const sections=buildShellMenuSections(module,getModuleGroups(module));
- assert.deepEqual(sections[0].tabs.map(t=>t[0]),["genel-bakis","belge-havuzu","olustur","ai-center"]);
- assert.deepEqual(sections.map(s=>s.label),["Günlük İşlemler","e-Fatura","e-İrsaliye","e-Arşiv","Belge Aktarımı","Kontrol ve Onay","Arşiv ve Raporlar","Tanımlar ve Bağlantılar","Servis Durumu ve Kabul"]);
+ assert.deepEqual(sections[0].tabs.map(t=>t[0]),["belge-havuzu","olustur","genel-bakis"]);
+ assert.deepEqual(sections.map(s=>s.label),["Günlük İşlemler","e-Fatura","e-İrsaliye","e-Arşiv","Belge Aktarımı","Kontrol ve Onay","Arşiv ve Raporlar","Otomasyon ve Bağlantılar","Servis Durumu ve Kabul"]);
  for(const [label,keys] of [["e-Fatura",["gelen-faturalar","okunmamis-faturalar","giden-faturalar","fatura-taslaklari"]],["e-İrsaliye",["gelen-irsaliyeler","okunmamis-irsaliyeler","giden-irsaliyeler","irsaliye-taslaklari","is-akislari"]],["e-Arşiv",["earchive-out","earchive-drafts"]]]){
   const section=sections.find(s=>s.label===label);
   assert.deepEqual(section.tabs.map(t=>t[0]),keys);
@@ -72,6 +72,9 @@ test("e-Belge tek işlem merkezi; gelen, giden ve taslaklar kendi belge türü a
   assert.equal(isShellMenuSectionOpen(toggleShellMenuSection("",section.id,true),section.id,true),false);
  }
  assert.ok(!sections.some(s=>s.label==="Taslaklar"));
+ assert.deepEqual(sections[0].tabs.map(t=>t[1]),["İşlem Merkezi","e-Belge Oluştur","Genel Bakış (Özet)"]);
+ assert.deepEqual(sections.find(s=>s.label==="Belge Aktarımı").tabs[0].slice(0,2),["belgeleri-al","İşNet ve Dosya Aktarımı"]);
+ assert.deepEqual(sections.find(s=>s.label==="Otomasyon ve Bağlantılar").tabs[0].slice(0,2),["ai-center","Akıllı Taslaklar ve Öneriler"]);
  const registered=getModuleTabs(module).map(t=>t[0]);
  assert.equal(registered.length,30);
  assert.equal(new Set(registered).size,30);
@@ -80,6 +83,6 @@ test("e-Belge tek işlem merkezi; gelen, giden ve taslaklar kendi belge türü a
  assert.deepEqual(visible,registered);
  assert.equal(visible.length,30);
  assert.deepEqual(module.hiddenTabs,[]);
- assert.ok(sections.find(s=>s.label==="Tanımlar ve Bağlantılar").tabs.some(t=>t[0]==="gorsel-sablonlar"));
+ assert.ok(sections.find(s=>s.label==="Otomasyon ve Bağlantılar").tabs.some(t=>t[0]==="gorsel-sablonlar"));
  assert.deepEqual(sections.find(s=>s.label==="Servis Durumu ve Kabul").tabs.map(t=>t[0]),["send-queue","responses","earchive-cancel","other-docs"]);
 });

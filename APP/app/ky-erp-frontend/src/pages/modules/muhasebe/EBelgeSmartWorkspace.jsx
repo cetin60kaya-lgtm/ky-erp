@@ -36,7 +36,7 @@ export default function EBelgeSmartWorkspace({activeMainCompany,openModule,compa
   }catch(e){setError(e.message||"İşlem tamamlanamadı.")}finally{lock.current=false;setBusy(false)}
  }
  return <section className="ebo-workspace ebo-rev3-smart">
-  <div className="ebo-heading"><div><h3>Akıllı İşlem Merkezi</h3><small>Tek komut · kayıtlı cari ve model · yalnız eksik alanları tamamla</small></div><span className="ebo-tag">{policy?.aiEnabled?"Kural + AI önerisi":"Kural tabanlı komut"} · resmî gönderim kapalı</span></div>
+  <div className="ebo-heading"><div><h3>Akıllı Taslaklar ve Öneriler</h3><small>Tek komut · kayıtlı cari ve model · yalnız eksik alanları tamamla</small></div><span className="ebo-tag">{policy?.aiEnabled?"Kural + AI önerisi":"Kural tabanlı komut"} · resmî gönderim kapalı</span></div>
   <div className="ebo-command"><input aria-label="İşlem komutu" maxLength={500} disabled={busy||Boolean(saved)} value={command} onChange={e=>change(e.target.value)} placeholder="Cari için Model 100 adet 10 TL’den doğrudan fatura oluştur" onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();void run(false)}}}/><button type="button" disabled={busy||!command.trim()||Boolean(saved)} onClick={()=>void run(false)}>İşlemi Hazırla</button><button type="button" disabled={busy||!command.trim()||Boolean(saved)} onClick={()=>void run(true)}>Hazırla ve Taslağa Kaydet</button></div>
   {policy?.aiEnabled&&<button type="button" disabled={busy||!command.trim()||Boolean(saved)} onClick={()=>void interpret()}>AI ile Komutu Yorumla</button>}
   {aiSuggestion&&<div className="ebo-rev3-proposal"><strong>AI önerisi · kayıt yapılmadı</strong><p>{aiSuggestion.command||aiSuggestion.question}</p>{aiSuggestion.command&&<button type="button" onClick={()=>change(aiSuggestion.command)}>Komutu Kullan ve Kontrol Et</button>}</div>}
@@ -59,7 +59,7 @@ export function EBelgeCreateHub({openModule}){
   {title:"Sevk ve belge işlemleri",actions:[
    ["Gelen İrsaliyeden Sevk","Gelen irsaliye ve kalan miktarı inceleyin.","gelen-irsaliyeler",false],
    ["Sevk ve Faturalandırma Takibi","Sevk, fatura ve miktar bağlantılarını kontrol edin.","is-akislari",false],
-   ["Belge Aktarımı","İşNet belge sorgusu ve arşivleme.","belgeleri-al",false]
+   ["İşNet ve Dosya Aktarımı","İşNet belge sorgusu ve arşivleme.","belgeleri-al",false]
   ]},
   {title:"Taslaklar ve otomasyon",actions:[
    ["Fatura Taslakları","Kayıtlı faturaları açın ve düzenleyin.","fatura-taslaklari",false],
