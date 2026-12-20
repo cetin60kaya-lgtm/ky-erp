@@ -14,8 +14,8 @@ WITH linked_xml_paths AS MATERIALIZED (
  JOIN accounting_documents ad ON ad.id=rx.entity_id AND ad.main_company_slug=rx.main_company_slug AND ad.deleted_at IS NULL
  JOIN file_hub_locations lx ON lx.file_asset_id=rx.file_asset_id AND lx.main_company_slug=rx.main_company_slug AND lx.is_available=1
  WHERE rx.entity_type='DOCUMENT' AND rx.relation_type='XML'
-)
- SELECT DISTINCT a.id,a.main_company_slug,a.metadata
+), eligible AS (
+ SELECT DISTINCT a.id,a.main_company_slug,a.metadata,a.extension,a.last_seen_at
  FROM file_hub_assets a
  JOIN file_hub_locations l ON l.file_asset_id=a.id
    AND l.main_company_slug=a.main_company_slug AND l.is_available=1
@@ -60,7 +60,14 @@ WITH linked_xml_paths AS MATERIALIZED (
      OR (json_extract(a.metadata,'$.accountingImportState')='PROCESSING'
        AND COALESCE(json_extract(a.metadata,'$.accountingImportClaimedAt'),'')<?)
    )
- ORDER BY CASE WHEN UPPER(a.extension)='XML' THEN 0 ELSE 1 END, a.last_seen_at DESC LIMIT 12`;
+), ranked AS (
+ SELECT eligible.*,ROW_NUMBER() OVER (PARTITION BY UPPER(extension) ORDER BY last_seen_at ASC,id) AS position
+ FROM eligible
+), batch AS (
+ SELECT * FROM ranked ORDER BY position,UPPER(extension) DESC,id LIMIT 12
+)
+ SELECT a.id,a.main_company_slug,a.metadata FROM batch a
+ ORDER BY CASE WHEN UPPER(a.extension)='XML' THEN 0 ELSE 1 END, position`;
 
 function stamp(){return new Date().toISOString();}
 async function update(db:any,slug:string,id:string,state:string,attempts:number,extra:Row={}){
