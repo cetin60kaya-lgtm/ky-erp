@@ -29,6 +29,8 @@ import { explicitEBelgeDirection, resolveManualEBelgeDirection } from "./e-belge
 import { eBelgeProductRouting, getEBelgeProduct, getEBelgeSupplierProfile, matchEBelgeProduct, resolveEBelgeExpenseCategory, validateEBelgeChemicalReceipt } from "./e-belge-product-store";
 import { chooseExactCompanyByTax, verifiedContactEmail, verifiedContactPhone } from "./e-belge-company-identity.ts";
 import { archivedRenTarget, repairArchivedRenOriginal } from "./e-belge-archived-ren-repair.ts";
+import { createVerifiedKozbeyAmb, readKozbeyAutoInvoiceItems } from "./kozbey-incoming-policy.ts";
+import { KOZBEY, kozInbound } from "./kozbey-xml-catalog-core.ts";
 import { verifiedXmlPartyRecoveryDecision } from "./e-belge-xml-party-recovery";
 import { dispatchRequirement } from "./e-belge-dispatch-policy";
 import { findExistingDocument,attachCanonicalOriginal,originalPresentSql,expenseApprovalSql,expenseRecoverySql,modelFollowupSql,isModelFollowup } from "./e-belge-document-integrity.ts";
@@ -111,24 +113,30 @@ async function saveCompanyAlias(c:Context<AppEnv>,slug:string,companyId:string,r
 }
 async function productMatch(c:Context<AppEnv>,slug:string,line:Row,companyId=""){return matchEBelgeProduct(c,slug,line,companyId)}
 function productRouting(product:Row|null,line:Row,supplierProfile:Row={}){return eBelgeProductRouting(product,line,supplierProfile)}
+async function scopedKozbeyDocumentProfile(c:Context<AppEnv>,slug:string,doc:Row){
+  if(slug!==KOZBEY.tenant||doc.party_company_id!==KOZBEY.companyId||doc.party_tax_no!==KOZBEY.tax||doc.direction!=="INCOMING")return null;
+  const profile=await getEBelgeSupplierProfile(c,slug,KOZBEY.companyId);
+  return kozInbound({documentDirection:doc.direction,documentPartyTaxNo:doc.party_tax_no},profile)?profile:null;
+}
+
 
 async function rerouteDocumentLines(c:Context<AppEnv>,slug:string,documentId:string,companyId:string){
   const [supplierProfile,doc]=await Promise.all([
     getEBelgeSupplierProfile(c,slug,companyId),
-    c.env.DB.prepare(`SELECT document_type,direction FROM accounting_documents WHERE id=? AND main_company_slug=? LIMIT 1`).bind(documentId,slug).first<Row>(),
+    c.env.DB.prepare(`SELECT document_type,direction,party_tax_no FROM accounting_documents WHERE id=? AND main_company_slug=? LIMIT 1`).bind(documentId,slug).first<Row>(),
   ]);
   const lines=(await c.env.DB.prepare(`SELECT * FROM accounting_document_lines WHERE main_company_slug=? AND document_id=? ORDER BY line_no`).bind(slug,documentId).all<Row>()).results||[];
   await resolveIssues(c,slug,documentId,["PRODUCT_UNMATCHED","LOT_REQUIRED","LOT_CONFLICT"]);
   for(let i=0;i<lines.length;i++){
     const line=lines[i];
     let product=text(line.product_id)?await getEBelgeProduct(c,slug,text(line.product_id)):null;
-    const match=product?{productId:text(product.id),product,status:"EXISTING",source:"EXISTING"}:await productMatch(c,slug,line,companyId);
+    const match=product?{productId:text(product.id),product,status:"EXISTING",source:"EXISTING"}:await productMatch(c,slug,supplierProfile.kozbeyNoLotVerified?{...line,productCode:line.product_code,supplierProductCode:line.supplier_product_code}:line,companyId);
     if(!product&&match.product)product=match.product;
-    const routing=productRouting(product,{...line,documentDirection:doc?.direction},supplierProfile);
-    const lotPolicy=resolveProductLotPolicy(product,routing.routing);
+    const routing=productRouting(product,{...line,documentDirection:doc?.direction,documentPartyTaxNo:doc?.party_tax_no},supplierProfile);
+    const lotPolicy=routing.kozbeyNoLot?"NONE":resolveProductLotPolicy(product,routing.routing);
     const expense=await resolveEBelgeExpenseCategory(c,slug,{companyId,productId:match.productId||text(line.product_id),description:text(line.description),fallbackId:routing.expenseCategoryId,fallbackName:routing.expenseCategoryName});
     const previous=safeJson(line.raw_metadata),sourceLot=sourceDocumentLot(previous,isDispatch(doc?.document_type)?"DISPATCH":"INVOICE");
-    const raw={...previous,productMatchSource:match.source,productMatchStatus:match.status,productMatchNote:text(match.matchNote),packageReviewRequired:previous.packageReviewRequired===true||match.packageReviewRequired===true,routingType:routing.routing,chemical:routing.chemical,lotPolicy,lotRequired:lotPolicy==="REQUIRED",invoiceLotNo:isInvoice(doc?.document_type)?sourceLot:text(previous.invoiceLotNo),dispatchLotNo:isDispatch(doc?.document_type)?sourceLot:text(previous.dispatchLotNo),expenseCategoryId:expense?.categoryId||routing.expenseCategoryId||null,expenseCategoryName:expense?.categoryName||routing.expenseCategoryName||null,expenseCategorySource:expense?.source||null,expenseRuleId:expense?.ruleId||null,warehouse:routing.warehouse||null};
+    const raw={...previous,productMatchSource:match.source,productMatchStatus:match.status,productMatchNote:text(match.matchNote),packageReviewRequired:previous.packageReviewRequired===true||match.packageReviewRequired===true,routingType:routing.routing,chemical:routing.chemical,...(routing.kozbeyNoLot?{chemicalComplianceReview:routing.chemicalComplianceReview,kozbeyNoLot:true}:{}),lotPolicy,lotRequired:lotPolicy==="REQUIRED",invoiceLotNo:isInvoice(doc?.document_type)?sourceLot:text(previous.invoiceLotNo),dispatchLotNo:isDispatch(doc?.document_type)?sourceLot:text(previous.dispatchLotNo),expenseCategoryId:expense?.categoryId||routing.expenseCategoryId||null,expenseCategoryName:expense?.categoryName||routing.expenseCategoryName||null,expenseCategorySource:expense?.source||null,expenseRuleId:expense?.ruleId||null,warehouse:routing.warehouse||null};
     await c.env.DB.prepare(`UPDATE accounting_document_lines SET product_id=?,match_status=?,match_confidence=?,unit_code=COALESCE(NULLIF(unit_code,''),?),raw_metadata=?,updated_at=? WHERE id=? AND main_company_slug=? AND document_id=?`).bind(match.productId||null,match.productId?(text(line.product_id)?"MANUAL":"AUTO_MATCHED"):"UNMATCHED",match.productId?1:0,routing.defaultUnit||null,JSON.stringify(raw),now(),line.id,slug,documentId).run();
     if(!match.productId&&routing.routing!=="EXPENSE")await addIssue(c,slug,documentId,"PRODUCT_UNMATCHED",`${text(line.description)||`Kalem ${i+1}`} stok/Boyahane kalemi; ürün kartıyla eşleşmeden LOT/stok akışına alınamaz.`,"ERROR","lines");
   }
@@ -293,8 +301,11 @@ async function createDocument(c:Context<AppEnv>,slug:string,p:Row,asset:Row,stri
   const meta={...safeJson(p.rawMetadata),extractionConfidence:confidence,extractionQualityScore:numberValue(p.extractionQualityScore),extractor:p.extractor||null,extractorModel:p.extractorModel||null,needsManualReview:p.needsManualReview===true,manualReviewReasons:Array.isArray(p.manualReviewReasons)?p.manualReviewReasons:[],extractionDiscrepancies:Array.isArray(p.extractionDiscrepancies)?p.extractionDiscrepancies:[],supplierProfile:{isChemicalSupplier:supplierProfile.isChemicalSupplier===true,requireLot:supplierProfile.requireLot===true}};
   await insertDynamic(c,"accounting_documents",{id,main_company_slug:slug,direction:p.direction,document_type:p.documentType,provider_type:providerType,provider_document_id:text(p.providerDocumentId)||null,source_type:sourceType,status:text(p.status)||"REVIEW_REQUIRED",record_scope:text(p.recordScope)||"OFFICIAL",document_no:text(p.documentNo)||null,uuid:text(p.uuid)||null,issue_date:text(p.issueDate)||null,due_date:text(p.dueDate)||null,currency:text(p.currency)||"TRY",party_company_id:match.companyId||null,party_name:text(p.partyName)||null,party_tax_no:cleanTax(p.partyTaxNo)||null,subtotal:numberValue(p.subtotal),tax_total:numberValue(p.taxTotal),discount_total:numberValue(p.discountTotal),payable_total:numberValue(p.payableTotal),file_asset_id:asset.id,xml_file_asset_id:asset.ext==="XML"?asset.id:null,pdf_file_asset_id:strictPdfAsset?.id||(asset.ext==="PDF"?asset.id:null),parser_version:text(p.parserVersion)||null,raw_metadata:meta,created_at:ts,updated_at:ts});
   const lines=Array.isArray(p.lines)?p.lines:[];
+  const kozSource=supplierProfile.kozbeyNoLotVerified?await readKozbeyAutoInvoiceItems(c,slug,p,asset,match.companyId):null;
   for(let i=0;i<lines.length;i++){
-    const l=lines[i],pm=await productMatch(c,slug,l,match.companyId),routing=productRouting(pm.product,{...l,documentDirection:p.direction},supplierProfile),lotPolicy=resolveProductLotPolicy(pm.product,routing.routing),expense=await resolveEBelgeExpenseCategory(c,slug,{companyId:match.companyId,productId:pm.productId,description:text(l.description),fallbackId:routing.expenseCategoryId,fallbackName:routing.expenseCategoryName}),sourceLot=text(l.lotNo),raw={itemName:text(l.itemName),itemDescription:text(l.itemDescription),lineNote:text(l.lineNote),lotNo:sourceLot,invoiceLotNo:isInvoice(p.documentType)?sourceLot:"",dispatchLotNo:isDispatch(p.documentType)?sourceLot:"",productMatchSource:pm.source,routingType:routing.routing,chemical:routing.chemical,lotPolicy,lotRequired:lotPolicy==="REQUIRED",expenseCategoryId:expense?.categoryId||routing.expenseCategoryId||null,expenseCategoryName:expense?.categoryName||routing.expenseCategoryName||null,expenseCategorySource:expense?.source||null,expenseRuleId:expense?.ruleId||null,warehouse:routing.warehouse||null,extractionConfidence:l.extractionConfidence||null,packageWeightKg:numberValue(l.packageWeightKg),packageCount:numberValue(l.packageCount),calculatedKg:numberValue(l.calculatedKg),stockUnitReviewRequired:l.requiresStockUnitReview===true,packageReviewRequired:l.requiresStockUnitReview===true||pm.packageReviewRequired===true,packageReviewConfirmedAt:null,productIdentityNeedsReview:["AMBIGUOUS","PACKAGE_CONFLICT"].includes(text(pm.source))||pm.status==="AMBIGUOUS",productMatchNote:text(pm.matchNote),productMatchStatus:pm.status};
+    const l=lines[i]; let pm=await productMatch(c,slug,l,match.companyId);
+    if(!pm.product && pm.source==="NONE" && await createVerifiedKozbeyAmb(c,slug,kozSource,l))pm=await productMatch(c,slug,l,match.companyId);
+    const routing=productRouting(pm.product,{...l,documentDirection:p.direction,documentPartyTaxNo:p.partyTaxNo},supplierProfile),lotPolicy=routing.kozbeyNoLot?"NONE":resolveProductLotPolicy(pm.product,routing.routing),expense=await resolveEBelgeExpenseCategory(c,slug,{companyId:match.companyId,productId:pm.productId,description:text(l.description),fallbackId:routing.expenseCategoryId,fallbackName:routing.expenseCategoryName}),sourceLot=text(l.lotNo),raw={itemName:text(l.itemName),itemDescription:text(l.itemDescription),lineNote:text(l.lineNote),lotNo:sourceLot,invoiceLotNo:isInvoice(p.documentType)?sourceLot:"",dispatchLotNo:isDispatch(p.documentType)?sourceLot:"",productMatchSource:pm.source,routingType:routing.routing,chemical:routing.chemical,...(routing.kozbeyNoLot?{chemicalComplianceReview:routing.chemicalComplianceReview,kozbeyNoLot:true}:{}),lotPolicy,lotRequired:lotPolicy==="REQUIRED",expenseCategoryId:expense?.categoryId||routing.expenseCategoryId||null,expenseCategoryName:expense?.categoryName||routing.expenseCategoryName||null,expenseCategorySource:expense?.source||null,expenseRuleId:expense?.ruleId||null,warehouse:routing.warehouse||null,extractionConfidence:l.extractionConfidence||null,packageWeightKg:numberValue(l.packageWeightKg),packageCount:numberValue(l.packageCount),calculatedKg:numberValue(l.calculatedKg),stockUnitReviewRequired:l.requiresStockUnitReview===true,packageReviewRequired:l.requiresStockUnitReview===true||pm.packageReviewRequired===true,packageReviewConfirmedAt:null,productIdentityNeedsReview:["AMBIGUOUS","PACKAGE_CONFLICT"].includes(text(pm.source))||pm.status==="AMBIGUOUS",productMatchNote:text(pm.matchNote),productMatchStatus:pm.status};
     await c.env.DB.prepare(`INSERT INTO accounting_document_lines(id,main_company_slug,document_id,line_no,product_id,product_code,supplier_product_code,description,quantity,unit_code,unit_price,discount_total,tax_rate,tax_amount,line_total,match_status,match_confidence,raw_metadata,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(crypto.randomUUID(),slug,id,Number(l.lineNo||i+1),pm.productId||null,text(l.productCode)||null,text(l.supplierProductCode)||null,text(l.description)||null,numberValue(l.quantity),text(l.unitCode)||routing.defaultUnit||null,numberValue(l.unitPrice),numberValue(l.discountTotal),numberValue(l.taxRate),numberValue(l.taxAmount),numberValue(l.lineTotal),pm.productId?"AUTO_MATCHED":"UNMATCHED",pm.productId?1:0,JSON.stringify(raw),ts,ts).run();
     if(!pm.productId&&routing.routing!=="EXPENSE")await addIssue(c,slug,id,"PRODUCT_UNMATCHED",`${text(l.description)||`Kalem ${i+1}`} stok/Boyahane kalemi; ürün kartıyla eşleşmeden LOT/stok akışına alınamaz.`,"ERROR","lines");
     if(raw.productIdentityNeedsReview)await addIssue(c,slug,id,"PRODUCT_IDENTITY_REVIEW",
@@ -867,9 +878,10 @@ async function reconcileOne(c:Context<AppEnv>,slug:string,id:string,internalFina
   await resolveIssues(c,slug,id,["DISPATCH_UNMATCHED","DISPATCH_QUANTITY_MISMATCH","DISPATCH_REFERENCE_MISSING","LOT_REQUIRED","LOT_CONFLICT","PHYSICAL_RECEIPT_PENDING"]);
   await c.env.DB.prepare(`DELETE FROM accounting_document_relations WHERE main_company_slug=? AND document_id=? AND relation_type='INVOICE_OF'`).bind(slug,id).run();
   for(const linked of result.linkedDispatches)await c.env.DB.prepare(`INSERT OR IGNORE INTO accounting_document_relations(id,main_company_slug,document_id,related_document_id,relation_type,created_at) VALUES(?,?,?,?,?,?)`).bind(crypto.randomUUID(),slug,id,linked.id,"INVOICE_OF",now()).run();
+  const kozProfile=await scopedKozbeyDocumentProfile(c,slug,invoice);
   for(const line of result.lines){
     const current=invoiceLines.find(x=>text(x.id)===line.invoiceLineId);if(!current)continue;
-    const currentRaw=safeJson(current.raw_metadata),product=text(current.product_id)?await getEBelgeProduct(c,slug,text(current.product_id)):null,lotPolicy=resolveProductLotPolicy(product,currentRaw.routingType),invoiceLotNo=sourceDocumentLot(currentRaw,"INVOICE");
+    const currentRaw=safeJson(current.raw_metadata),product=text(current.product_id)?await getEBelgeProduct(c,slug,text(current.product_id)):null,lotPolicy=kozProfile?"NONE":resolveProductLotPolicy(product,currentRaw.routingType),invoiceLotNo=sourceDocumentLot(currentRaw,"INVOICE");
     const waitingForCounterDocument=lotPolicy==="REQUIRED"&&!invoiceLotNo&&result.linkedDispatches.length===0;
     const lotResult=waitingForCounterDocument?{policy:lotPolicy,status:"WAITING_COUNTER_DOCUMENT",resolvedLotNo:"",dispatchLotNo:"",invoiceLotNo,canPostStock:false,requiresReview:false,message:"Fatura/irsaliye eşleşmesi ve LOT kaynağı bekleniyor.",lotAllocations:[]}:resolveAllocatedLotEvidence({policy:lotPolicy,invoiceLotNo,invoicedQuantity:current.quantity,allocations:line.allocations});
     const raw={...currentRaw,lotPolicy,lotRequired:lotPolicy==="REQUIRED",invoiceLotNo,lotNo:lotResult.resolvedLotNo,lotAllocations:lotResult.lotAllocations,lotReconciliationStatus:lotResult.status,lotReconciliationMessage:lotResult.message,lotCanPostStock:lotResult.canPostStock,lotRequiresReview:lotResult.requiresReview,reconciliation:{status:line.status,allocations:lotResult.lotAllocations,difference:line.difference,updatedAt:now()}};
@@ -965,14 +977,17 @@ async function validateForFinal(c:Context<AppEnv>,slug:string,id:string){
   if(isInvoice(doc.document_type))await reconcileOne(c,slug,id,true);
   const lines=(await c.env.DB.prepare(`SELECT * FROM accounting_document_lines WHERE main_company_slug=? AND document_id=? ORDER BY line_no`).bind(slug,id).all<Row>()).results||[];
   if(!lines.length)throw Object.assign(Error("Belge kalemleri eksik; kesin kayıt yapılamaz."),{code:"LINES_MISSING"});
+  const kozProfile=await scopedKozbeyDocumentProfile(c,slug,doc);
   for(const l of lines){
-    const raw=safeJson(l.raw_metadata),product=text(l.product_id)?await getEBelgeProduct(c,slug,text(l.product_id)):null,lotPolicy=resolveProductLotPolicy(product,raw.routingType),lotAllocations=safeArray(raw.lotAllocations||raw.reconciliation?.allocations);
+    const raw=safeJson(l.raw_metadata),product=text(l.product_id)?await getEBelgeProduct(c,slug,text(l.product_id)):null;
+    const route=kozProfile?productRouting(product,{...l,documentDirection:doc.direction,documentPartyTaxNo:doc.party_tax_no},kozProfile).routing:upper(raw.routingType);
+    const lotPolicy=kozProfile?"NONE":resolveProductLotPolicy(product,route),lotAllocations=safeArray(raw.lotAllocations||raw.reconciliation?.allocations);
     if(raw.lotReconciliationStatus==="CONFLICT")await addIssue(c,slug,id,"LOT_CONFLICT",`${text(l.description)||"Ürün"} fatura/irsaliye LOT bilgileri çelişiyor.`,"ERROR","lines");
     if(!requiredLotCoverageComplete({policy:lotPolicy,quantity:l.quantity,lotNo:raw.lotNo,lotAllocations}))await addIssue(c,slug,id,"LOT_REQUIRED",`${text(l.description)||"Ürün"} için LOT/fiziksel miktar kapsamı tamamlanmadan son onay verilemez.`,"ERROR","lines");
-    if(["STOCK","BOYAHANE","CONSUMABLE"].includes(upper(raw.routingType))&&!text(l.product_id))await addIssue(c,slug,id,"PRODUCT_UNMATCHED",`${text(l.description)||"Stok/Boyahane kalemi"} için ürün kartı zorunludur.`,"ERROR","lines");
+    if(["STOCK","BOYAHANE","CONSUMABLE"].includes(route)&&!text(l.product_id))await addIssue(c,slug,id,"PRODUCT_UNMATCHED",`${text(l.description)||"Stok/Boyahane kalemi"} için ürün kartı zorunludur.`,"ERROR","lines");
     if(raw.productIdentityNeedsReview===true)await addIssue(c,slug,id,"PRODUCT_IDENTITY_REVIEW",
       "Ürün kimliği veya ambalaj çeşidi çakışıyor. Kesin ürün seçimi yapılmalıdır.","ERROR","lines");
-    if(["STOCK","BOYAHANE","CONSUMABLE"].includes(upper(raw.routingType))&&raw.packageReviewRequired===true&&!text(raw.packageReviewConfirmedAt))
+    if(["STOCK","BOYAHANE","CONSUMABLE"].includes(route)&&raw.packageReviewRequired===true&&!text(raw.packageReviewConfirmedAt))
       await addIssue(c,slug,id,"PACKAGE_STOCK_REVIEW_REQUIRED",
         "Ambalajın kilogram karşılığı onaylanmadan fiziksel stok girişi yapılamaz.","ERROR","lines");
     if(upper(raw.routingType)==="BOYAHANE"&&product){const lots=[text(raw.lotNo),...lotAllocations.map((a:Row)=>text(a.lotNo))].filter(Boolean);for(const lotNo of [...new Set(lots)])await validateEBelgeChemicalReceipt(c,slug,{product,lotNo})}
@@ -1046,12 +1061,20 @@ async function routePhysicalJournal(c:Context<AppEnv>,slug:string,doc:Row,lines:
   const incoming=upper(doc.direction)==="INCOMING",dispatch=isDispatch(doc.document_type),invoice=isInvoice(doc.document_type);
   const result={stockMovements:0,lots:0,costLinks:0,pendingPhysicalReceipts:0,idempotent:0};
   if(!incoming||(!dispatch&&!invoice))return result;
+  const kozProfile=await scopedKozbeyDocumentProfile(c,slug,doc);
+  const kozScoped=Boolean(kozProfile);
   for(const line of lines){
-    const raw=safeJson(line.raw_metadata),route=upper(raw.routingType);
-    if(!["STOCK","BOYAHANE","CONSUMABLE"].includes(route))continue;
+    const raw=safeJson(line.raw_metadata);let route=upper(raw.routingType);
+    if(!kozScoped&&!["STOCK","BOYAHANE","CONSUMABLE"].includes(route))continue;
     const productId=text(line.product_id),product=productId?await getEBelgeProduct(c,slug,productId):null;
+    if(kozScoped){
+      // Pending chemical items never enter the physical journal. An exact
+      // supplier-scoped AMB card uses ordinary consumables on standard approval.
+      route=productRouting(product,{...line,documentDirection:doc.direction,documentPartyTaxNo:doc.party_tax_no},kozProfile||{}).routing;
+      if(route!=="CONSUMABLE")continue;
+    }
     if(!product)throw Object.assign(new Error("Fiziksel satırın ürünü yok."),{code:"PRODUCT_NOT_FOUND"});
-    const policy=resolveProductLotPolicy(product,route),qty=numberValue(line.quantity);
+    const policy=kozScoped?"NONE":resolveProductLotPolicy(product,route),qty=numberValue(line.quantity);
     const productUnit=upper(product.unit||product.raw?.defaultUnit),invoiceUnit=upper(line.unit_code);
     const factor=numberValue(raw.packageWeightKg)>0&&["KG","KGM","KILOGRAM"].includes(productUnit)&&["C62","PCE","PCS","AD","ADET"].includes(invoiceUnit)?numberValue(raw.packageWeightKg):1;
     const physicalQty=qty*factor,physicalUnit=factor!==1?"KG":text(line.unit_code);

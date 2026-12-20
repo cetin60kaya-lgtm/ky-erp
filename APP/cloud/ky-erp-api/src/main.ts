@@ -28,6 +28,7 @@ import { registerAccountingDocumentArchiveRoutes } from "./accounting-document-a
 import { registerAccountingOperationRoutes } from "./accounting-operations";
 import { registerCanonicalDispatchControlRoutes } from "./accounting-dispatch-control-canonical";
 import { registerEBelgeCenterRoutes } from "./e-belge-center-cloud";
+import { registerKozbeyXmlCatalogRoutes } from "./kozbey-xml-catalog-route";
 import { registerEBelgeAccountingPrintRoutes } from "./e-belge-accounting-print-routes";
 import { registerEBelgeVisualProfileRoutes } from "./e-belge-visual-profile-routes";
 import { registerEBelgeAdapterCompanyRoutes } from "./e-belge-adapter-company-routes";
@@ -208,6 +209,7 @@ registerAccountingCompanyProfileRoutes(app);
 registerAccountingDocumentArchiveRoutes(app);
 registerAccountingOperationRoutes(app);
 registerEBelgeCenterRoutes(app);
+registerKozbeyXmlCatalogRoutes(app);
 registerEBelgeAccountingPrintRoutes(app);
 registerEBelgeVisualProfileRoutes(app);
 registerEBelgeAdapterCompanyRoutes(app);
