@@ -50,13 +50,15 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
    const enabled=await selections(c,d.tenant);
    if(enabled.selected.ISNET!==true||enabled.enabled.ISNET!==true)return c.json(error("ISNET_ADAPTER_INACTIVE"),409);
    // Optional bounded metadata only; old heartbeat agents without body remain compatible.
-   let probe=null,readReport:unknown=null,readProtocol=0,sendProtocol=0,prepareProtocol=0,reconcileProtocol=0;
+   let probe=null,readReport:unknown=null,readProtocol=0,sendProtocol=0,prepareProtocol=0,reconcileProtocol=0,leaseOnly=false;
    if(c.req.raw.body){
     const reader=c.req.raw.body.getReader();let size=0,raw="";const decoder=new TextDecoder();
     try{while(true){const x=await reader.read();if(x.done)break;size+=x.value.byteLength;if(size>4096){await reader.cancel();return c.json(error("OFFICE_PROBE_TOO_LARGE"),400)}raw+=decoder.decode(x.value,{stream:true})}raw+=decoder.decode()}finally{reader.releaseLock()}
-    if(raw){try{const value=JSON.parse(raw);readReport=value.readReport??null;readProtocol=value.readProtocol===1?1:0;sendProtocol=value.sendProtocol===1?1:0;prepareProtocol=value.prepareProtocol===1?1:0;reconcileProtocol=value.reconcileProtocol===1?1:0;if(value.liveProbe!=null){probe=normalizeLiveProbe(value.liveProbe,Date.now());if(!probe)return c.json(error("OFFICE_PROBE_INVALID"),400)}}catch{return c.json(error("OFFICE_PROBE_INVALID"),400)}}
+    if(raw){try{const value=JSON.parse(raw);readReport=value.readReport??null;leaseOnly=value.leaseOnly===true;readProtocol=value.readProtocol===1?1:0;sendProtocol=value.sendProtocol===1?1:0;prepareProtocol=value.prepareProtocol===1?1:0;reconcileProtocol=value.reconcileProtocol===1?1:0;if(value.liveProbe!=null){probe=normalizeLiveProbe(value.liveProbe,Date.now());if(!probe)return c.json(error("OFFICE_PROBE_INVALID"),400)}}catch{return c.json(error("OFFICE_PROBE_INVALID"),400)}}
    }
-   const result=await heartbeatOfficeDevice(c.env.DB,d,Date.now(),probe,readProtocol,prepareProtocol);
+   const result=await heartbeatOfficeDevice(c.env.DB,d,Date.now(),probe,leaseOnly?1:readProtocol,leaseOnly?1:prepareProtocol);
+   // Connectivity renewal during a running native read/intake: no queue or send calls.
+   if(leaseOnly)return c.json({ok:true,data:{role:result.role,leaseKeepaliveProtocol:1,providerAuthorized:false,sendEnabled:false}});
    // Only a previously authorized, immutable, durable reservation can become a send task.
    // Old agents receive exactly the existing read-only protocol.
    if(result.lease&&sendProtocol===1&&!readReport){
@@ -75,7 +77,7 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
    // already owner-approved, immutable repair plan under its existing fence.
    if(result.lease&&readProtocol===1&&!readTask&&!archiveBusy){try{const [a,r]=await Promise.all([getOfficeArchiveJob(c.env.DB,d.tenant),getOfficeActiveReadJob(c.env.DB,d.tenant)]);if(!["QUEUED","RUNNING"].includes(a?.state||"")&&!["QUEUED","RUNNING"].includes(a?.recovery?.state||""))c.executionCtx.waitUntil(maintainIsnetDriveScope(c,d.tenant,a?.state==="COMPLETE"?a.updatedAt:0,["QUEUED","RUNNING"].includes(r?.state||"")?undefined:result.lease).catch(e=>scopeLog("OFFICE_SLICE_FAILED",c.get("requestId")||crypto.randomUUID(),/^DRIVE_SCOPE_[A-Z_]{1,55}$/.test(String(e?.message))?String(e.message):"DRIVE_SCOPE_STORAGE_UNAVAILABLE")))}catch{/* Headless proof is independent of heartbeat. */}}
    // A heartbeat or lease is never proof that the live provider is authorized.
-   return c.json({ok:true,data:{...result,readTask,archiveTask,providerAuthorized:false,sendEnabled:false,pollAfterMs:readTask||archiveTask?1000:30000}});
+   return c.json({ok:true,data:{...result,readTask,archiveTask,leaseKeepaliveProtocol:1,providerAuthorized:false,sendEnabled:false,pollAfterMs:readTask||archiveTask?1000:30000}});
   }catch{return c.json({ok:false,error:{code:"OFFICE_STORAGE_UNAVAILABLE",message:"Ofis cihazı doğrulandı ancak KYERP bağlantı kaydı geçici olarak okunamadı veya güncellenemedi. Cihaz yetkisini değiştirmeyin."}},503)}
  });
  // The native routes are authenticated independently of browser sessions.
