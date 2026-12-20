@@ -157,3 +157,56 @@ test("file intake keeps a zero-quantity fee for review and verifies the next ori
   }finally{f.sql.close()}
  }finally{rmSync(dir,{recursive:true,force:true})}
 });
+test("electricity fee: canonical SQLite/R2 intake keeps original, separates PDF, and rejects ambiguous rounding",async()=>{
+ const dir=mkdtempSync(join(root,".office-intake-qa-")),out=join(dir,"fee.mjs");
+ try{
+  await build({entryPoints:[join(root,"src/e-belge-center-cloud.ts")],outfile:out,bundle:true,platform:"node",format:"esm",packages:"external",logLevel:"silent"});
+  const {ingestVerifiedOfficeEBelge:ingest}=await import(pathToFileURL(out).href);
+  const savedFetch=globalThis.fetch;
+  globalThis.fetch=async()=>{throw Error("NETWORK_DENIED")};
+  try{
+   for(const variant of ["valid","rounding","pdf-conflict","wrong-tenant"]){
+    const f=fixture();
+    try{
+     f.sql.exec("ALTER TABLE companies ADD COLUMN expense_category TEXT;");
+     f.sql.prepare("INSERT INTO companies(id,main_company_slug,name,normalized_name,tax_no,is_active,expense_category) VALUES(?,?,?,?,?,1,?)").run("supplier",tenant,"QA Elektrik","QA ELEKTRIK","2345678901","Elektrik / Enerji");
+     const m=(k:string,v:string)=>`<cbc:${k} currencyID="TRY">${v}</cbc:${k}>`;
+     const content=new TextDecoder().decode(xml()).replaceAll("QA Supplier","QA Elektrik")
+      .replace(/<cac:LegalMonetaryTotal>.*<\/cac:InvoiceLine>/,
+       "<cac:TaxTotal>"+m("TaxAmount","2.02")+"<cac:TaxSubtotal>"+m("TaxableAmount","10.10")+m("TaxAmount","2.02")+
+       "<cac:TaxCategory><cac:TaxScheme><cbc:TaxTypeCode>0015</cbc:TaxTypeCode></cac:TaxScheme></cac:TaxCategory></cac:TaxSubtotal></cac:TaxTotal>"+
+       "<cac:LegalMonetaryTotal>"+m("LineExtensionAmount","10.10")+m("TaxExclusiveAmount","10.10")+m("TaxInclusiveAmount","12.12")+
+       (variant==="rounding"?m("PayableRoundingAmount","12.12"):"")+m("PayableAmount","12.12")+"</cac:LegalMonetaryTotal>"+
+       '<cac:InvoiceLine><cbc:ID>1</cbc:ID><cbc:InvoicedQuantity unitCode="C62">0</cbc:InvoicedQuantity>'+m("LineExtensionAmount","10.10")+
+       "<cac:Item><cbc:Name>Gecikme Bedeli</cbc:Name></cac:Item><cac:Price>"+m("PriceAmount","0")+"</cac:Price></cac:InvoiceLine>");
+     const original=enc(content),entry={source:"INVOICE_IN" as const,ettn},identity=validateOfficeArchiveXml(original,entry,"1234567890",date,date);
+     const input={entry,identity,xml:original,pdf:variant==="pdf-conflict"?enc("<html>not an original PDF</html>"):null};
+     if(variant==="wrong-tenant"){
+      f.sql.prepare("UPDATE main_companies SET tax_number=? WHERE slug=?").run("9999999999",tenant);
+     }
+     const first=await ingest(f.c,tenant,input),meta=JSON.parse(String(f.doc().raw_metadata));
+     assert.equal(first.pdf,false,variant);
+     assert.equal(first.businessReviewCode,variant==="valid"?undefined:"INTAKE_SOURCE_LINE_REVIEW",variant);
+     assert.equal(meta.officeDirectIntakePending,variant!=="valid",variant);
+     assert.equal(meta.incomingAccountingReview,variant!=="valid",variant);
+     assert.equal(f.doc().posted_at,null);
+     assert.equal(f.count("accounting_ledger_entries"),0);
+     assert.equal(f.count("stock_movements"),0);
+     const line=f.sql.prepare("SELECT quantity,unit_price,tax_amount,line_total FROM accounting_document_lines").get()!;
+     assert.deepEqual(Object.values(line),[0,0,0,10.1]);
+     assert.deepEqual(f.objects.get(String(f.asset("XML").preview_storage_key)),original);
+     if(variant==="valid"){
+      assert.equal(first.pdfReviewCode,"INTAKE_PDF_MISSING");
+      assert.equal(meta.electricityFeeAccountingProof.xmlSha256,await officePairSha(original));
+      assert.equal(f.sql.prepare("SELECT is_resolved FROM accounting_document_issues WHERE issue_code='INCOMING_ACCOUNTING_AMOUNTS_REVIEW'").get()!.is_resolved,1);
+      const repeated=await ingest(f.c,tenant,input);
+      assert.equal(repeated.documentId,first.documentId);
+      assert.equal(repeated.businessReviewCode,undefined);
+      assert.equal(f.count("accounting_document_lines"),1);
+      assert.equal(f.puts(),1);
+     }
+    }finally{f.sql.close()}
+   }
+  }finally{globalThis.fetch=savedFetch}
+ }finally{rmSync(dir,{recursive:true,force:true})}
+});
