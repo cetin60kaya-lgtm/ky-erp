@@ -62,3 +62,24 @@ test("write-time guards reject stale changes, duplicate document, wrong asset re
    finally {db.close();}
  }
 });
+
+
+test("preview proof pins the actor and both original versions; confirm only returns the guarded plan",async()=>{
+  const {buildAdminZeroLinePreview,confirmAdminZeroLinePreview}=await import("./e-belge-zero-line-admin-preview.ts");
+  const proof=(kind:string,bytes:Buffer)=>{
+   const id=kind.toLowerCase(),providerId="provider-"+id,modified="2026-11-17T07:00:00Z",mime=kind==="PDF"?"application/pdf":"application/xml";
+   return {asset:{id,main_company_slug:"org",status:"AVAILABLE",extension:kind,logical_key:"GOOGLE_DRIVE:conn:"+providerId,sha256:sha(bytes),size_bytes:bytes.length},
+     relation:{main_company_slug:"org",file_asset_id:id,entity_type:"DOCUMENT",entity_id:doc.id,relation_type:kind},
+     location:{id:"loc-"+id,file_asset_id:id,main_company_slug:"org",is_available:1,storage_connection_id:"conn",provider_type:"GOOGLE_DRIVE",provider_file_id:providerId,provider_modified_at:modified},
+     provider:{id:providerId,trashed:false,modifiedTime:modified,headRevisionId:"rev-"+id,sha256Checksum:sha(bytes),size:bytes.length,mimeType:mime},bytes};
+  };
+  const s={document:doc,lineCount:0,ownerTaxNos:owner,xml:proof("XML",xml),pdf:proof("PDF",pdf)};
+  const user={tenant:"org",actorId:"approved-admin",isCompanyOwner:true,canAccountingEdit:true};
+  const now=Date.parse(time), {preview}=await buildAdminZeroLinePreview(user,s,now,now);
+  const confirm={digest:preview.digest,confirm:true,issuedAt:now};
+  const approved=await confirmAdminZeroLinePreview(user,s,confirm,now+300);
+  assert.equal(approved.preview.digest,preview.digest);
+  assert.equal(approved.preview.rows.length,2);
+  await assert.rejects(confirmAdminZeroLinePreview({...user,actorId:"different"},s,confirm,now+300),/OFFICIAL_REPAIR_PREVIEW_CHANGED/);
+  await assert.rejects(confirmAdminZeroLinePreview(user,{...s,pdf:{...s.pdf,provider:{...s.pdf.provider,headRevisionId:"different"}}},confirm,now+300),/OFFICIAL_REPAIR_PREVIEW_CHANGED/);
+});
