@@ -306,7 +306,7 @@ export async function settleOfficeAutoArchive(db:DB,lease:OfficeFence,id:string,
 
 const AUTO_SCOPE="ISNET_OFFICE_AUTOMATION_V1";
 // Direct intake uses one source per job, so a failed outgoing service cannot invalidate a completed incoming manifest.
-const DIRECT_ROTATION=["INVOICE_IN","DISPATCH_IN","INVOICE_OUT","INVOICE_IN","DISPATCH_IN","DISPATCH_OUT","INVOICE_IN","DISPATCH_IN","ARCHIVE_OUT"] as const;
+const DIRECT_ROTATION=["INVOICE_IN","DISPATCH_IN","INVOICE_OUT","DISPATCH_OUT","ARCHIVE_OUT"] as const;
 // Four minutes is a minimum gap between jobs, not a per-source SLA.
 const DIRECT_JOB_GAP_MINUTES=4;
 export function officeDirectSourceCadence(){
@@ -360,7 +360,9 @@ export async function maybeQueueOfficeScheduledRead(db:DB,tenant:string,archive:
  const prior=await current(db,tenant);
  if(prior?.job.state==="REVIEW_REQUIRED"&&(!config.startDate||prior.job.from>=config.startDate)&&prior.job.autoArchive!==true&&prior.job.scheduledSlot===undefined&&prior.job.counts.some(c=>c.complete)&&prior.job.counts.some(c=>!c.complete)){
   if(lease){const resumed=await resumePartialOfficeRead(db,lease,now);if(resumed)return resumed;}
-  return null; // Preserve partial receipts until explicit new query.
+  // Direct rotation queues a separate single-source scope; keep the partial
+  // multi-source receipt available by id but do not starve independent reads.
+  if(!directIntake)return null;
  }
  const cadence=directIntake?OFFICE_AUTOMATION_POLICY.directIntervalMinutes*60000:AUTO_INTERVAL;
  if(prior&&(active(prior.job,now)||now-prior.job.updatedAt<cadence))return null;

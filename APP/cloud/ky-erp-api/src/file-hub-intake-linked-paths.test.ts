@@ -38,6 +38,14 @@ test("PDF intake reuses linked XML paths without crossing company or connection 
  `);
  const ids=db.prepare(sql).all('2026-11-28','2026-11-28').map(r=>r.id).sort();
  assert.deepEqual(ids,['good','new-xml']);
+ for(let i=0;i<12;i++){
+   db.prepare("INSERT INTO file_hub_assets VALUES(?,'a','{}','AVAILABLE','XML',10,'2026-01-01')").run("busy"+i);
+   db.prepare("INSERT INTO file_hub_locations VALUES(?,'a','one',1,?)").run("busy"+i,"archive/"+i+".xml");
+ }
+ const batch=db.prepare(sql).all('2026-11-28','2026-11-28').map(row=>row.id);
+ assert.equal(batch.length,12);
+ assert.equal(batch[11],"good");
+ assert.ok(batch.slice(0,11).every(id=>String(id).startsWith("busy")||id==="new-xml"));
  db.prepare('INSERT INTO json_store VALUES(?,?,?,?)').run('ISNET_OFFICE_AUTOMATION_V1:a','ISNET_OFFICE_AUTOMATION_V1','a',JSON.stringify({startDate:'2026-12-01',autoArchive:false}));
  assert.deepEqual(db.prepare(sql).all('2026-11-28','2026-11-28').map(r=>r.id),[]);
  }finally{db.close()}

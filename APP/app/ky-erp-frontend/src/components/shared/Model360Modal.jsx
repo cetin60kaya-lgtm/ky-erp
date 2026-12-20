@@ -6,6 +6,7 @@ import {createProductionCenterEntry,getProductionCenterModel} from "../../servic
 import {getDesignModel} from "../../services/desenWorkflowApi";
 import {listBoyahaneJobs,patchBoyahaneJob} from "../../services/boyahaneWorkflowApi";
 import {productionImagePath} from "../../pages/imalat/productionModelImage";
+import {modelRequest} from "./model360Request.js";
 import Model360Qr from "./Model360Qr.jsx";
 import Model360TechnicalSheet from "./Model360TechnicalSheet";
 import ModelFilesPanel from "./ModelFilesPanel";
@@ -95,7 +96,8 @@ export default function Model360Modal({modelId,initialTab="general",activeMainCo
     ];
     const needed=new Set(["identity","design",...(["general","production","documents","review","history"].includes(tab)?["production"]:[]),...(tab==="review"?["canonicalLines"]:[]),...(["documents","review","mail","history"].includes(tab)?["documents"]:[]),...(["mail","history"].includes(tab)?["mail"]:[]),...(tab==="mail"?["outlookEvidence"]:[]),...(tab==="dyehouse"?["dyehouse"]:[])]);
     const enabled=requests.filter(([key,can])=>can&&needed.has(key));
-    Promise.all(enabled.map(([key,,fn])=>{if(!loadCache.current.requests.has(key))loadCache.current.requests.set(key,Promise.resolve().then(fn).then(value=>({key,value:unwrap(value)})).catch(error=>({key,error:error?.message||"Kayıt okunamadı.",status:Number(error?.status||0)})));return loadCache.current.requests.get(key);})).then(results=>{
+    const requestsForScope=loadCache.current.requests;
+    Promise.all(enabled.map(([key,,fn])=>modelRequest(requestsForScope,key,()=>Promise.resolve(fn()).then(unwrap)))).then(results=>{
       if(disposed)return;
       const next={},failures={};
       for(const result of results){
@@ -218,7 +220,7 @@ export default function Model360Modal({modelId,initialTab="general",activeMainCo
       <div className="m360-scroll">
         <section className="m360-hero">
           <div className="m360-image">
-            {imageStatus==="IMAGE"?<DesenImage key={tenant+":"+modelId+":"+imageSource} src={imageSource} mainCompanySlug={tenant} alt={name+" model görseli"} onPreviewError={()=>setImageIndex(v=>v===imageIndex?v+1:v)}/>:<div className="m360-image-missing" role={imageStatus==="FAILED"?"alert":"status"}>
+            {imageStatus==="IMAGE"?<DesenImage key={JSON.stringify([tenant,modelId,imageSource,design?.mainImage?.updatedAt,design?.mainImage?.checksum,reload])} src={imageSource} mainCompanySlug={tenant} alt={name+" model görseli"} onPreviewError={()=>setImageIndex(v=>v===imageIndex?v+1:v)}/>:<div className="m360-image-missing" role={imageStatus==="FAILED"?"alert":"status"}>
               {imageStatus==="FAILED"?<><AlertTriangle size={33}/><strong>Bağlı görsel açılamadı</strong></>:imageStatus==="LOADING"?<strong>Önizleme kontrol ediliyor…</strong>:imageStatus==="UNVERIFIED"?<strong>Önizleme durumu doğrulanamadı</strong>:<><ImageOff size={33}/><strong>Bağlı önizleme yok</strong></>}
             </div>}
           </div>

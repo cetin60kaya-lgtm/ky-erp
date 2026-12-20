@@ -1,4 +1,5 @@
 // @ts-nocheck
+import {uniqueDriveChanges} from "./file-hub-drive-changes.ts";
 import {DESIGN_PREVIEW_FOLDER,designPreviewName,type ReadyDrivePreview} from "./desen-drive-ready-preview.ts";
 import {pngCanvasInfo,psdSha256,PSD_PREVIEW_MAX_BYTES} from "./file-hub-psd-proof.ts";
 import {technicalPreviewName} from "./desen-cover-policy.ts";
@@ -13,7 +14,7 @@ import { sealIkArchive, openIkArchive, ikArchiveSha256, readIkArchiveBytes } fro
 import { getAuthenticatedUser } from "./auth-cloud";
 import { canManageOwnCompanyStorage, canReadOwnCompanyStorage } from "./file-hub-company-owner-access";
 import { syncFileHubDesignModel } from "./file-hub-design-sync";
-import { selectCloudModelBinding, canUseModelImageFolder, classifyDesignSourcePath, matchExistingDesignModelNames, normalizeDesignModelKey, normalizeFileHubFolder, findUniqueMissingDesignImageModel, selectDesignFileModelCandidates } from "./file-hub-cloud-model-binding";
+import { selectCloudModelBinding, canUseModelImageFolder, classifyDesignSourcePath, matchExistingDesignModelNames, normalizeDesignModelKey, normalizeFileHubFolder, isDesignTrainingNotePath, findUniqueMissingDesignImageModel, selectDesignFileModelCandidates } from "./file-hub-cloud-model-binding";
 import { prioritizeGoogleScanQueue } from "./file-hub-google-priority";
 import { cloudRemovalRequiresFullReconciliation } from "./file-hub-delta-removal";
 import {stepScopeProof,requireScopeProof,type ScopeSource,SCOPE_PROOF,loadScopeRecord,scopeRefreshDecision,type ScopeProof,queueScopeVerification,expireScopeRepair,repairExpired,refreshReadyScopeProof} from "./isnet-archive-scope.ts";
@@ -365,6 +366,18 @@ async function upsertCloudFile(c: Context<AppEnv>, slug: string, connectionId: s
       // JPEG değiştiyse eski küçük önizlemeyi bir sonraki görüntülemede yeniden üret.
       const previewChanged = text(location.provider_modified_at) !== text(item.modifiedAt) ||
         text(oldMeta.checksum) !== text(item.checksum) || (Boolean(oldMeta.providerSha256&&sourceMetadata.providerSha256)&&text(oldMeta.providerSha256)!==text(sourceMetadata.providerSha256));
+      const contentChanged=Boolean((oldMeta.checksum && item.checksum && text(oldMeta.checksum)!==text(item.checksum)) ||
+        (oldMeta.providerSha256 && sourceMetadata.providerSha256 && oldMeta.providerSha256!==sourceMetadata.providerSha256));
+      if(contentChanged && oldMeta.accountingImportState==="NEEDS_REVIEW" && ["PDF","XML"].includes(upper(extension))){
+        const linked=await c.env.DB.prepare("SELECT 1 FROM file_hub_relations WHERE main_company_slug=? AND file_asset_id=? AND entity_type='DOCUMENT' LIMIT 1").bind(slug,location.asset_id).first();
+        if(!linked){
+          sourceMetadata.previousAccountingReview=oldMeta.accountingImportResult||null;
+          sourceMetadata.accountingImportState="RETRY";
+          sourceMetadata.accountingImportAttempts=0;
+          sourceMetadata.accountingImportRetryAt=seenAt;
+          delete sourceMetadata.accountingImportResult;
+        }
+      }
       const invalidation=previewChanged?[
         c.env.DB.prepare(`UPDATE model_records SET image_url=NULL,raw=json_set(CASE WHEN json_valid(raw) THEN raw ELSE '{}' END,'$.imageUrl','','$.thumbnailUrl','','$.mainImage',NULL,'$.model360ApprovedCoverId',''),updated_at=? WHERE main_company_slug=? AND deleted_at IS NULL AND json_extract(CASE WHEN json_valid(raw) THEN raw ELSE '{}' END,'$.model360CoverManaged')=1 AND json_extract(CASE WHEN json_valid(raw) THEN raw ELSE '{}' END,'$.model360ApprovedCoverId')=? AND EXISTS(SELECT 1 FROM file_hub_relations r WHERE r.main_company_slug=model_records.main_company_slug AND r.entity_type='MODEL' AND r.entity_id=model_records.id AND r.file_asset_id=? AND r.relation_type IN ('MODEL_IMAGE','REVISION_IMAGE') AND json_extract(CASE WHEN json_valid(r.metadata) THEN r.metadata ELSE '{}' END,'$.designRevision.state')='APPROVED')`).bind(seenAt,slug,location.asset_id,location.asset_id),
         c.env.DB.prepare(`UPDATE file_hub_relations SET metadata=json_set(metadata,'$.designRevision.state','CANDIDATE','$.designRevision.invalidatedReason','SOURCE_CHANGED','$.designRevision.changedAt',?,'$.viewerPublished',0),updated_at=? WHERE main_company_slug=? AND file_asset_id=? AND entity_type='MODEL' AND json_extract(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,'$.designRevision.state')='APPROVED'`).bind(seenAt,seenAt,slug,location.asset_id)
@@ -401,10 +414,11 @@ async function indexGoogleDesignScanFile(c:Context<AppEnv>,slug:string,connectio
     if(provider!=="GOOGLE_DRIVE"||error?.code!=="CLOUD_PATH_IDENTITY_CONFLICT"||!text(item.id))throw error;
     const bindings=await c.env.DB.prepare("SELECT module_code,purpose_code,root_path FROM file_hub_bindings WHERE main_company_slug=? AND storage_connection_id=? AND module_code='DESEN' AND purpose_code IN ('MODEL_IMAGE','MODEL_SOURCE','PLACEMENT','OUTGOING_DESIGN') AND read_enabled=1 AND sync_enabled=1").bind(slug,connectionId).all<Row>();
     const binding=selectCloudModelBinding(bindings.results||[],relativePath,text(item.name));
-    if(!binding||!["MODEL_IMAGE","MODEL_SOURCE","PLACEMENT","OUTGOING_DESIGN"].includes(upper(binding.purpose_code)))throw error;
+    const purposeCode=binding?upper(binding.purpose_code):isDesignTrainingNotePath(relativePath)?"DESIGN_TRAINING_NOTE":"";
+    if(!["MODEL_IMAGE","MODEL_SOURCE","PLACEMENT","OUTGOING_DESIGN","DESIGN_TRAINING_NOTE"].includes(purposeCode))throw error;
     const key=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify([slug,connectionId,text(item.id)])))),n=>n.toString(16).padStart(2,"0")).join("");
     const id="file-hub-design-conflict:"+key;
-    const payload={status:"REVIEW_REQUIRED",code:"CLOUD_PATH_IDENTITY_CONFLICT",storageConnectionId:connectionId,purposeCode:upper(binding.purpose_code),providerFileId:text(item.id),relativePath,sourceModifiedAt:text(item.modifiedAt),detectedAt:seenAt};
+    const payload={status:"REVIEW_REQUIRED",code:"CLOUD_PATH_IDENTITY_CONFLICT",storageConnectionId:connectionId,purposeCode,providerFileId:text(item.id),relativePath,sourceModifiedAt:text(item.modifiedAt),detectedAt:seenAt};
     const saved=await c.env.DB.prepare("INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE json_store.scope=excluded.scope AND json_store.main_company_slug=excluded.main_company_slug")
       .bind(id,"FILE_HUB_DESIGN_PATH_CONFLICT",slug,key,JSON.stringify(payload),seenAt,seenAt).run();
     if(Number(saved.meta?.changes||0)!==1)throw error;
@@ -1217,7 +1231,7 @@ async function runGoogleDeltaBatch(
     });
     const response=await providerJson("https://www.googleapis.com/drive/v3/changes?"+params,accessToken);
     const folderCache=new Map<string,Row|null>();
-    for(const change of (Array.isArray(response.changes)?response.changes:[]) as Row[]){
+    for(const change of uniqueDriveChanges((Array.isArray(response.changes)?response.changes:[]) as Row[])){
       const fileId=text(change.fileId || change.file?.id),file=change.file as Row|undefined;
       if(!fileId)continue;
       const remove=async()=>{
@@ -1450,6 +1464,9 @@ async function runGoogleSyncBatch(c: Context<AppEnv>, slug: string, connectionId
   const previousComplete = Date.parse(text(meta.cloudSyncProgress?.completedAt)) || 0;
   if ((Date.parse(text(meta.cloudSyncLeaseUntil)) || 0) > Date.now()) return { ...json(meta.cloudSyncProgress), inProgress: true, busy: true };
   resumeOnly=resumeOnly||Boolean(!scheduled&&!allowFullRescan&&previousComplete&&!meta.cloudNeedsFullRescan);
+  if (scheduled && resumeOnly && !resumed && providerType==="GOOGLE_DRIVE" && previousComplete &&
+      !meta.cloudNeedsFullRescan && text(meta.cloudDeltaToken) && text(meta.cloudDeltaPageToken))
+    return await runGoogleDeltaBatch(c,slug,connectionId,link,accessToken,raw,meta);
   if(resumeOnly&&!resumed)return {completed:!!previousComplete&&!meta.cloudNeedsFullRescan,inProgress:false,stopped:true,totalFiles:Number(meta.cloudSyncProgress?.files||0),totalFolders:Number(meta.cloudSyncProgress?.folders||0)};
   // The initial tree walk is shared in D1. All subsequent routine Google
   // checks use provider change tokens, not another 22,000-file tree walk.
@@ -1470,14 +1487,6 @@ async function runGoogleSyncBatch(c: Context<AppEnv>, slug: string, connectionId
   let cursor: Row = resumed
     ? { ...meta.cloudSyncCursor, queue: meta.cloudSyncCursor.queue.map((f: Row) => ({ id: text(f.id), path: text(f.path), pageToken: text(f.pageToken) })) }
     : { rootId, startedAt: now(), queue: [{ id: rootId, path: "", pageToken: "" }], pages: 0, files: 0, folders: 0, changedFiles: 0, modelSyncs: 0, designBackfillPath:text(meta.designBackfillPath) };
-  // Capture a provider changes token BEFORE the full traversal so updates
-  // made during the initial scan cannot be lost at its completion.
-  if (providerType==="GOOGLE_DRIVE" && !text(cursor.deltaBaselineToken)) {
-    // A failed changes-token fetch must not block the first metadata scan;
-    // the completed scan will retry the token before marking success.
-    try { cursor.deltaBaselineToken=await googleChangeStartToken(accessToken); }
-    catch { cursor.deltaBaselineToken=""; }
-  }
   if(["ONEDRIVE","SHAREPOINT"].includes(providerType) && !text(cursor.graphDeltaBaselineUrl)){
     try { cursor.graphDeltaBaselineUrl=await graphLatestDeltaUrl(accessToken,text(link.provider_drive_id),rootId); }
     catch { cursor.graphDeltaBaselineUrl=""; }
@@ -1516,6 +1525,16 @@ async function runGoogleSyncBatch(c: Context<AppEnv>, slug: string, connectionId
     if (Number(saved.meta?.changes || 0) !== 1) throw Object.assign(new Error("Senkronizasyon kilidi değişti, indeks korundu."), { code: "SYNC_LEASE_CONFLICT", status: 409 });
   };
   try {
+    if (providerType==="GOOGLE_DRIVE" && !text(cursor.deltaBaselineToken)) {
+      // Never bless an older, partially traversed tree with a later token.
+      if(cursor.pages || cursor.files || cursor.folders || cursor.pendingPage ||
+         cursor.queue.length!==1 || cursor.queue[0]?.id!==rootId || cursor.queue[0]?.pageToken)
+        throw Error("GOOGLE_BASELINE_REVIEW_REQUIRED");
+      cursor.deltaBaselineToken=await googleChangeStartToken(accessToken);
+      if(!text(cursor.deltaBaselineToken))throw Error("GOOGLE_BASELINE_UNAVAILABLE");
+      checkpoint=JSON.parse(JSON.stringify(cursor));
+      await persist(checkpoint);
+    }
     for (let p = 0; p < Math.min(4, Math.max(1, Number(pageLimit) || 1)) && cursor.queue.length; p++) {
       const folder = cursor.queue[0];
       stepFolderPath=text(folder.path).slice(0,500)||"Ana klasör";
@@ -1594,7 +1613,7 @@ async function runGoogleSyncBatch(c: Context<AppEnv>, slug: string, connectionId
     // Any later additions/renames are fetched by runGoogleDeltaBatch.
     if (complete && providerType==="GOOGLE_DRIVE") {
       let deltaToken=text(cursor.deltaBaselineToken);
-      if(!deltaToken){try{deltaToken=await googleChangeStartToken(accessToken)}catch{deltaToken=""}}
+      if(!deltaToken)throw Error("GOOGLE_BASELINE_UNAVAILABLE");
       if (deltaToken) {
         meta.cloudDeltaToken=deltaToken;
         meta.cloudDeltaPageToken=null;
@@ -1670,12 +1689,12 @@ export async function runFileHubCloudScheduledSync(env: Cloudflare.Env) {
         let central = await runGoogleSyncBatch(c, slug, connectionId, 1, true);
         // Continue only a known partial checkpoint. A successful, bounded slice
         // is not a retry of an uncertain write. Existing CAS prevents a second writer.
-        while(extraSlices>0 && "inProgress" in central && central.inProgress && !("busy" in central && central.busy)){
+        while(extraSlices>0 && (("inProgress" in central && central.inProgress) || (provider==="GOOGLE_DRIVE" && central.hasMore && !central.requiresFullReconciliation)) && !("busy" in central && central.busy)){
           extraSlices--;
           await new Promise<void>(resolve=>setTimeout(resolve,10000));
           central=await runGoogleSyncBatch(c,slug,connectionId,1,true,true);
         }
-        if (provider === "GOOGLE_DRIVE" && !("inProgress" in central && central.inProgress) && !("busy" in central && central.busy)) {
+        if (provider === "GOOGLE_DRIVE" && !("inProgress" in central && central.inProgress) && !("busy" in central && central.busy) && !central.hasMore) {
           // Existing model image workflow remains an independent small page.
           // Its failure never rolls back the shared File Hub index cursor.
           try {

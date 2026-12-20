@@ -1,4 +1,6 @@
 // @ts-nocheck
+import {lastPsdDevicePoll} from "./file-hub-psd-agent-credential.ts";
+import {readPlateViewsInBatches} from "./desen-plate-read-batch.ts";
 import type { Hono } from "hono";
 import { getAuthenticatedUser } from "./auth-cloud";
 import { readFileHubAssetForMail } from "./file-hub-cloud-oauth";
@@ -70,10 +72,12 @@ async function existingModels(c:any, slug:string):Promise<Row[]> {
 }
 
 async function plateView(c:any,slug:string,asset:Row) {
-  const stored=objectOf((await readMap(c,slug,t(asset.id)))?.data);
-  const relations=await modelsOnPlate(c,slug,t(asset.id));
+ const [stored,relations,known]=await Promise.all([readMap(c,slug,t(asset.id)),modelsOnPlate(c,slug,t(asset.id)),existingModels(c,slug)]);
+ return projectPlateView(asset,objectOf(stored?.data),relations,known);
+}
+
+function projectPlateView(asset:Row,stored:Row,relations:Row[],known:Row[]) {
   // Filename hint generation only from known canonical models; never invent a model.
-  const known=await existingModels(c,slug);
   const all=suggestPlateMembership(t(asset.file_name),known.map((r:Row)=>({
     modelId:t(r.modelId),modelName:t(r.modelName)
   })));
@@ -113,7 +117,8 @@ export function registerDesenPlateRoutes(app:Hono<AppEnv>) {
       "SELECT device_name,last_seen_at,status FROM file_hub_agent_status " +
       "WHERE main_company_slug=? ORDER BY last_seen_at DESC LIMIT 1"
     ).bind(slug).first<Row>().catch(()=>null);
-    const agentHeartbeatFresh=Boolean(agent && t(agent.last_seen_at)>=recent &&
+    const previewConsumerVerified=(await lastPsdDevicePoll(c.env.DB,slug).catch(()=>""))>=recent;
+    const agentHeartbeatFresh=previewConsumerVerified||Boolean(agent && t(agent.last_seen_at)>=recent &&
       t(agent.status).toUpperCase()==="ONLINE");
     const counts=await c.env.DB.prepare(
       "SELECT COUNT(*) total, "+
@@ -128,7 +133,7 @@ export function registerDesenPlateRoutes(app:Hono<AppEnv>) {
       indexedPsd:Number(counts?.total||0),fullPreviewReady:Number(counts?.ready||0),
       previewPending:Number(counts?.pending||0),previewFailed:Number(counts?.failed||0),
       agentHeartbeatFresh,
-      previewConsumerVerified:false,
+      previewConsumerVerified,
       pdfTextExtractionConfigured:typeof (c.env as any).AI?.toMarkdown==="function",
       livePdfOcrVerified:false,
     }});
@@ -147,31 +152,20 @@ export function registerDesenPlateRoutes(app:Hono<AppEnv>) {
     const model=await c.env.DB.prepare("SELECT id,model_name FROM model_records WHERE id=? AND main_company_slug=? AND COALESCE(TRIM(deleted_at),'')='' LIMIT 1")
       .bind(modelId,slug).first<Row>();
     if(!model)return c.json(error("MODEL_NOT_FOUND","Model bulunamadı."),404);
-    const name=t(model.model_name);
-    // Include unbound candidate PSD files with the exact known model token,
-    // but keep these as suggestions until sizes and membership are confirmed.
+    // Use the exact canonical model relation as the indexed entry point.
+    // Unlinked name candidates stay in the explicit file-search/review flow.
     const r=await c.env.DB.prepare(`
-      SELECT DISTINCT a.id FROM file_hub_assets a
-      WHERE a.main_company_slug=? AND a.status='AVAILABLE' AND UPPER(a.extension) IN ('PSD','PSB')
-        AND (
-          EXISTS(SELECT 1 FROM file_hub_relations f WHERE f.file_asset_id=a.id
-            AND f.main_company_slug=a.main_company_slug AND f.entity_type='MODEL' AND f.entity_id=?
-            AND COALESCE(f.source,'')<>'SUPERSEDED_MANUAL')
-          OR (length(?)>=4 AND upper(a.file_name) LIKE upper(?) ESCAPE '\\'
-              AND EXISTS(SELECT 1 FROM file_hub_locations loc
-                JOIN file_hub_bindings b ON b.main_company_slug=loc.main_company_slug
-                  AND b.storage_connection_id=loc.storage_connection_id AND b.module_code='DESEN'
-                  AND b.sync_enabled=1
-                WHERE loc.file_asset_id=a.id AND loc.main_company_slug=a.main_company_slug
-                  AND substr(lower(loc.relative_path),1,length(b.root_path)+1)=lower(b.root_path)||'/'))
-        )
+      SELECT DISTINCT a.id FROM file_hub_relations f
+      JOIN file_hub_assets a ON a.id=f.file_asset_id AND a.main_company_slug=f.main_company_slug
+      WHERE f.main_company_slug=? AND f.entity_type='MODEL' AND f.entity_id=?
+      AND COALESCE(f.source,'')<>'SUPERSEDED_MANUAL' AND a.status='AVAILABLE'
+      AND UPPER(a.extension) IN ('PSD','PSB')
       ORDER BY a.id LIMIT 150
-    `).bind(slug,modelId,name,"%"+name.replace(/[\\%_]/g,x=>"\\"+x)+"%").all<Row>();
+    `).bind(slug,modelId).all<Row>();
     const plates:Row[]=[];
-    for(const row of (r.results||[])){
-      const asset=await plateAsset(c,slug,t(row.id));
-      if(!asset)continue;
-      const view=await plateView(c,slug,asset);
+    const [batch,known]=await Promise.all([readPlateViewsInBatches(c.env.DB,slug,(r.results||[]).map((row:Row)=>t(row.id))),existingModels(c,slug)]);
+    for(const item of batch){
+      const view=projectPlateView(item.asset,objectOf(item.stored),item.relations,known);
       if (!(view.entries.some((entry:Row)=>t(entry.modelId)===modelId)
          || (view.revision===0 && view.suggestions.some((entry:Row)=>t(entry.modelId)===modelId)))) continue;
       const stats=describeSharedPlate(view.entries,modelId);

@@ -23,6 +23,15 @@ export function normalizeFileHubFolder(value: unknown): string {
   return String(value ?? "").trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "").toLocaleLowerCase("tr-TR");
 }
 
+/** Training notes are not model or accounting files. An ambiguous name
+ * still needs review, but must not block the shared index checkpoint. */
+export function isDesignTrainingNotePath(relativePath: string): boolean {
+  const parts = normalizeFileHubFolder(relativePath).split("/");
+  const training = "desen eğitim";
+  return parts.length >= 3 && parts[0] === "desen" && parts[1] === training &&
+    parts.slice(2).every(part => part && part !== "." && part !== "..") &&
+    /\.(?:md|txt)$/i.test(parts.at(-1) ?? "");
+}
 export function canUseModelImageFolder(rootPath: unknown): boolean {
   return normalizeFileHubFolder(rootPath).length > 0;
 }
