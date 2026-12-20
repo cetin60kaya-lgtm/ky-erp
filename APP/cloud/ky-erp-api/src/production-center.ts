@@ -5,6 +5,8 @@ import { productionIdentity, writeProductionEntryAtomic } from "./production-ide
 import { model360Kind, model360Unit } from "./model-360-document-lines-core";
 import { productionDocumentLineDecision, productionDocumentReadMode } from "./production-document-line-policy";
 import {validateSerialInput} from "./production-serial-input";
+import { productionBillingDisplay } from "./production-billing-display";
+import { buildIncomingDispatchBilling } from "./accounting-dispatch-control-canonical";
 
 type AppEnv = {
   Bindings: Cloudflare.Env;
@@ -965,7 +967,7 @@ export async function buildCenter(
       }
       const mapped={documentId:document.id,lineId:line.id,documentNo:document.documentNo,
         date:document.date,companyId:document.companyId,companyName:document.companyName,
-        orderNo:line.orderNo||"",quantity:decision.quantity,unit:"ADET",
+        orderNo:line.orderNo||"",dispatchNo:line.dispatchNo||"",quantity:decision.quantity,unit:"ADET",
         status:document.status,sourceType:document.sourceType,rawName:line.rawName};
       const target=document.kind==="RECEIVED"?dispatchesByModel:document.kind==="SHIPPED"?shipmentsByModel:invoicesByModel;
       const current=target.get(model.id)||[];current.push(mapped);target.set(model.id,current);
@@ -1156,6 +1158,16 @@ export async function buildCenter(
       isActive: row.is_active !== 0 && row.is_active !== false,
     })),
   };
+}
+
+async function withVerifiedProductionBilling(c:Context<AppEnv>,cards:Row[]):Promise<Row[]> {
+  const ids=[...new Set(cards.filter(row=>row.documentActivitySource==="CANONICAL_ACCOUNTING_LINES"&&row.dispatches?.length===1).map(row=>text(row.dispatches[0]?.documentId)).filter(Boolean))];
+  const source=ids.length>0&&ids.length<=100?await buildIncomingDispatchBilling(c,ids).catch(()=>null):null;
+  const proofs=new Map((source?.rows||[]).flatMap(row=>row.workLifecycle&&row.companyType==="CUSTOMER"?[[row.id,row.workLifecycle] as const]:[]));
+  return cards.map(row=>({...row,...productionBillingDisplay({
+    canonical:row.documentActivitySource==="CANONICAL_ACCOUNTING_LINES",received:row.dispatchQty,net:row.completedNetQty,billed:row.invoicedQty,
+    receipts:row.dispatches,invoices:row.invoices,production:row.productionEntries,proof:proofs.get(text(row.dispatches?.[0]?.documentId)),
+  })}));
 }
 
 function listCard(card: Row): Row {
@@ -1714,13 +1726,15 @@ export function registerProductionCenterRoutes(app: Hono<AppEnv>) {
     const page = Number.isSafeInteger(rawPage) && rawPage >= 1 && rawPage <= 1000000 ? rawPage : 1;
     const pageSize = Number.isSafeInteger(rawSize) && rawSize >= 1 && rawSize <= 500 ? rawSize : 100;
     const start = (page - 1) * pageSize;
+    const visible = filtered.slice(start, start + pageSize);
+    const display = normalized(c.req.query("pool")) === "FATURA" ? await withVerifiedProductionBilling(c,visible) : visible;
     return c.json({
       ok: true,
       success: true,
       data: {
         poolContract: PRODUCTION_POOL_CONTRACT,
         appliedPool: normalized(c.req.query("pool") || "IMALATTA"),
-        rows: filtered.slice(start, start + pageSize).map(listCard),
+        rows: display.map(listCard),
         summary: {
           ...center.summary,
           modelCount: filtered.length,
@@ -1744,7 +1758,7 @@ export function registerProductionCenterRoutes(app: Hono<AppEnv>) {
     const center = await buildCenter(c);
     const card = center.cards.find((row) => text(row.id) === c.req.param("id"));
     return card
-      ? c.json({ ok: true, success: true, data: card })
+      ? c.json({ ok: true, success: true, data: (await withVerifiedProductionBilling(c,[card]))[0] })
       : c.json(jsonError("MODEL_NOT_FOUND", "Model ve üretim kartı bulunamadı."), 404);
   });
 

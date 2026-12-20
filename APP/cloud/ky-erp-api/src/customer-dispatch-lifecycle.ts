@@ -42,5 +42,5 @@ export function customerWorkLifecycle(source:WorkDocument,docs:Map<string,WorkDo
  const values=[...units.values()],review=issues.size>0;
  const closed=!review&&values.length>0&&values.every(u=>u.remaining===0&&u.incoming===u.shipped);
  const state=review?"REVIEW_REQUIRED":closed?"BILLED":values.some(u=>u.billed>0)?"PARTIAL":values.some(u=>u.awaitingInvoice>0)?"AWAITING_INVOICE":"OPEN";
- return {state,active:!closed,awaitingInvoice:!review&&!closed&&values.some(u=>u.awaitingInvoice>0),review,invoiceCandidateIds:review||closed?[]:[...invoiceCandidates].sort(),issues:[...issues],units:values.map(u=>({...u,incoming:u.incoming/1000,shipped:u.shipped/1000,billed:u.billed/1000,remaining:u.remaining/1000,unshipped:u.unshipped/1000,awaitingInvoice:u.awaitingInvoice/1000}))};
+ return {state,active:!closed,awaitingInvoice:!review&&!closed&&values.some(u=>u.awaitingInvoice>0),review,verifiedInvoiceIds:review?[]:[...matchedInvoices].sort(),invoiceCandidateIds:review||closed?[]:[...invoiceCandidates].sort(),issues:[...issues],units:values.map(u=>({...u,incoming:u.incoming/1000,shipped:u.shipped/1000,billed:u.billed/1000,remaining:u.remaining/1000,unshipped:u.unshipped/1000,awaitingInvoice:u.awaitingInvoice/1000}))};
 }

@@ -662,8 +662,8 @@ export default function ProductionControlCenterPageV2({ activeMainCompany, pool 
       <section className="pc2-metrics pc2-metrics-compact" aria-label="Seçili bölümün özeti">
         <Metric label={pool === "ARSIV" ? "Geçmiş model" : pool === "TAMAMLANAN" ? "Tamamlanan model" : pool === "IRSALIYE" ? "İrsaliye bekleyen" : pool === "FATURA" ? "Fatura kontrolü" : "Aktif üretim"} value={!dataReady ? "—" : summary.modelCount || 0} helper="Bu bölümün kayıt sayısı" />
         {pool === "FATURA" ? <>
-          <Metric label="Faturalanan adet" value={dataReady ? qty(summary.totalInvoicedQty) : "—"} helper="Bağlı faturalardaki adet" tone="success" />
-          <Metric label="Fatura kalanı" value={dataReady ? qty(summary.totalInvoiceRemainingQty) : "—"} helper="İrsaliye / plan bazında açık" tone="warning" />
+          <Metric label="Fatura takip toplamı" value={dataReady && summary.documentTotalsVerified===true ? qty(summary.totalInvoicedQty) : "—"} helper="Doğrulanmış belge satırları; iş bazında mutabakat ayrı" tone="success" />
+          <Metric label="Takip bakiyesi" value={dataReady ? qty(summary.totalInvoiceRemainingQty) : "—"} helper="İrsaliye / plan; fatura üst sınırı değil" tone="warning" />
         </> : pool === "IRSALIYE" ? <>
           <Metric label="Planlanan / hedef" value={dataReady ? qty(summary.totalIncomingQty) : "—"} helper="İrsaliye gelmeden önceki hedef" />
           <Metric label="Üretilen net" value={dataReady ? qty(summary.totalCompletedNetQty) : "—"} helper="Fişlerden hesaplanan" tone="success" />
@@ -696,7 +696,7 @@ export default function ProductionControlCenterPageV2({ activeMainCompany, pool 
               {pool === "IMALATTA" ? <><th>Hedef</th><th>Üretim</th><th>Kalan</th><th>Durum</th></> : null}
               {pool === "IRSALIYE" ? <><th>Beklenen adet</th><th>Üretilen</th><th>İrsaliye</th></> : null}
               {pool === "TAMAMLANAN" ? <><th>Brüt</th><th>Net</th><th>Durum</th></> : null}
-              {pool === "FATURA" ? <><th>İrsaliye adedi</th><th>Faturalanan</th><th>Fatura kalanı</th><th>Durum</th></> : null}
+              {pool === "FATURA" ? <><th>İrsaliye adedi</th><th>Faturalanan</th><th>İrsaliye bakiyesi / net üst sınır</th><th>Durum</th></> : null}
               {pool === "ARSIV" ? <><th>Net adet</th><th>Durum</th></> : null}
               <th>İşlem</th>
             </tr></thead>
@@ -725,8 +725,8 @@ export default function ProductionControlCenterPageV2({ activeMainCompany, pool 
                   <td data-label="Durum"><span className="pc2-status success">{row.legacyApproved ? "Geçmiş tamamlandı" : "Tamamlandı"}</span></td>
                 </> : null}
                 {pool === "FATURA" ? <>
-                  <td data-label="İrsaliye">{Number(row.dispatchCount || 0) > 0 ? qty(row.dispatchQty) : <span className="pc2-readonly">Plan: {qty(row.incomingQty)}</span>}</td><td data-label="Faturalanan">{qty(row.invoicedQty)}</td><td data-label="Kalan fatura"><strong>{qty(row.invoiceRemainingQty)}</strong></td>
-                  <td data-label="Durum"><span className="pc2-status warning">{Number(row.invoicedQty || 0) > 0 ? "Kısmi fatura" : "Fatura bekliyor"}</span></td>
+                  <td data-label="İrsaliye">{Number(row.dispatchCount || 0) > 0 ? qty(row.dispatchQty) : <span className="pc2-readonly">Plan: {qty(row.incomingQty)}</span>}</td><td data-label="Faturalanan">{row.verifiedBilledQty == null ? "—" : qty(row.verifiedBilledQty)}</td><td data-label="İrsaliye bakiyesi / net üst sınır"><strong>{row.dispatchBalanceQty == null ? "—" : qty(row.dispatchBalanceQty)}</strong><small>Net üst sınır: {row.netInvoiceCeilingQty == null ? "—" : qty(row.netInvoiceCeilingQty)}</small></td>
+                  <td data-label="Durum"><span className="pc2-status warning">{{BILLED:"Faturalandı",PARTIAL:"Kısmi",AWAITING_INVOICE:"Faturalanmadı",OPEN:"Faturalanmadı",REVIEW_REQUIRED:"Mutabakat gerekli"}[row.billingState] || "Mutabakat gerekli"}</span></td>
                 </> : null}
                 {pool === "ARSIV" ? <>
                   <td data-label="Net">{qty(row.completedNetQty)}</td><td data-label="Durum"><span className="pc2-status success">Geçmiş tamamlandı</span></td>
@@ -862,7 +862,7 @@ function ModelDetail({ detail, readOnly = false, onEdit, onDelete }) {
           <Metric label="Gelen" value={qty(detail.incomingQty)} helper={`${detail.dispatchCount || 0} irsaliye`} />
           <Metric label="Brüt tamamlanan" value={qty(detail.completedGrossQty)} helper={`Operasyon ${qty(detail.grossOperationQty)}`} />
           <Metric label="Net sağlam" value={qty(detail.completedNetQty)} helper={`Sakat/Test ${qty(detail.defectQty)}`} tone="success" />
-          <Metric label="Faturalanan" value={qty(detail.invoicedQty)} helper={`Bekleyen ${qty(detail.invoiceRemainingQty)}`} />
+          <Metric label="Faturalanan" value={detail.verifiedBilledQty == null ? "—" : qty(detail.verifiedBilledQty)} helper={`İrsaliye bakiyesi: ${detail.dispatchBalanceQty == null ? "—" : qty(detail.dispatchBalanceQty)} · Net üst sınır: ${detail.netInvoiceCeilingQty == null ? "—" : qty(detail.netInvoiceCeilingQty)}`} />
         </div>
       </section>
 

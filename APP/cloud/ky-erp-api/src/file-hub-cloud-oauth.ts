@@ -14,7 +14,7 @@ import { sealIkArchive, openIkArchive, ikArchiveSha256, readIkArchiveBytes } fro
 import { getAuthenticatedUser } from "./auth-cloud";
 import { canManageOwnCompanyStorage, canReadOwnCompanyStorage } from "./file-hub-company-owner-access";
 import { syncFileHubDesignModel } from "./file-hub-design-sync";
-import { selectCloudModelBinding, canUseModelImageFolder, classifyDesignSourcePath, matchExistingDesignModelNames, normalizeDesignModelKey, normalizeFileHubFolder, isDesignTrainingNotePath, findUniqueMissingDesignImageModel, selectDesignFileModelCandidates } from "./file-hub-cloud-model-binding";
+import { selectCloudModelBinding, canUseModelImageFolder, classifyDesignSourcePath, matchExistingDesignModelNames, normalizeDesignModelKey, normalizeFileHubFolder, isDesignTrainingNotePath, findUniqueMissingDesignImageModel, selectDesignFileModelCandidates, isExactModelSourceCover } from "./file-hub-cloud-model-binding";
 import { prioritizeGoogleScanQueue } from "./file-hub-google-priority";
 import { cloudRemovalRequiresFullReconciliation } from "./file-hub-delta-removal";
 import {stepScopeProof,requireScopeProof,type ScopeSource,SCOPE_PROOF,loadScopeRecord,scopeRefreshDecision,type ScopeProof,queueScopeVerification,expireScopeRepair,repairExpired,refreshReadyScopeProof} from "./isnet-archive-scope.ts";
@@ -536,7 +536,7 @@ export async function indexStd02DriveFile(c:Context<AppEnv>,slug:string,input:Ro
   const connectionId=text(input.storageConnectionId),fileId=text(input.providerFileId),modelId=text(input.modelId),companyId=text(input.companyId),folderId=text(input.modelFolderId),purposeCode=upper(input.purposeCode);
   const fail=(code:string)=>Object.assign(Error(code),{code});
   if(!connectionId||!fileId||!modelId||!companyId||!folderId||![ "MODEL_IMAGE","MODEL_SOURCE","PLACEMENT","OUTGOING_DESIGN"].includes(purposeCode))throw fail("STD02_FILE_FIELDS_INVALID");
-  const model=await c.env.DB.prepare("SELECT id,model_name,company_id,customer_id,status FROM model_records WHERE id=? AND main_company_slug=? AND deleted_at IS NULL LIMIT 1").bind(modelId,slug).first<Row>();
+  const model=await c.env.DB.prepare("SELECT id,model_name,company_id,customer_id,status,image_url FROM model_records WHERE id=? AND main_company_slug=? AND deleted_at IS NULL LIMIT 1").bind(modelId,slug).first<Row>();
   if(!model||text(model.company_id||model.customer_id)!==companyId||upper(model.status)==="ARCHIVE")throw fail("MODEL_ID_CONFLICT");
   const connection=await c.env.DB.prepare("SELECT metadata,remote_root_id,provider_type,is_active,sync_mode FROM file_hub_connections WHERE id=? AND main_company_slug=? LIMIT 1").bind(connectionId,slug).first<Row>();
   if(!connection||Number(connection.is_active)!==1||upper(connection.provider_type)!=="GOOGLE_DRIVE"||upper(connection.sync_mode)!=="CLOUD_API")throw fail("STORAGE_CONNECTION_INVALID");
@@ -556,13 +556,15 @@ export async function indexStd02DriveFile(c:Context<AppEnv>,slug:string,input:Ro
   const bindings=await c.env.DB.prepare("SELECT module_code,purpose_code,root_path FROM file_hub_bindings WHERE main_company_slug=? AND storage_connection_id=? AND module_code='DESEN' AND read_enabled=1 AND sync_enabled=1").bind(slug,connectionId).all<Row>();
   const binding=selectCloudModelBinding(bindings.results||[],relativePath,text(meta.name));
   const sourceBinding=selectCloudModelBinding(bindings.results||[],modelFolder+"/check.psd","check.psd");
-  if(!binding||upper(binding.purpose_code)!==purposeCode||!sourceBinding||upper(sourceBinding.purpose_code)!=="MODEL_SOURCE")throw fail("DESEN_BINDING_MISMATCH");
+  const oldLinks=await c.env.DB.prepare("SELECT DISTINCT r.entity_id,r.relation_type,l.file_asset_id,l.is_available FROM file_hub_locations l JOIN file_hub_relations r ON r.file_asset_id=l.file_asset_id AND r.main_company_slug=l.main_company_slug WHERE l.main_company_slug=? AND l.storage_connection_id=? AND l.provider_file_id=? AND r.entity_type='MODEL'").bind(slug,connectionId,fileId).all<Row>();
+  if((oldLinks.results||[]).some(row=>text(row.entity_id)!==modelId))throw fail("FILE_ALREADY_LINKED_OTHER_MODEL");
+  const sameIndexedCover=(oldLinks.results||[]).some(row=>text(row.entity_id)===modelId&&text(row.relation_type)==="MODEL_IMAGE"&&Number(row.is_available)===1&&text(model.image_url)==="/api/file-hub/files/"+encodeURIComponent(text(row.file_asset_id))+"/preview");
+  const exactSourceCover=isExactModelSourceCover({purpose:purposeCode,selectedBinding:upper(binding?.purpose_code),sourceBinding:upper(sourceBinding?.purpose_code),fileParentId:parent,modelFolderId:folderId,folderPath:modelFolder,modelName:text(model.model_name),fileName:text(meta.name),hasCover:Boolean(text(model.image_url))&&!sameIndexedCover});
+  if(!binding||!sourceBinding||upper(sourceBinding.purpose_code)!=="MODEL_SOURCE"||(upper(binding.purpose_code)!==purposeCode&&!exactSourceCover))throw fail("DESEN_BINDING_MISMATCH");
   const extension=upper(text(meta.name).split(".").pop());
   if(purposeCode==="MODEL_IMAGE"){
     if(!["JPG","JPEG","PNG","WEBP"].includes(extension)||!["image/jpeg","image/png","image/webp"].includes(text(meta.mimeType)))throw fail("CARD_IMAGE_INVALID");
   }else if(purposeCode==="MODEL_SOURCE" && !(base===modelFolder||base.startsWith(modelFolder+"/")))throw fail("MODEL_FOLDER_FILE_MISMATCH");
-  const oldLinks=await c.env.DB.prepare("SELECT DISTINCT r.entity_id FROM file_hub_locations l JOIN file_hub_relations r ON r.file_asset_id=l.file_asset_id AND r.main_company_slug=l.main_company_slug WHERE l.main_company_slug=? AND l.storage_connection_id=? AND l.provider_file_id=? AND r.entity_type='MODEL'").bind(slug,connectionId,fileId).all<Row>();
-  if((oldLinks.results||[]).some(row=>text(row.entity_id)!==modelId))throw fail("FILE_ALREADY_LINKED_OTHER_MODEL");
   const raw=text(connection.metadata),metadata=json(connection.metadata);
   if((Date.parse(text(metadata.cloudSyncLeaseUntil))||0)>Date.now())throw fail("FILE_HUB_BUSY");
   const leaseId=crypto.randomUUID();
