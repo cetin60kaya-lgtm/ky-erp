@@ -34,13 +34,13 @@ export function legacySourceCandidateSql(kind:"XML"|"PDF"){
 }
 export function legacySourceFingerprintSql(d:string,kind:"XML"|"PDF",value:(key:string)=>string){
  const field=kind==="XML"?"xml":"pdf",j=(k:string)=>value(field+"Pin."+k), sha=value(field+"Sha"),asset=d+"."+field+"_file_asset_id";
- return `EXISTS(SELECT 1 FROM ${sourceJoin()} WHERE ${sourceWhere(d,asset,kind)}
-  AND a.id=${j("assetId")} AND a.file_name=${j("fileName")} AND a.logical_key=${j("logicalKey")} AND a.size_bytes=${j("size")}
-  AND a.updated_at=${j("assetVersion")} AND fl.id=${j("locationId")} AND fl.updated_at=${j("locationVersion")}
-  AND fl.provider_file_id=${j("providerId")} AND fl.provider_modified_at=${j("modifiedAt")} AND fl.storage_connection_id=${j("connectionId")}
-  AND fl.relative_path=${j("path")} AND fa.oauth_account_id=${j("accountId")} AND fr.id=${j("relationId")}
+ const current=["a.id","a.file_name","a.logical_key","a.size_bytes","a.updated_at","fl.id","fl.updated_at","fl.provider_file_id","fl.provider_modified_at","fl.storage_connection_id","fl.relative_path","fa.oauth_account_id","fr.id"];
+ const expected=["assetId","fileName","logicalKey","size","assetVersion","locationId","locationVersion","providerId","modifiedAt","connectionId","path","accountId","relationId"].map(j);
+ // Keep the guard equivalent without a left-deep AND tree (D1 max depth 100).
+ return `EXISTS(SELECT 1 FROM ${sourceJoin()} WHERE (${sourceWhere(d,asset,kind)})
+  AND (json_array(${current.join(",")})=json_array(${expected.join(",")})
   AND length(${j("revision")}) BETWEEN 1 AND 200 AND length(${sha})=64 AND ${sha} NOT GLOB '*[^0-9a-f]*'
-  AND (a.sha256 IS NULL OR lower(a.sha256)=${sha}))`;
+  AND (a.sha256 IS NULL OR lower(a.sha256)=${sha})))`;
 }
 export function buildLegacyDrivePin(row:Row,kind:"XML"|"PDF",sha:string){
  if(!row||!isProofSha(sha)||!safeOpaque(row.providerId)||!safeOpaque(row.connectionId)||

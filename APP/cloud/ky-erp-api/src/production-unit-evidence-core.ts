@@ -31,13 +31,13 @@ export function verifiedProductionUnitSql(d="d",l="l",version:1|2=1){
    AND json_extract(p.data,'$.ettn')=lower(trim(${d}.uuid)) AND json_extract(p.data,'$.documentNo')=${d}.document_no
    AND json_extract(p.data,'$.lineNo')=${l}.line_no AND json_extract(p.data,'$.qty')=${l}.quantity
    AND json_extract(p.data,'$.companyId')=${d}.party_company_id AND json_extract(p.data,'$.partyTax')=${d}.party_tax_no
-   AND ${productionUnitModelBindingSql(d,l,"json_extract(p.data,'$.modelId')")} AND json_extract(p.data,'$.lineVersion')=${l}.updated_at
+   AND (${productionUnitModelBindingSql(d,l,"json_extract(p.data,'$.modelId')")} AND json_extract(p.data,'$.lineVersion')=${l}.updated_at)
    AND json_extract(p.data,'$.xmlId')=${d}.xml_file_asset_id AND json_extract(p.data,'$.pdfId')=${d}.pdf_file_asset_id
    AND json_extract(p.data,'$.version')=${version}
-   AND ${version===1?`${d}.provider_type='ISNET' AND ${a("XML")} AND ${a("PDF")}`:`${legacyProviderSql(d)} AND json_extract(p.data,'$.issueDate')=${d}.issue_date
+   AND (${version===1?`${d}.provider_type='ISNET' AND ${a("XML")} AND ${a("PDF")}`:`${legacyProviderSql(d)} AND json_extract(p.data,'$.issueDate')=${d}.issue_date
     AND json_extract(p.data,'$.direction')=${d}.direction AND json_extract(p.data,'$.kind')=${d}.document_type
     AND ${legacySourceFingerprintSql(d,"XML",key=>`json_extract(p.data,'$.${key}')`)}
-    AND ${legacySourceFingerprintSql(d,"PDF",key=>`json_extract(p.data,'$.${key}')`)}`}
+    AND ${legacySourceFingerprintSql(d,"PDF",key=>`json_extract(p.data,'$.${key}')`)}`})
   ) THEN 'ADET' ELSE NULL END`;
 }
 export function productionOnlyUnit(source:unknown,verified:unknown){
