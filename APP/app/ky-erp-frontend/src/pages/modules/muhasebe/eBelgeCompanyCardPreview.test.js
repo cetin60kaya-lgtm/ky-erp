@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
+import {Buffer} from "node:buffer";
 import {verifyCompanyCardDocument,readCompanyCardOriginal,summarizeCompanyCardXml} from "./companyCardDocumentPreview.js";
 const scope={tenant:"main",companyId:"selected",companyTaxNo:"1234567890"};
 const row={id:"doc-id",uuid:"fd9152c8-884f-4a1d-8f6b-888db763cf0a",document_no:"DOC01",document_type:"GELEN_FATURA",direction:"INCOMING"};
