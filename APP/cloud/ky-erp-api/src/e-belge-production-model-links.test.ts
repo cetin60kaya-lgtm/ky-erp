@@ -168,3 +168,37 @@ test("dispatch source change or link race rolls back all other prepared rows",as
   }finally{s.close()}
  }
 });
+
+test("explicit immutable Item/Name model-code plus PO identifies an official NIU dispatch, not quantities",async()=>{
+ const {s,db}=dispatchFixture();try{
+  s.exec(`DELETE FROM accounting_document_model_links WHERE id='source-link';
+   UPDATE model_records SET model_name='DIO',model_code='DIO',order_no=NULL WHERE id='fle';
+   UPDATE accounting_document_lines SET description='DİO PO :1417660 MAVİ-YEŞİL 10Y-11Y',raw_metadata='{"itemName":"DİO PO :1417660 MAVİ-YEŞİL 10Y-11Y"}',product_code=NULL,supplier_product_code=NULL WHERE id='out-line';
+   UPDATE accounting_document_lines SET description='DİO PO :1417660 MAVİ-YEŞİL 10Y-11Y',raw_metadata=json_set(raw_metadata,'$.itemName','DİO PO :1417660 MAVİ-YEŞİL 10Y-11Y') WHERE id='inv-line';`);
+  const matching=await preview(db);
+  const accepted=matching.data.ready.find(v=>v.lineId==="out-line");
+  assert.equal(accepted?.modelId,"fle");assert.equal(accepted?.basis,"EXACT_XML_ITEM_MODEL_CODE_PO");
+  const prior=s.prepare("SELECT description,raw_metadata,quantity,unit_code FROM accounting_document_lines WHERE id='out-line'").get();
+  await applyProductionModelLinks(db,"tenant","operator",matching.planned.filter(x=>x.lineId==="out-line"));
+  assert.deepEqual(s.prepare("SELECT description,raw_metadata,quantity,unit_code FROM accounting_document_lines WHERE id='out-line'").get(),prior);
+  const after=await preview(db);assert.equal(after.data.ready.find(x=>x.lineId==="inv-line")?.basis,"EXACT_LINKED_DISPATCH");
+ }finally{s.close();}
+});
+test("explicit XML model code, same firm, one PO and exact original text all remain necessary",()=>{
+ const model={id:"dio",firm:"firm",model_name:"DIO",model_code:"DIO",order_no:null};
+ const row={party_company_id:"firm",tax_ok:1,xml_ok:1,doc_raw:'{"ublVerified":true}',record_scope:"OFFICIAL",direction:"OUTGOING",document_type:"GIDEN_IRSALIYE",unit_code:"NIU",quantity:5,status:"INGESTED",description:"DİO PO: 1417660 MAVI",line_raw:'{"itemName":"DİO PO: 1417660 MAVI"}'};
+ const go=(a:any,m=[model])=>classifyProductionModelLine({...row,...a},indexProductionModels(m));
+ assert.equal(go({}).basis,"EXACT_XML_ITEM_MODEL_CODE_PO");
+ for(const overrides of [
+  {direction:"INCOMING",document_type:"GELEN_IRSALIYE"},{document_type:"GIDEN_FATURA"},{tax_ok:0},{xml_ok:0},
+  {description:"DIO PO: 1417660 DIFFERENT"},{line_raw:'{"itemName":"DİO"}'},
+  {line_raw:'{"itemName":"DİO PO: 1417660 MAVI","orderNo":"20262012"}'},{product_code:"DIO-B"},
+  {line_raw:'{"itemName":"DİO PO: 1417660 MAVI","lotNo":"123"}'},{quantity:0},{unit_code:"KG"},
+  {description:"DİO PO: 1417660 MAVI PO: 2222222",line_raw:'{"itemName":"DİO PO: 1417660 MAVI PO: 2222222"}'},
+ ])assert.equal(go(overrides).model,undefined);
+ assert.equal(go({},[{...model,order_no:"20111222"}]).model,undefined);
+ assert.equal(go({},[{...model,model_code:"DIO-V2"}]).model,undefined);
+ assert.equal(go({},[{...model,id:"other",model_name:"DIO",model_code:"DIO-V2"},model]).model,undefined);
+ assert.equal(go({},[{...model,id:"other",model_name:"DIO-OTHER",model_code:"DIO"},model]).model,undefined);
+ assert.equal(go({},[{...model,firm:"other"}]).model,undefined);
+});
