@@ -757,3 +757,13 @@
 .ccw-sort-button:hover, .ccw-sort-button:focus-visible { text-decoration: underline; }
 .ccw-section .ccw-table-wrap.compact th { white-space: nowrap; }
 .ccw-section .ccw-table-wrap.compact td { overflow-wrap: anywhere; }
+
+/* Company-card-only read-only original preview. The firm stays underneath. */
+.ccw-doc-preview{width:min(1040px,calc(100% - 24px));max-width:none;max-height:90vh;margin:auto;padding:0;border:1px solid #cbd5e1;border-radius:12px;color:#0f2543;background:#fff;overflow:auto}
+.ccw-doc-preview::backdrop{background:#172b4c8f}
+.ccw-doc-preview>header,.ccw-doc-preview>footer{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 16px;flex-wrap:wrap}
+.ccw-doc-preview>header{border-bottom:1px solid #e2e8f0}.ccw-doc-preview h2{margin:0 0 4px}
+.ccw-doc-preview>footer{justify-content:flex-end;border-top:1px solid #e2e8f0}
+.ccw-doc-preview-body{padding:10px 16px;min-height:80px}
+.ccw-doc-preview-ettn{overflow-wrap:anywhere;font-size:.8rem}
+.ccw-doc-preview-frame{display:block;width:100%;height:min(68vh,760px);border:1px solid #e2e8f0;border-radius:6px}

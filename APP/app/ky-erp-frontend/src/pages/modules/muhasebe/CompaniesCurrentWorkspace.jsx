@@ -14,6 +14,9 @@ import {
 import { apiDelete, apiGet, apiPatch, apiPost } from "../../../utils/api";
 import { loadModuleData, moduleLoadMessage } from "../../../utils/resilientDataLoader";
 import CompanyFibeSection from "./CompanyFibeSection";
+import CompanyCardDocumentPreview from "./CompanyCardDocumentPreview.jsx";
+import {isPreviewDispatch} from "./companyCardDocumentPreview.js";
+import {canonicalCompanySlug} from "../../../utils/companyIdentity";
 import KyRecordDialog from "../../../components/shared/KyRecordDialog";
 import "./companiesCurrentWorkspace.css";
 import { istanbulReportDay } from "./accountingReportSafety.js";
@@ -192,6 +195,9 @@ export default function CompaniesCurrentWorkspace({ activeMainCompany, refreshKe
   const [movementFilter, setMovementFilter] = useState("ALL");
   const [movements, setMovements] = useState([]);
   const [companyDocuments, setCompanyDocuments] = useState([]);
+  const [documentPreview, setDocumentPreview] = useState(null);
+  const previewTrigger = useRef(null);
+  const previewTenant = canonicalCompanySlug(activeMainCompany);
   const [companyDocumentsError, setCompanyDocumentsError] = useState("");
   const [companyDocumentsTotal, setCompanyDocumentsTotal] = useState(0);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -812,9 +818,8 @@ export default function CompaniesCurrentWorkspace({ activeMainCompany, refreshKe
                     <div className="ccw-table-wrap compact"><table>
                       <thead><tr><th>Tarih</th><th>Belge</th><th>Yön</th><th>Tür</th><th>Tutar</th><th>Durum</th><th>İşlem</th></tr></thead>
                       <tbody>{companyDocuments.map((doc) => {
-                        const dispatch = /IRSALIYE|DISPATCH/i.test(String(doc.document_type || ""));
+                        const dispatch = isPreviewDispatch(doc.document_type);
                         const outgoing = String(doc.direction).toUpperCase() === "OUTGOING";
-                        const tabKey = dispatch ? (outgoing ? "giden-irsaliyeler" : "gelen-irsaliyeler") : (outgoing ? "giden-faturalar" : "gelen-faturalar");
                         return <tr key={doc.id}>
                           <td>{dateText(doc.issue_date || doc.created_at)}</td>
                           <td><strong>{doc.document_no || "-"}</strong></td>
@@ -822,7 +827,11 @@ export default function CompaniesCurrentWorkspace({ activeMainCompany, refreshKe
                           <td>{dispatch ? "İrsaliye" : "Fatura"}</td>
                           <td>{doc.currency && !["TRY","TL"].includes(String(doc.currency).toUpperCase()) ? `${Number(doc.payable_total || 0).toLocaleString("tr-TR")} ${doc.currency}` : money(doc.payable_total)}</td>
                           <td>{doc.posted_at || String(doc.status || "").toUpperCase() === "POSTED" ? "Muhasebeleşti" : "Kontrol / onay bekliyor"}</td>
-                          <td><button type="button" onClick={() => openModule?.("e-belge", { tabKey, actionContext: { documentId: doc.id } })}>Belgeyi Aç</button></td>
+                          <td><button type="button" onClick={(event) => {
+                            previewTrigger.current = event.currentTarget;
+                            setDocumentPreview({tenant:previewTenant,companyId:String(selected.id),companyTaxNo:selected.taxNo||selected.tax_no,
+                              companyName:selected.firmaAdi||selected.companyName||selected.name,doc});
+                          }}>Belgeyi Göster</button></td>
                         </tr>;
                       })}</tbody>
                     </table></div>
@@ -834,6 +843,20 @@ export default function CompaniesCurrentWorkspace({ activeMainCompany, refreshKe
           )}
         </section>
       </div>
+
+      {documentPreview&&documentPreview.tenant===previewTenant&&documentPreview.companyId===String(selected?.id)&&!detailLoading?
+        <CompanyCardDocumentPreview key={documentPreview.doc.id} request={documentPreview}
+          onClose={()=>{
+            setDocumentPreview(null);
+            requestAnimationFrame(()=>{if(previewTrigger.current?.isConnected)previewTrigger.current.focus({preventScroll:true});});
+          }}
+          onOpenCenter={openModule?doc=>{
+            const dispatch=isPreviewDispatch(doc.document_type),outgoing=doc.direction==="OUTGOING";
+            const tabKey=dispatch?(outgoing?"giden-irsaliyeler":"gelen-irsaliyeler"):(outgoing?"giden-faturalar":"gelen-faturalar");
+            setDocumentPreview(null);
+            openModule("e-belge",{tabKey,actionContext:{documentId:doc.id}});
+          }:undefined}/>
+        :null}
 
       {companyFormOpen ? (
         <KyRecordDialog
