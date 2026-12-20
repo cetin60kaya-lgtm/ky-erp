@@ -206,7 +206,7 @@ test("removed company tax stops the read with a durable review receipt",async()=
 test("direct scheduler operates on weekends, rotates incoming before outgoing and preserves source failure isolation",async()=>{
  const {db,sql}=await fixture(),start=Date.parse("2026-12-12T09:00:00Z"),interval=OFFICE_AUTOMATION_POLICY.directIntervalMinutes*60000;
  await saveOfficeAutomation(db,"firm-a",{enabled:true,autoArchive:true},start);
- const sequence=["INVOICE_IN","DISPATCH_IN","INVOICE_OUT","INVOICE_IN","DISPATCH_IN","DISPATCH_OUT","INVOICE_IN","DISPATCH_IN","ARCHIVE_OUT","INVOICE_IN"];
+ const sequence=[...Array(2).fill(["INVOICE_IN","DISPATCH_IN","INVOICE_OUT","DISPATCH_OUT","ARCHIVE_OUT"])].flat();
  for(let i=0;i<sequence.length;i++){
   const now=start+i*interval;
   const job=await maybeQueueOfficeScheduledRead(db,"firm-a",null,now,undefined,true);assert.ok(job);assert.equal(job.counts.length,1);assert.equal(job.counts[0]?.source,sequence[i]);assert.equal(job.autoArchive,true);
@@ -376,13 +376,13 @@ test("one conflicting ETTN is isolated while other page candidates proceed",asyn
  assert.equal(sql.prepare("SELECT count(*) n FROM accounting_documents").get()?.n,3);
 });
 
-test("clock simulation executes real source reports for two rotations; measured source gaps include work time, no overwrite or duplicate candidates",async()=>{
+test("clock simulation executes real source reports for four rotations; measured source gaps include work time, no overwrite or duplicate candidates",async()=>{
  const {db,sql,now,device}=await fixture(),minute=60000,gap=4*minute,work=2000;
  await saveOfficeAutomation(db,"firm-a",{enabled:true,autoArchive:true,startDate:"2026-12-01"},now);
  const srcs=OFFICE_AUTOMATION_POLICY.directSources,ids=new Map<string,string>(),events:Record<string,number[]>={},last=new Map<string,string>();
  for(const source of new Set(srcs)){const id=crypto.randomUUID();ids.set(source,id);const direction=source.endsWith("_IN")?"INCOMING":"OUTGOING",kind=source.startsWith("DISPATCH")?"IRSALIYE":source==="ARCHIVE_OUT"?"ARSIV":"FATURA";sql.prepare("INSERT INTO accounting_documents VALUES('firm-a',?,?,?,NULL,'xml','pdf',NULL)").run(id,direction,kind)}
  let t=now;
- for(let i=0;i<19;i++){
+ for(let i=0;i<20;i++){
   const lease=(await heartbeatOfficeDevice(db,device,t)).lease!;
   const j=(await maybeQueueOfficeScheduledRead(db,"firm-a",null,t,lease,true))!;assert.ok(j);
   const source=srcs[i%srcs.length]!;assert.equal(j.counts[0]?.source,source);
@@ -402,11 +402,14 @@ test("clock simulation executes real source reports for two rotations; measured 
   t+=work+gap;
  }
  const observed=Object.fromEntries(Object.entries(events).map(([source,ts])=>[source,{queries:ts.length,maxGapSeconds:Math.max(...ts.slice(1).map((x,i)=>(x-ts[i]!)/1000))}]));
- for(const source of ["INVOICE_IN","DISPATCH_IN"])assert.equal(observed[source]?.maxGapSeconds,726);
- for(const source of ["INVOICE_OUT","DISPATCH_OUT","ARCHIVE_OUT"])assert.equal(observed[source]?.maxGapSeconds,2178);
+ for(const source of ["INVOICE_IN","DISPATCH_IN","INVOICE_OUT","DISPATCH_OUT","ARCHIVE_OUT"]){
+  assert.equal(observed[source]?.queries,4);
+  assert.equal(observed[source]?.maxGapSeconds,1210);
+  assert.ok(observed[source]!.maxGapSeconds<=1800);
+ }
  assert.equal(sql.prepare("SELECT COUNT(*) n FROM accounting_documents").get()?.n,5);
- assert.equal(OFFICE_AUTOMATION_POLICY.directIdealMaxSourceGapMinutes.INVOICE_IN,12);
- assert.equal(OFFICE_AUTOMATION_POLICY.directIdealMaxSourceGapMinutes.ARCHIVE_OUT,36);
+ assert.equal(OFFICE_AUTOMATION_POLICY.directIdealMaxSourceGapMinutes.INVOICE_IN,20);
+ assert.equal(OFFICE_AUTOMATION_POLICY.directIdealMaxSourceGapMinutes.ARCHIVE_OUT,20);
  console.log("SOURCE_TIMING_PROOF",JSON.stringify({observed,workSeconds:2,minJobGapSeconds:240,providerCapacityVerified:false}));
 });
 

@@ -306,7 +306,7 @@ export async function settleOfficeAutoArchive(db:DB,lease:OfficeFence,id:string,
 
 const AUTO_SCOPE="ISNET_OFFICE_AUTOMATION_V1";
 // Direct intake uses one source per job, so a failed outgoing service cannot invalidate a completed incoming manifest.
-const DIRECT_ROTATION=["INVOICE_IN","DISPATCH_IN","INVOICE_OUT","INVOICE_IN","DISPATCH_IN","DISPATCH_OUT","INVOICE_IN","DISPATCH_IN","ARCHIVE_OUT"] as const;
+const DIRECT_ROTATION=["INVOICE_IN","DISPATCH_IN","INVOICE_OUT","DISPATCH_OUT","ARCHIVE_OUT"] as const;
 // Four minutes is a minimum gap between jobs, not a per-source SLA.
 const DIRECT_JOB_GAP_MINUTES=4;
 export function officeDirectSourceCadence(){
