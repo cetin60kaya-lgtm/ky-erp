@@ -31,7 +31,7 @@ const cols=` d.id documentId,d.document_no documentNo,lower(trim(d.uuid)) ettn,
  l.id lineId,l.line_no lineNo,l.description,l.quantity qty,l.updated_at lineVersion,
  px.id xmlId,lower(px.sha256) xmlSha,px.updated_at xmlUpdatedAt,
  pp.id pdfId,lower(pp.sha256) pdfSha,pp.updated_at pdfUpdatedAt,
- ${verifiedProductionUnitSql()} unit`;
+ COALESCE(${verifiedProductionUnitSql()},${verifiedProductionUnitSql("d","l",2)}) unit`;
 async function source(c:Context<Env>,tenant:string,id:string,lineId:string){
  return c.env.DB.prepare(`SELECT ${cols} ${scope("?","d.id=?","l.id=?")} LIMIT 1`).bind(tenant,id,lineId).first<Row>();
 }
@@ -54,7 +54,10 @@ export function exactOfficialPieceLine(xml:string,kind:string,lineNo:number,qty:
   return /^\d+(?:\.0+)?$/.test(value)&&Number(value)===qty;
  }catch{return false;}
 }
-async function officialPair(c:Context<Env>,tenant:string,v:Row){
+type ProofStage="DOCUMENT_LOOKUP"|"LINE_SCOPE"|"MANIFEST_MATCH"|"TENANT_IDENTITY"|"FILE_READ"|"FILE_DIGEST"|"XML_IDENTITY"|"XML_LINE"|"PREVIEW_STORE";
+const proofStageLabel:Record<ProofStage,string>={DOCUMENT_LOOKUP:"belge kimliği",LINE_SCOPE:"satır veya Desen bağlantısı",MANIFEST_MATCH:"liste ile belge bilgileri",TENANT_IDENTITY:"firma kimliği",FILE_READ:"özgün dosyaya erişim",FILE_DIGEST:"özgün dosyanın sürümü",XML_IDENTITY:"XML belge kimliği",XML_LINE:"XML kalemi ve miktarı",PREVIEW_STORE:"önizleme kaydı"};
+async function officialPair(c:Context<Env>,tenant:string,v:Row,stage?:(stage:ProofStage)=>void){
+ stage?.("TENANT_IDENTITY");
  const company=await c.env.DB.prepare("SELECT tax_number FROM main_companies WHERE slug=? AND is_active=1").bind(tenant).first<Row>();
  const read=async(kind:"XML"|"PDF")=>{
   const field=kind==="XML"?"xml":"pdf";
@@ -68,11 +71,15 @@ async function officialPair(c:Context<Env>,tenant:string,v:Row){
   v[field+"Pin"]={...current,revision:requireLegacyRevision(pin?.revision,file.revision)};
   return file.bytes;
  };
+ stage?.("FILE_READ");
  const [bytes,pdf]=await Promise.all([read("XML"),read("PDF")]),pdfBytes=new Uint8Array(pdf);
+ stage?.("FILE_DIGEST");
  if(await officePairSha(bytes)!==v.xmlSha||await officePairSha(pdfBytes)!==v.pdfSha||new TextDecoder().decode(pdfBytes.slice(0,5))!=="%PDF-")throw Error("PROOF_FILE_BYTES");
+ stage?.("XML_IDENTITY");
  const origin=v.kind.endsWith("IRSALIYE")?(v.direction==="INCOMING"?"DISPATCH_IN":"DISPATCH_OUT"):"INVOICE_OUT";
  const identity=validateOfficeArchiveXml(bytes,{source:origin,ettn:v.ettn},str(company?.tax_number),v.issueDate,v.issueDate);
  if(identity.no!==v.documentNo||identity.direction!==v.direction)throw Error("PROOF_XML_IDENTITY");
+ stage?.("XML_LINE");
  const xmlText=new TextDecoder("utf-8",{fatal:true}).decode(bytes);
  return (line:Row)=>["documentId","documentNo","ettn","direction","kind","issueDate","companyId","partyTax","xmlId","xmlSha","xmlUpdatedAt","pdfId","pdfSha","pdfUpdatedAt"].every(k=>line[k]===v[k])&&
   exactOfficialPieceLine(xmlText,line.kind,line.lineNo,line.qty,line.partyTax,line.direction,v.version===2);
@@ -117,20 +124,24 @@ function registerBatch(app:Hono<Env>){
   const [gate,actor]=await Promise.all([operatorAccess(c,"PUT",body),getAuthenticatedUser(c)]);
   if(!gate||!actor?.id||!invoiceModelDesenPermission(actor,"view"))return c.json(err("PRODUCTION_UNIT_FORBIDDEN","Muhasebe düzenleme ve Desen yetkisi gerekli."),403);
   const tenant=gate.tenant,docNo=str(body.documentNo);
+  let stage:ProofStage="DOCUMENT_LOOKUP";
   try{
    const docs=(await c.env.DB.prepare("SELECT id FROM accounting_documents WHERE main_company_slug=? AND document_no=? AND record_scope='OFFICIAL' AND deleted_at IS NULL LIMIT 2").bind(tenant,docNo).all<Row>()).results;
    if(docs.length!==1)throw Error("DOC_NOT_UNIQUE");
+   stage="LINE_SCOPE";
    const all=(await c.env.DB.prepare(`SELECT ${cols} ${scope("?","d.id=?","l.line_no IN (SELECT value FROM json_each(?))")} ORDER BY l.line_no LIMIT ?`).bind(tenant,docs[0].id,JSON.stringify(body.lines.map(v=>v.lineNo)),maxDocRows+1).all<Row>()).results;
    if(all.length!==body.lines.length||all.some(v=>!sourceIdentity(v))||!unique(all.map(v=>v.lineNo)))throw Error("LINES_NOT_UNIQUE");
+   stage="MANIFEST_MATCH";
    const legacy=all.some(v=>!usable(v));
    for(const v of all){
     const request=body.lines.find(i=>i.lineNo===v.lineNo);
     if(!request||request.qty!==v.qty||v.xmlSha&&request.xmlSha!==v.xmlSha||v.pdfSha&&request.pdfSha!==v.pdfSha)throw Error("MANIFEST_STALE");
     if(legacy){v.version=2;v.xmlSha=request.xmlSha;v.pdfSha=request.pdfSha;}
    }
-   const pair=await officialPair(c,tenant,all[0]);
+   const pair=await officialPair(c,tenant,all[0],step=>{stage=step;});
    if(legacy)for(const v of all){v.xmlPin=all[0].xmlPin;v.pdfPin=all[0].pdfPin;}
    if(!all.every(pair))throw Error("SOURCE_MISMATCH");
+   stage="PREVIEW_STORE";
    const data={actor:str(actor.id),expires:Date.now()+ttl,rows:all,nonce:crypto.randomUUID()};
    const token=await digest(data),now=new Date().toISOString(),key=stagingId(tenant,token);
    await c.env.DB.prepare("INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at) VALUES(?,?,?,?,?,?,?)")
@@ -138,7 +149,11 @@ function registerBatch(app:Hono<Env>){
    await c.env.DB.prepare("DELETE FROM json_store WHERE id IN (SELECT id FROM json_store WHERE scope=? AND main_company_slug=? AND created_at<? LIMIT 20)")
     .bind(staging,tenant,new Date(Date.now()-ttl).toISOString()).run().catch(()=>{});
    return c.json({ok:true,data:{token,rows:all.map(publicRow)}});
-  }catch{return c.json(err("PRODUCTION_UNIT_SOURCE_MISMATCH",`${docNo}: Özgün PDF/XML ya da satır bilgisi eşleşmedi; birim kaydı oluşturulmadı.`),409);}
+  }catch{
+   // Stable stage only; no provider/D1 exception, internal path or private source content.
+   const failure=err("PRODUCTION_UNIT_SOURCE_MISMATCH",`${docNo}: ${proofStageLabel[stage]} doğrulanamadı; birim kaydı oluşturulmadı.`);
+   return c.json({...failure,error:{...failure.error,stage}},409);
+  }
  });
  app.put(batch+"/confirm",async c=>{
   const body=await c.req.json<Row>().catch(()=>null);
