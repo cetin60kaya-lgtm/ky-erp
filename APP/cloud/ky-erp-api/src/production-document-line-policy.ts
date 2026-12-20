@@ -51,3 +51,20 @@ export function summarizeProductionDocumentReview(rows:readonly Row[]) {
  }
  return [...groups.values()].sort((a,b)=>b.count-a.count||a.reason.localeCompare(b.reason));
 }
+
+/** Route a known supplier chemical receipt to its existing product/LOT desk.
+ * This only labels a review row; it neither clears the release gate nor
+ * assumes that a source LOT identifier represents a posted receipt.
+ */
+export function isProductionBoyahaneIntakeReview(row:Row):boolean {
+ const truth=(value:unknown)=>value===true||value===1||value==="1";
+ const key=(value:unknown)=>upper(value).replace(/[^A-Z0-9]+/g," ").trim();
+ const tax=(v:unknown)=>clean(v).replace(/[^0-9]/g,"");
+ const documentTax=tax(row.partyTaxNo),supplierTax=tax(row.supplierTaxNo);
+ return /^\d{10,11}$/.test(documentTax)&&documentTax===supplierTax&&row.reviewReason==="MODEL_LINE_UNMATCHED"&&Boolean(clean(row.lineId))&&!clean(row.modelId)&&!row.conflict&&
+  key(row.kind)==="RECEIVED"&&key(row.direction)==="INCOMING"&&key(row.documentType)==="GELEN IRSALIYE"&&
+  key(row.recordScope)==="OFFICIAL"&&truth(row.ublVerified)&&Boolean(clean(row.companyId))&&
+  ["SUPPLIER","TEDARIKCI","SATICI"].includes(key(row.supplierRole))&&key(row.routingType)==="BOYAHANE"&&
+  (truth(row.chemical)||truth(row.lotRequired)||key(row.lotPolicy)==="REQUIRED")&&!clean(row.duplicateOfId)&&
+  !/CANCEL|IPTAL|REJECT|REDDED|VOID|DRAFT|TASLAK|RETURN|IADE|DUPLICATE|MUKERRER/.test(upper(row.status)+" "+upper(row.invoiceType));
+}

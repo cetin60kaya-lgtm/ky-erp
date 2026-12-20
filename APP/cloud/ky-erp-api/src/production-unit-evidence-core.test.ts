@@ -6,20 +6,23 @@ import {productionOnlyUnit,productionUnitId,verifiedProductionUnitSql,PRODUCTION
 test("one verified manufacturing unit: same original PDF and XML, line version, quantity, tenant and ETTN",()=>{
  const db=new DatabaseSync(":memory:");
  try{
-  db.exec(`CREATE TABLE accounting_documents(id,main_company_slug,record_scope,provider_type,duplicate_of_id,raw_metadata,uuid,document_no,party_company_id,party_tax_no,xml_file_asset_id,pdf_file_asset_id);
+  db.exec(`CREATE TABLE accounting_documents(id,main_company_slug,record_scope,provider_type,duplicate_of_id,raw_metadata,uuid,document_no,party_company_id,party_tax_no,xml_file_asset_id,pdf_file_asset_id,source_type,issue_date,direction,document_type);
   CREATE TABLE accounting_document_lines(id,document_id,main_company_slug,unit_code,quantity,line_no,updated_at,raw_metadata);
   CREATE TABLE model_records(id,main_company_slug,company_id,customer_id,status,deleted_at);
   CREATE TABLE accounting_document_model_links(main_company_slug,document_id,document_line_id,model_id);
   INSERT INTO model_records VALUES('model','tenant','company',NULL,'ACTIVE',NULL);
   INSERT INTO accounting_document_model_links VALUES('tenant','doc','line','model');
-  CREATE TABLE file_hub_assets(id,main_company_slug,extension,status,sha256,updated_at);
-  CREATE TABLE file_hub_relations(file_asset_id,main_company_slug,entity_type,entity_id,relation_type);
+  CREATE TABLE file_hub_assets(id,main_company_slug,extension,status,sha256,updated_at,source_type,file_name,logical_key,size_bytes);
+  CREATE TABLE file_hub_relations(file_asset_id,main_company_slug,entity_type,entity_id,relation_type,id);
+  CREATE TABLE file_hub_locations(id,main_company_slug,file_asset_id,storage_connection_id,provider_file_id,provider_modified_at,updated_at,is_available,location_role,relative_path);
+  CREATE TABLE file_hub_connections(id,main_company_slug,is_active,provider_type);
+  CREATE TABLE file_hub_cloud_connection_accounts(main_company_slug,connection_id,oauth_account_id);
   CREATE TABLE json_store(id PRIMARY KEY,scope,main_company_slug,data);
-  INSERT INTO accounting_documents VALUES('doc','tenant','OFFICIAL','ISNET',NULL,'{}','b1393d96-2bd1-49fc-a61b-64e3b2a1b2f0','QAF2026000000001','company','1234567890','xml','pdf');
+  INSERT INTO accounting_documents VALUES('doc','tenant','OFFICIAL','ISNET',NULL,'{}','b1393d96-2bd1-49fc-a61b-64e3b2a1b2f0','QAF2026000000001','company','1234567890','xml','pdf','ISNET_DIRECT','2026-11-16','OUTGOING','GIDEN_FATURA');
   INSERT INTO accounting_document_lines VALUES('line','doc','tenant','NIU',120,1,'v1','{}'),('other','doc','tenant','NIU',121,2,'v1','{}');
-  INSERT INTO file_hub_relations VALUES('xml','tenant','DOCUMENT','doc','XML'),('pdf','tenant','DOCUMENT','doc','PDF');`);
+  INSERT INTO file_hub_relations VALUES('xml','tenant','DOCUMENT','doc','XML','xrel'),('pdf','tenant','DOCUMENT','doc','PDF','prel');`);
   const hX="a".repeat(64),hP="b".repeat(64),key=productionUnitId("tenant","doc","line");
-  db.prepare("INSERT INTO file_hub_assets VALUES('xml','tenant','XML','AVAILABLE',?,'src1'),('pdf','tenant','PDF','AVAILABLE',?,'src2')").run(hX,hP);
+  db.prepare("INSERT INTO file_hub_assets VALUES('xml','tenant','XML','AVAILABLE',?,'src1',NULL,NULL,NULL,NULL),('pdf','tenant','PDF','AVAILABLE',?,'src2',NULL,NULL,NULL,NULL)").run(hX,hP);
   const get=()=>db.prepare(`SELECT ${verifiedProductionUnitSql()} unit, l.unit_code raw FROM accounting_document_lines l JOIN accounting_documents d ON d.id=l.document_id AND d.main_company_slug=l.main_company_slug ORDER BY l.line_no`).all().map(x=>[x.unit,x.raw]);
   const base={version:1,unit:"ADET",sourceUnit:"NIU",documentId:"doc",lineId:"line",documentNo:"QAF2026000000001",ettn:"b1393d96-2bd1-49fc-a61b-64e3b2a1b2f0",qty:120,lineNo:1,lineVersion:"v1",companyId:"company",partyTax:"1234567890",modelId:"model",xmlId:"xml",pdfId:"pdf",xmlSha:hX,pdfSha:hP,xmlUpdatedAt:"src1",pdfUpdatedAt:"src2"};
   const put=(proof:typeof base,tenant="tenant")=>db.prepare("INSERT INTO json_store VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,main_company_slug=excluded.main_company_slug").run(key,PRODUCTION_UNIT_SCOPE,tenant,JSON.stringify(proof));
@@ -33,6 +36,20 @@ test("one verified manufacturing unit: same original PDF and XML, line version, 
   db.exec("UPDATE accounting_document_model_links SET model_id='model'");
   db.exec("UPDATE file_hub_assets SET updated_at='changed' WHERE id='pdf'");assert.deepEqual(get(),none);
   db.exec("UPDATE file_hub_assets SET updated_at='src2' WHERE id='pdf'; UPDATE accounting_documents SET raw_metadata=json_object('officePdfReviewCode','PDF_CONFLICT')");assert.deepEqual(get(),none);
+  db.exec(`UPDATE accounting_documents SET raw_metadata='{}',provider_type='MANUAL',source_type='FILE_HUB_XML';
+  INSERT INTO file_hub_connections VALUES('drive','tenant',1,'GOOGLE_DRIVE');
+  INSERT INTO file_hub_cloud_connection_accounts VALUES('tenant','drive','account');
+  UPDATE file_hub_assets SET sha256=NULL,source_type='CLOUD_API',file_name='QAF2026000000001.'||lower(extension),logical_key='GOOGLE_DRIVE:drive:f-'||id,size_bytes=100;
+  INSERT INTO file_hub_locations VALUES('lx','tenant','xml','drive','f-xml','2026-11-16T10:00:00Z','lv',1,'PRIMARY','p/xml'),('lp','tenant','pdf','drive','f-pdf','2026-11-16T10:00:00Z','lv',1,'PRIMARY','p/pdf');`);
+  const pin=(k:string,l:string,r:string,version:string)=>({assetId:k,fileName:"QAF2026000000001."+k,logicalKey:"GOOGLE_DRIVE:drive:f-"+k,size:100,assetVersion:version,locationId:l,locationVersion:"lv",providerId:"f-"+k,modifiedAt:"2026-11-16T10:00:00Z",connectionId:"drive",path:"p/"+k,accountId:"account",relationId:r,revision:"stable-revision"});
+  const v2={...base,version:2,issueDate:"2026-11-16",direction:"OUTGOING",kind:"GIDEN_FATURA",xmlPin:pin("xml","lx","xrel","src1"),pdfPin:pin("pdf","lp","prel","src2")};
+  put(v2); assert.deepEqual(get(),[["ADET","NIU"],[null,"NIU"]]);
+  db.exec("UPDATE file_hub_locations SET provider_modified_at='changed' WHERE id='lp'");assert.deepEqual(get(),none);
+  db.exec("UPDATE file_hub_locations SET provider_modified_at='2026-11-16T10:00:00Z' WHERE id='lp'");
+  db.exec("INSERT INTO file_hub_locations VALUES('dup','tenant','pdf','drive','f-pdf','2026-11-16T10:00:00Z','lv',0,'PRIMARY','p/pdf')");assert.deepEqual(get(),none);
+  db.exec("DELETE FROM file_hub_locations WHERE id='dup'");
+  put({...v2,pdfPin:{...v2.pdfPin,revision:""}});assert.deepEqual(get(),none);
+  put(v2);db.exec("UPDATE file_hub_cloud_connection_accounts SET oauth_account_id='recent'");assert.deepEqual(get(),none);
   db.exec("UPDATE accounting_documents SET raw_metadata='{}'; UPDATE accounting_document_lines SET quantity=121 WHERE id='line'");assert.deepEqual(get(),none);
  }finally{db.close()}
 });

@@ -13,10 +13,14 @@ import {productionUnitId} from "./production-unit-evidence-core.ts";
 test("production evidence HTTP: original hashes and quantity, explicit approval, no source writes and no cross-tenant/replay",async()=>{
  const tmp=mkdtempSync(join(root,".office-intake-qa-")),out=join(tmp,"unit-evidence.mjs"), f=fixture();
  const oldFetch=globalThis.fetch;globalThis.fetch=async()=>{throw Error("NETWORK_DENIED")};
+ const g=globalThis as typeof globalThis & {qaPinnedLegacy?:(c:any,scope:string,connection:string,pin:any)=>Promise<any>};
  try{
   const ts=await build({
     entryPoints:[join(root,"src/e-belge-center-cloud.ts")],outfile:out,bundle:true,platform:"node",format:"esm",packages:"external",logLevel:"silent",
     plugins:[{name:"qa-pinned-actor",setup(b){
+     b.onResolve({filter:/^\.\/file-hub-cloud-oauth$/},args=>args.importer.endsWith("production-unit-evidence-route.ts")?{path:"legacy-pins",namespace:"qa-unit"}:undefined);
+     b.onLoad({filter:/^legacy-pins$/,namespace:"qa-unit"},()=>({resolveDir:join(root,"src"),contents:
+      "export {readFileHubAssetForMail} from './file-hub-cloud-oauth.ts'; export async function readPinnedDriveOriginal(...args){return globalThis.qaPinnedLegacy(...args)}"}));
      b.onResolve({filter:/^\.\/auth-cloud$/},args=>args.importer.endsWith("production-unit-evidence-route.ts")?{path:"auth",namespace:"qa-unit"}:undefined);
      b.onResolve({filter:/^\.\/e-belge-draft-routes$/},args=>args.importer.endsWith("production-unit-evidence-route.ts")?{path:"policy",namespace:"qa-unit"}:undefined);
      b.onLoad({filter:/^auth$/,namespace:"qa-unit"},()=>({contents:'export async function getAuthenticatedUser(c){return c.req.header("X-QA-Actor")?{id:c.req.header("X-QA-Actor"),role:"ADMIN"}:null;}'}));
@@ -26,6 +30,7 @@ test("production evidence HTTP: original hashes and quantity, explicit approval,
   assert.ok(ts);
   const {registerEBelgeCenterRoutes}=await import(pathToFileURL(out).href);
   const app=new Hono();registerEBelgeCenterRoutes(app as any);
+  f.sql.exec("CREATE TABLE file_hub_cloud_connection_accounts(connection_id,main_company_slug,oauth_account_id);");
   f.sql.prepare("UPDATE main_companies SET tax_number=? WHERE slug=?").run("2345678901",tenant);
   f.sql.prepare("INSERT INTO companies(id,main_company_slug,name,tax_no,is_active,company_type) VALUES(?,?,?,?,1,'CUSTOMER')").run("party",tenant,"QA Buyer","1234567890");
 
@@ -118,5 +123,39 @@ test("production evidence HTTP: original hashes and quantity, explicit approval,
   assert.deepEqual(after,line);assert.equal(after.unit_code,"NIU");assert.equal(f.count("accounting_ledger_entries"),0);assert.equal(f.count("stock_movements"),0);
   f.sql.prepare("UPDATE file_hub_assets SET updated_at='revision-change' WHERE id=?").run(pdfRow.id);
   const changed=await go("GET");assert.equal(changed.code,200);assert.equal(changed.data.data.verified,false);
- }finally{globalThis.fetch=oldFetch;f.sql.close();rmSync(tmp,{recursive:true,force:true})}
+  // Legacy FILE_HUB_XML pair: no stored SHA, exact primary and an external revision recheck.
+  f.sql.exec("DELETE FROM json_store WHERE scope='PRODUCTION_UNIT_EVIDENCE_V1'");
+  f.sql.prepare("UPDATE accounting_documents SET provider_type='MANUAL',source_type='FILE_HUB_XML' WHERE id=?").run(doc2);
+  f.sql.prepare("INSERT INTO file_hub_connections(id,main_company_slug,provider_type,name,created_at,updated_at) VALUES(?,?,'GOOGLE_DRIVE','QA Drive',?,?)").run("legacy-drive",tenant,date,date);
+  f.sql.prepare("INSERT INTO file_hub_cloud_connection_accounts VALUES(?,?,?)").run("legacy-drive",tenant,"account-qa");
+  const legacyBytes=new Map<string,ArrayBuffer>(), revisions=new Map<string,string>();
+  for(const [assetId,data] of [["xml2",xml2],["pdf2",f.objects.get("qa/pdf2")!]] as const){
+   legacyBytes.set(assetId,data);revisions.set(assetId,"revision-1");
+   f.sql.prepare("UPDATE file_hub_assets SET source_type='CLOUD_API',logical_key=?,sha256=NULL WHERE id=?").run("GOOGLE_DRIVE:legacy-drive:"+assetId,assetId);
+   f.sql.prepare("INSERT INTO file_hub_locations(id,main_company_slug,file_asset_id,storage_connection_id,provider_file_id,relative_path,provider_modified_at,last_seen_at,created_at,updated_at) VALUES(?,?,?,'legacy-drive',?,?,?,?,?,?)").run("loc-"+assetId,tenant,assetId,assetId,"QA/"+assetId,date,date,date,date);
+  }
+  let beforeSave:(()=>void)|undefined;
+  g.qaPinnedLegacy=async(_ctx,scope,connection,pin)=>{
+   assert.equal(scope,tenant);assert.equal(connection,"legacy-drive");
+   const bytes=legacyBytes.get(pin.providerId);
+   if(!bytes||createHash("sha256").update(new Uint8Array(bytes)).digest("hex")!==pin.sha)throw Error("WRONG_PROVIDER_HASH");
+   beforeSave?.();
+   return{bytes,revision:revisions.get(pin.providerId)};
+  };
+  const p2=await preview2();assert.equal(p2.code,200,JSON.stringify(p2));
+  const c2=()=>commit(request([p2.data.data.token]));
+  revisions.set("pdf2","revision-2");
+  assert.equal((await c2()).code,409);assert.equal(count(),0);
+  revisions.set("pdf2","revision-1");
+  beforeSave=()=>{f.sql.prepare("UPDATE file_hub_locations SET updated_at='loc-race' WHERE id='loc-pdf2'").run();};
+  assert.equal((await c2()).code,409);assert.equal(count(),0);
+  beforeSave=undefined;
+  f.sql.prepare("UPDATE file_hub_locations SET updated_at=? WHERE id='loc-pdf2'").run(date);
+  const finalized=await c2();assert.equal(finalized.code,200,JSON.stringify(finalized));assert.equal(count(),1);
+  const saved=f.sql.prepare("SELECT data FROM json_store WHERE scope='PRODUCTION_UNIT_EVIDENCE_V1'").get()!;
+  const r=JSON.parse(String(saved.data));assert.equal(r.version,2);assert.equal(r.pdfPin.revision,"revision-1");
+  assert.equal(f.sql.prepare("SELECT sha256 FROM file_hub_assets WHERE id='pdf2'").get()!.sha256,null);
+  assert.equal(f.sql.prepare("SELECT unit_code FROM accounting_document_lines WHERE id=?").get(line2)!.unit_code,"NIU");
+  assert.equal(f.count("accounting_ledger_entries"),0);assert.equal(f.count("stock_movements"),0);
+ }finally{delete g.qaPinnedLegacy;globalThis.fetch=oldFetch;f.sql.close();rmSync(tmp,{recursive:true,force:true})}
 });

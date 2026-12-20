@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
 import fs from "node:fs";
+import {recoveredOfficialModelLineGuard} from "./e-belge-recovered-line-identity.ts";
 const code=fs.readFileSync(new URL("./e-belge-invoice-line-model.ts",import.meta.url),"utf8");
 const scope=code.match(/export const modelLinkDocumentScope="([^"]+)"/)?.[1];
 test("verified customer dispatches can link models; suppliers and cancelled, invalid or duplicate docs cannot",()=>{
@@ -27,19 +28,20 @@ test("verified customer dispatches can link models; suppliers and cancelled, inv
 
 test("guarded insert maps only a verified customer dispatch line, never rewrites evidence",()=>{
  const insertLine=code.split("\n").find(l=>l.includes('prepare("INSERT INTO accounting_document_model_links'));
- const parsed=insertLine?.match(/prepare\("([^"]+)"\+modelLinkDocumentScope\+"([^"]+)"\+activeStatus\+"([^"]+)"\)/);
+ const parsed=insertLine?.match(/prepare\("([^"]+)"\+modelLinkDocumentScope\+"([^"]+)"\+recoveredOfficialModelLineGuard\+"([^"]+)"\+activeStatus\+"([^"]+)"\)/);
  assert.ok(parsed&&scope);
  const active=code.match(/const activeStatus="([^"]+)"/)?.[1];assert.ok(active);
- const sql=parsed[1]+scope+parsed[2]+active+parsed[3];
+ const sql=parsed[1]+scope+parsed[2]+recoveredOfficialModelLineGuard+parsed[3]+active+parsed[4];
  const db=new DatabaseSync(":memory:");
  db.exec(`
  CREATE TABLE accounting_documents(id,main_company_slug,party_company_id,direction,document_type,record_scope,deleted_at,status,xml_file_asset_id,raw_metadata,duplicate_of_id,party_tax_no);
- CREATE TABLE accounting_document_lines(id,main_company_slug,document_id,updated_at,raw_metadata,quantity,unit_code,description);
+ CREATE TABLE accounting_document_lines(id,main_company_slug,document_id,updated_at,raw_metadata,quantity,unit_code,description,line_no);
+ CREATE TABLE json_store(id,main_company_slug,scope,file_name,data);
  CREATE TABLE model_records(id,main_company_slug,company_id,customer_id,deleted_at,status);
  CREATE TABLE companies(id,main_company_slug,deleted_at,is_active,company_type,type,tax_no);
  CREATE TABLE accounting_document_model_links(id,main_company_slug,document_id,document_line_id,model_id,created_at,UNIQUE(main_company_slug,document_id,document_line_id,model_id));
  INSERT INTO accounting_documents VALUES('dispatch','hakan','taha','INCOMING','GELEN_IRSALIYE','OFFICIAL',NULL,'REVIEW_REQUIRED','xml','{"ublVerified":true}',NULL,'taha-tax');
- INSERT INTO accounting_document_lines VALUES('line','hakan','dispatch','v1','{}',10356,'C62','L-BUNELLA-M-TR 1010099094');
+ INSERT INTO accounting_document_lines VALUES('line','hakan','dispatch','v1','{}',10356,'C62','L-BUNELLA-M-TR 1010099094',1);
  INSERT INTO companies VALUES('taha','hakan',NULL,1,'CUSTOMER','CUSTOMER','taha-tax');
  INSERT INTO model_records VALUES('bunella','hakan','taha','taha',NULL,'ACTIVE'),('competing','hakan','taha','taha',NULL,'ACTIVE'),('ozan-model','hakan','ozan','ozan',NULL,'ACTIVE');
  `);

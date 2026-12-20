@@ -1,3 +1,4 @@
+import {recoveredOfficialLineId} from "./e-belge-recovered-line-identity.ts";
 import {parseCanonicalEBelgeUbl} from "./e-belge-ubl.ts";
 import {parseSoapXml} from "./isnet-soap-read.ts";
 import {verifiedXmlPartyRecoveryDecision} from "./e-belge-xml-party-recovery.ts";
@@ -56,7 +57,7 @@ export async function planOfficialOutgoingZeroLineRepair(doc:Row, receipt:Receip
       Number(qty[0].text)!==line.quantity||!line.unitCode||qty[0].attrs.unitCode!==line.unitCode||
       !["unitPrice","discountTotal","taxRate","taxAmount","lineTotal"].every(k=>Number.isFinite(line[k])&&line[k]>=0))
     stop("SOURCE_LINE_IDENTITY_CONFLICT");
-   return {id:"xml-repair:"+id+":"+lineId,lineNo:n+1,description:line.description,quantity:line.quantity,unitCode:line.unitCode,
+   return {id:recoveredOfficialLineId(id,lineId),lineNo:n+1,description:line.description,quantity:line.quantity,unitCode:line.unitCode,
      productCode:text(line.productCode)||null,supplierProductCode:text(line.supplierProductCode)||null,
      unitPrice:line.unitPrice,discountTotal:line.discountTotal,taxRate:line.taxRate,taxAmount:line.taxAmount,lineTotal:line.lineTotal,
      raw:JSON.stringify({itemName:text(line.itemName),itemDescription:text(line.itemDescription),lineNote:text(line.lineNote),

@@ -4,7 +4,7 @@ import { isHistoricalProduction, matchesProductionPool, PRODUCTION_POOL_CONTRACT
 import { productionIdentity, writeProductionEntryAtomic } from "./production-idempotency";
 import { model360Kind, model360Unit } from "./model-360-document-lines-core";
 import {productionOnlyUnit,verifiedProductionUnitSql} from "./production-unit-evidence-core";
-import { productionDocumentLineDecision, productionDocumentReadMode, isProductionFoodServiceExpenseLine, summarizeProductionDocumentReview } from "./production-document-line-policy";
+import { productionDocumentLineDecision, productionDocumentReadMode, isProductionFoodServiceExpenseLine, isProductionBoyahaneIntakeReview, summarizeProductionDocumentReview } from "./production-document-line-policy";
 import {validateSerialInput} from "./production-serial-input";
 import { productionBillingDisplay } from "./production-billing-display";
 import { buildIncomingDispatchBilling } from "./accounting-dispatch-control-canonical";
@@ -845,6 +845,8 @@ async function loadDocuments(c: Context<AppEnv>, slug: string, companyById: Map<
     const mapped={
       id:text(line.id),modelId,modelName:"",quantity:line.quantity,unit:text(line.unit_code),productionUnit:line.verified_production_unit,
       rawName:text(line.description),orderNo:text(raw.orderNo),dispatchNo:text(raw.dispatchNo),
+      routingType:raw.routingType,chemical:raw.chemical,lotRequired:raw.lotRequired,lotPolicy:raw.lotPolicy,
+      lineNo:Number(line.line_no),purchaseProductMatched:Boolean(text(line.product_id)),sourceLotPresent:Boolean(text(raw.dispatchLotNo||raw.lotNo)||(Array.isArray(raw.lotAllocations)&&raw.lotAllocations.some((allocation:Row)=>Boolean(text(allocation?.lotNo))))),
       conflict,source:"CANONICAL",
     };
     const list=byDoc.get(text(line.document_id))||[];list.push(mapped);byDoc.set(text(line.document_id),list);
@@ -855,7 +857,7 @@ async function loadDocuments(c: Context<AppEnv>, slug: string, companyById: Map<
       kind:model360Kind(row.document_type,row.direction),direction:text(row.direction),
       companyId:text(row.party_company_id),companyName:text(companyById.get(text(row.party_company_id))?.name||row.party_name),
       status:text(row.status),sourceType:text(row.source_type),documentType:text(row.document_type),
-      recordScope:text(row.record_scope),duplicateOfId:text(row.duplicate_of_id),raw,source:"CANONICAL",lines:byDoc.get(text(row.id))||[]};
+      recordScope:text(row.record_scope),duplicateOfId:text(row.duplicate_of_id),partyTaxNo:text(row.party_tax_no),raw,source:"CANONICAL",lines:byDoc.get(text(row.id))||[]};
   });
   const key=(row:Row)=>{const kind=row.kind==="DISPATCH"?(row.direction==="OUTGOING"?"SHIPPED":"RECEIVED"):row.kind==="CUSTOMER_INVOICE"?"INVOICED":row.kind;
     return row.documentNo&&row.companyId&&row.date?[kind,normalized(row.documentNo),row.companyId,row.date].join("|"):"";};
@@ -967,10 +969,19 @@ export async function buildCenter(
         quantity:line.quantity,unit:model360Unit(productionOnlyUnit(line.unit,line.productionUnit)),conflict:line.conflict,
       });
       if(!decision.ok || !model || model.isVirtual){
-        const reason=decision.ok?"MODEL_UNVERIFIED":decision.reason;
+        const sourceReason=decision.ok?"MODEL_UNVERIFIED":decision.reason;
+        const boyahane=isProductionBoyahaneIntakeReview({
+          ...document,lineId:line.id,modelId:line.modelId,conflict:line.conflict,companyId:document.companyId,
+          ublVerified:document.raw.ublVerified,invoiceType:document.raw.invoiceTypeCode||document.raw.invoiceType,
+          supplierRole:supplier?.company_type||supplier?.type,supplierTaxNo:supplier?.tax_no,routingType:line.routingType,chemical:line.chemical,
+          lotRequired:line.lotRequired,lotPolicy:line.lotPolicy,reviewReason:sourceReason,
+        });
+        const reason=boyahane?"BOYAHANE_INTAKE_REVIEW":sourceReason;
         if(reason==="MODEL_LINK_CONFLICT"||reason==="COMPANY_CONFLICT")ambiguousMatchCount+=1;
         else unmatchedSourceCount+=1;
-        documentReview.push({documentId:document.id,documentNo:document.documentNo,lineId:line.id,reason,unit:text(line.unit).slice(0,12),label:text(line.rawName).slice(0,120)});
+        documentReview.push({documentId:document.id,documentNo:document.documentNo,lineId:line.id,reason,unit:text(line.unit).slice(0,12),label:text(line.rawName).slice(0,120),
+          ...(boyahane?{lineNo:line.lineNo,productMatched:line.purchaseProductMatched,sourceLotPresent:line.sourceLotPresent}:{}),
+        });
         continue;
       }
       const mapped={documentId:document.id,lineId:line.id,documentNo:document.documentNo,

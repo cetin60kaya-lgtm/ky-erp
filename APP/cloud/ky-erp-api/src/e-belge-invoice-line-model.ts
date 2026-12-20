@@ -1,4 +1,5 @@
 import type {Context,Hono} from "hono";
+import {validDocumentModelLineId,recoveredOfficialModelLineGuard} from "./e-belge-recovered-line-identity.ts";
 import {getAuthenticatedUser} from "./auth-cloud";
 import {operatorAccess} from "./e-belge-draft-routes";
 import {registerProductionModelLinkRoutes} from "./e-belge-production-model-link-routes";
@@ -27,7 +28,7 @@ function explicitModel(raw:unknown){try{
  return [...new Set([value(j?.modelId),value(j?.model_id),value(j?.modelRecordId)].filter(Boolean))];
 }catch{return []}}
 async function source(c:Context<Env>,tenant:string,id:string,lineId:string){
- return c.env.DB.prepare("SELECT d.main_company_slug,d.party_company_id,d.party_name,d.document_no,l.description,l.product_code,l.supplier_product_code,l.raw_metadata,l.updated_at FROM accounting_document_lines l JOIN accounting_documents d ON d.main_company_slug=l.main_company_slug AND d.id=l.document_id JOIN companies co ON co.id=d.party_company_id AND co.main_company_slug=d.main_company_slug AND co.deleted_at IS NULL AND COALESCE(co.is_active,1)=1 WHERE d.main_company_slug=? AND d.id=? AND l.id=? AND "+modelLinkDocumentScope+" LIMIT 1").bind(tenant,id,lineId).first<Row>();
+ return c.env.DB.prepare("SELECT d.main_company_slug,d.party_company_id,d.party_name,d.document_no,l.description,l.product_code,l.supplier_product_code,l.raw_metadata,l.updated_at FROM accounting_document_lines l JOIN accounting_documents d ON d.main_company_slug=l.main_company_slug AND d.id=l.document_id JOIN companies co ON co.id=d.party_company_id AND co.main_company_slug=d.main_company_slug AND co.deleted_at IS NULL AND COALESCE(co.is_active,1)=1 WHERE d.main_company_slug=? AND d.id=? AND l.id=? AND "+modelLinkDocumentScope+" AND "+recoveredOfficialModelLineGuard+" LIMIT 1").bind(tenant,id,lineId).first<Row>();
 }
 async function readLinks(c:Context<Env>,tenant:string,id:string,lineId:string,raw:unknown){
  const rows=await c.env.DB.prepare("SELECT DISTINCT model_id FROM accounting_document_model_links WHERE main_company_slug=? AND document_id=? AND document_line_id=? LIMIT 4").bind(tenant,id,lineId).all<Row>();
@@ -54,7 +55,7 @@ export function registerInvoiceLineModelRoutes(app:Hono<Env>){
   const [gate,actor]=await Promise.all([operatorAccess(c,"GET"),getAuthenticatedUser(c)]);
   if(!gate||!invoiceModelDesenPermission(actor,"view"))return c.json(err("MODEL_LINK_FORBIDDEN","Muhasebe ve Desen görüntüleme yetkisi gerekli."),403);
   const id=c.req.param("id"),lineId=c.req.param("lineId"),q=value(c.req.query("q")).slice(0,160);
-  if(!validId(id)||!validId(lineId))return c.json(err("BAD_LINE","Belge veya kalem kimliği geçersiz."),400);
+  if(!validDocumentModelLineId(id,lineId))return c.json(err("BAD_LINE","Belge veya kalem kimliği geçersiz."),400);
   const line=await source(c,gate.tenant,id,lineId);
   if(!line)return c.json(err("MODEL_SOURCE_UNVERIFIED","Yalnız doğrulanmış müşteri irsaliyesi veya giden fatura kalemi eşlenebilir."),409);
   const [rows,linked]=await Promise.all([c.env.DB.prepare("SELECT m.id,m.model_name,m.model_code,m.image_url FROM model_records m WHERE m.main_company_slug=? AND COALESCE(NULLIF(m.company_id,''),m.customer_id)=? AND m.deleted_at IS NULL AND "+activeStatus+" ORDER BY m.model_name,m.id LIMIT 1201").bind(gate.tenant,line.party_company_id).all<Row>(),readLinks(c,gate.tenant,id,lineId,line.raw_metadata)]);
@@ -67,14 +68,14 @@ export function registerInvoiceLineModelRoutes(app:Hono<Env>){
   const [gate,actor]=await Promise.all([operatorAccess(c,"PUT",body),getAuthenticatedUser(c)]);
   if(!gate||!invoiceModelDesenPermission(actor,"view"))return c.json(err("MODEL_LINK_FORBIDDEN","Muhasebe düzenleme ve Desen görüntüleme yetkisi gerekli."),403);
   const id=c.req.param("id"),lineId=c.req.param("lineId"),modelId=value(body.modelId),version=value(body.lineVersion);
-  if(!validId(id)||!validId(lineId))return c.json(err("BAD_LINE","Belge veya kalem kimliği geçersiz."),400);
+  if(!validDocumentModelLineId(id,lineId))return c.json(err("BAD_LINE","Belge veya kalem kimliği geçersiz."),400);
   const line=await source(c,gate.tenant,id,lineId);
   if(!line||value(line.updated_at)!==version)return c.json(err("MODEL_SOURCE_CHANGED","Belge ya da satır değişti; kalemi yeniden açın."),409);
   const existing=await readLinks(c,gate.tenant,id,lineId,line.raw_metadata);
   if(existing.length&&!(existing.length===1&&existing[0]===modelId))return c.json(err("MODEL_LINK_CONFLICT","Kalemde farklı model bağı var; üzerine yazılmadı."),409);
   const model=await c.env.DB.prepare("SELECT m.id,m.model_name FROM model_records m WHERE m.main_company_slug=? AND m.id=? AND COALESCE(NULLIF(m.company_id,''),m.customer_id)=? AND m.deleted_at IS NULL AND "+activeStatus+" LIMIT 1").bind(gate.tenant,modelId,line.party_company_id).first<Row>();
   if(!model)return c.json(err("MODEL_FIRM_MISMATCH","Yalnız belgenin müşteri carisine ait aktif Desen kartı bağlanabilir."),409);
-  if(!existing.length)await c.env.DB.prepare("INSERT INTO accounting_document_model_links(id,main_company_slug,document_id,document_line_id,model_id,created_at) SELECT ?,d.main_company_slug,d.id,l.id,m.id,? FROM accounting_document_lines l JOIN accounting_documents d ON d.id=l.document_id AND d.main_company_slug=l.main_company_slug JOIN model_records m ON m.id=? AND m.main_company_slug=d.main_company_slug AND COALESCE(NULLIF(m.company_id,''),m.customer_id)=d.party_company_id AND m.deleted_at IS NULL JOIN companies co ON co.id=d.party_company_id AND co.main_company_slug=d.main_company_slug AND co.deleted_at IS NULL AND COALESCE(co.is_active,1)=1 WHERE d.main_company_slug=? AND d.id=? AND l.id=? AND l.updated_at=? AND "+modelLinkDocumentScope+" AND "+activeStatus+" AND NOT EXISTS(SELECT 1 FROM accounting_document_model_links x WHERE x.main_company_slug=d.main_company_slug AND x.document_id=d.id AND x.document_line_id=l.id) AND NOT EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(l.raw_metadata) THEN l.raw_metadata ELSE '{}' END) j WHERE j.key IN ('modelId','model_id','modelRecordId') AND length(trim(COALESCE(j.value,'')))>0)").bind(crypto.randomUUID(),new Date().toISOString(),modelId,gate.tenant,id,lineId,version).run();
+  if(!existing.length)await c.env.DB.prepare("INSERT INTO accounting_document_model_links(id,main_company_slug,document_id,document_line_id,model_id,created_at) SELECT ?,d.main_company_slug,d.id,l.id,m.id,? FROM accounting_document_lines l JOIN accounting_documents d ON d.id=l.document_id AND d.main_company_slug=l.main_company_slug JOIN model_records m ON m.id=? AND m.main_company_slug=d.main_company_slug AND COALESCE(NULLIF(m.company_id,''),m.customer_id)=d.party_company_id AND m.deleted_at IS NULL JOIN companies co ON co.id=d.party_company_id AND co.main_company_slug=d.main_company_slug AND co.deleted_at IS NULL AND COALESCE(co.is_active,1)=1 WHERE d.main_company_slug=? AND d.id=? AND l.id=? AND l.updated_at=? AND "+modelLinkDocumentScope+" AND "+recoveredOfficialModelLineGuard+" AND "+activeStatus+" AND NOT EXISTS(SELECT 1 FROM accounting_document_model_links x WHERE x.main_company_slug=d.main_company_slug AND x.document_id=d.id AND x.document_line_id=l.id) AND NOT EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(l.raw_metadata) THEN l.raw_metadata ELSE '{}' END) j WHERE j.key IN ('modelId','model_id','modelRecordId') AND length(trim(COALESCE(j.value,'')))>0)").bind(crypto.randomUUID(),new Date().toISOString(),modelId,gate.tenant,id,lineId,version).run();
   const after=await source(c,gate.tenant,id,lineId);
   const verified=after&&value(after.updated_at)===version?await readLinks(c,gate.tenant,id,lineId,after.raw_metadata):[];
   if(verified.length!==1||verified[0]!==modelId)return c.json(err("MODEL_LINK_NOT_VERIFIED","Bağ doğrulanamadı; satırı yeniden açın."),409);

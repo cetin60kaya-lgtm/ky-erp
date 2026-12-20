@@ -42,7 +42,7 @@ test("exact archived source repair refuses foreign tenants, wrong sources and ra
   let steps=0,race=false,inject=false;
   const put=(sql:string,...args:any[])=>sq.prepare(sql).run(...args);
   const all=(sql:string,...args:any[])=>sq.prepare(sql).all(...args);
-  const prepare=(sql:string)=>({bind:(...args:any[])=>({sql,args,first:async()=>sq.prepare(sql).get(...args)||null,all:async()=>({results:all(sql,...args)})})});
+  const prepare=(sql:string)=>({bind:(...args:any[])=>{assert.ok(args.length<=100,"D1 binding budget");return {sql,args,first:async()=>sq.prepare(sql).get(...args)||null,all:async()=>({results:all(sql,...args)})}}});
   const env={testRead:async(t:string,c:string,pin:any)=>{steps++;assert.equal(t,tenant);assert.equal(c,"drive");if(inject)throw Error("PINNED_DRIVE_REVISION_MISMATCH");return {bytes:encode(pin.extension==="XML"?textXml:"%PDF-1.4\n%%EOF\n"),revision:"qa-only"};},DB:{prepare,async batch(rows:any[]){
    if(race)put("UPDATE file_hub_locations SET updated_at='changed' WHERE id='PDF'");
    sq.exec("BEGIN");try{const r=rows.map(({sql,args})=>sql.startsWith("SELECT")?{results:all(sql,...args)}:{meta:put(sql,...args)});sq.exec("COMMIT");return r}
@@ -88,18 +88,28 @@ test("the existing recovery route requires signed same-tenant manager, operator 
 test("fresh Google source copies verify exact bytes and same provider revision before and after",async()=>{
  const r=await build({entryPoints:[resolve("src/file-hub-cloud-oauth.ts")],bundle:true,platform:"node",format:"esm",write:false});
  const mod=await import("data:text/javascript;base64,"+Buffer.from(r.outputFiles[0]!.contents).toString("base64"));
- const b="%PDF-1.4\n%%EOF\n",pin={providerId:"qa-fixed",fileName:"qa.pdf",mime:"application/pdf",modifiedAt:"2026-11-21T17:52:08.940Z",size:b.length,sha:createHash("sha256").update(b).digest("hex")};
+ const b="%PDF-1.4\nOriginal test PDF content\n%%EOF\n",pin={providerId:"qa-fixed",fileName:"qa.pdf",mime:"application/pdf",modifiedAt:"2026-11-21T17:52:08.940Z",size:b.length,sha:createHash("sha256").update(b).digest("hex")};
  let step=0,attempt="good";const original=globalThis.fetch;
  globalThis.fetch=async (input,init)=>{
-  step++;const u=new URL(String(input));assert.equal(u.origin,"https://www.googleapis.com");
-  assert.equal(u.pathname,"/drive/v3/files/qa-fixed");
-  assert.equal(new Headers(init?.headers).get("Authorization"),"Bearer qa-transport");
-  if(u.searchParams.get("alt")==="media")return new Response(attempt==="bad-bytes"?b.replace("%%EOF","xxxxx"):b);
-  return Response.json({id:pin.providerId,name:pin.fileName,mimeType:pin.mime,modifiedTime:pin.modifiedAt,size:String(pin.size),sha256Checksum:pin.sha,headRevisionId:attempt==="race"&&step===3?"new":"rev",trashed:false});
+  step++;const u=new URL(String(input));
+  assert.equal(init?.redirect,"manual","Workers must never use redirect:error or unbounded follow");
+  const auth=new Headers(init?.headers).get("Authorization");
+  if(u.origin==="https://drive.usercontent.google.com"){
+   assert.equal(auth,null,"No OAuth bearer on a cross-origin media URL");
+   return new Response(attempt==="bad-bytes"?b.replace("%%EOF","xxxxx"):b);
+  }
+  assert.equal(u.origin,"https://www.googleapis.com");assert.equal(u.pathname,"/drive/v3/files/qa-fixed");
+  assert.equal(auth,"Bearer qa-transport");
+  if(u.searchParams.get("alt")==="media"){
+   const location=attempt==="off-domain"?"https://not-google.example/payload":"https://drive.usercontent.google.com/qa-media";
+   return new Response(null,{status:302,headers:{Location:location}});
+  }
+  return Response.json({id:pin.providerId,name:pin.fileName,mimeType:pin.mime,modifiedTime:pin.modifiedAt,size:String(pin.size),sha256Checksum:pin.sha,headRevisionId:attempt==="race"&&step===4?"new":"rev",trashed:false});
  };
  try{
-  assert.equal((await mod.downloadPinnedDriveOriginal("qa-transport",pin)).revision,"rev");assert.equal(step,3);
+  assert.equal((await mod.downloadPinnedDriveOriginal("qa-transport",pin)).revision,"rev");assert.equal(step,4);
   attempt="race";step=0;await assert.rejects(mod.downloadPinnedDriveOriginal("qa-transport",pin),/PINNED_DRIVE_BYTES_MISMATCH/);
   attempt="bad-bytes";step=0;await assert.rejects(mod.downloadPinnedDriveOriginal("qa-transport",pin),/PINNED_DRIVE_BYTES_MISMATCH/);
+  attempt="off-domain";step=0;await assert.rejects(mod.downloadPinnedDriveOriginal("qa-transport",pin),/PDF_READBACK_REDIRECT_DENIED/);assert.equal(step,2);
  }finally{globalThis.fetch=original;}
 });

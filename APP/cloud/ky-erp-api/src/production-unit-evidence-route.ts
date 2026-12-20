@@ -3,7 +3,8 @@ import {getAuthenticatedUser} from "./auth-cloud";
 import {operatorAccess} from "./e-belge-draft-routes";
 import {modelLinkDocumentScope,invoiceModelDesenPermission} from "./e-belge-invoice-line-model";
 import {originalPresentSql} from "./e-belge-document-integrity";
-import {readFileHubAssetForMail} from "./file-hub-cloud-oauth";
+import {buildLegacyDrivePin,legacyProviderSql,legacySourceCandidateSql,legacySourceFingerprintSql,requireLegacyRevision} from "./production-unit-evidence-legacy-drive.ts";
+import {readFileHubAssetForMail,readPinnedDriveOriginal} from "./file-hub-cloud-oauth";
 import {officePairSha} from "./isnet-office-strict-pair.ts";
 import {validateOfficeArchiveXml} from "./isnet-office-archive-identity.ts";
 import {parseSoapXml} from "./isnet-soap-read.ts";
@@ -19,14 +20,14 @@ const scope=(tenant:string,doc:string,line:string,model="m.id")=>`FROM accountin
  JOIN file_hub_assets px ON px.id=d.xml_file_asset_id AND px.main_company_slug=d.main_company_slug
  JOIN file_hub_assets pp ON pp.id=d.pdf_file_asset_id AND pp.main_company_slug=d.main_company_slug
  WHERE d.main_company_slug=${tenant} AND ${doc} AND ${line} AND ${modelLinkDocumentScope}
- AND d.provider_type='ISNET' AND d.duplicate_of_id IS NULL AND d.party_tax_no=co.tax_no AND length(co.tax_no) IN (10,11)
+ AND ${legacyProviderSql("d")} AND d.duplicate_of_id IS NULL AND d.party_tax_no=co.tax_no AND length(co.tax_no) IN (10,11)
  AND l.unit_code='NIU' AND l.quantity>0 AND CAST(l.quantity AS INTEGER)=l.quantity
  AND ${productionUnitModelBindingSql('d','l',model)}
  AND ${originalPresentSql("XML")} AND ${originalPresentSql("PDF")}`;
 const cols=` d.id documentId,d.document_no documentNo,lower(trim(d.uuid)) ettn,
  COALESCE((SELECT x.model_id FROM accounting_document_model_links x WHERE x.main_company_slug=l.main_company_slug AND x.document_id=l.document_id AND x.document_line_id=l.id LIMIT 1),
  (SELECT j.value FROM json_each(CASE WHEN json_valid(l.raw_metadata) THEN l.raw_metadata ELSE '{}' END) j WHERE j.key IN ('modelId','model_id','modelRecordId') AND length(trim(COALESCE(j.value,'')))>0 LIMIT 1)) modelId,
- d.issue_date issueDate,d.direction,d.document_type kind,d.party_company_id companyId,d.party_tax_no partyTax,
+ d.issue_date issueDate,d.direction,d.document_type kind,d.provider_type providerType,d.party_company_id companyId,d.party_tax_no partyTax,
  l.id lineId,l.line_no lineNo,l.description,l.quantity qty,l.updated_at lineVersion,
  px.id xmlId,lower(px.sha256) xmlSha,px.updated_at xmlUpdatedAt,
  pp.id pdfId,lower(pp.sha256) pdfSha,pp.updated_at pdfUpdatedAt,
@@ -34,11 +35,9 @@ const cols=` d.id documentId,d.document_no documentNo,lower(trim(d.uuid)) ettn,
 async function source(c:Context<Env>,tenant:string,id:string,lineId:string){
  return c.env.DB.prepare(`SELECT ${cols} ${scope("?","d.id=?","l.id=?")} LIMIT 1`).bind(tenant,id,lineId).first<Row>();
 }
-function usable(row:Row|null):row is Row{
- return !!row&&isProofSha(row.xmlSha)&&isProofSha(row.pdfSha)&&positivePieceCount(row.qty)&&
- positivePieceCount(row.lineNo)&&Boolean(row.xmlUpdatedAt&&row.pdfUpdatedAt&&row.lineVersion&&row.ettn&&isProductionUnitId(row.modelId));
-}
-export function exactOfficialPieceLine(xml:string,kind:string,lineNo:number,qty:number,partyTax:string,direction:string){
+function sourceIdentity(row:Row|null):row is Row{ return !!row&&positivePieceCount(row.qty)&&positivePieceCount(row.lineNo)&&Boolean(row.xmlUpdatedAt&&row.pdfUpdatedAt&&row.lineVersion&&row.ettn&&isProductionUnitId(row.modelId)); }
+function usable(row:Row|null):row is Row{ return sourceIdentity(row)&&row.providerType==="ISNET"&&isProofSha(row.xmlSha)&&isProofSha(row.pdfSha); }
+export function exactOfficialPieceLine(xml:string,kind:string,lineNo:number,qty:number,partyTax:string,direction:string,requireXmlId=false){
  if(/<!DOCTYPE\b|<!ENTITY\b/i.test(xml))return false;
  try{
   const root:Row=parseSoapXml(xml),dispatch=kind.endsWith("IRSALIYE"),lineType=dispatch?"DespatchLine":"InvoiceLine",qtyType=dispatch?"DeliveredQuantity":"InvoicedQuantity";
@@ -46,6 +45,8 @@ export function exactOfficialPieceLine(xml:string,kind:string,lineNo:number,qty:
   const partyName=dispatch?(direction==="INCOMING"?"DespatchSupplierParty":"DeliveryCustomerParty"):(direction==="INCOMING"?"AccountingSupplierParty":"AccountingCustomerParty");
   const parties=root.children.filter((n:Row)=>n.uri===A&&n.local===partyName).flatMap((n:Row)=>n.children.filter((v:Row)=>v.uri===A&&v.local==="Party"));
   if(!line||parties.length!==1)return false;
+  const ids=line.children.filter((n:Row)=>n.uri===B&&n.local==="ID");
+  if(requireXmlId&&(ids.length!==1||ids[0].children.length||str(ids[0].text)!==String(lineNo)))return false;
   const taxes=parties[0].children.filter((n:Row)=>n.uri===A&&n.local==="PartyIdentification").flatMap((n:Row)=>n.children.filter((v:Row)=>v.uri===B&&v.local==="ID"&&["VKN","TCKN"].includes(v.attrs.schemeID)));
   const qs=line.children.filter((n:Row)=>n.uri===B&&n.local===qtyType);
   if(taxes.length!==1||str(taxes[0].text)!==partyTax||qs.length!==1||qs[0].children.length||qs[0].attrs.unitCode!=="NIU")return false;
@@ -55,18 +56,29 @@ export function exactOfficialPieceLine(xml:string,kind:string,lineNo:number,qty:
 }
 async function officialPair(c:Context<Env>,tenant:string,v:Row){
  const company=await c.env.DB.prepare("SELECT tax_number FROM main_companies WHERE slug=? AND is_active=1").bind(tenant).first<Row>();
- const [xml,pdf]=await Promise.all([readFileHubAssetForMail(c,tenant,v.xmlId,8*1024*1024),readFileHubAssetForMail(c,tenant,v.pdfId,8*1024*1024)]);
- const bytes=Uint8Array.from(xml.bytes).buffer,pdfBytes=Uint8Array.from(pdf.bytes);
+ const read=async(kind:"XML"|"PDF")=>{
+  const field=kind==="XML"?"xml":"pdf";
+  if(v.version!==2)return Uint8Array.from((await readFileHubAssetForMail(c,tenant,v[field+"Id"],8*1024*1024)).bytes).buffer;
+  const pin=v[field+"Pin"],claimed=v[field+"Sha"];
+  const rows=(await c.env.DB.prepare(legacySourceCandidateSql(kind)).bind(tenant,v.documentId).all<Row>()).results;
+  if(rows.length!==1||rows[0].assetId!==v[field+"Id"]||rows[0].assetVersion!==v[field+"UpdatedAt"])throw Error("LEGACY_ORIGINAL_IDENTITY");
+  const current=buildLegacyDrivePin(rows[0],kind,claimed);
+  if(pin&&JSON.stringify(current)!==JSON.stringify(Object.fromEntries(Object.entries(pin).filter(([k])=>k!=="revision"))))throw Error("LEGACY_ORIGINAL_FINGERPRINT");
+  const file=await readPinnedDriveOriginal(c,tenant,current.connectionId,current);
+  v[field+"Pin"]={...current,revision:requireLegacyRevision(pin?.revision,file.revision)};
+  return file.bytes;
+ };
+ const [bytes,pdf]=await Promise.all([read("XML"),read("PDF")]),pdfBytes=new Uint8Array(pdf);
  if(await officePairSha(bytes)!==v.xmlSha||await officePairSha(pdfBytes)!==v.pdfSha||new TextDecoder().decode(pdfBytes.slice(0,5))!=="%PDF-")throw Error("PROOF_FILE_BYTES");
  const origin=v.kind.endsWith("IRSALIYE")?(v.direction==="INCOMING"?"DISPATCH_IN":"DISPATCH_OUT"):"INVOICE_OUT";
  const identity=validateOfficeArchiveXml(bytes,{source:origin,ettn:v.ettn},str(company?.tax_number),v.issueDate,v.issueDate);
  if(identity.no!==v.documentNo||identity.direction!==v.direction)throw Error("PROOF_XML_IDENTITY");
  const xmlText=new TextDecoder("utf-8",{fatal:true}).decode(bytes);
  return (line:Row)=>["documentId","documentNo","ettn","direction","kind","issueDate","companyId","partyTax","xmlId","xmlSha","xmlUpdatedAt","pdfId","pdfSha","pdfUpdatedAt"].every(k=>line[k]===v[k])&&
-  exactOfficialPieceLine(xmlText,line.kind,line.lineNo,line.qty,line.partyTax,line.direction);
+  exactOfficialPieceLine(xmlText,line.kind,line.lineNo,line.qty,line.partyTax,line.direction,v.version===2);
 }
 async function saveProofs(c:Context<Env>,tenant:string,actor:string,rows:Row[],fingerprint?:string){
- const ts=new Date().toISOString(),input=rows.map(v=>({...v,version:1,sourceUnit:"NIU",unit:"ADET",approvedBy:actor,approvedAt:ts,approvalMode:fingerprint?"BATCH_PDF_ATTESTATION":"SINGLE_PDF_ATTESTATION",manifestFingerprint:fingerprint??null}));
+ const ts=new Date().toISOString(),input=rows.map(v=>({...v,version:v.version===2?2:1,sourceUnit:"NIU",unit:"ADET",approvedBy:actor,approvedAt:ts,approvalMode:fingerprint?"BATCH_PDF_ATTESTATION":"SINGLE_PDF_ATTESTATION",manifestFingerprint:fingerprint??null}));
  const m=(key:string)=>`json_extract(x.value,'$.${key}')`;
  // A single SQLite statement writes either all eligible proofs or none; no partial batch.
  const q=`WITH candidate(data,docId,lineId) AS (
@@ -76,8 +88,10 @@ async function saveProofs(c:Context<Env>,tenant:string,actor:string,rows:Row[],f
   AND NOT EXISTS(SELECT 1 FROM accounting_documents dd WHERE dd.main_company_slug=d.main_company_slug AND dd.id<>d.id AND dd.record_scope='OFFICIAL' AND dd.deleted_at IS NULL AND (dd.document_no=d.document_no OR lower(trim(dd.uuid))=lower(trim(d.uuid))))
   AND NOT EXISTS(SELECT 1 FROM accounting_document_lines ll WHERE ll.main_company_slug=d.main_company_slug AND ll.document_id=d.id AND ll.line_no=l.line_no AND ll.id<>l.id)
   AND l.updated_at=${m("lineVersion")} AND l.line_no=${m("lineNo")} AND l.quantity=${m("qty")} AND d.party_company_id=${m("companyId")}
-  AND px.id=${m("xmlId")} AND lower(px.sha256)=${m("xmlSha")} AND px.updated_at=${m("xmlUpdatedAt")}
-  AND pp.id=${m("pdfId")} AND lower(pp.sha256)=${m("pdfSha")} AND pp.updated_at=${m("pdfUpdatedAt")}
+  AND px.id=${m("xmlId")} AND px.updated_at=${m("xmlUpdatedAt")}
+  AND pp.id=${m("pdfId")} AND pp.updated_at=${m("pdfUpdatedAt")}
+  AND ((${m("version")}=1 AND d.provider_type='ISNET' AND lower(px.sha256)=${m("xmlSha")} AND lower(pp.sha256)=${m("pdfSha")})
+    OR (${m("version")}=2 AND ${legacySourceFingerprintSql("d","XML",m)} AND ${legacySourceFingerprintSql("d","PDF",m)}))
  ), keyed AS (SELECT data,'${PRODUCTION_UNIT_SCOPE}:'||?||':'||docId||':'||lineId AS proofId FROM candidate)
  INSERT INTO json_store(id,scope,main_company_slug,file_name,data,created_at,updated_at)
  SELECT proofId,'${PRODUCTION_UNIT_SCOPE}',?,proofId,data,?,? FROM keyed
@@ -88,7 +102,7 @@ async function saveProofs(c:Context<Env>,tenant:string,actor:string,rows:Row[],f
  return result.meta.changes===rows.length;
 }
 const batch="/api/production-center/production-unit-evidence", staging="PRODUCTION_UNIT_PREVIEW_V1";
-const maxDocRows=10,maxDocs=30,maxRows=50,ttl=30*60*1000;
+const maxDocRows=10,maxDocs=30,maxRows=50,maxLegacyDocs=5,ttl=30*60*1000;
 const digest=async(value:unknown)=>officePairSha(Uint8Array.from(new TextEncoder().encode(JSON.stringify(value))).buffer);
 const unique=(values:unknown[])=>new Set(values).size===values.length;
 const stagingId=(tenant:string,token:string)=>`${staging}:${tenant}:${token}`;
@@ -107,9 +121,15 @@ function registerBatch(app:Hono<Env>){
    const docs=(await c.env.DB.prepare("SELECT id FROM accounting_documents WHERE main_company_slug=? AND document_no=? AND record_scope='OFFICIAL' AND deleted_at IS NULL LIMIT 2").bind(tenant,docNo).all<Row>()).results;
    if(docs.length!==1)throw Error("DOC_NOT_UNIQUE");
    const all=(await c.env.DB.prepare(`SELECT ${cols} ${scope("?","d.id=?","l.line_no IN (SELECT value FROM json_each(?))")} ORDER BY l.line_no LIMIT ?`).bind(tenant,docs[0].id,JSON.stringify(body.lines.map(v=>v.lineNo)),maxDocRows+1).all<Row>()).results;
-   if(all.length!==body.lines.length||all.some(v=>!usable(v))||!unique(all.map(v=>v.lineNo)))throw Error("LINES_NOT_UNIQUE");
-   for(const v of all){const request=body.lines.find(i=>i.lineNo===v.lineNo);if(request?.qty!==v.qty||request?.xmlSha!==v.xmlSha||request?.pdfSha!==v.pdfSha)throw Error("MANIFEST_STALE");}
+   if(all.length!==body.lines.length||all.some(v=>!sourceIdentity(v))||!unique(all.map(v=>v.lineNo)))throw Error("LINES_NOT_UNIQUE");
+   const legacy=all.some(v=>!usable(v));
+   for(const v of all){
+    const request=body.lines.find(i=>i.lineNo===v.lineNo);
+    if(!request||request.qty!==v.qty||v.xmlSha&&request.xmlSha!==v.xmlSha||v.pdfSha&&request.pdfSha!==v.pdfSha)throw Error("MANIFEST_STALE");
+    if(legacy){v.version=2;v.xmlSha=request.xmlSha;v.pdfSha=request.pdfSha;}
+   }
    const pair=await officialPair(c,tenant,all[0]);
+   if(legacy)for(const v of all){v.xmlPin=all[0].xmlPin;v.pdfPin=all[0].pdfPin;}
    if(!all.every(pair))throw Error("SOURCE_MISMATCH");
    const data={actor:str(actor.id),expires:Date.now()+ttl,rows:all,nonce:crypto.randomUUID()};
    const token=await digest(data),now=new Date().toISOString(),key=stagingId(tenant,token);
@@ -140,6 +160,14 @@ function registerBatch(app:Hono<Env>){
     rows.push(...v.rows);
    }
    if(!rows.length||rows.length>maxRows||!unique(rows.map(v=>v.lineId))||new Set(rows.map(v=>v.documentId)).size!==keys.length)throw Error("DUPLICATE_ROWS");
+   const legacyGroups=new Map<string,Row[]>();
+   for(const row of rows.filter(x=>x.version===2)){ const group=legacyGroups.get(row.documentId)||[];group.push(row);legacyGroups.set(row.documentId,group); }
+   if(legacyGroups.size>maxLegacyDocs)throw Error("TOO_MANY_LEGACY_PROOFS");
+   await Promise.all([...legacyGroups.values()].map(async group=>{
+    if(group.some(v=>!v.xmlPin?.revision||!v.pdfPin?.revision||JSON.stringify(v.xmlPin)!==JSON.stringify(group[0].xmlPin)||JSON.stringify(v.pdfPin)!==JSON.stringify(group[0].pdfPin)))throw Error("LEGACY_STAGING_CHANGED");
+    const pair=await officialPair(c,gate.tenant,group[0]);
+    if(!group.every(pair))throw Error("SOURCE_MISMATCH");
+   }));
    if(!await saveProofs(c,gate.tenant,str(actor.id),rows,body.fingerprint))throw Error("SOURCE_CHANGED");
    return c.json({ok:true,data:{documents:keys.length,lines:rows.length,unchangedOriginals:true}});
   }catch{return c.json(err("PRODUCTION_UNIT_BATCH_STALE","Onay veya kaynak doğrulanamadı. Yeniden önizleyip sonucu kontrol edin."),409);}

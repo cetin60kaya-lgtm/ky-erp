@@ -933,19 +933,15 @@ export async function downloadPinnedDriveOriginal(accessToken:string,pin:PinnedD
   if(m.trashed!==false||m.id!==pin.providerId||m.name!==pin.fileName||m.mimeType!==pin.mime||
      m.modifiedTime!==pin.modifiedAt||Number(m.size)!==pin.size||text(m.sha256Checksum).toLowerCase()!==pin.sha||!text(m.headRevisionId))throw Error("PINNED_DRIVE_REVISION_MISMATCH");
  };
- const before=await providerJson(metaUrl,accessToken);requirePin(before);
- const media=await fetch(path+"?alt=media&supportsAllDrives=true",{headers:{Authorization:"Bearer "+accessToken},redirect:"error"});
- if(!media.ok||Number(media.headers.get("Content-Length")||0)>pin.size||!media.body)throw Error("PINNED_DRIVE_MEDIA_UNAVAILABLE");
- const reader=media.body.getReader(),bytes=new Uint8Array(pin.size);let offset=0;
- try{for(;;){const {done,value}=await reader.read();if(done)break;
-  if(offset+value.length>pin.size)throw Error("PINNED_DRIVE_SIZE_MISMATCH");
-  bytes.set(value,offset);offset+=value.length;
- }}finally{await reader.cancel().catch(()=>{});}
- if(offset!==pin.size)throw Error("PINNED_DRIVE_SIZE_MISMATCH");
+ const readMeta=()=>providerJson(metaUrl,accessToken,{redirect:"manual",signal:AbortSignal.timeout(12000)});
+ const before=await readMeta();requirePin(before);
+ // The Workers runtime does not support redirect:"error". The shared bounded
+ // reader checks each HTTPS Google hop and strips the bearer outside the API origin.
+ const bytes=await readBoundedGoogleOriginal(pin.providerId,accessToken,pin.size);
  const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),v=>v.toString(16).padStart(2,"0")).join("");
- const after=await providerJson(metaUrl,accessToken);requirePin(after);
+ const after=await readMeta();requirePin(after);
  if(hash!==pin.sha||before.headRevisionId!==after.headRevisionId)throw Error("PINNED_DRIVE_BYTES_MISMATCH");
- return {bytes:bytes.buffer,revision:text(after.headRevisionId)};
+ return {bytes,revision:text(after.headRevisionId)};
 }
 
 export async function readFileHubAssetForMail(c:any,slug:string,assetId:string,maxBytes=25*1024*1024){
