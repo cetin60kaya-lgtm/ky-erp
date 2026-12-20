@@ -136,8 +136,8 @@ export const getEBelgeVisualSample = (issuer, kind) =>
   apiFetch("/e-belge/visual-profiles/" + encodeURIComponent(issuer) + "/" + encodeURIComponent(kind) + "/sample-xml",
     { responseType: "blob", timeoutMs: 30_000 });
 
-export const recoverEBelgeCompanyFromXml = (id) =>
-  apiPost(`/e-belge/documents/${encodeURIComponent(id)}/recover-company-from-xml`, { confirmed: true }).then(unwrap);
+export const recoverEBelgeCompanyFromXml = (id, repairArchivedOriginal = false) =>
+  apiPost(`/e-belge/documents/${encodeURIComponent(id)}/recover-company-from-xml`, repairArchivedOriginal ? { confirmed: true, repairArchivedOriginal: true } : { confirmed: true }).then(unwrap);
 
 export const recoverVerifiedEBelgeCompaniesBatch = (cursor = null,mainCompanySlug=getApiActiveMainCompanySlug()) => {
   requireCurrentTenant(mainCompanySlug);
