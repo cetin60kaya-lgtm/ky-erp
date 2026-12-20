@@ -39,3 +39,15 @@ export function isProductionFoodServiceExpenseLine(row:Row):boolean {
 export function productionDocumentReadMode(reviewCount:number):"LEGACY_TRANSITION"|"CANONICAL_ACCOUNTING_LINES" {
  return Number.isSafeInteger(reviewCount)&&reviewCount===0?"CANONICAL_ACCOUNTING_LINES":"LEGACY_TRANSITION";
 }
+
+export function summarizeProductionDocumentReview(rows:readonly Row[]) {
+ const groups=new Map<string,{reason:string;count:number;samples:Row[]}>();
+ for(const row of rows){
+   const reason=clean(row.reason)||"REVIEW_REQUIRED";
+   const bucket=groups.get(reason)||{reason,count:0,samples:[]};
+   bucket.count++;
+   if(bucket.samples.length<12)bucket.samples.push(row);
+   groups.set(reason,bucket);
+ }
+ return [...groups.values()].sort((a,b)=>b.count-a.count||a.reason.localeCompare(b.reason));
+}

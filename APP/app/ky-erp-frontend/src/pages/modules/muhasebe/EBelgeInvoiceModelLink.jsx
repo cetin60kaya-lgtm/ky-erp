@@ -17,7 +17,9 @@ export default function EBelgeInvoiceModelLink({ documentId, line, mainCompanySl
   const load=async (term="")=>{
     if(busy)return;
     setOpen(true);setBusy(true);setMessage("");
-    try{checkTenant();const d=dataOf(await apiGet(path,{mainCompanySlug:tenant,q:term},{forceFresh:true}));checkTenant();setView(d);setChosen("");}
+    try{checkTenant();const d=dataOf(await apiGet(path,{mainCompanySlug:tenant,q:term},{forceFresh:true}));checkTenant();setView(d);
+      const ranked=d.candidates.filter(card=>card.rank>0);
+      setChosen(!term&&ranked.length&&(ranked.length===1||ranked[0].rank>ranked[1].rank)?ranked[0].id:"");}
     catch(e){setView(null);setMessage(e.message);}
     finally{setBusy(false);}
   };
