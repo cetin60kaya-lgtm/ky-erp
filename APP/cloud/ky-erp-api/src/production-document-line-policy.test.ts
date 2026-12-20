@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { productionDocumentLineDecision as decide, productionDocumentReadMode, isProductionFoodServiceExpenseLine, summarizeProductionDocumentReview, isProductionBoyahaneIntakeReview } from "./production-document-line-policy.ts";
+import { productionDocumentLineDecision as decide, productionDocumentReadMode, isProductionFoodServiceExpenseLine, summarizeProductionDocumentReview, isProductionBoyahaneIntakeReview, summarizeProductionOpenReviews, boyahaneIntakeReviewReason, approvedBoyahaneLotSupplier } from "./production-document-line-policy.ts";
 const line={documentKind:"RECEIVED",status:"APPROVED",recordScope:"OFFICIAL",lineId:"line-1",modelId:"model-1",companyId:"customer-1",modelCompanyId:"customer-1",quantity:100,unit:"ADET"};
 test("exact model/customer line accepted; quantities remain separate by direction",()=>{
  assert.deepEqual(decide(line),{ok:true,quantity:100});
@@ -45,16 +45,49 @@ test("all outstanding reasons count even though only twelve examples per reason 
  assert.equal(groups.reduce((sum,g)=>sum+g.count,0),xs.length);
 });
 
-test("only verified supplier Boyahane receipts get the open product/LOT route and still block canonical switch",()=>{
+
+test("only verified supplier Boyahane receipts leave the model gate",()=>{
  const good={reviewReason:"MODEL_LINE_UNMATCHED",lineId:"physical-line",companyId:"supplier",kind:"RECEIVED",
   direction:"INCOMING",documentType:"GELEN_IRSALIYE",recordScope:"OFFICIAL",status:"REVIEW_REQUIRED",supplierRole:"SUPPLIER",
-  ublVerified:true,partyTaxNo:"1234567890",supplierTaxNo:"1234567890",routingType:"BOYAHANE",chemical:true,lotRequired:true,lotPolicy:"REQUIRED"};
+  supplierActive:true,xmlAssetId:"original-xml",ublVerified:true,partyTaxNo:"1234567890",supplierTaxNo:"1234567890",routingType:"BOYAHANE",chemical:true};
  assert.equal(isProductionBoyahaneIntakeReview(good),true);
- for(const patch of [{supplierRole:"CUSTOMER"},{supplierTaxNo:"different"},{partyTaxNo:""},{companyId:""},{lineId:""},{recordScope:"DRAFT"},{ublVerified:false},{routingType:"STOCK"},{chemical:false,lotRequired:false,lotPolicy:"OPTIONAL"},{conflict:true},{modelId:"linked-model"},{status:"CANCELLED"},{duplicateOfId:"duplicate"},{kind:"INVOICED"},{reviewReason:"UNIT_REVIEW"}]){
-  assert.equal(isProductionBoyahaneIntakeReview({...good,...patch}),false);
+ for(const patch of [{supplierRole:"CUSTOMER"},{supplierTaxNo:"different"},{partyTaxNo:""},{companyId:""},{lineId:""},{recordScope:"DRAFT"},{ublVerified:false},{xmlAssetId:""},{supplierActive:false},{routingType:"STOCK"},{chemical:false,lotRequired:true,lotPolicy:"REQUIRED"},{chemical:null},{conflict:true},{modelId:"linked-model"},{status:"CANCELLED"},{duplicateOfId:"duplicate"},{kind:"INVOICED"},{reviewReason:"UNIT_REVIEW"}]){
+  assert.equal(isProductionBoyahaneIntakeReview({...good,...patch}),false,JSON.stringify(patch));
  }
- const total=[{reason:"BOYAHANE_INTAKE_REVIEW",documentId:"same-source",lineId:good.lineId},
-              {reason:"MODEL_LINE_UNMATCHED",documentId:"actual-model",lineId:"another"}];
- assert.equal(summarizeProductionDocumentReview(total).reduce((n,g)=>n+g.count,0),2);
- assert.equal(productionDocumentReadMode(total.length),"LEGACY_TRANSITION");
+ assert.equal(isProductionBoyahaneIntakeReview({...good,lotPolicy:"NONE",lotRequired:false}),true);
+});
+test("Boyahane reasons distinguish unmatched product, required LOT gaps and neutral receipt review",()=>{
+ assert.equal(boyahaneIntakeReviewReason({productMatched:false,sourceLotPresent:true}),"BOYAHANE_PRODUCT_REVIEW");
+ assert.equal(boyahaneIntakeReviewReason({productMatched:true,sourceLotPresent:false,lotPolicy:"REQUIRED"}),"BOYAHANE_LOT_REVIEW");
+ assert.equal(boyahaneIntakeReviewReason({productMatched:true,sourceLotPresent:true,lotPolicy:"REQUIRED"}),"BOYAHANE_RECEIPT_REVIEW");
+ assert.equal(boyahaneIntakeReviewReason({productMatched:true,sourceLotPresent:false,lotPolicy:"NONE"}),"BOYAHANE_RECEIPT_REVIEW");
+});
+test("total still contains every Boyahane/open model row; chemical-only does not block canonical model read",()=>{
+ const chem=Array.from({length:60},(_,i)=>({documentId:"same-irsaliye-"+i%18,documentNo:"IRS"+i%18,companyName:"Supplier",
+  lineId:"chem-"+i,reason:i<58?"BOYAHANE_PRODUCT_REVIEW":"BOYAHANE_RECEIPT_REVIEW"}));
+ const model=Array.from({length:332},(_,i)=>({documentId:"model-doc",lineId:"item-"+i,reason:"MODEL_LINE_UNMATCHED"}));
+ const mixed=summarizeProductionOpenReviews(model,chem);
+ assert.equal(mixed.documentReviewCount,332);
+ assert.equal(mixed.boyahaneDocumentReviewCount,60);
+ assert.equal(mixed.documentReviewTotalCount,392);
+ assert.equal(mixed.boyahaneDocumentReviewDocumentCount,18);
+ assert.equal(mixed.boyahaneDocumentReviewDocuments.reduce((n,v)=>n+v.lineCount,0),60);
+ assert.deepEqual(mixed.boyahaneDocumentReviewReasons.map(g=>[g.reason,g.count]),[["BOYAHANE_PRODUCT_REVIEW",58],["BOYAHANE_RECEIPT_REVIEW",2]]);
+ assert.equal(mixed.documentActivitySource,"LEGACY_TRANSITION");
+ const onlyBoyahane=summarizeProductionOpenReviews([],chem);
+ assert.equal(onlyBoyahane.documentReviewCount,0);
+ assert.equal(onlyBoyahane.documentReviewTotalCount,60);
+ assert.equal(onlyBoyahane.documentActivitySource,"CANONICAL_ACCOUNTING_LINES");
+});
+
+test("only tenant-bound approved supplier identity or unambiguous explicit active LOT profile authorizes separation",()=>{
+ const selvi="84d037cd-63d0-4b98-adef-6695d2650af7",kozbey="3200790a-7f0f-491c-a50b-975f00830821",avrasya="99e4ab8b-e6c3-4a46-a102-d83030043090";
+ assert.equal(approvedBoyahaneLotSupplier("mecit-hakan",selvi,[]),true);
+ assert.equal(approvedBoyahaneLotSupplier("other-company",selvi,[]),false);
+ for(const id of [kozbey,avrasya]) assert.equal(approvedBoyahaneLotSupplier("mecit-hakan",id,[]),false);
+ const yes={companyId:selvi,isChemicalSupplier:true,requireLot:true}, no={...yes,requireLot:false};
+ assert.equal(approvedBoyahaneLotSupplier("mecit-hakan",selvi,[no]),false);
+ assert.equal(approvedBoyahaneLotSupplier("mecit-hakan",selvi,[yes,no]),false);
+ assert.equal(approvedBoyahaneLotSupplier("mecit-hakan",selvi,[{...yes,isActive:false}]),false);
+ assert.equal(approvedBoyahaneLotSupplier("mecit-hakan","explicit-profile",[{fileName:"explicit-profile",isChemicalSupplier:true,requireLot:true}]),true);
 });
