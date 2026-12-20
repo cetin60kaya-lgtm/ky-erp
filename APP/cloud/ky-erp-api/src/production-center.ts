@@ -4,6 +4,7 @@ import { isHistoricalProduction, matchesProductionPool, PRODUCTION_POOL_CONTRACT
 import { productionIdentity, writeProductionEntryAtomic } from "./production-idempotency";
 import { model360Kind, model360Unit } from "./model-360-document-lines-core";
 import {productionOnlyUnit,verifiedProductionUnitSql} from "./production-unit-evidence-core";
+import {mergeVerifiedProductionUnitsV2} from "./production-unit-evidence-projection";
 import { productionDocumentLineDecision, productionDocumentReadMode, isProductionFoodServiceExpenseLine, isProductionBoyahaneIntakeReview, summarizeProductionDocumentReview } from "./production-document-line-policy";
 import {validateSerialInput} from "./production-serial-input";
 import { productionBillingDisplay } from "./production-billing-display";
@@ -833,6 +834,7 @@ async function loadDocuments(c: Context<AppEnv>, slug: string, companyById: Map<
   ]);
   const docs=headers.results||[],lineRows=lineResult.results||[];
   if(docs.length>20000||lineRows.length>20000)throw new Error("PRODUCTION_DOCUMENT_SOURCE_TRUNCATED");
+    await mergeVerifiedProductionUnitsV2(c.env.DB,slug,lineRows).catch(()=>console.warn("PRODUCTION_UNIT_V2_PROJECTION_UNAVAILABLE"));
   const byDoc=new Map<string,Row[]>();
   for(const line of lineRows){
     const raw=objectValue(line.raw_metadata);

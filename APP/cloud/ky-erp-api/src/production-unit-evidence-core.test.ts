@@ -1,12 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
+import {mergeVerifiedProductionUnitsV2} from "./production-unit-evidence-projection.ts";
 import {model360CanonicalLineAudit} from "./model-360-document-lines-core.ts";
 import {productionOnlyUnit,productionUnitId,verifiedProductionUnitSql,PRODUCTION_UNIT_SCOPE} from "./production-unit-evidence-core.ts";
-test("one verified manufacturing unit: same original PDF and XML, line version, quantity, tenant and ETTN",()=>{
+test("one verified manufacturing unit: same original PDF and XML, line version, quantity, tenant and ETTN",async()=>{
  const db=new DatabaseSync(":memory:");
  try{
-  db.exec(`CREATE TABLE accounting_documents(id,main_company_slug,record_scope,provider_type,duplicate_of_id,raw_metadata,uuid,document_no,party_company_id,party_tax_no,xml_file_asset_id,pdf_file_asset_id,source_type,issue_date,direction,document_type);
+  db.exec(`CREATE TABLE accounting_documents(id,main_company_slug,record_scope,provider_type,duplicate_of_id,raw_metadata,uuid,document_no,party_company_id,party_tax_no,xml_file_asset_id,pdf_file_asset_id,source_type,issue_date,direction,document_type,deleted_at);
   CREATE TABLE accounting_document_lines(id,document_id,main_company_slug,unit_code,quantity,line_no,updated_at,raw_metadata);
   CREATE TABLE model_records(id,main_company_slug,company_id,customer_id,status,deleted_at);
   CREATE TABLE accounting_document_model_links(main_company_slug,document_id,document_line_id,model_id);
@@ -18,12 +19,12 @@ test("one verified manufacturing unit: same original PDF and XML, line version, 
   CREATE TABLE file_hub_connections(id,main_company_slug,is_active,provider_type);
   CREATE TABLE file_hub_cloud_connection_accounts(main_company_slug,connection_id,oauth_account_id);
   CREATE TABLE json_store(id PRIMARY KEY,scope,main_company_slug,data);
-  INSERT INTO accounting_documents VALUES('doc','tenant','OFFICIAL','ISNET',NULL,'{}','b1393d96-2bd1-49fc-a61b-64e3b2a1b2f0','QAF2026000000001','company','1234567890','xml','pdf','ISNET_DIRECT','2026-11-16','OUTGOING','GIDEN_FATURA');
+  INSERT INTO accounting_documents VALUES('doc','tenant','OFFICIAL','ISNET',NULL,'{}','b1393d96-2bd1-49fc-a61b-64e3b2a1b2f0','QAF2026000000001','company','1234567890','xml','pdf','ISNET_DIRECT','2026-11-16','OUTGOING','GIDEN_FATURA',NULL);
   INSERT INTO accounting_document_lines VALUES('line','doc','tenant','NIU',120,1,'v1','{}'),('other','doc','tenant','NIU',121,2,'v1','{}');
   INSERT INTO file_hub_relations VALUES('xml','tenant','DOCUMENT','doc','XML','xrel'),('pdf','tenant','DOCUMENT','doc','PDF','prel');`);
   const hX="a".repeat(64),hP="b".repeat(64),key=productionUnitId("tenant","doc","line");
   db.prepare("INSERT INTO file_hub_assets VALUES('xml','tenant','XML','AVAILABLE',?,'src1',NULL,NULL,NULL,NULL),('pdf','tenant','PDF','AVAILABLE',?,'src2',NULL,NULL,NULL,NULL)").run(hX,hP);
-  const get=()=>db.prepare(`SELECT ${verifiedProductionUnitSql()} unit, l.unit_code raw FROM accounting_document_lines l JOIN accounting_documents d ON d.id=l.document_id AND d.main_company_slug=l.main_company_slug ORDER BY l.line_no`).all().map(x=>[x.unit,x.raw]);
+  const get=()=>db.prepare(`SELECT COALESCE(${verifiedProductionUnitSql()},${verifiedProductionUnitSql("d","l",2)}) unit, l.unit_code raw FROM accounting_document_lines l JOIN accounting_documents d ON d.id=l.document_id AND d.main_company_slug=l.main_company_slug ORDER BY l.line_no`).all().map(x=>[x.unit,x.raw]);
   const base={version:1,unit:"ADET",sourceUnit:"NIU",documentId:"doc",lineId:"line",documentNo:"QAF2026000000001",ettn:"b1393d96-2bd1-49fc-a61b-64e3b2a1b2f0",qty:120,lineNo:1,lineVersion:"v1",companyId:"company",partyTax:"1234567890",modelId:"model",xmlId:"xml",pdfId:"pdf",xmlSha:hX,pdfSha:hP,xmlUpdatedAt:"src1",pdfUpdatedAt:"src2"};
   const put=(proof:typeof base,tenant="tenant")=>db.prepare("INSERT INTO json_store VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,main_company_slug=excluded.main_company_slug").run(key,PRODUCTION_UNIT_SCOPE,tenant,JSON.stringify(proof));
   const none=[[null,"NIU"],[null,"NIU"]];assert.deepEqual(get(),none);
@@ -44,6 +45,10 @@ test("one verified manufacturing unit: same original PDF and XML, line version, 
   const pin=(k:string,l:string,r:string,version:string)=>({assetId:k,fileName:"QAF2026000000001."+k,logicalKey:"GOOGLE_DRIVE:drive:f-"+k,size:100,assetVersion:version,locationId:l,locationVersion:"lv",providerId:"f-"+k,modifiedAt:"2026-11-16T10:00:00Z",connectionId:"drive",path:"p/"+k,accountId:"account",relationId:r,revision:"stable-revision"});
   const v2={...base,version:2,issueDate:"2026-11-16",direction:"OUTGOING",kind:"GIDEN_FATURA",xmlPin:pin("xml","lx","xrel","src1"),pdfPin:pin("pdf","lp","prel","src2")};
   put(v2); assert.deepEqual(get(),[["ADET","NIU"],[null,"NIU"]]);
+  const scoped=[{document_id:"doc",id:"line",unit_code:"NIU",verified_production_unit:null as string|null}];
+  const d1={prepare(sql:string){return {bind(...args:string[]){return {async all(){return {results:db.prepare(sql).all(...args)}}}}}}} as unknown as D1Database;
+  assert.equal(await mergeVerifiedProductionUnitsV2(d1,"tenant",scoped),1);
+  assert.deepEqual(scoped[0],{document_id:"doc",id:"line",unit_code:"NIU",verified_production_unit:"ADET"});
   db.exec("UPDATE file_hub_locations SET provider_modified_at='changed' WHERE id='lp'");assert.deepEqual(get(),none);
   db.exec("UPDATE file_hub_locations SET provider_modified_at='2026-11-16T10:00:00Z' WHERE id='lp'");
   db.exec("INSERT INTO file_hub_locations VALUES('dup','tenant','pdf','drive','f-pdf','2026-11-16T10:00:00Z','lv',0,'PRIMARY','p/pdf')");assert.deepEqual(get(),none);

@@ -3,6 +3,7 @@ import {getAuthenticatedUser} from "./auth-cloud";
 import {accountingTenantCandidates,accountingTenantReadAllowed} from "./accounting-access-policy";
 import {model360CanReadIdentity,model360PublicIdentity} from "./model-360-identity-core";
 import {verifiedProductionUnitSql} from "./production-unit-evidence-core";
+import {mergeVerifiedProductionUnitsV2} from "./production-unit-evidence-projection";
 import {model360CanonicalLineAudit} from "./model-360-document-lines-core";
 
 type Env={Bindings:Cloudflare.Env;Variables:{requestId:string}};
@@ -79,7 +80,9 @@ export function registerModel360IdentityRoutes(app:Hono<Env>){
    `).bind(id,slug,id).all<Row>()).results||[];
    const rows=[...linkedRows,...directRows];
    const truncated=linkedRows.length>1500||directRows.length>1500||rows.length>1500;
-   const audit=model360CanonicalLineAudit(rows.slice(0,1500),str(model.company_id||model.customer_id),truncated);
+   const scopedRows=rows.slice(0,1500);
+   await mergeVerifiedProductionUnitsV2(c.env.DB,slug,scopedRows).catch(()=>console.warn("PRODUCTION_UNIT_V2_PROJECTION_UNAVAILABLE"));
+   const audit=model360CanonicalLineAudit(scopedRows,str(model.company_id||model.customer_id),truncated);
    if(!hasModelLineLinks&&!directRows.length){
      audit.status="SOURCE_UNAVAILABLE";
    }

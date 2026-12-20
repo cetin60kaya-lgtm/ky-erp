@@ -31,7 +31,7 @@ const cols=` d.id documentId,d.document_no documentNo,lower(trim(d.uuid)) ettn,
  l.id lineId,l.line_no lineNo,l.description,l.quantity qty,l.updated_at lineVersion,
  px.id xmlId,lower(px.sha256) xmlSha,px.updated_at xmlUpdatedAt,
  pp.id pdfId,lower(pp.sha256) pdfSha,pp.updated_at pdfUpdatedAt,
- ${verifiedProductionUnitSql()} unit`;
+ COALESCE(${verifiedProductionUnitSql()},${verifiedProductionUnitSql("d","l",2)}) unit`;
 async function source(c:Context<Env>,tenant:string,id:string,lineId:string){
  return c.env.DB.prepare(`SELECT ${cols} ${scope("?","d.id=?","l.id=?")} LIMIT 1`).bind(tenant,id,lineId).first<Row>();
 }
