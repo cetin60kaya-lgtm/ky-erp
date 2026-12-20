@@ -20,6 +20,7 @@ import { parseCanonicalEBelgeUbl } from "./e-belge-ubl";
 import {officeXmlReviewReasons} from "./isnet-intake-xml-diagnostic.ts";
 import {officeFenceCondition} from "./isnet-office-coordinator.ts";
 import {officePairSha,verifyStrictPdfIdentity,type StrictPairCommit} from "./isnet-office-strict-pair.ts";
+import {readSingleElectricityLateFee} from "./e-belge-electricity-fee-proof.ts";
 import {validateOfficeArchiveXml} from "./isnet-office-archive-identity.ts";
 import {officePdfPendingCode,verifyOfficeIntakePdfReadback,type OfficePdfPendingCode} from "./isnet-office-intake-pdf.ts";
 import {documentStart,documentDateScope,documentDateSql,enforceIntakeDay,driveArchiveAssetSql,isDriveArchiveAsset} from "./e-belge-document-period.ts";
@@ -488,7 +489,14 @@ export async function ingestVerifiedOfficeEBelge(c:Context<AppEnv>,slug:string,i
  // authoritative for intake; inconsistent source lines stay in review.
  let lineReview=false;
  const lines=(await c.env.DB.prepare("SELECT * FROM accounting_document_lines WHERE main_company_slug=? AND document_id=? ORDER BY line_no").bind(slug,id).all<Row>()).results||[];
- if(!equalSourceLines(lines,p.lines))lineReview=true;
+ if(!equalSourceLines(lines,p.lines)){
+  lineReview=true;
+  const fee=await c.env.DB.prepare("SELECT * FROM accounting_documents WHERE id=? AND main_company_slug=? AND deleted_at IS NULL AND posted_at IS NULL").bind(id,slug).first<Row>();
+  if(fee&&fee.direction==="INCOMING"&&fee.document_type==="GELEN_FATURA"){
+   const verifiedFee=await refreshElectricityFeeAccounting(c,slug,fee,lines);
+   lineReview=!verifiedFee.eligible;
+  }
+ }
  else if(safeJson(current.raw_metadata).officeDirectIntakePending===true){
   const latest=await c.env.DB.prepare("SELECT updated_at,raw_metadata FROM accounting_documents WHERE id=? AND main_company_slug=? AND deleted_at IS NULL").bind(id,slug).first<Row>();
   if(!latest)throw Object.assign(Error("INTAKE_RESULT_UNCERTAIN"),{code:"INTAKE_RESULT_UNCERTAIN"});
@@ -832,6 +840,12 @@ async function reconcileOne(c:Context<AppEnv>,slug:string,id:string,internalFina
   if(!isInvoice(invoice.document_type))return{documentId:id,status:"NOT_INVOICE",confidence:0,notes:["İrsaliye eşleştirmesi yalnız faturalarda çalışır."]};
   if(!["INCOMING","OUTGOING"].includes(upper(invoice.direction))){await addIssue(c,slug,id,"DIRECTION_UNRESOLVED","Fatura/irsaliye eşleştirmesi için belge yönü netleşmelidir.","ERROR","direction");return{documentId:id,status:"DIRECTION_UNRESOLVED",confidence:0,notes:["Belge yönü otomatik doğrulanamadı."]}}
   const invoiceLines=(await c.env.DB.prepare(`SELECT * FROM accounting_document_lines WHERE main_company_slug=? AND document_id=? ORDER BY line_no`).bind(slug,id).all<Row>()).results||[];
+  const feeMeta=safeJson(invoice.raw_metadata);
+  if(!internalFinalize&&feeMeta.officeDirectIntake===true&&(feeMeta.officeDirectIntakePending===true||feeMeta.incomingAccountingReview===true)){
+    const refreshed=await refreshElectricityFeeAccounting(c,slug,invoice,invoiceLines);
+    if(refreshed.roundingConflict) await addIssue(c,slug,id,ELECTRICITY_ACCOUNTING_ISSUE,"XML'de sıfırdan farklı yuvarlama tutarı var; net ve KDV uyuşsa da sağlayıcı teyidi gerekli.","ERROR","amounts");
+    invoice=refreshed.doc;
+  }
   const meta=safeJson(invoice.raw_metadata),refs=safeArray(meta.dispatchReferences).map(text).filter(Boolean);
   const requirement=dispatchRequirement(refs,invoiceLines);
   if(!requirement.required){
@@ -868,11 +882,83 @@ async function reconcileOne(c:Context<AppEnv>,slug:string,id:string,internalFina
   return{documentId:id,...result};
 }
 
+const ELECTRICITY_ACCOUNTING_ISSUE="INCOMING_ACCOUNTING_AMOUNTS_REVIEW";
+type ElectricityProof=NonNullable<ReturnType<typeof readSingleElectricityLateFee>>;
+const centsMatch=(v:unknown,cents:number)=>typeof v==="number"&&Math.abs(v*100-cents)<0.00001;
+async function electricityFeeAccountingProof(c:Context<AppEnv>,slug:string,doc:Row,lines:Row[]):Promise<{proof:ElectricityProof;sha:string}|null>{
+ const meta=safeJson(doc.raw_metadata),pdfCode=text(meta.officePdfReviewCode);
+ if(doc.record_scope!=="OFFICIAL"||doc.provider_type!=="ISNET"||doc.source_type!=="ISNET_DIRECT"||
+    doc.direction!=="INCOMING"||doc.document_type!=="GELEN_FATURA"||doc.currency!=="TRY"||
+    meta.officeDirectIntake!==true||meta.ublVerified!==true||
+    meta.officePdfConflictPending===true||(pdfCode!==""&&pdfCode!=="INTAKE_PDF_MISSING")||
+    (pdfCode==="INTAKE_PDF_MISSING"&&text(doc.pdf_file_asset_id))||lines.length!==1)return null;
+ const line=lines[0]!,raw=safeJson(line.raw_metadata),xmlId=text(doc.xml_file_asset_id),ettn=normalizedEttn(doc.uuid);
+ if(!xmlId||!ettn||ettn!==normalizedEttn(doc.provider_document_id)||
+    !text(doc.party_company_id)||normalize(raw.expenseCategoryName)!=="ELEKTRIK ENERJI"||
+    raw.routingType!=="EXPENSE"||raw.lotPolicy!=="NONE"||raw.lotRequired===true||raw.chemical===true||
+    raw.productIdentityNeedsReview===true||text(raw.lotNo||raw.invoiceLotNo||raw.dispatchLotNo)||
+    safeArray(raw.lotAllocations).length||text(line.product_code||line.supplier_product_code)||
+    line.quantity!==0||line.unit_code!=="C62"||line.unit_price!==0||line.tax_amount!==0||line.tax_rate!==0||
+    line.discount_total!==0)return null;
+ const [owner,party,asset]=await Promise.all([
+  c.env.DB.prepare("SELECT tax_number FROM main_companies WHERE slug=? AND is_active=1 LIMIT 2").bind(slug).all<Row>(),
+  c.env.DB.prepare("SELECT id,tax_no,name FROM companies WHERE main_company_slug=? AND id=? AND deleted_at IS NULL AND is_active=1").bind(slug,doc.party_company_id).first<Row>(),
+  c.env.DB.prepare("SELECT a.sha256 FROM file_hub_assets a JOIN accounting_documents d ON d.xml_file_asset_id=a.id AND d.main_company_slug=a.main_company_slug WHERE a.main_company_slug=? AND a.id=? AND d.id=? AND "+originalPresentSql("XML")).bind(slug,xmlId,doc.id).first<Row>(),
+ ]);
+ const ownerTax=text(owner.results?.[0]?.tax_number),partyTax=text(party?.tax_no),sha=text(asset?.sha256).toLowerCase();
+ if(owner.results?.length!==1||!party||!/^\d{10,11}$/.test(partyTax)||partyTax!==text(doc.party_tax_no)||
+    ownerTax===partyTax||!/(?:^| )ELEKTRIK(?: |$)/.test(normalize(party.name))||!/^[0-9a-f]{64}$/.test(sha))return null;
+ try{
+  const original=await readFileHubAssetForMail(c,slug,xmlId,8*1024*1024),bytes=Uint8Array.from(original.bytes).buffer;
+  if(await officePairSha(bytes)!==sha)return null;
+  const day=text(doc.issue_date),identity=validateOfficeArchiveXml(bytes,{source:"INVOICE_IN",ettn:ettn.toLowerCase()},ownerTax,day,day);
+  if(identity.no!==doc.document_no||identity.date!==day||identity.direction!=="INCOMING")return null;
+  const xml=new TextDecoder("utf-8",{fatal:true}).decode(bytes);
+  const parsed=parseCanonicalEBelgeUbl(xml,"INCOMING"),proof=readSingleElectricityLateFee(xml);
+  if(!proof||parsed.rawMetadata?.ublVerified!==true||parsed.rawMetadata?.invoiceAmountsPresent!==true||
+    parsed.supplierTaxNo!==partyTax||parsed.customerTaxNo!==ownerTax||parsed.lines.length!==1||
+    normalize(parsed.lines[0]!.description)!==normalize(line.description)||text(parsed.lines[0]!.lotNo)||
+    !centsMatch(line.line_total,proof.netCents)||!centsMatch(doc.subtotal,proof.netCents)||
+    !centsMatch(doc.tax_total,proof.vatCents)||!centsMatch(doc.payable_total,proof.totalCents))return null;
+  return {proof,sha};
+ }catch{return null;}
+}
+async function refreshElectricityFeeAccounting(c:Context<AppEnv>,slug:string,doc:Row,lines:Row[],duringFinalize=false){
+ const evidence=await electricityFeeAccountingProof(c,slug,doc,lines);
+ if(!evidence)return {doc,eligible:false,roundingConflict:false};
+ if(evidence.proof.roundingConflict)return {doc,eligible:false,roundingConflict:true};
+ const meta=safeJson(doc.raw_metadata);
+ if(meta.incomingAccountingReview!==true&&meta.officeDirectIntakePending!==true&&meta.electricityFeeAccountingProof?.xmlSha256===evidence.sha)
+   return {doc,eligible:true,roundingConflict:false};
+ const ts=now(),line=lines[0]!;
+ const statusSql=duringFinalize?"status='FINALIZING'":"status NOT IN ('POSTED','APPROVED','FINALIZING','FINALIZE_RETRY')";
+ const metadata=JSON.stringify({...meta,officeDirectIntakePending:false,incomingAccountingReview:false,
+   electricityFeeAccountingProof:{...evidence.proof,xmlSha256:evidence.sha}});
+ const result=await c.env.DB.batch([
+   c.env.DB.prepare("SELECT CASE WHEN EXISTS(SELECT 1 FROM accounting_documents d WHERE d.id=? AND d.main_company_slug=? AND d.deleted_at IS NULL AND d.posted_at IS NULL AND d."+statusSql+" AND COALESCE(d.raw_metadata,'')=? AND d.updated_at=? AND d.xml_file_asset_id=?) AND (SELECT COUNT(*) FROM accounting_document_lines WHERE document_id=? AND main_company_slug=?)=1 AND EXISTS(SELECT 1 FROM accounting_document_lines WHERE id=? AND document_id=? AND main_company_slug=? AND updated_at=? AND COALESCE(raw_metadata,'')=?) THEN 1 ELSE abs(-9223372036854775808) END ok")
+    .bind(doc.id,slug,String(doc.raw_metadata??""),doc.updated_at,doc.xml_file_asset_id,doc.id,slug,line.id,doc.id,slug,line.updated_at,String(line.raw_metadata??"")),
+   c.env.DB.prepare("UPDATE accounting_documents SET raw_metadata=?,updated_at=? WHERE id=? AND main_company_slug=?").bind(metadata,ts,doc.id,slug),
+   c.env.DB.prepare("UPDATE accounting_document_issues SET is_resolved=1,resolved_at=? WHERE main_company_slug=? AND document_id=? AND issue_code=? AND is_resolved=0").bind(ts,slug,doc.id,ELECTRICITY_ACCOUNTING_ISSUE),
+ ]);
+ if(result.length!==3||result.some(r=>r.success===false)||Number(result[1]?.meta.changes)!==1)throw Object.assign(Error("Belge değişti; kaynak yeniden kontrol edilmeli."),{code:"ELECTRICITY_FEE_SOURCE_CHANGED"});
+ return {doc:{...doc,raw_metadata:metadata,updated_at:ts},eligible:true,roundingConflict:false};
+}
+
+
 async function validateForFinal(c:Context<AppEnv>,slug:string,id:string){
-  const doc=await c.env.DB.prepare(`SELECT * FROM accounting_documents WHERE id=? AND main_company_slug=? AND deleted_at IS NULL LIMIT 1`).bind(id,slug).first<Row>();
+  let doc=await c.env.DB.prepare(`SELECT * FROM accounting_documents WHERE id=? AND main_company_slug=? AND deleted_at IS NULL LIMIT 1`).bind(id,slug).first<Row>();
   if(!doc)throw Object.assign(new Error("Belge bulunamadı."),{code:"NOT_FOUND"});
+  const metadata=safeJson(doc.raw_metadata);
+  let expenseXmlReady=false;
+  if(metadata.officeDirectIntake===true&&(metadata.officeDirectIntakePending===true||metadata.incomingAccountingReview===true||metadata.officePdfReviewCode==="INTAKE_PDF_MISSING")){
+    const sourceLines=(await c.env.DB.prepare("SELECT * FROM accounting_document_lines WHERE main_company_slug=? AND document_id=? ORDER BY line_no LIMIT 2").bind(slug,id).all<Row>()).results||[];
+    const proof=await refreshElectricityFeeAccounting(c,slug,doc,sourceLines,true);
+    if(proof.roundingConflict)throw Object.assign(Error("XML'de sıfırdan farklı yuvarlama tutarı var; sağlayıcı teyidi olmadan kesin kayıt yapılamaz."),{code:"ELECTRICITY_FEE_ROUNDING_CONFLICT"});
+    doc=proof.doc;
+    expenseXmlReady=proof.eligible;
+  }
   if(safeJson(doc.raw_metadata).officeDirectIntakePending===true)throw Object.assign(Error("İşNet kaynak ve kalem doğrulaması tamamlanmadı."),{code:"INTAKE_PARTIAL_REVIEW"});
-  if(text(safeJson(doc.raw_metadata).officePdfReviewCode))throw Object.assign(Error("PDF review required"),{code:"INTAKE_PDF_REVIEW_REQUIRED"});
+  if(text(safeJson(doc.raw_metadata).officePdfReviewCode)&&!(expenseXmlReady&&safeJson(doc.raw_metadata).officePdfReviewCode==="INTAKE_PDF_MISSING"))throw Object.assign(Error("PDF review required"),{code:"INTAKE_PDF_REVIEW_REQUIRED"});
   if(incomingDispatch(doc)&&safeJson(safeJson(doc.raw_metadata).earlySource).state==="XML_PENDING")throw Object.assign(new Error("Resmî XML mutabakatı tamamlanmadan kesin kayıt yapılamaz."),{code:"EARLY_DISPATCH_XML_PENDING"});
   if(isInvoice(doc.document_type))await reconcileOne(c,slug,id,true);
   const lines=(await c.env.DB.prepare(`SELECT * FROM accounting_document_lines WHERE main_company_slug=? AND document_id=? ORDER BY line_no`).bind(slug,id).all<Row>()).results||[];
@@ -1439,7 +1525,7 @@ export function registerEBelgeCenterRoutes(app:Hono<AppEnv>){
       WHERE i.id=? AND i.document_id=? AND i.main_company_slug=? AND d.deleted_at IS NULL LIMIT 1`)
       .bind(issueId,id,slug).first<Row>();
     if(!issue)return c.json(error("ISSUE_NOT_FOUND","Kontrol kaydı bulunamadı."),404);
-    if(["EARLY_DISPATCH_XML_PENDING","EARLY_DISPATCH_SOURCE_CONFLICT","RECONCILE_DOCUMENT_REVIEW","MODEL_NOT_FOUND","MODEL_MATCH_REVIEW"].includes(issue.issue_code))return c.json(error("SOURCE_RECONCILIATION_REQUIRED","Kaynak mutabakatı tamamlanmadan bu kontrol elle kapatılamaz."),409);
+    if(["EARLY_DISPATCH_XML_PENDING","EARLY_DISPATCH_SOURCE_CONFLICT","RECONCILE_DOCUMENT_REVIEW",ELECTRICITY_ACCOUNTING_ISSUE,"MODEL_NOT_FOUND","MODEL_MATCH_REVIEW"].includes(issue.issue_code))return c.json(error("SOURCE_RECONCILIATION_REQUIRED","Kaynak mutabakatı tamamlanmadan bu kontrol elle kapatılamaz."),409);
     if(issue.issue_code==="MANUAL_SOURCE_REVIEW_REQUIRED"){
       const user=await getAuthenticatedUser(c),b=await c.req.json<Row>().catch(()=>({}));
       if(!user?.id||!accountingTenantReadAllowed(user,slug)||!accountingAccess(user,"POST",c.req.path))return c.json(error("ACCOUNTING_FORBIDDEN","Bu firmada manuel belge doğrulaması için muhasebe yetkisi gerekir."),403);
