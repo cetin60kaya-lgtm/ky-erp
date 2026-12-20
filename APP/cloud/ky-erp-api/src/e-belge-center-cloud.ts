@@ -1145,11 +1145,13 @@ async function routePhysicalJournal(c:Context<AppEnv>,slug:string,doc:Row,lines:
 
 function poolFilter(filter:string){const f=upper(filter);if(f==="INCOMING_INVOICE")return{sql:`d.direction='INCOMING' AND ${invoiceTypeSql}`};if(f==="OUTGOING_INVOICE")return{sql:`d.direction='OUTGOING' AND ${invoiceTypeSql}`};if(f==="OUTGOING_EINVOICE")return{sql:`d.direction='OUTGOING' AND ${invoiceTypeSql} AND d.document_type NOT LIKE '%ARSIV%'`};if(f==="OUTGOING_ARCHIVE")return{sql:"d.direction='OUTGOING' AND d.document_type LIKE '%ARSIV%'"};if(f==="INCOMING_DISPATCH")return{sql:"d.direction='INCOMING' AND d.document_type LIKE '%IRSALIYE%'"};if(f==="OUTGOING_DISPATCH")return{sql:"d.direction='OUTGOING' AND d.document_type LIKE '%IRSALIYE%'"};if(f==="MATCHING_WAIT")return{sql:"EXISTS(SELECT 1 FROM accounting_document_issues i WHERE i.main_company_slug=d.main_company_slug AND i.document_id=d.id AND i.is_resolved=0 AND i.issue_code LIKE 'DISPATCH_%')"};if(f==="ISSUE")return{sql:"EXISTS(SELECT 1 FROM accounting_document_issues i WHERE i.main_company_slug=d.main_company_slug AND i.document_id=d.id AND i.is_resolved=0 AND UPPER(COALESCE(i.severity,'')) IN ('WARNING','ERROR','CRITICAL'))"};if(f==="REVIEW")return{sql:"d.status IN ('INGESTED','REVIEW_REQUIRED','READY_FOR_APPROVAL','APPROVED')"};if(f==="APPROVAL_WAIT")return{sql:expenseApprovalSql};if(f==="FINANCE_REVIEW")return{sql:"d.posted_at IS NULL AND d.status IN ('FINALIZE_RETRY','FINALIZING','APPROVED')"};if(f==="MISSING_ORIGINAL")return{sql:"(NOT "+originalPresentSql("XML")+" OR NOT "+originalPresentSql("PDF")+")"};if(f==="HISTORY")return{sql:"d.status='POSTED'"};return{sql:"1=1"}}
 
+import {registerProductionUnitEvidenceRoutes} from "./production-unit-evidence-route";
 import { invoiceModelDesenPermission, invoiceModelLineSummary, modelLinkDocumentForDetail, registerInvoiceLineModelRoutes } from "./e-belge-invoice-line-model";
 
 export function registerEBelgeCenterRoutes(app:Hono<AppEnv>){
   registerEBelgeDraftRoutes(app);
   registerInvoiceLineModelRoutes(app);
+  registerProductionUnitEvidenceRoutes(app);
   app.get("/api/e-belge/dashboard",async c=>{
     const slug=slugOf(c).toLowerCase();
     if(!slug)return c.json(error("MAIN_COMPANY_REQUIRED","Ana firma seçimi gerekli."),400);

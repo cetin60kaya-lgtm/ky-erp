@@ -3,6 +3,7 @@ import { ensureCanonicalModel } from "./canonical-model-identity.ts";
 import { isHistoricalProduction, matchesProductionPool, PRODUCTION_POOL_CONTRACT } from "./production-pool-classification.ts";
 import { productionIdentity, writeProductionEntryAtomic } from "./production-idempotency";
 import { model360Kind, model360Unit } from "./model-360-document-lines-core";
+import {productionOnlyUnit,verifiedProductionUnitSql} from "./production-unit-evidence-core";
 import { productionDocumentLineDecision, productionDocumentReadMode, isProductionFoodServiceExpenseLine, summarizeProductionDocumentReview } from "./production-document-line-policy";
 import {validateSerialInput} from "./production-serial-input";
 import { productionBillingDisplay } from "./production-billing-display";
@@ -825,7 +826,7 @@ async function loadDocuments(c: Context<AppEnv>, slug: string, companyById: Map<
   const lineFilter=lineSchema.has("deleted_at") ? " AND l.deleted_at IS NULL" : "";
   const [headers,lineResult,legacy]=await Promise.all([
     c.env.DB.prepare("SELECT * FROM accounting_documents WHERE main_company_slug=? AND deleted_at IS NULL ORDER BY issue_date DESC,id LIMIT 20001").bind(slug).all<Row>(),
-    c.env.DB.prepare(`SELECT l.*, ${linkCount} AS production_link_count,${linkModel} AS production_link_model
+    c.env.DB.prepare(`SELECT l.*, ${linkCount} AS production_link_count,${linkModel} AS production_link_model,${verifiedProductionUnitSql()} AS verified_production_unit
       FROM accounting_document_lines l JOIN accounting_documents d ON d.id=l.document_id AND d.main_company_slug=l.main_company_slug AND d.deleted_at IS NULL
       WHERE l.main_company_slug=?${lineFilter} ORDER BY l.document_id,l.id LIMIT 20001`).bind(slug).all<Row>(),
     loadLegacyDocuments(c,slug,companyById),
@@ -842,7 +843,7 @@ async function loadDocuments(c: Context<AppEnv>, slug: string, companyById: Map<
     const modelId=count===1?linkId:count===0&&ids.length===1?ids[0]:"";
     const conflict=count>1||ids.length>1||(count===1&&ids.length===1&&ids[0]!==linkId);
     const mapped={
-      id:text(line.id),modelId,modelName:"",quantity:line.quantity,unit:text(line.unit_code),
+      id:text(line.id),modelId,modelName:"",quantity:line.quantity,unit:text(line.unit_code),productionUnit:line.verified_production_unit,
       rawName:text(line.description),orderNo:text(raw.orderNo),dispatchNo:text(raw.dispatchNo),
       conflict,source:"CANONICAL",
     };
@@ -963,7 +964,7 @@ export async function buildCenter(
         recordScope:document.recordScope,duplicateOfId:document.duplicateOfId,invoiceType:document.raw.invoiceTypeCode||document.raw.invoiceType,
         ublVerified:document.raw.ublVerified,
         lineId:line.id,modelId:line.modelId,modelCompanyId:model?.companyId,companyId:document.companyId,
-        quantity:line.quantity,unit:model360Unit(line.unit),conflict:line.conflict,
+        quantity:line.quantity,unit:model360Unit(productionOnlyUnit(line.unit,line.productionUnit)),conflict:line.conflict,
       });
       if(!decision.ok || !model || model.isVirtual){
         const reason=decision.ok?"MODEL_UNVERIFIED":decision.reason;

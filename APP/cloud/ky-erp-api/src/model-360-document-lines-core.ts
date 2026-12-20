@@ -1,3 +1,4 @@
+import {productionOnlyUnit} from "./production-unit-evidence-core.ts";
 import {productionDocumentLineDecision} from "./production-document-line-policy.ts";
 // Read-only canonical model-line accounting: no guessed allocation of a shared document line.
 type Row = Record<string, any>;
@@ -25,7 +26,7 @@ export function model360CanonicalLineAudit(rows:Row[],modelCompanyId="",truncate
   if(!docId||seen.has(key))continue;
   seen.add(key);count.documents.add(docId);
   const kind=model360Kind(row.document_type,row.direction);
-  const qty=number(row.quantity),unit=model360Unit(row.unit_code);
+  const qty=number(row.quantity),unit=model360Unit(productionOnlyUnit(row.unit_code,row.verified_production_unit));
   const company=text(row.party_company_id),modelCompany=text(modelCompanyId);
   let status="VERIFIED_LINE";
   if(!modelCompany)status="MODEL_COMPANY_UNVERIFIED";
@@ -43,7 +44,7 @@ export function model360CanonicalLineAudit(rows:Row[],modelCompanyId="",truncate
    if(!decision.ok)status=decision.reason;
   }
   const item={documentId:docId,documentNo:text(row.document_no),lineId,
-    description:text(row.description),quantity:qty,unit,kind,status,modelId:text(row.model_id)};
+    description:text(row.description),quantity:qty,unit,sourceUnit:text(row.unit_code),productionUnitProof:row.verified_production_unit==="ADET"&&row.unit_code==="NIU",kind,status,modelId:text(row.model_id)};
   items.push(item);
   if(status==="VERIFIED_LINE"){
    count.verified+=1;

@@ -12,6 +12,7 @@ import { buildProductionCanonicalReport } from "./productionCanonicalReport";
 import { Field, Status } from "./ImalatShared";
 import { formatQty, toneForStatus } from "./imalatData";
 import { loadModuleData, moduleLoadMessage } from "../../utils/resilientDataLoader";
+import ProductionUnitBatchPanel from "./ProductionUnitBatchPanel.jsx";
 import { imalatReportTsv } from "./imalatReportExport";
 import "../modules/cleanWorkflow.css";
 import "./imalatWorkflow.css";
@@ -136,6 +137,7 @@ export default function ImalatKontrolRapor({ activeMainCompany, initialView = "a
 
   return (
     <div className="iw-page imalat-control-center">
+      {view === "audit" && <ProductionUnitBatchPanel key={activeMainCompany?.slug || activeMainCompany?.id || "production-unit"} activeMainCompany={activeMainCompany} />}
       <section className="iw-card imalat-control-head">
         <div className="iw-card-head">
           <div>
