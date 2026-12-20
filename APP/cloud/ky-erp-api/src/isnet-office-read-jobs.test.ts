@@ -1,3 +1,4 @@
+import {officeApprovalDidNotStart} from "./isnet-office-read-jobs.ts";
 import {accountingAccess,accountingTenantReadAllowed,accountingTenantCandidates} from "./accounting-access-policy.ts";
 import {readFileSync} from "node:fs";
 import test from "node:test";import assert from "node:assert/strict";import {DatabaseSync} from "node:sqlite";
@@ -470,7 +471,12 @@ test("manual approval survives same-scope query refresh, cold lookup and next re
   await officeReadTick(db,lease,{...t,ok:true,total:ids.length,ids},now);return j.id;
  }
  const first=await query([a]),diff=await getOfficeReadDifference(db,tenant,now,{jobId:first});
+ const expired=now+30*60*1000+1;
+ assert.equal(await officeApprovalDidNotStart(db,tenant,first,now),false);
+ assert.equal(await officeApprovalDidNotStart(db,"other",first,expired),false);
+ assert.equal(await officeApprovalDidNotStart(db,tenant,first,expired),true);
  const approved=await authorizeOfficeReadIntake(db,tenant,first,diff!.fingerprint,now);
+ assert.equal(await officeApprovalDidNotStart(db,tenant,first,expired),false);
  assert.equal(approved?.approvedCount,1);assert.equal((await getOfficeManualApproval(db,tenant,now))?.id,first);
  await assert.rejects(authorizeOfficeReadIntake(db,tenant,first,diff!.fingerprint,now),/READ_MANIFEST_REQUIRED/);
  await assert.rejects(queueOfficeReadJob(db,tenant,req,now),/READ_JOB_ALREADY_RUNNING/);

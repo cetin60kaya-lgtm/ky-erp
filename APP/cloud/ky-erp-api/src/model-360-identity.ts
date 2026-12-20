@@ -83,6 +83,6 @@ export function registerModel360IdentityRoutes(app:Hono<Env>){
      audit.status="SOURCE_UNAVAILABLE";
    }
    c.header("Cache-Control","private, no-store");
-   return c.json({ok:true,data:audit});
+   return c.json({ok:true,data:{...audit,modelId:id,mainCompanySlug:slug}});
  });
 }

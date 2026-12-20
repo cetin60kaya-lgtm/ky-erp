@@ -105,6 +105,7 @@ function OfficeWorkspace({slug,openModule,quick=false,disabled=false,onVerifiedR
  useEffect(()=>{const token={live:true};scopeLife.current=token;return()=>{token.live=false}},[]);
  useEffect(()=>{
   let alive=true,loading=false,initialReadDone=false;
+  try{const id=sessionStorage.getItem(trackingKey);if(id&&!trackRef.current)updateTrack({queryId:id,phase:"UNKNOWN"});}catch{/* Storage may be unavailable. */}
   const refresh=async()=>{
    if(!alive||loading||started.current||trackDismissed.current||document.visibilityState==="hidden")return;
    let id=trackRef.current?.queryId;
@@ -117,6 +118,7 @@ function OfficeWorkspace({slug,openModule,quick=false,disabled=false,onVerifiedR
     if(!alive||trackRef.current!==initial||trackDismissed.current)return;
     if(v?.mainCompanySlug!==slug||!("job" in v)||!("intake" in v)||id&&v.job?.id!==id||v.intake&&v.intake.queryId!==v.job?.id)throw Error("APPROVAL_READBACK_MISMATCH");
     const j=v.job,i=v.intake;initialReadDone=true;
+    if(id&&j?.id===id&&v.notStarted===true&&!j.manualApprovedAt&&!j.autoArchive&&!i&&initial?.phase!=="SENDING"){updateTrack(null);return;}
     if(!j?.manualApprovedAt&&!j?.autoArchive){
      if(id&&initial?.phase!=="REJECTED")updateTrack({...initial,queryId:id,phase:"UNKNOWN",detail:"Onay kaydı henüz doğrulanmadı. Otomatik yeniden gönderim yok."});
      return;

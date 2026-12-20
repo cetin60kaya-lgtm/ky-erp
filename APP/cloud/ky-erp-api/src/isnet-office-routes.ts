@@ -8,6 +8,7 @@ import {selections} from "./e-belge-adapter-company-routes";
 import {accountingAccess,accountingTenantReadAllowed,accountingTenantCandidates} from "./accounting-access-policy";
 import {authorizeOfficeDevice,heartbeatOfficeDevice,officeRegistry,officeStatus,officeLeaseKey,OFFICE_LEASE_SCOPE,type OfficeFence} from "./isnet-office-coordinator.ts";
 import {getOfficeArchiveJob,queueOfficeArchiveJob,queueOfficeArchiveRecovery,officeArchiveTick,maybeQueueOfficeAutoArchive,acceptOfficeArchiveDocument,OFFICE_ARCHIVE_MAX_BYTES} from "./isnet-office-archive-jobs.ts";
+import {officeApprovalDidNotStart} from "./isnet-office-read-jobs.ts";
 import {continueIntakeTail,getOfficeIntakeJob,isOfficeIntakeTask,officeIntakeTick,maybeQueueOfficeDirectIntake,acceptOfficeIntakeDocument} from "./isnet-office-intake-jobs.ts";
 import {ingestVerifiedOfficeEBelge} from "./e-belge-center-cloud.ts";
 import {canResumeNewPeriod,getOfficeReadJob,getOfficeManualApproval,getOfficeActiveReadJob,officeReadSelection,getOfficeReadDifference,authorizeOfficeReadIntake,queueOfficeReadJob,officeReadTick,getOfficeAutomation,saveOfficeAutomation,maybeQueueOfficeScheduledRead,OFFICE_AUTOMATION_POLICY} from "./isnet-office-read-jobs.ts";
@@ -348,7 +349,9 @@ export function registerIsnetOfficeRoutes(app:Hono<Env>){
    if(c.req.query("manualApproval")==="1"){
     const tenant=candidates[0]!,now=Date.now(),job=await getOfficeManualApproval(c.env.DB,tenant,now,c.req.query("jobId"));
     const intake=job?await getOfficeIntakeJob(c.env.DB,tenant,now,job.id):null;
-    return c.json({ok:true,data:{mainCompanySlug:tenant,job,intake}});
+    const requested=c.req.query("jobId");
+    const notStarted=Boolean(requested&&job?.id===requested&&!intake&&await officeApprovalDidNotStart(c.env.DB,tenant,requested,now));
+    return c.json({ok:true,data:{mainCompanySlug:tenant,job,intake,notStarted}});
    }
    const selection=officeReadSelection({jobId:c.req.query("jobId"),from:c.req.query("from"),to:c.req.query("to"),sources:c.req.query("sources")});
    const now=Date.now(),job=await getOfficeReadJob(c.env.DB,candidates[0]!,now,selection);
