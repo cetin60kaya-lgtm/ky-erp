@@ -65,6 +65,21 @@ export async function getOfficeManualApproval(db:DB,tenant:string,now=Date.now()
  if(jobId){const row=await db.prepare("SELECT data FROM json_store WHERE id=? AND scope=? AND main_company_slug=?").bind(SCOPE+":MANUAL:"+encodeURIComponent(tenant)+":"+jobId,SCOPE,tenant).first<{data:string}>();if(row){const j=JSON.parse(row.data) as Job;return j.id===jobId?publicOfficeReadJob(j,now):null}}
  return getOfficeReadJob(db,tenant,now,jobId?{jobId}:{purpose:"manual"});
 }
+// Only an expired, untouched, complete manifest can be definitively closed.
+export async function officeApprovalDidNotStart(db:DB,tenant:string,jobId:string,now=Date.now()){
+ const found=await current(db,tenant,{jobId});
+ const job=found?.job;
+ if(!found||!job||job.id!==jobId||job.state!=="COMPLETE"||!job.companyVerified||
+    job.manualApprovedAt!=null||job.autoArchive||job.autoArchiveState||job.resumeRequiresFreshManifest||
+    now-job.updatedAt<=TTL||!job.counts.length||job.counts.some(c=>!c.complete||c.error||c.total!==c.seen.length))return false;
+ const evidence=await db.prepare(`SELECT 1 AS found FROM json_store j
+ WHERE j.id=? AND j.scope=? AND j.main_company_slug=? AND j.data=?
+ AND NOT EXISTS(SELECT 1 FROM json_store x WHERE x.main_company_slug=?
+ AND ((x.scope=? AND x.id=?) OR (x.scope IN ('ISNET_OFFICE_INTAKE_V1','ISNET_OFFICE_INTAKE_RECEIPT_V1','ISNET_OFFICE_ARCHIVE_V1')
+ AND json_extract(x.data,'$.queryId')=?)))`)
+ .bind(found.id,SCOPE,tenant,found.raw,tenant,SCOPE,SCOPE+":MANUAL:"+encodeURIComponent(tenant)+":"+jobId,jobId).first();
+ return Boolean(evidence);
+}
 export async function getOfficeActiveReadJob(db:DB,tenant:string,now=Date.now()){return getOfficeReadJob(db,tenant,now,{purpose:"active",now})}
 export async function queueOfficeReadJob(db:DB,tenant:string,input:{from:unknown;to:unknown;sources?:unknown;autoArchive?:boolean;directIntake?:boolean;scheduledSlot?:number;intakeCanary?:boolean;canaryScope?:unknown},now=Date.now()){
  const range=validateOfficeReadRange(input.from,input.to),sources=validatedSources(input.sources??READ_SOURCES);
@@ -259,6 +274,7 @@ export async function getOfficeReadDifference(db:DB,tenant:string,now=Date.now()
 // The existing read job is the only handoff. No new scan or write job until
 // the reviewed report fingerprint and same completed manifest are confirmed.
 export function selectOfficeIntakeCandidates(rows:readonly {source:Source;ettn:string;candidate:boolean}[],selection?:unknown){
+ const startedAt=Date.now();
  const candidates=rows.filter(r=>r.candidate).map(r=>({source:r.source,ettn:r.ettn}));
  if(selection===undefined)return candidates;
  if(!selection||typeof selection!=="object"||Array.isArray(selection))throw Error("READ_SELECTION_INVALID");
@@ -269,6 +285,7 @@ export function selectOfficeIntakeCandidates(rows:readonly {source:Source;ettn:s
  return chosen;
 }
 export async function authorizeOfficeReadIntake(db:DB,tenant:string,jobId:unknown,fingerprint:unknown,now=Date.now(),selection?:unknown){
+ const startedAt=Date.now();
  if(typeof jobId!=="string"||!UUID.test(jobId))throw Error("READ_MANIFEST_REQUIRED");
  const saved=await current(db,tenant,{jobId}),j=saved?.job;
  if(!saved||!j||j.id!==jobId||j.state!=="COMPLETE"||j.autoArchive===true||j.resumeRequiresFreshManifest||now<j.updatedAt||now-j.updatedAt>TTL)throw Error("READ_MANIFEST_REQUIRED");
@@ -282,8 +299,9 @@ export async function authorizeOfficeReadIntake(db:DB,tenant:string,jobId:unknow
  if(selection!==undefined){if(!report.rows.some(r=>r.source===chosen[0]?.source&&r.ettn===chosen[0]?.ettn&&r.state==="MISSING"))throw Error("READ_SELECTION_NOT_CANDIDATE");j.strictOriginalPair=true;}
  j.approvedEntries=chosen;j.manualApprovedAt=now;j.autoArchive=true;j.directIntake=true;j.autoArchiveState="WAITING";
  const idle="NOT EXISTS(SELECT 1 FROM json_store x WHERE x.main_company_slug=? AND x.scope IN ('ISNET_OFFICE_INTAKE_V1','ISNET_OFFICE_ARCHIVE_V1') AND (json_extract(x.data,'$.claim.id') IS NOT NULL OR "+(selection!==undefined?"(x.scope='ISNET_OFFICE_INTAKE_V1' AND json_extract(x.data,'$.state')='REVIEW_REQUIRED' AND json_extract(x.data,'$.haltReason')='INTAKE_PARTIAL_REVIEW' AND json_extract(x.data,'$.cursor')<json_array_length(json_extract(x.data,'$.entries'))) OR ":"")+"(json_extract(x.data,'$.state') IN ('QUEUED','RUNNING') AND json_extract(x.data,'$.expiresAt')>?)))";
+ if(now+Math.max(0,Date.now()-startedAt)-j.updatedAt>TTL)throw Error("READ_MANIFEST_REQUIRED");
  const approvedKey=SCOPE+":MANUAL:"+encodeURIComponent(tenant)+":"+j.id;
- const x=await db.prepare("UPDATE json_store SET id=?,file_name=?,data=?,updated_at=? WHERE id=? AND scope=? AND main_company_slug=? AND data=? AND "+idle+" AND "+NO_ACTIVE_RECOVERY_SQL).bind(approvedKey,approvedKey,JSON.stringify(j),new Date(now).toISOString(),saved.id,SCOPE,tenant,saved.raw,tenant,now,...noActiveRecoveryArgs(tenant,now)).run();
+ const x=await db.prepare("UPDATE json_store SET id=?,file_name=?,data=?,updated_at=? WHERE id=? AND scope=? AND main_company_slug=? AND data=? AND unixepoch('subsec')*1000<=? AND "+idle+" AND "+NO_ACTIVE_RECOVERY_SQL).bind(approvedKey,approvedKey,JSON.stringify(j),new Date(now).toISOString(),saved.id,SCOPE,tenant,saved.raw,startedAt+TTL-(now-j.updatedAt),tenant,now,...noActiveRecoveryArgs(tenant,now)).run();
  if(Number(x.meta.changes)!==1)throw Error("READ_JOB_ALREADY_RUNNING");
  return publicOfficeReadJob(j,now);
 }

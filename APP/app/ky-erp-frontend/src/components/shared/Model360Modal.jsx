@@ -47,7 +47,12 @@ function DateText({value}) {
   return <time>{String(value||"").slice(0,16).replace("T"," ")||"—"}</time>;
 }
 
-export default function Model360Modal({modelId,initialTab="general",activeMainCompany,onClose}) {
+export default function Model360Modal(props) {
+  const tenant=props.activeMainCompany?.slug||props.activeMainCompany?.id||"";
+  return <Model360Content key={JSON.stringify([tenant,props.modelId])} {...props}/>;
+}
+
+function Model360Content({modelId,initialTab="general",activeMainCompany,onClose}) {
   const {user} = useAuth();
   const tenant = String(activeMainCompany?.slug||activeMainCompany?.id||"");
   const canDesign = model360Access(user,"design");
@@ -94,7 +99,7 @@ export default function Model360Modal({modelId,initialTab="general",activeMainCo
       ["outlookEvidence",canMail&&canDocuments,()=>apiGet("/muhasebe/invoice-mail-outlook-history",{mainCompanySlug:tenant,modelId})],
       ["dyehouse",canDyehouse,()=>listBoyahaneJobs(activeMainCompany)],
     ];
-    const needed=new Set(["identity","design",...(["general","production","documents","review","history"].includes(tab)?["production"]:[]),...(tab==="review"?["canonicalLines"]:[]),...(["documents","review","mail","history"].includes(tab)?["documents"]:[]),...(["mail","history"].includes(tab)?["mail"]:[]),...(tab==="mail"?["outlookEvidence"]:[]),...(tab==="dyehouse"?["dyehouse"]:[])]);
+    const needed=new Set(["identity","design",...(["general","production","documents","review","history"].includes(tab)?["production"]:[]),...(["review","general","production","documents"].includes(tab)?["canonicalLines"]:[]),...(["documents","review","mail","history"].includes(tab)?["documents"]:[]),...(["mail","history"].includes(tab)?["mail"]:[]),...(tab==="mail"?["outlookEvidence"]:[]),...(tab==="dyehouse"?["dyehouse"]:[])]);
     const enabled=requests.filter(([key,can])=>can&&needed.has(key));
     const requestsForScope=loadCache.current.requests;
     Promise.all(enabled.map(([key,,fn])=>modelRequest(requestsForScope,key,()=>Promise.resolve(fn()).then(unwrap)))).then(results=>{
@@ -123,7 +128,11 @@ export default function Model360Modal({modelId,initialTab="general",activeMainCo
 
   const identity=data.identity||null;
   const production=data.production||null;
-  const canonicalLines=data.canonicalLines||null;
+  const response=data.canonicalLines;
+  const canonicalLines=response?.modelId===modelId&&response.mainCompanySlug===tenant&&!errors.canonicalLines?response:null;
+  const modelProduction=production?.id===modelId?production:null;
+  const verifiedInvoice=canonicalLines?.totals?.invoiced??null;
+  const invoiceRemaining=verifiedInvoice!=null&&modelProduction?.completedNetQty!=null?Number(modelProduction.completedNetQty)-verifiedInvoice:null;
   const design=data.design||null;
   const docs=array(data.documents?.items);
   const mailHistory=array(data.mail);
@@ -227,10 +236,10 @@ export default function Model360Modal({modelId,initialTab="general",activeMainCo
           <div className="m360-hero-info">
             <div className="m360-hero-tags"><span>Model kodu: {label(identity?.modelCode||production?.modelCode||design?.modelCode)}</span><span>Sipariş: {label(identity?.orderNo||production?.orderNo)}</span><span>İrsaliye: {label(production?.defaultDispatchNo)}</span></div>
             <div className="m360-metrics">
-              <Metric name="Müşteriden gelen" value={production?.incomingQty}/>
-              <Metric name="Net sağlam üretim" value={production?.completedNetQty}/>
-              <Metric name="Faturalanan" value={production?.invoicedQty}/>
-              <Metric name="Fatura kalan" value={production?.invoiceRemainingQty} accent={Number(production?.invoiceRemainingQty||0)>0?"warn":""}/>
+              <Metric name="Müşteriden gelen" value={canonicalLines?.totals?.received??null}/>
+              <Metric name="Net sağlam üretim" value={modelProduction?.completedNetQty}/>
+              <Metric name="Faturalanan" value={verifiedInvoice}/>
+              <Metric name="Fatura kalan" value={invoiceRemaining} accent={invoiceRemaining>0?"warn":""}/>
             </div>
             {canDesign && !loading ? <Model360Qr identity={identity} modelId={modelId}/> : null}
             <small className="m360-info-note">Gelen irsaliye, net üretim ve fatura farklı kaynaklardır. Baskı bölgeleri ve tekrarlanan evraklar toplamda iki kez sayılmaz.</small>
@@ -319,7 +328,7 @@ export default function Model360Modal({modelId,initialTab="general",activeMainCo
             <p>Bir HKN veya DDM birçok modele bağlanabilir; belge tek kayıt kalır. Modele ait miktar bütün faturanın toplamından ayrı tutulur.</p>
             <DocumentList items={docs}/>
             <h4>Üretim merkezinde model kalemi üzerinden hesaplanan irsaliye ve fatura miktarları</h4>
-            <div className="m360-metrics"><Metric name="Gelen irsaliye" value={production?.dispatchQty}/><Metric name="Faturalanan" value={production?.invoicedQty}/><Metric name="Fatura kalan" value={production?.invoiceRemainingQty}/></div>
+            <div className="m360-metrics"><Metric name="Gelen irsaliye" value={canonicalLines?.totals?.received??null}/><Metric name="Faturalanan" value={verifiedInvoice}/><Metric name="Fatura kalan" value={invoiceRemaining}/></div>
             <div className="m360-line-list">{array(production?.invoices).map((row,index)=><div key={row.lineId||index}><b>{row.documentNo||"HKN"}</b><span>{format(row.quantity)} {row.unit||"adet"}</span><small>Belge kalemi {row.lineId||"—"}</small></div>)}</div>
             <ModelDocumentCenter modelId={modelId} modelName={name} activeMainCompany={activeMainCompany}/>
           </section>:<Empty>Muhasebe belgelerini görme yetkiniz bulunmuyor.</Empty>)}
