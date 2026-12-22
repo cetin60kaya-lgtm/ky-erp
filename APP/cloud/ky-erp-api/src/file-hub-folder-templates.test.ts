@@ -1,0 +1,5 @@
+import test from "node:test";import assert from "node:assert/strict";
+import {normalizeFolderTemplate,renderFolderTemplate} from "./file-hub-folder-templates";
+test("renders customer model and year/month without changing pattern",()=>{const p="DESEN/Modeller/{MUSTERI}/{YIL}/{AY}/{MODEL}";assert.equal(renderFolderTemplate(p,{MUSTERI:"Örnek",YIL:"2026",AY:"12",MODEL:"ABC-1"}),"DESEN/Modeller/Örnek/2026/12/ABC-1");assert.equal(normalizeFolderTemplate({name:"Model",pattern:p}).pattern,p)});
+test("rejects traversal, empty path, unknown variables and cross-platform illegal names",()=>{for(const p of ["../foo","/foo","foo//bar","foo/{UNKNOWN}","foo/{MODEL","foo\\bar","foo/abc:xyz"])assert.throws(()=>normalizeFolderTemplate({name:"Example",pattern:p}));});
+test("rejects injection in variable, missing and invalid dates",()=>{for(const v of ["../foo","a/b","a\\b","{MODEL}",""])assert.throws(()=>renderFolderTemplate("X/{MODEL}",{MODEL:v}));assert.throws(()=>renderFolderTemplate("X/{AY}",{AY:"13"}));assert.throws(()=>renderFolderTemplate("X/{YIL}",{YIL:"26"}));});

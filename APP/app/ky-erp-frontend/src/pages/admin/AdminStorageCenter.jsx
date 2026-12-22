@@ -11,9 +11,11 @@ import IntegrationFlowSteps from "../modules/common/IntegrationFlowSteps";
 import { archiveBindingReadiness } from "./archiveBindingReadiness.js";
 import ManagementWorkspaceHeader from "./ManagementWorkspaceHeader";
 import { storageIndexState, mergeStorageIndexStatus } from "./storageIndexPresentation.js";
+import { matchesStorageText, archivePlanRows } from "./fileHubWorkspace.js";
+import FolderTemplateWorkspace from "./FolderTemplateWorkspace.jsx";
 
 const ROUTE_TO_TAB={"depolama-genel":"overview","depolama-kaynaklar":"connections","depolama-mail":"mail","depolama-atamalar":"bindings","depolama-klasor-duzeni":"archive","depolama-dosyalar":"files","depolama-senkronizasyon":"sync","depolama-yedekleme":"logs"};
-const TABS=[["overview","Genel Bakış"],["connections","Dosya Servisleri"],["mail","E-posta Hesapları"],["bindings","Bölüm / Dosya Atamaları"],["archive","Klasör Düzeni"],["files","Dosya İndeksi"],["sync","Senkronizasyon & Agent"],["logs","Yedekleme & Loglar"]];
+const TABS=[["overview","Dosya Merkezi"],["connections","Dosya Servisleri"],["bindings","Bölüm Atamaları"],["archive","Klasör Planı"],["files","Dosya İndeksi"],["sync","Senkronizasyon"],["logs","Yedek ve Geçmiş"],["mail","E-posta Hesapları"]];
 const MODULES=STORAGE_MODULES;
 const PURPOSES=STORAGE_PURPOSES;
 const PURPOSES_BY_MODULE=STORAGE_PURPOSES_BY_MODULE;
@@ -49,13 +51,18 @@ function OAuthRedirectHelp({provider,info}){
  </details>;
 }
 
-function FolderBrowser({slug,accountId,driveId="",initialRootId="root",initialRootName="Ana Klasör",onSelect,selectLabel="Bu Klasörü Seç"}){
+function FolderBrowser({slug,accountId,driveId="",initialRootId="root",initialRootName="Ana Klasör",onSelect,selectLabel="Bu Klasörü Seç",createConnectionId="",suggestedPath=""}){
  const[stack,setStack]=useState([{id:initialRootId||"root",name:initialRootName||"Ana Klasör",path:""}]),[folders,setFolders]=useState([]),[loading,setLoading]=useState(false),[error,setError]=useState("");
  const current=stack[stack.length-1],path=stack.slice(1).map(x=>x.name).join("/");
- const folderRequest=useRef(0),[verifiedFolder,setVerifiedFolder]=useState("");
- const load=useCallback(async()=>{if(!accountId)return;const seq=++folderRequest.current;setLoading(true);setError("");setVerifiedFolder("");try{const r=await apiGet("/file-hub/cloud/folders",{mainCompanySlug:slug,accountId,parentId:current.id,driveId:driveId||undefined});if(seq!==folderRequest.current)return;if(!Array.isArray(r?.data))throw Error("Klasör listesi doğrulanamadı.");setFolders(r.data);setVerifiedFolder(current.id)}catch(e){if(seq===folderRequest.current){setError(e?.message||"Klasörler alınamadı.");setFolders([])}}finally{if(seq===folderRequest.current)setLoading(false)}},[accountId,current.id,driveId,slug]);
- useEffect(()=>{load();return()=>{folderRequest.current+=1}},[load]);
- return <div className="storage-folder-browser"><div className="storage-folder-toolbar"><button className="storage-secondary" type="button" disabled={stack.length===1} onClick={()=>setStack(x=>x.slice(0,-1))}>← Geri</button><div className="storage-breadcrumb">{stack.map(x=>x.name).join(" / ")}</div><button className="storage-primary" type="button" disabled={loading||verifiedFolder!==current.id} onClick={()=>onSelect?.({id:current.id,name:current.name,path})}>{selectLabel}</button></div>{error?<div className="storage-notice bad">{error}</div>:null}<div className="storage-folder-list">{loading?<div className="storage-empty-v2">Klasörler yükleniyor...</div>:error?<div className="storage-empty-v2">Klasör listesi doğrulanamadı. Geri dönüp tekrar deneyin.</div>:folders.length?folders.map(f=><button type="button" className="storage-folder-row" key={f.id} onClick={()=>setStack(rows=>[...rows,{id:f.id,name:f.name,path:path?`${path}/${f.name}`:f.name}])}><span>📁 <strong>{f.name}</strong></span><small>Aç →</small></button>):<div className="storage-empty-v2"><strong>Alt klasör yok</strong><p>Bu klasörü doğrudan seçebilirsiniz.</p></div>}</div></div>;
+ const folderRequest=useRef(0),[verifiedFolder,setVerifiedFolder]=useState(""),[newFolder,setNewFolder]=useState(""),[creating,setCreating]=useState(false),[createMessage,setCreateMessage]=useState(""),[folderSearch,setFolderSearch]=useState("");
+ const createInFlight=useRef(false);
+ const load=useCallback(async()=>{if(!accountId)return;const seq=++folderRequest.current;setLoading(true);setError("");setVerifiedFolder("");try{const r=await apiGet("/file-hub/cloud/folders",{mainCompanySlug:slug,accountId,parentId:current.id,driveId:driveId||undefined},{forceFresh:true});if(seq!==folderRequest.current)return;if(!Array.isArray(r?.data))throw Error("Klasör listesi doğrulanamadı.");setFolders(r.data);setVerifiedFolder(current.id)}catch(e){if(seq===folderRequest.current){setError(e?.message||"Klasörler alınamadı.");setFolders([])}}finally{if(seq===folderRequest.current)setLoading(false)}},[accountId,current.id,driveId,slug]);
+ useEffect(()=>{load();setNewFolder("");setCreateMessage("");setFolderSearch("");return()=>{folderRequest.current+=1}},[load]);
+ async function createFolder(){const name=newFolder.trim();if(!name||!createConnectionId||createInFlight.current||verifiedFolder!==current.id)return;createInFlight.current=true;setCreating(true);setCreateMessage("");try{const r=await apiPost("/file-hub/cloud/connections/"+encodeURIComponent(createConnectionId)+"/folders",{mainCompanySlug:slug,parentId:current.id,name});if(!r?.data?.id)throw Error("Klasör doğrulanmadı.");setNewFolder("");setCreateMessage(r.data.reused?"Mevcut klasör bulundu. Listeden seçin.":"Klasör oluşturuldu ve doğrulandı. Listeden seçin.");}catch(e){setCreateMessage((e?.message||"Sonuç doğrulanamadı.")+" Liste yenilendi; aynı adı yeniden oluşturmadan kontrol edin.")}finally{await load();createInFlight.current=false;setCreating(false)}}
+ const visibleFolders=folders.filter(f=>matchesStorageText(folderSearch,f.name));
+ const suggestedParts=suggestedPath?suggestedPath.split("/"):[],currentParts=path?path.split("/"):[];
+ const nextSuggested=currentParts.every((part,i)=>part===suggestedParts[i])?suggestedParts[currentParts.length]:"";
+ return <div className="storage-folder-browser"><div className="storage-folder-toolbar"><button className="storage-secondary" type="button" disabled={creating||stack.length===1} onClick={()=>setStack(x=>x.slice(0,-1))}>← Geri</button><div className="storage-breadcrumb">{stack.map(x=>x.name).join(" / ")}</div><button className="storage-primary" type="button" disabled={creating||loading||verifiedFolder!==current.id} onClick={()=>onSelect?.({id:current.id,name:current.name,path})}>{selectLabel}</button></div>{error?<div className="storage-notice bad">{error}</div>:null}{suggestedPath?<div className="storage-notice storage-hint"><strong>Şablon hedefi:</strong> {suggestedPath}{nextSuggested?<p>Sıradaki klasör: {nextSuggested}</p>:null}{nextSuggested&&createConnectionId?<button type="button" className="storage-secondary" disabled={creating||loading} onClick={()=>setNewFolder(nextSuggested)}>Adı Hazırla</button>:null}</div>:null}{createConnectionId?<div className="storage-field"><label>Yeni alt klasör adı<input value={newFolder} maxLength={120} disabled={creating||loading} onChange={e=>setNewFolder(e.target.value)} placeholder="Örn. Yangın Tatbikatları"/></label><button type="button" className="storage-secondary" disabled={creating||loading||!newFolder.trim()||verifiedFolder!==current.id} onClick={createFolder}>{creating?"Doğrulanıyor…":"+ Alt Klasör Oluştur"}</button>{createMessage?<p role="status">{createMessage}</p>:null}<small>Klasör oluşturma ve bölüm ataması ayrı işlemlerdir.</small></div>:null}<div className="storage-folder-search"><label>Bu klasörde ara<input value={folderSearch} onChange={e=>setFolderSearch(e.target.value)} placeholder="Alt klasör adı"/></label><small>{loading||error?"":`${visibleFolders.length} / ${folders.length} klasör`}</small><button className="storage-secondary" type="button" disabled={creating||loading} onClick={load}>Yenile</button></div><div className="storage-folder-list">{loading?<div className="storage-empty-v2">Klasörler yükleniyor...</div>:error?<div className="storage-empty-v2">Klasör listesi doğrulanamadı. Geri dönüp tekrar deneyin.</div>:visibleFolders.length?visibleFolders.map(f=><button type="button" className="storage-folder-row" key={f.id} disabled={creating} onClick={()=>setStack(rows=>[...rows,{id:f.id,name:f.name,path:path?`${path}/${f.name}`:f.name}])}><span>📁 <strong>{f.name}</strong></span><small>Aç →</small></button>):<div className="storage-empty-v2"><strong>{folderSearch?"Aramaya uygun klasör yok":"Alt klasör yok"}</strong><p>{folderSearch?"Aramayı temizleyin veya başka bir klasöre gidin.":"Bu klasörü doğrudan seçebilirsiniz."}</p></div>}</div></div>;
 }
 
 function ServiceWizard({slug,providers,accounts,onClose,onSaved,onRemoveAccount,initialAccountId="",initialProvider=""}){
@@ -79,7 +86,7 @@ function ServiceWizard({slug,providers,accounts,onClose,onSaved,onRemoveAccount,
  </div></aside></div>;
 }
 function LocalPath({onSelect}){const[path,setPath]=useState("");return <><div className="storage-field"><label>Servis köküne göre alt klasör</label><input value={path} onChange={e=>setPath(e.target.value)} placeholder="Örn. DESEN/Modeller"/></div><button className="storage-primary" type="button" onClick={()=>onSelect({id:"",name:path||"Kök",path})}>Bu Klasörü Seç</button></>}
-function BindingFolderPicker({slug,connection,accounts,onClose,onSelect}){const meta=connection?.metadata||{},account=accounts.find(a=>a.provider_type===connection.provider_type&&(meta.oauthAccountId?a.id===meta.oauthAccountId:Boolean(meta.accountEmail)&&a.account_email?.toLowerCase()===meta.accountEmail.toLowerCase()));if(!isCloud(connection?.provider_type))return <div className="storage-drawer-backdrop"><aside className="storage-drawer"><header><h3>Yerel Klasör Yolu</h3><button onClick={onClose}>×</button></header><div className="storage-drawer-body"><p>Yerel/NAS servisinde klasör yolu servis köküne göre göreli yazılır.</p><LocalPath onSelect={onSelect}/></div></aside></div>;return <div className="storage-drawer-backdrop"><aside className="storage-drawer"><header><h3>{connection.name} · Klasör Seç</h3><button onClick={onClose}>×</button></header><div className="storage-drawer-body">{account?<FolderBrowser slug={slug} accountId={account.id} driveId={meta.driveId||""} initialRootId={connection.remote_root_id||"root"} initialRootName={connection.remote_root_name||"Ana Klasör"} onSelect={onSelect}/>:<div className="storage-notice bad">Bu servisin bağlı bulut hesabı bulunamadı. Servisi yeniden bağlayın.</div>}</div></aside></div>}
+function BindingFolderPicker({slug,connection,accounts,onClose,onSelect,selectLabel="Bu Klasörü Seç",suggestedPath=""}){const meta=connection?.metadata||{},account=accounts.find(a=>a.provider_type===connection.provider_type&&(meta.oauthAccountId?a.id===meta.oauthAccountId:Boolean(meta.accountEmail)&&a.account_email?.toLowerCase()===meta.accountEmail.toLowerCase()));if(!isCloud(connection?.provider_type))return <div className="storage-drawer-backdrop"><aside className="storage-drawer"><header><h3>Yerel Klasör Yolu</h3><button onClick={onClose}>×</button></header><div className="storage-drawer-body"><p>Yerel/NAS servisinde klasör yolu servis köküne göre göreli yazılır.</p><LocalPath onSelect={onSelect}/></div></aside></div>;return <div className="storage-drawer-backdrop"><aside className="storage-drawer"><header><h3>{connection.name} · Klasör Seç</h3><button onClick={onClose}>×</button></header><div className="storage-drawer-body">{account?<FolderBrowser slug={slug} accountId={account.id} driveId={meta.driveId||""} initialRootId={connection.remote_root_id||"root"} initialRootName={connection.remote_root_name||"Ana Klasör"} createConnectionId={["GOOGLE_DRIVE","ONEDRIVE","SHAREPOINT"].includes(connection.provider_type)?connection.id:""} selectLabel={selectLabel} suggestedPath={suggestedPath} onSelect={onSelect}/>:<div className="storage-notice bad">Bu servisin bağlı bulut hesabı bulunamadı. Servisi yeniden bağlayın.</div>}</div></aside></div>}
 function ServiceCard({row,loading,onSync,onDisconnect,scanSession,onStop}){
  const meta=row.metadata||{},cloud=row.sync_mode==="CLOUD_API",connected=row.connection_status==="CONNECTED",sync=meta.cloudSyncProgress||{};
  const session=scanSession?.id===row.id?scanSession:null;
@@ -100,6 +107,7 @@ function ServiceCard({row,loading,onSync,onDisconnect,scanSession,onStop}){
       <h4 className="ky-scan-subtitle">Tarama modu</h4><div className="ky-index-modes"><div><strong>Otomatik tarama</strong><small>Worker 5 dakikada bir uygun kayıtlı kuyruğu işler. Yeni seçilen bulut kökü otomatik sıraya alınır.</small></div><div><strong>Hızlı devam</strong><small>Açık ekranda ilk indeks için geçici, ardışık kontrollü adımlar.</small></div></div>
       {!session&&meta.cloudSyncCursor?<div className="ky-scan-auto" role="status">Devam konumu kayıtlı · ekran kapalı olsa da otomatik görev kaldığı yerden devam eder.</div>:!session&&meta.cloudIndexAutoStart&&!sync.completedAt?<div className="ky-scan-auto" role="status">İlk indeks otomatik sırada · Hızlı Devam ile öne alınabilir.</div>:null}
       {scanSession?.id===row.id?<div className="storage-scan-session" role="status">{scanSession.steps} tamamlanan istek · {scanSession.files} dosya · {scanSession.folders} klasör · {scanSession.state}<button type="button" onClick={onStop}>Hızlı Tarama Oturumunu Durdur</button></div>:null}
+      {(meta.cloudFolderReviewSummary?.observedAt||meta.cloudFolderReview?.observedAt)?<div className="storage-notice storage-hint" role="status"><strong>Klasör değişiklik sinyali</strong><p>Son gözlem: {formatDate(meta.cloudFolderReviewSummary?.observedAt||meta.cloudFolderReview?.observedAt)}. Bölüm Atamaları ekranında kayıtlı klasörleri inceleyin. Bu sinyal otomatik atama değişikliği değildir.</p></div>:null}
       {meta.cloudDeltaCheckedAt?<small>Son değişiklik kontrolü: {formatDate(meta.cloudDeltaCheckedAt)} · Yeni/değişen: {Number(meta.cloudDeltaChanges||0)} · Erişimi kalkmış: {Number(meta.cloudDeltaUnavailable||0)}</small>:null}
       <p className="storage-muted ky-index-foot">Ortak D1 indeksi kullanılıyor. İlk indeksleme sırasında kontrollü adımlar uygulanır. Otomatik kontrol 5 dakikada bir, ekran durumu görünürken dakikada bir yenilenir.</p><details className="ky-management-details"><summary>Teknik Ayrıntılar</summary><dl className="storage-scan-details ky-index-technical"><div><dt>Sağlayıcı</dt><dd>{providerLabel(row.provider_type)}</dd></div><div><dt>Tarama tipi</dt><dd>{meta.cloudSyncCursor?"Kaldığı yerden devam":sync.state==="COMPLETED"?"Ortak indeks": "İlk indeks"}</dd></div><div><dt>Bağlantı türü</dt><dd>Bulut API</dd></div><div><dt>Senkron modeli</dt><dd>Ortak firma indeksi</dd></div><div><dt>Hata koruması</dt><dd>Kontrollü D1 yük penceresi</dd></div><div><dt>Devam konumu</dt><dd>{meta.cloudSyncCursor?"Kayıtlı":sync.state==="COMPLETED"?"Tamamlandı":"Henüz bildirilmedi"}</dd></div></dl><p>Toplam kaynak dosya adedi bilinmediği için genel yüzde gösterilmez. Klasör ve aşama bilgileri son kayıt noktasına aittir. Orijinaller taşınmaz; muhasebeleştirme yapılmaz.</p></details>
     </section>:null}
@@ -115,6 +123,7 @@ export default function AdminStorageCenter({activeMainCompany,activeTab,showTool
  const [verifiedScope,setVerifiedScope]=useState("");
  const [sectionHealth,setSectionHealth]=useState({});
  const [serviceWarning,setServiceWarning]=useState("");
+ const [planSearch,setPlanSearch]=useState(""),[planSection,setPlanSection]=useState(""),[planState,setPlanState]=useState(""),[bindingSearch,setBindingSearch]=useState(""),[browseId,setBrowseId]=useState(""),[browseFolder,setBrowseFolder]=useState(null),[fileService,setFileService]=useState(""),[fileRelation,setFileRelation]=useState(""),[fileExtension,setFileExtension]=useState(""),[folderReview,setFolderReview]=useState(null),[reviewOffset,setReviewOffset]=useState(0);
  const [scanSession,setScanSession]=useState(null),scanRun=useRef(null);
  const stopScan=()=>{if(scanRun.current)scanRun.current.stop=true;setScanSession(x=>x?{...x,state:"Durduruluyor"}:x)};
  useEffect(()=>()=>{if(scanRun.current)scanRun.current.stop=true},[slug,tab]);
@@ -132,7 +141,7 @@ export default function AdminStorageCenter({activeMainCompany,activeTab,showTool
     if(!Array.isArray(c?.data)||!Array.isArray(b?.data)){setVerifiedScope("");throw Error("Firma dosya bağlantıları doğrulanamadı. Mevcut ayarları değiştirmeden Yenile ile tekrar okuyun.")}
     setConnections(c.data);setBindings(b.data);setVerifiedScope(slug);
     // Only request data needed on the visible workspace, avoiding repeated 9-way bursts.
-    const wantOverview=["overview","logs","sync"].includes(tab),wantAccounts=["connections","bindings"].includes(tab),wantMail=tab==="overview",wantAgent=tab==="sync";
+    const wantOverview=["overview","logs","sync"].includes(tab),wantAccounts=["connections","bindings","archive"].includes(tab),wantMail=tab==="overview",wantAgent=tab==="sync";
     let health={...(wantOverview?{overview:false}:{}),...(wantAccounts?{providers:false,accounts:false}:{}),...(wantMail?{mail:false}:{}),...(wantAgent?{agent:false}:{}),...(tab==="files"?{files:false}:{}),...(tab==="overview"?{diagnostics:false}:{})};let failed=false;
     const load=async(fn,apply)=>{try{const r=await fn();if(current())apply(r)}catch{failed=true}};
     if(wantOverview)await load(()=>apiGet("/file-hub/overview",tenantParams),o=>{setOverview(o?.data||{});health.overview=!!o?.data});
@@ -143,13 +152,13 @@ export default function AdminStorageCenter({activeMainCompany,activeTab,showTool
     if(!current())return;
     if(wantAgent)await load(()=>apiGet("/file-hub/agent-credential",tenantParams),r=>{setCredential(r?.data||null);health.agent=!!r?.data});
     if(!current())return;
-    if(tab==="files")await load(()=>apiGet("/file-hub/files",{...tenantParams,q:search||undefined,status:statusFilter||undefined,take:100,offset:fileOffset}),f=>{setFiles(f?.data||[]);setFileTotal(f?.page?.total??null);health.files=Array.isArray(f?.data)});
+    if(tab==="files")await load(()=>apiGet("/file-hub/files",{...tenantParams,q:search||undefined,status:statusFilter||undefined,connectionId:fileService||undefined,relation:fileRelation||undefined,extension:fileExtension||undefined,take:100,offset:fileOffset}),f=>{setFiles(f?.data||[]);setFileTotal(f?.page?.total??null);health.files=Array.isArray(f?.data)});
     if(!current())return;
     if(tab==="overview")await load(()=>apiGet("/file-hub/diagnostics",tenantParams),r=>{setInsights(r?.data||[]);health.diagnostics=Array.isArray(r?.data)});
     if(current()){setSectionHealth(old=>({...old,...health}));if(failed)setServiceWarning("Ana bağlantılar ve atamalar doğrulandı. Bazı yardımcı servis bilgileri okunamadı.")}
   }catch(e){if(current())setError(e?.message||"Depolama Merkezi yüklenemedi.")}
   finally{if(current())setLoading(false)}
- },[search,statusFilter,fileOffset,tenantParams,slug,tab]);
+ },[search,statusFilter,fileService,fileRelation,fileExtension,fileOffset,tenantParams,slug,tab]);
  useEffect(()=>{refresh();return()=>{refreshSeq.current+=1}},[refresh]);
  const archiveHealth=archiveBindingReadiness(verifiedScope===slug&&!!slug,bindings,connections);
  const navigateTab=key=>{if(!showToolbar&&openModule){const route=Object.keys(ROUTE_TO_TAB).find(k=>ROUTE_TO_TAB[k]===key);if(route){openModule("depolama",{tabKey:route});return;}}setTab(key);};
@@ -173,8 +182,8 @@ export default function AdminStorageCenter({activeMainCompany,activeTab,showTool
    void poll();
    return ()=>{alive=false;window.clearInterval(timer);document.removeEventListener("visibilitychange",onVisible)};
  },[slug,tab,watchKey]);
- useEffect(()=>{setBinding(x=>{if(connections.some(row=>row.isActive&&row.id===x.storageConnectionId))return x;const next=connections.find(row=>row.isActive&&row.isPrimary)||connections.filter(row=>row.isActive).length===1&&connections.find(row=>row.isActive);return {...x,storageConnectionId:next?.id||"",rootPath:"",folderSelected:false}})},[connections,slug]);
- useEffect(()=>{setVerifiedScope("");setSectionHealth({});setMessage("");setError("");setServiceWarning("");setWizard(null);setFolderPicker(null);setConnections([]);setAccounts([]);setBindings([]);setFiles([]);setFileTotal(null);setOverview({});setInsights([]);setMailAccounts([]);setBinding({moduleCode:"DESEN",purposeCode:"MODEL_IMAGE",storageConnectionId:"",rootPath:"",readEnabled:true,writeEnabled:true,syncEnabled:true,folderSelected:false})},[slug]);
+ useEffect(()=>{setBinding(x=>{if(connections.some(row=>row.isActive&&row.id===x.storageConnectionId))return x;const next=connections.find(row=>row.isActive&&row.isPrimary)||connections.filter(row=>row.isActive).length===1&&connections.find(row=>row.isActive);return {...x,storageConnectionId:next?.id||"",rootPath:"",selectedFolderId:"",folderSelected:false}})},[connections,slug]);
+ useEffect(()=>{setVerifiedScope("");setSectionHealth({});setPreview(null);setPreviewLoading(false);setMessage("");setError("");setServiceWarning("");setWizard(null);setFolderPicker(null);setBrowseFolder(null);setBrowseId("");setPlanSearch("");setPlanSection("");setPlanState("");setBindingSearch("");setFileService("");setFileRelation("");setFileExtension("");setSearch("");setSearchDraft("");setStatusFilter("");setFileOffset(0);setFolderReview(null);setReviewOffset(0);setConnections([]);setAccounts([]);setBindings([]);setFiles([]);setFileTotal(null);setOverview({});setInsights([]);setMailAccounts([]);setBinding({moduleCode:"DESEN",purposeCode:"MODEL_IMAGE",storageConnectionId:"",rootPath:"",readEnabled:true,writeEnabled:true,syncEnabled:true,folderSelected:false})},[slug]);
  useEffect(()=>{const p=new URLSearchParams(window.location.search),accountId=p.get("storageAccount"),provider=p.get("storageProvider"),oauthError=p.get("storageError");if(oauthError){
    const hints={
      OAUTH_TOKEN_INVALID_CLIENT:"Google OAuth istemci kimliği ve gizli anahtarı birbiriyle uyuşmuyor. Google Cloud'daki KY ERP - Google Drive istemcisiyle Cloudflare iki Secret kaydını karşılaştırın. Değerleri sohbete göndermeyin.",
@@ -188,10 +197,10 @@ export default function AdminStorageCenter({activeMainCompany,activeTab,showTool
  }if(accountId&&provider){setMessage("Hesap bağlandı. Şimdi ana klasörü seçin.");setWizard({accountId,provider})}if(accountId||oauthError)window.history.replaceState({},"",window.location.pathname)},[]);
  const relevantPurposeCodes=PURPOSES_BY_MODULE[binding.moduleCode]||PURPOSES;
  const purposeCodes=relevantPurposeCodes.includes(binding.purposeCode)?relevantPurposeCodes:[...relevantPurposeCodes,binding.purposeCode];
- function changeModule(moduleCode){const purposeCode=(PURPOSES_BY_MODULE[moduleCode]||PURPOSES)[0];const existing=bindings.find(x=>x.module_code===moduleCode&&x.purpose_code===purposeCode);if(existing){selectBinding(existing);return}setBinding(x=>({...x,moduleCode,purposeCode,rootPath:"",folderSelected:false,readEnabled:true,writeEnabled:!isSensitiveStoragePurpose(purposeCode),syncEnabled:!isSensitiveStoragePurpose(purposeCode)}));setMessage("");}
- function changePurpose(purposeCode){const existing=bindings.find(x=>x.module_code===binding.moduleCode&&x.purpose_code===purposeCode);setBinding(x=>({...x,purposeCode,storageConnectionId:existing?.storage_connection_id||x.storageConnectionId,rootPath:existing?.root_path||"",folderSelected:Boolean(existing),readEnabled:existing?.readEnabled??true,writeEnabled:existing?.writeEnabled??!isSensitiveStoragePurpose(purposeCode),syncEnabled:existing?.syncEnabled??!isSensitiveStoragePurpose(purposeCode)}));}
- function selectBinding(row){setBinding({moduleCode:row.module_code,purposeCode:row.purpose_code,storageConnectionId:row.storage_connection_id,rootPath:row.root_path||"",folderSelected:true,readEnabled:row.readEnabled===true,writeEnabled:row.writeEnabled===true,syncEnabled:row.syncEnabled===true});setMessage("Mevcut klasör ataması düzenleme için yüklendi. Kaydetmeden önce hedefi ve yetkileri kontrol edin.");setError("");}
- const activeConnections=connections.filter(row=>row.isActive!==false),cloudConnections=activeConnections.filter(row=>row.sync_mode==="CLOUD_API"),localConnections=activeConnections.filter(row=>row.sync_mode!=="CLOUD_API"),dualProviders=[{type:"GOOGLE_DRIVE",name:"Google Drive"},{type:"ONEDRIVE",name:"Microsoft OneDrive"}].map(item=>({ ...item, configured:providers.find(p=>p.providerType===item.type)?.configured===true, connections:cloudConnections.filter(c=>c.provider_type===item.type), accounts:accounts.filter(a=>a.provider_type===item.type) })),onlineAgents=(overview.agents||[]).filter(row=>row.last_seen_at&&Date.now()-new Date(row.last_seen_at).getTime()<5*60*1000);const setupSteps=[{label:"Servis Ekle",done:activeConnections.length>0},{label:"Bölüm Ataması",done:bindings.length>0},{label:"Dosya İndeksi",done:Number(overview.fileCount||0)>0},{label:"Senkron Sağlığı",done:cloudConnections.some(row=>row.connection_status==="CONNECTED")||onlineAgents.length>0}];
+ function changeModule(moduleCode){const purposeCode=(PURPOSES_BY_MODULE[moduleCode]||PURPOSES)[0];const existing=bindings.find(x=>x.module_code===moduleCode&&x.purpose_code===purposeCode);if(existing){selectBinding(existing);return}setBinding(x=>({...x,moduleCode,purposeCode,rootPath:"",selectedFolderId:"",expectedUpdatedAt:"",folderSelected:false,readEnabled:true,writeEnabled:!isSensitiveStoragePurpose(purposeCode),syncEnabled:!isSensitiveStoragePurpose(purposeCode)}));setMessage("");}
+ function changePurpose(purposeCode){const existing=bindings.find(x=>x.module_code===binding.moduleCode&&x.purpose_code===purposeCode);setBinding(x=>({...x,purposeCode,storageConnectionId:existing?.storage_connection_id||x.storageConnectionId,rootPath:existing?.root_path||"",selectedFolderId:"",expectedUpdatedAt:existing?.updated_at||"",folderSelected:Boolean(existing),readEnabled:existing?.readEnabled??true,writeEnabled:existing?.writeEnabled??!isSensitiveStoragePurpose(purposeCode),syncEnabled:existing?.syncEnabled??!isSensitiveStoragePurpose(purposeCode)}));}
+ function selectBinding(row){setBinding({moduleCode:row.module_code,purposeCode:row.purpose_code,storageConnectionId:row.storage_connection_id,rootPath:row.root_path||"",expectedUpdatedAt:row.updated_at||"",folderSelected:true,readEnabled:row.readEnabled===true,writeEnabled:row.writeEnabled===true,syncEnabled:row.syncEnabled===true});setMessage("Mevcut klasör ataması düzenleme için yüklendi. Kaydetmeden önce hedefi ve yetkileri kontrol edin.");setError("");}
+ const activeConnections=connections.filter(row=>row.isActive!==false),cloudConnections=activeConnections.filter(row=>row.sync_mode==="CLOUD_API"),localConnections=activeConnections.filter(row=>row.sync_mode!=="CLOUD_API"),dualProviders=[{type:"GOOGLE_DRIVE",name:"Google Drive"},{type:"ONEDRIVE",name:"Microsoft OneDrive"},{type:"SHAREPOINT",name:"Microsoft SharePoint"},{type:"DROPBOX",name:"Dropbox"}].map(item=>({ ...item, configured:providers.find(p=>p.providerType===item.type)?.configured===true, connections:cloudConnections.filter(c=>c.provider_type===item.type), accounts:accounts.filter(a=>a.provider_type===item.type) })),onlineAgents=(overview.agents||[]).filter(row=>row.last_seen_at&&Date.now()-new Date(row.last_seen_at).getTime()<5*60*1000);const setupSteps=[{label:"Servis Ekle",done:activeConnections.length>0},{label:"Bölüm Ataması",done:bindings.length>0},{label:"Dosya İndeksi",done:Number(overview.fileCount||0)>0},{label:"Senkron Sağlığı",done:cloudConnections.some(row=>row.connection_status==="CONNECTED")||onlineAgents.length>0}];
  async function removeAccount(row){
    const attached=connections.filter(c=>c.isActive&&c.provider_type===row.provider_type&&c.metadata?.accountEmail===row.account_email);
    if(attached.length){setError("Bu firmanın hesabına bağlı aktif dosya servisi bulunuyor. Önce Bağlantıyı Kes ile pasifleştirin; belge kayıtları korunacaktır.");return}
@@ -248,13 +257,14 @@ export default function AdminStorageCenter({activeMainCompany,activeTab,showTool
    try{
      let blob;
      try{blob=await apiFetch(`/file-hub/files/${encodeURIComponent(row.id)}/preview`,{params:{mainCompanySlug:slug},responseType:"blob"});}
-     catch(error){if(row.source_type!=="CLOUD_API"||error?.status===403||error?.status===401)throw error;
+     catch(error){if(row.source_type!=="CLOUD_API"||/\.(pdf|xml)$/i.test(name)||/application\/(pdf|xml)/.test(mime)||![404,422].includes(Number(error?.status)))throw error;
        blob=await apiFetch(`/file-hub/cloud/files/${encodeURIComponent(row.id)}/download`,{params:{mainCompanySlug:slug},responseType:"blob"});}
+     if(activeSlugRef.current!==slug)return;
      const url=URL.createObjectURL(blob);
      const previewType=/^(image\/(png|jpeg|webp|gif))/.test(mime)||/\.(png|jpe?g|webp|gif)$/i.test(name)?"image":mime==="application/pdf"||/\.pdf$/i.test(name)?"pdf":"text";
      setPreview(current=>{if(current?.url)URL.revokeObjectURL(current.url);return {url,type:previewType,name};});
    }catch(error){setError(error?.message||"Dosyanın önizlemesi henüz hazır değil. Bağlantı/senkron durumunu kontrol edin.");}
-   finally{setPreviewLoading(false);}
+   finally{if(activeSlugRef.current===slug)setPreviewLoading(false);}
  }
  async function downloadIndexedFile(row){
    setError("");try{const path=row.source_type==="CLOUD_API"?`/file-hub/cloud/files/${encodeURIComponent(row.id)}/download`:`/file-hub/files/${encodeURIComponent(row.id)}/preview`;await downloadFile(path,{mainCompanySlug:slug},row.file_name||"dosya");}
@@ -265,11 +275,11 @@ export default function AdminStorageCenter({activeMainCompany,activeTab,showTool
     const matches=bindings.filter(row=>["E_BELGE","EBELGE"].includes(row.module_code)&&row.purpose_code==="E_DOCUMENT");
     if(matches.length>1)return setError("Birden fazla e-Belge ataması var; önce mevcut atamaları kontrol edin.");
     const saved=matches[0];
-    if(saved){selectBinding(saved);setTab("bindings");return;}
+    if(saved){selectBinding(saved);navigateTab("bindings");return;}
     const google=cloudConnections.filter(row=>row.provider_type==="GOOGLE_DRIVE");
     const preferred=google.find(row=>row.isPrimary)||(google.length===1?google[0]:null);
     if(!preferred){
-      setTab("connections");
+      navigateTab("connections");
       setMessage("Bu firmanın ana dosya servisi seçilmemiş. Önce firmanın mevcut Google Drive hesabını ve TEK ana klasörünü kaydedip varsayılan servis yapın. Daha sonra İşNet'in o kök altındaki e-Belge klasörünü seçin; başka firmanın hesabı kullanılmaz.");
       return;
     }
@@ -278,7 +288,7 @@ export default function AdminStorageCenter({activeMainCompany,activeTab,showTool
       storageConnectionId:preferred.id,rootPath:"",
       folderSelected:false,readEnabled:true,writeEnabled:false,syncEnabled:true,
     });
-    setTab("bindings");setError("");
+    navigateTab("bindings");setError("");
     setMessage("Yeni atama taslağı hazır. Mevcut klasörü seçin; canlı İşNet arşiv aktarımı için yazma iznini yalnız bilinçli olarak açın. Dosyalar taşınmaz.");
   }
 
@@ -288,17 +298,17 @@ export default function AdminStorageCenter({activeMainCompany,activeTab,showTool
      ? activeConnections.find(row=>row.id===existing.storage_connection_id)
      : cloudConnections.find(row=>row.isPrimary) || (cloudConnections.length===1?cloudConnections[0]:null);
    if(!selected){
-     setTab("connections");
+     navigateTab("connections");
      setMessage("Önce bu firmanın Google Drive/OneDrive ana klasörünü bir kez bağlayın. Masaüstü kurulumu zorunlu değildir.");
      return;
    }
    setBinding({
      moduleCode:template.moduleCode,purposeCode:template.purposeCode,storageConnectionId:selected.id,
-     rootPath:existing ? (existing.root_path||"") : template.rootPath,folderSelected:Boolean(existing),
+     rootPath:existing ? (existing.root_path||"") : template.rootPath,expectedUpdatedAt:existing?.updated_at||"",folderSelected:Boolean(existing),
      readEnabled:existing?.readEnabled??true,writeEnabled:existing?.writeEnabled??false,
      syncEnabled:existing?.syncEnabled??false,
    });
-   setTab("bindings");setError("");
+   navigateTab("bindings");setError("");
    setMessage(existing
      ? "Bu firmanın mevcut modül/klasör eşleşmesi açıldı. Var olan yolu ve yetkileri kontrol edin."
      : "Önerilen yol: "+template.rootPath+". Klasör Seç ile sağlayıcıdaki GERÇEK hedefi onaylayın; firma farklı isim kullanabilir.");
@@ -307,7 +317,7 @@ export default function AdminStorageCenter({activeMainCompany,activeTab,showTool
   setMessage("");setError("");
   if(!slug||verifiedScope!==slug)return setError("Önce firma bağlantılarını doğrulayın.");
   if(!binding.storageConnectionId||!binding.folderSelected)return setError("Depolama servisini ve hedef klasörü seçin.");
-  const draft={...binding,mainCompanySlug:slug};
+  const draft={...binding,mainCompanySlug:slug,expectedUpdatedAt:binding.expectedUpdatedAt||""};
   setLoading(true);let writeError=null;
   try{
     try{await apiFetch("/file-hub/bindings",{method:"PUT",body:draft})}catch(e){writeError=e}
@@ -320,18 +330,45 @@ export default function AdminStorageCenter({activeMainCompany,activeTab,showTool
     const stored=reread.data.find(x=>x.module_code===draft.moduleCode&&x.purpose_code===draft.purposeCode);
     const same=stored&&stored.storage_connection_id===draft.storageConnectionId&&String(stored.root_path||"")===draft.rootPath&&stored.readEnabled===draft.readEnabled&&stored.writeEnabled===draft.writeEnabled&&stored.syncEnabled===draft.syncEnabled;
     if(!same){setError(writeError?.message||"İstenen değişiklik canlı kayıtta bulunamadı. Mevcut kaydı kontrol edin.");return;}
+    setBinding(x=>x.moduleCode===draft.moduleCode&&x.purposeCode===draft.purposeCode?{...x,expectedUpdatedAt:stored.updated_at||"",selectedFolderId:""}:x);
     setMessage(writeError?"Mevcut canlı kayıt istenen izinlerle eşleşiyor. Yazma yanıtı belirsiz; tekrar kaydetmeniz gerekmiyor.":`${moduleLabel(draft.moduleCode)} / ${purposeLabel(draft.purposeCode)} — canlı kayıt doğrulandı.`);
   }catch(e){if(activeSlugRef.current===slug){setVerifiedScope("");setError("Son kayıt doğrulanamadı. Tekrar kaydetmeden önce Yenile ile kontrol edin. "+(e?.message||""))}}
   finally{if(activeSlugRef.current===slug)setLoading(false)}
  }
+ async function readFolderReview(offset=0){
+  if(!slug||verifiedScope!==slug)return;
+  setLoading(true);setError("");setFolderReview(null);
+  try{const r=await apiGet("/file-hub/cloud/folder-review",{...tenantParams,offset},{forceFresh:true});if(activeSlugRef.current!==slug)return;if(!Array.isArray(r?.data))throw Error("İnceleme listesi doğrulanamadı.");setFolderReview({rows:r.data,hasMore:r.page?.hasMore===true});setReviewOffset(offset)}
+  catch(e){if(activeSlugRef.current===slug)setError(e?.message||"Klasör incelemesi okunamadı.")}
+  finally{if(activeSlugRef.current===slug)setLoading(false)}
+ }
+ async function verifySavedFolder(){
+  const saved=bindings.find(x=>x.module_code===binding.moduleCode&&x.purpose_code===binding.purposeCode);
+  if(!saved||verifiedScope!==slug)return;
+  setLoading(true);setMessage("");setError("");
+  try{
+    const result=await apiGet("/file-hub/cloud/bindings/"+encodeURIComponent(saved.id)+"/folder-status",tenantParams,{forceFresh:true});
+    if(activeSlugRef.current!==slug)return;
+    const d=result?.data;
+    if(!d||d.updatedAt!==saved.updated_at)throw Error("Atama değişti; Yenile ile yeniden seçin.");
+    const label=moduleLabel(saved.module_code)+" / "+purposeLabel(saved.purpose_code)+" — ";
+    if(d.state==="VERIFIED")setMessage(label+"Kayıtlı bulut klasör kimliği ve yolu doğrulandı.");
+    else if(d.state==="MOVED_OR_RENAMED")setError(label+"Klasörün güncel yolu: "+(d.currentPath||"Servis kökü")+". Klasör Seç ile yeni yolu doğrulayın. Atama değiştirilmedi.");
+    else setError(label+({FOLDER_IDENTITY_NOT_VERIFIED:"Eski atamada doğrulanmış klasör kimliği yok. Klasörü yeniden seçip kaydedin.",SERVICE_INACTIVE:"Servis pasif.",PROVIDER_CHECK_UNSUPPORTED:"Bu sağlayıcı için canlı klasör kimliği denetimi henüz desteklenmiyor.",PROVIDER_UNVERIFIED:"Kaynak klasör doğrulanamadı; kayıp, erişim veya konum değişikliği kontrol edilmeli."}[d.state]||"Sonuç doğrulanamadı."));
+  }catch(e){if(activeSlugRef.current===slug)setError(e?.message||"Klasör doğrulanamadı.")}
+  finally{if(activeSlugRef.current===slug)setLoading(false)}
+ }
  async function rotateCredential(){if(credential?.configured&&!window.confirm("File Agent anahtarı yenilenecek. Mevcut yerel/NAS ajanları eski anahtarla bağlanamaz. Yedek/yeniden yapılandırma hazırlığı olmadan devam etmeyin. Onaylıyor musunuz?"))return;setLoading(true);setNewSecret(null);try{const r=await apiPost("/file-hub/agent-credential/rotate",{mainCompanySlug:slug,label:"KY File Agent"});setNewSecret(r?.data||r);setMessage("Yerel/NAS Agent anahtarı yenilendi. Bu anahtar yalnız şimdi gösterilir.");await refresh()}catch(e){setError(e?.message||"Agent anahtarı yenilenemedi.")}finally{setLoading(false)}}
  async function copy(v){try{await navigator.clipboard.writeText(String(v||""));setMessage("Agent anahtarı panoya kopyalandı.")}catch{setError("Anahtar kopyalanamadı.")}}
+ const planRows=archivePlanRows(ARCHIVE_SECTIONS,bindings,connections,{search:planSearch,section:planSection,state:planState},archiveLayoutForSection,archiveAssignmentStatus,purposeLabel,moduleLabel);
+ const filteredBindings=bindings.filter(row=>matchesStorageText(bindingSearch,moduleLabel(row.module_code),purposeLabel(row.purpose_code),row.connection_name,row.root_path));
+ const browseConnection=cloudConnections.find(row=>row.id===browseId);
  return <div className="admpro-page storage-page-v2"><ManagementWorkspaceHeader area="Bağlantılar" title={TABS.find(([key])=>key===tab)?.[1]||"Bağlantılar"} description={{overview:"Firma kaynakları ve arşiv sağlığı",connections:"Bağlı dosya kaynakları ve indeks işlemleri",bindings:"Bölüme göre dosya hedefi ve erişim izinleri",archive:"Ortak arşiv düzeni",files:"Ortak File Hub dosya kayıtları",sync:"Bulut tarama ve yerel cihaz sağlığı",mail:"Firma posta kutuları",logs:"Yedek ve işlem kayıtları"}[tab]} company={companyName} openModule={openModule}/><div className="storage-toolbar-v2">{showToolbar?<div className="storage-tabs-v2">{TABS.map(([k,l])=><button type="button" key={k} aria-pressed={tab===k} className={tab===k?"active":""} onClick={()=>navigateTab(k)}>{l}</button>)}</div>:null}<div style={{display:"flex",gap:8}}><button className="storage-secondary" type="button" disabled={loading} onClick={refresh}>Yenile</button>{tab!=="connections"&&tab!=="mail"?<button className="storage-primary" type="button" disabled={loading} onClick={()=>navigateTab("connections")}>Dosya Servisleri</button>:null}</div></div><div className="storage-context-line" role="status"><span>{verifiedScope===slug&&slug?"Firma bağlantıları doğrulandı":loading?"Firma bağlantıları okunuyor":"Bağlantılar doğrulanmadı"}</span><span>{loading?"İşlem sürüyor…":""}</span></div>{message?<div className="storage-notice ok" role="status">{message}</div>:null}{serviceWarning?<div className="storage-notice storage-hint" role="status">{serviceWarning}</div>:null}{error?<div className="storage-notice bad" role="alert">{error}</div>:null}
- {tab==="overview"?<><div className="storage-stats-v2"><div className="storage-stat-v2"><span>Aktif Dosya Servisi</span><strong>{verifiedScope===slug?activeConnections.length:"—"}</strong><small>{verifiedScope===slug?`${cloudConnections.length} bulut · ${localConnections.length} yerel/NAS`:"Bağlantılar doğrulanıyor"}</small></div><div className="storage-stat-v2"><span>E-posta Hesabı</span><strong>{sectionHealth.mail?mailAccounts.length:"—"}</strong><small>{sectionHealth.mail?mailAccounts.filter(row=>String(row.status||"").toUpperCase()==="ACTIVE").length:"—"} aktif posta kutusu</small></div><div className="storage-stat-v2"><span>Dosya İndeksi</span><strong>{sectionHealth.overview?(overview.fileCount??"—"):"—"}</strong><small>Tek File Hub kimliği</small></div><div className="storage-stat-v2"><span>Bölüm Ataması</span><strong>{verifiedScope===slug&&slug?bindings.length:"—"}</strong><small>Bölüm / dosya hedefi</small></div></div><section className="storage-card-v2" aria-label="Firmanın tek ana klasör ve e-posta bağlantıları">
+ {tab==="overview"?<><section className="storage-card-v2 storage-quick-panel" aria-label="Hızlı işlemler"><h3>Hızlı işlemler</h3><div className="storage-quick-grid">{[["connections","Servis ve hesap ekle","Google Drive, OneDrive ve diğer kaynaklar"],["archive","Klasör yönet","Klasör aç, ara ve yeni alt klasör oluştur"],["bindings","Bölüm ilişkilendir","Belge türü, hedef ve izinler"],["files","Dosya bul","İndeks ve ERP ilişkileri"],["sync","Senkronizasyon","Tarama ve kaynak sağlığı"],["logs","Geçmiş ve yedek","Son işlemler ve yedek kanıtı"]].map(([key,label,hint])=><button className="storage-quick-action" key={key} type="button" onClick={()=>navigateTab(key)}><strong>{label}</strong><small>{hint}</small></button>)}</div></section><div className="storage-stats-v2"><div className="storage-stat-v2"><span>Aktif Dosya Servisi</span><strong>{verifiedScope===slug?activeConnections.length:"—"}</strong><small>{verifiedScope===slug?`${cloudConnections.length} bulut · ${localConnections.length} yerel/NAS`:"Bağlantılar doğrulanıyor"}</small></div><div className="storage-stat-v2"><span>E-posta Hesabı</span><strong>{sectionHealth.mail?mailAccounts.length:"—"}</strong><small>{sectionHealth.mail?mailAccounts.filter(row=>String(row.status||"").toUpperCase()==="ACTIVE").length:"—"} aktif posta kutusu</small></div><div className="storage-stat-v2"><span>Dosya İndeksi</span><strong>{sectionHealth.overview?(overview.fileCount??"—"):"—"}</strong><small>Tek File Hub kimliği</small></div><div className="storage-stat-v2"><span>Bölüm Ataması</span><strong>{verifiedScope===slug&&slug?bindings.length:"—"}</strong><small>Bölüm / dosya hedefi</small></div></div><section className="storage-card-v2" aria-label="Firmanın tek ana klasör ve e-posta bağlantıları">
     <div className="storage-section-head"><div>
      <h3>{companyName} · Tek Ana Klasör</h3>
      <p>Yalnız bu firmanın kendi Google/OneDrive hesabı ve seçtiği ana klasör kullanılır. Alt klasörler seçili firmanın modüllerine bağlanır; başka firmaya otomatik aktarılmaz.</p>
-    </div><button type="button" className="storage-primary" onClick={()=>{setTab("connections");if(!cloudConnections.length)setWizard({})}}>{cloudConnections.length?"Mevcut Dosya Servisleri":"Firmanın Ana Klasörünü Bağla"}</button></div>
+    </div><button type="button" className="storage-primary" onClick={()=>{navigateTab("connections");if(!cloudConnections.length)setWizard({})}}>{cloudConnections.length?"Mevcut Dosya Servisleri":"Firmanın Ana Klasörünü Bağla"}</button></div>
     <div className="storage-stats-v2">
      <div className="storage-stat-v2"><span>Firma dosya servisi</span><strong>{verifiedScope===slug&&slug?cloudConnections.length:"—"}</strong><small>{cloudConnections.find(row=>row.isPrimary)?.remote_root_name||(cloudConnections.length===1?cloudConnections[0].remote_root_name:"Önce firmanın ana servisini seçin")}</small></div>
      <div className="storage-stat-v2"><span>Firma e-posta hesapları</span><strong>{sectionHealth.mail?mailAccounts.length:"—"}</strong><small>Gmail / Outlook firma içinde ayrı yetkilendirilir.</small><button type="button" className="storage-secondary" onClick={()=>navigateTab("mail")}>E-posta bağlantıları</button></div>
@@ -349,39 +386,42 @@ export default function AdminStorageCenter({activeMainCompany,activeTab,showTool
    <div className="storage-section-head"><div>
      <h3>{companyName} · Tek Ana Arşiv / Klasör Düzeni</h3>
      <p>Firmanın tek Google Drive/OneDrive/SharePoint ana klasörü kullanılır. Önerilen bölüm adları değiştirilebilir; esas bağlantı File Hub modül kimliğidir.</p>
-   </div><button type="button" className="storage-primary" onClick={()=>{setTab("connections");setWizard({})}}>Ana Klasör Bağla</button></div>
+   </div><button type="button" className="storage-primary" onClick={()=>{navigateTab("connections");setWizard({})}}>Ana Klasör Bağla</button></div>
    <p className="storage-muted">Boyahane, İK ve diğer web kullanıcıları için masaüstü kurulumuna gerek yok. Yerel Windows bileşeni İşNet indirmesi ve büyük PSD/AI işleri için isteğe bağlıdır. Klasör bağlama, fiziksel dosya taşımak veya mali kesinleştirme yapmak değildir.</p>
+   <div className="storage-folder-management"><div><strong>Gerçek servis klasörleri</strong><p>Atama yapmadan klasörleri açın. Google Drive, OneDrive ve SharePoint'te izinli alt klasör oluşturabilirsiniz. Dropbox klasör oluşturma henüz bu ekranda desteklenmiyor.</p></div><div className="storage-action-row"><label>Servis<select value={browseId} onChange={e=>setBrowseId(e.target.value)}><option value="">Servis seçin</option>{cloudConnections.map(row=><option key={row.id} value={row.id}>{row.name}</option>)}</select></label><button type="button" className="storage-primary" disabled={loading||verifiedScope!==slug||!browseConnection||!sectionHealth.accounts} onClick={()=>setBrowseFolder({...browseConnection,suggestedPath:""})}>Klasörleri Aç</button></div></div>
+   {verifiedScope===slug&&slug?<FolderTemplateWorkspace key={slug} slug={slug} canBrowse={Boolean(browseConnection&&sectionHealth.accounts&&!loading)} onBrowse={path=>setBrowseFolder({...browseConnection,suggestedPath:path})}/>:null}
+   <div className="storage-form-grid storage-search-controls"><label>Klasör planında ara<input value={planSearch} onChange={e=>setPlanSearch(e.target.value)} placeholder="Örn. yangın, reçete, fatura"/></label><label>Bölüm<select value={planSection} onChange={e=>setPlanSection(e.target.value)}><option value="">Tüm bölümler</option>{ARCHIVE_SECTIONS.map(row=><option key={row.key} value={row.key}>{row.label}</option>)}</select></label><label>Atama durumu<select value={planState} onChange={e=>setPlanState(e.target.value)}><option value="">Tüm durumlar</option><option value="CONNECTED">Atanmış</option><option value="NOT_CONNECTED">Atanmamış / servis pasif</option><option value="READ_DISABLED">Okuma kapalı</option></select></label><div className="storage-action-row"><button type="button" className="storage-secondary" onClick={()=>{setPlanSearch("");setPlanSection("");setPlanState("")}}>Filtreleri Temizle</button></div></div>
+   <p className="storage-muted" role="status">{verifiedScope===slug&&slug?planRows.length+" bölüm gösteriliyor":"Atamalar henüz doğrulanmadı"}</p>
    <div className="storage-archive-grid">
-     {ARCHIVE_SECTIONS.map(section=>{
-       const templates=archiveLayoutForSection(section);
-       const count=templates.filter(row=>archiveAssignmentStatus(row,bindings,connections).state==="CONNECTED").length;
+     {planRows.map(({section,templates,count,total})=>{
        return <article className="storage-archive-card" key={section.key}>
-         <header><div><strong>📁 {section.label}</strong><small>{section.path}/</small></div><span className="storage-count">{templates.length?count+"/"+templates.length:"—"}</span></header>
+         <header><div><strong>📁 {section.label}</strong><small>{section.path}/</small></div><span className="storage-count">{verifiedScope!==slug||!slug?"—":total?count+"/"+total:"—"}</span></header>
          <p>{section.hint}</p>
          {section.areas.length?<small className="storage-archive-areas">{section.areas.join(" · ")}</small>:null}
          {section.sensitive?<small className="storage-sensitive-warning">Bu bölümün dosyaları için rol ve sağlayıcı paylaşım yetkilerini ayrıca kontrol edin.</small>:null}
          {templates.length?<div className="storage-archive-links">{templates.map(template=>{
            const status=archiveAssignmentStatus(template,bindings,connections);
-           return <button type="button" className="storage-secondary" key={template.moduleCode+"-"+template.purposeCode} onClick={()=>openArchiveBinding(template)}>
+           return <button type="button" className="storage-secondary" key={template.moduleCode+"-"+template.purposeCode} disabled={loading||verifiedScope!==slug||!slug} onClick={()=>openArchiveBinding(template)}>
              <span>{purposeLabel(template.purposeCode)}</span>
-             <small>{status.state==="CONNECTED"?"Atanan yol: "+(status.rootPath||"Servis ana kökü"):"Öneri: "+template.rootPath}</small>
+             <small>{verifiedScope!==slug||!slug?"Atama doğrulanmadı":status.state==="CONNECTED"?"Atanan yol: "+(status.rootPath||"Servis ana kökü"):status.state==="READ_DISABLED"?"Okuma kapalı: "+(status.rootPath||"Servis ana kökü"):"Öneri: "+template.rootPath}</small>
            </button>;
          })}</div>:<p className="storage-muted">Mevcut klasör korunur; henüz File Hub ataması yoktur.</p>}
        </article>;
      })}
    </div>
+   {!planRows.length?<p role="status" className="storage-muted">Bu filtrede bölüm veya atama bulunamadı.</p>:null}
    <p className="storage-muted">Tarihî KY-ISNET-BELGELER arşivi ve aktif Windows 8791 oturumu güvenli geçiş doğrulanana kadar mevcut hedefte kalır. Yeni e-Belgeler klasörünün varlığı 101 belgenin aktarıldığı anlamına gelmez.</p>
  </section>:null}
  {tab==="connections"?<section className="storage-card-v2">
-  <div className="storage-section-head"><div><h3>Dosya Servisleri</h3><p>İlk tarama dosya envanterini çıkarır; sonraki taramalar değişiklikleri izler.</p></div><button className="storage-primary" type="button" disabled={loading} onClick={()=>setWizard({})}>+ Başka Servis Ekle</button></div>
+  <div className="storage-section-head"><div><h3>Servisler ve Hesaplar</h3><p>İlk tarama dosya envanterini çıkarır; sonraki taramalar değişiklikleri izler.</p></div><button className="storage-primary" type="button" disabled={loading} onClick={()=>setWizard({})}>+ Başka Servis Ekle</button></div>
   <div className="storage-section-head"><div><h3>Bağlı dosya servisleri <span className="storage-count">{verifiedScope===slug&&slug?activeConnections.length:"—"}</span></h3><p>Bulut ve yerel servislerin gerçek çalışma durumu.</p></div></div>
   {verifiedScope!==slug||!slug?<p role="status">Dosya servisleri doğrulanmadı.</p>:activeConnections.length?<div className="storage-service-grid ky-management-service-grid">{activeConnections.map(row=><ServiceCard key={row.id} row={row} loading={loading} onSync={syncConnection} onDisconnect={disconnect} scanSession={scanSession} onStop={stopScan}/>)}</div>:<div className="storage-empty-v2"><strong>{companyName} için kayıtlı dosya servisi yok</strong><p>Önce Google Drive veya OneDrive hesabını bağlayın, sonra klasör seçin. Diğerini daha sonra da ekleyebilirsiniz.</p></div>}
-<details className="ky-management-details ky-provider-setup"><summary>Sağlayıcı kurulumu ve bulut hesapları</summary><div className="ky-management-setup-body">  <div className="storage-dual-providers">{dualProviders.map(item=><article className="storage-dual-provider" key={item.type}>
-   <div className="storage-dual-provider-head"><strong>{item.name}</strong><span className={`storage-status ${item.connections.some(x=>x.connection_status==="CONNECTED")?"ok":""}`}>{item.connections.length?`${item.connections.length} kayıtlı servis`:item.accounts.length?"Hesap bağlı · klasör bekliyor":"Bağlantı bekliyor"}</span></div>
+<details open className="ky-management-details ky-provider-setup"><summary>Sağlayıcı kurulumu ve bulut hesapları</summary><h3>Onaylı hesaplar ve eklenebilir servisler</h3><div className="ky-management-setup-body">  <div className="storage-dual-providers">{dualProviders.map(item=><article className="storage-dual-provider" key={item.type}>
+   <div className="storage-dual-provider-head"><strong>{item.name}</strong><span className={`storage-status ${item.connections.some(x=>x.connection_status==="CONNECTED")?"ok":""}`}>{verifiedScope!==slug||!sectionHealth.accounts||!sectionHealth.providers?"Durum doğrulanmadı":item.connections.length?`${item.connections.length} kayıtlı servis`:item.accounts.length?"Onaylı hesap · klasör bekliyor":item.configured?"Eklenebilir · hesap bekliyor":"OAuth kurulumu gerekli"}</span></div>
    <p>{item.connections.length?item.connections.map(x=>x.name).join(" · "):item.accounts.length?"Hesap yetkilendirilmiş; kullanılacak ana klasörü seçip servisi kaydedin.":"Henüz bu firmaya bağlı bulut API servisi yok."}</p>
    {item.connections.length?<small className="storage-muted">Mevcut servis kayıtlı. Senkronizasyon sağlığı yukarıdaki servis kartında izlenir.</small>:!item.configured?<small className="storage-muted">İsteğe bağlı sağlayıcı; bu firmada kurulum yapılmamış.</small>:<small className="storage-muted">Yeni hesap bağlantısı için OAuth ayarları mevcut.</small>}
    {!item.configured&&!item.connections.length?<OAuthRedirectHelp provider={item.type} info={providers.find(x=>x.providerType===item.type)}/>:null}
-   <button type="button" className="storage-secondary" disabled={loading||!item.configured} onClick={()=>setWizard({provider:item.type})}>{item.connections.length?"Bir Klasör / Hesap Daha Ekle":item.accounts.length?"Ana Klasörü Seç / Servis Ekle":item.name+" Bağla"}</button>
+   <button type="button" className="storage-secondary" disabled={loading||verifiedScope!==slug||!sectionHealth.providers||!sectionHealth.accounts||!item.configured} onClick={()=>setWizard({provider:item.type})}>{item.connections.length?"Bir Klasör / Hesap Daha Ekle":item.accounts.length?"Ana Klasörü Seç / Servis Ekle":item.name+" Bağla"}</button>
   </article>)}</div>
    <section className="storage-card-v2" aria-label="Ana firma bulut hesapları"><h3>{companyName} — Bulut Hesapları</h3><p>Yalnız seçili ana firmaya bağlı Google Drive / OneDrive hesapları burada gösterilir. Hesabı kaldırmak fiziksel bulut dosyalarını silmez; etkin servisi önce pasifleştirmek gerekir.</p>{!sectionHealth.accounts?<p role="status">Hesap bilgileri doğrulanmadı.</p>:accounts.length?<div className="storage-binding-list">{accounts.map(a=><div className="storage-binding-row" key={a.id}><div><strong>{providerLabel(a.provider_type)} · {a.display_name||a.account_email}</strong><small>{a.account_email||"Hesap e-postası tanımlanmamış"}</small></div><button className="storage-secondary" type="button" disabled={loading} onClick={()=>removeAccount(a)}>Hesabı Kaldır</button></div>)}</div>:<div className="storage-muted">Bu firma için yetkilendirilmiş bulut hesabı yok.</div>}</section>
   {localConnections.length&&!cloudConnections.length?<div className="storage-notice storage-hint">Mevcut yerel/Agent servisi bulut API bağlantısı değildir. Google Drive ve OneDrive dosyalarını ERP'nin doğrudan taraması için hesapları burada ayrıca bağlayın.</div>:null}
@@ -391,7 +431,9 @@ export default function AdminStorageCenter({activeMainCompany,activeTab,showTool
  {tab==="mail"?<AdminMailConnectionsV2 activeMainCompany={activeMainCompany} embedded openModule={(module,options={})=>window.location.assign(`/${module}/${options.tabKey||"mail-gelen"}`)}/>:null}
  {tab==="bindings"?<div className="storage-binding-layout">
   <section className="storage-card-v2">
-   <h3>Bölüm → Dosya Türü → Depolama</h3><p>Önce bölüm ve dosya türünü seçin. Mevcut atamayı değiştirmek için sağdaki kayda tıklayın.</p>
+   <h3>Bölüm → Dosya Türü → Depolama</h3>
+   <div className="storage-folder-management"><strong>Otomatik değişiklik gözlemleri</strong><p>Mevcut senkronizasyonun kaydettiği sinyalleri inceleyin. Sinyal, gerçek canlı doğrulama veya silme kararı değildir.</p><button type="button" className="storage-secondary" disabled={loading||verifiedScope!==slug} onClick={()=>readFolderReview(0)}>Değişen Klasörleri İncele</button>
+    {folderReview?<><div className="storage-binding-list">{folderReview.rows.filter(row=>row.state!=="NO_NEW_SIGNAL").map(row=><button key={row.bindingId} type="button" className="storage-secondary storage-binding-choice" disabled={loading} onClick={()=>{const saved=bindings.find(b=>b.id===row.bindingId);if(saved)selectBinding(saved)}}><span><strong>{moduleLabel(row.moduleCode)} / {purposeLabel(row.purposeCode)}</strong><small>{row.rootPath||"Servis kökü"}</small><small>{{PATH_CHANGE_SIGNAL:"Yeni yol gözlendi",FOLDER_UNAVAILABLE_SIGNAL:"Erişim veya konum değişikliği sinyali",IDENTITY_NOT_RECORDED:"Eski kimlik kaydı yok",REVIEW_SUGGESTED:"Serviste klasör değişikliği; doğrulama önerilir"}[row.state]}{row.currentPath!==undefined?" · "+(row.currentPath||"Servis kökü"):""}</small></span></button>)}</div>{!folderReview.rows.some(row=>row.state!=="NO_NEW_SIGNAL")?<small>Bu sayfada kayıtlı yeni sinyal yok. Bu, canlı klasörlerin tamamının doğrulandığı anlamına gelmez.</small>:null}<div className="storage-action-row"><button type="button" className="storage-secondary" disabled={loading||reviewOffset===0} onClick={()=>readFolderReview(Math.max(0,reviewOffset-50))}>Önceki</button><button type="button" className="storage-secondary" disabled={loading||!folderReview.hasMore} onClick={()=>readFolderReview(reviewOffset+50)}>Sonraki</button></div></>:null}</div><p>Önce bölüm ve dosya türünü seçin. Mevcut atamayı değiştirmek için sağdaki kayda tıklayın.</p>
     <div className="storage-notice storage-hint">
      <strong>e-Belge orijinal arşivi:</strong> Gelen/giden e-Fatura, e-İrsaliye ve giden e-Arşiv tek seçili arşivde. Mevcut izinler korunur.
      Ana servis kökü doğrudan İşNet klasörü ise klasör seçiciden ana klasörü onaylayabilirsiniz.
@@ -400,7 +442,7 @@ export default function AdminStorageCenter({activeMainCompany,activeTab,showTool
    <div className="storage-form-grid">
     <label>Bölüm<select value={binding.moduleCode} onChange={e=>changeModule(e.target.value)}>{MODULES.map(x=><option key={x} value={x}>{moduleLabel(x)}</option>)}</select></label>
     <label>Dosya türü<select value={binding.purposeCode} onChange={e=>changePurpose(e.target.value)}>{purposeCodes.map(x=><option key={x} value={x}>{purposeLabel(x)}</option>)}</select></label>
-    <label className="storage-full">Depolama servisi<select value={binding.storageConnectionId} onChange={e=>setBinding(x=>({...x,storageConnectionId:e.target.value,rootPath:"",folderSelected:false}))}>
+    <label className="storage-full">Depolama servisi<select value={binding.storageConnectionId} onChange={e=>setBinding(x=>({...x,storageConnectionId:e.target.value,rootPath:"",selectedFolderId:"",folderSelected:false}))}>
      <option value="">Servis seçin</option>{activeConnections.map(row=><option key={row.id} value={row.id}>{row.name} · {providerLabel(row.provider_type)}</option>)}
     </select></label>
    </div>
@@ -412,19 +454,20 @@ export default function AdminStorageCenter({activeMainCompany,activeTab,showTool
     <label><input type="checkbox" checked={binding.syncEnabled!==false} onChange={e=>setBinding(x=>({...x,syncEnabled:e.target.checked}))}/> Senkronizasyon</label>
    </fieldset>
    <div className="storage-action-row"><button className="storage-secondary" type="button" disabled={!binding.storageConnectionId||loading} onClick={()=>setFolderPicker(connections.find(x=>x.id===binding.storageConnectionId)||null)}>📁 Klasör Seç</button>
+    <button className="storage-secondary" type="button" disabled={loading||verifiedScope!==slug||!bindings.some(x=>x.module_code===binding.moduleCode&&x.purpose_code===binding.purposeCode)} onClick={verifySavedFolder}>Kayıtlı Klasörü Doğrula</button>
     <button className="storage-primary" type="button" disabled={verifiedScope!==slug||!binding.storageConnectionId||!binding.folderSelected||loading} onClick={saveBinding}>Atamayı Kaydet</button>
    </div>
-   <p className="storage-muted">Bu işlem yeni klasör oluşturmaz, mevcut dosyaları taşımaz. Aynı dosya, ilgili fatura/çek/personel kaydına File Hub ilişki kimliğiyle bağlanabilir; klasör ataması ile kayıt ilişkisi farklı işlemlerdir.</p>
+   <p className="storage-muted">Atamayı kaydetmek fiziksel dosyaları taşımaz. Google Drive, OneDrive veya SharePoint alt klasörünü Klasör Seç içinden ayrı işlemle oluşturabilirsiniz. Aynı dosya, ilgili fatura/çek/personel kaydına File Hub ilişki kimliğiyle bağlanabilir; klasör ataması ile kayıt ilişkisi farklı işlemlerdir.</p>
    {!activeConnections.length?<p className="storage-muted">Atama için önce Dosya Servisleri bölümünden gerçek bir servis bağlanmalıdır.</p>:null}
   </section>
   <section className="storage-card-v2">
-   <h3>Mevcut bölüm atamaları <span className="storage-count">{bindings.length}</span></h3>
-   <p>Kaydı seçerek hedef klasörü veya işlem izinlerini değiştirebilirsiniz.</p>
-   {verifiedScope!==slug||!slug?<p role="status">Bölüm atamaları doğrulanmadı.</p>:bindings.length?<div className="storage-binding-list">{bindings.map(row=><button type="button" className={`storage-binding-row storage-binding-choice ${binding.moduleCode===row.module_code&&binding.purposeCode===row.purpose_code?"selected":""}`} key={row.id} disabled={verifiedScope!==slug||loading} onClick={()=>selectBinding(row)}>
+   <h3>Kayıtlı bölüm atamaları <span className="storage-count">{verifiedScope===slug&&slug?bindings.length:"—"}</span></h3>
+   <p>Kaydı seçerek hedef klasörü veya işlem izinlerini değiştirebilirsiniz.</p><label className="storage-field">Atamalarda ara<input value={bindingSearch} onChange={e=>setBindingSearch(e.target.value)} placeholder="Bölüm, belge türü, servis veya yol"/></label>
+   {verifiedScope!==slug||!slug?<p role="status">Bölüm atamaları doğrulanmadı.</p>:filteredBindings.length?<div className="storage-binding-list">{filteredBindings.map(row=><button type="button" className={`storage-binding-row storage-binding-choice ${binding.moduleCode===row.module_code&&binding.purposeCode===row.purpose_code?"selected":""}`} key={row.id} disabled={verifiedScope!==slug||loading} onClick={()=>selectBinding(row)}>
      <span><strong>{moduleLabel(row.module_code)}</strong><small>{purposeLabel(row.purpose_code)}</small></span>
      <span><strong>{row.connection_name}</strong><small>{providerLabel(row.provider_type)}</small></span>
      <span><strong>{row.root_path||"Servis ana klasörü"}</strong><small>{row.readEnabled===false?"Okuma kapalı":"Okuma açık"} · {row.writeEnabled===false?"Yazma kapalı":"Yazma açık"} · {row.syncEnabled===false?"Senkron kapalı":"Senkron açık"}</small></span>
-    </button>)}</div>:<div className="storage-empty-v2"><strong>Henüz klasör ataması yok</strong><p>Desen, İmalat, Boyahane, Muhasebe ve e-Belge bölümlerini gerçek servis klasörlerine bağlayın.</p></div>}
+    </button>)}</div>:<div className="storage-empty-v2"><strong>{bindingSearch?"Aramaya uygun atama yok":"Henüz klasör ataması yok"}</strong><p>{bindingSearch?"Aramayı değiştirin.":"Desen, İmalat, Boyahane, Muhasebe ve e-Belge bölümlerini gerçek servis klasörlerine bağlayın."}</p></div>}
   </section>
  </div>:null}
  {tab==="files"?<section className="storage-card-v2">
@@ -434,7 +477,8 @@ export default function AdminStorageCenter({activeMainCompany,activeTab,showTool
   <label>Durum<select value={statusFilter} onChange={e=>{setStatusFilter(e.target.value);setFileOffset(0)}}>
     <option value="">Tüm Durumlar</option><option value="AVAILABLE">Mevcut</option><option value="MISSING">Kaynakta Yok</option>
   </select></label>
-  <div className="storage-action-row storage-full"><button className="storage-primary" type="submit" disabled={loading}>Ara</button><button className="storage-secondary" type="button" disabled={loading} onClick={()=>{setSearch("");setSearchDraft("");setStatusFilter("");setFileOffset(0)}}>Filtreleri Temizle</button></div>
+  <label>Dosya servisi<select value={fileService} onChange={e=>{setFileService(e.target.value);setFileOffset(0)}}><option value="">Tüm servisler</option>{connections.map(row=><option key={row.id} value={row.id}>{row.name}</option>)}</select></label><label>ERP ilişkisi<select value={fileRelation} onChange={e=>{setFileRelation(e.target.value);setFileOffset(0)}}><option value="">Tümü</option><option value="LINKED">İlişkili</option><option value="UNLINKED">İlişki bekleyen</option></select></label>
+  <label>Dosya türü<select value={fileExtension} onChange={e=>{setFileExtension(e.target.value);setFileOffset(0)}}><option value="">Tüm dosya türleri</option>{["PDF","XML","JPG","JPEG","PNG","WEBP","PSD","PSB","AI","TIF","TIFF","XLSX","DOCX"].map(ext=><option key={ext} value={ext}>{ext}</option>)}</select></label><div className="storage-action-row storage-full"><button className="storage-primary" type="submit" disabled={loading}>Ara</button><button className="storage-secondary" type="button" disabled={loading} onClick={()=>{setSearch("");setSearchDraft("");setStatusFilter("");setFileService("");setFileRelation("");setFileExtension("");setFileOffset(0)}}>Filtreleri Temizle</button></div>
  </form>
  <p className="storage-muted">Tek dosya kimliği ve ilgili ERP kaydı bütün cihazlarda aynıdır. Önizleme izinli HTTPS üzerinden açılır; PDF, JPG, PNG ve metin/XML desteklenir. Tarayıcı önizlemesi hazır olmayan dosyada erişim yetkisi varsa bulut kaynağı okunur.</p>
  <div className="storage-mobile-files">{files.map(row=><article key={row.id} className="storage-mobile-file"><div><strong>{row.file_name}</strong><small>{providerLabel(row.provider_type)} · {statusLabel(row.status)}</small><small>{row.relative_path||"Yol belirtilmedi"}</small><small>{formatBytes(row.size_bytes)} · {formatDate(row.last_seen_at)}</small></div><div className="storage-index-actions"><button type="button" className="storage-secondary" disabled={previewLoading} onClick={()=>openPreview(row)}>Önizle</button><button type="button" className="storage-secondary" onClick={()=>downloadIndexedFile(row)}>İndir</button></div></article>)}</div>
@@ -468,5 +512,6 @@ export default function AdminStorageCenter({activeMainCompany,activeTab,showTool
  </div>:null}
  {preview?<div className="storage-preview-backdrop" role="presentation" onClick={closePreview}><section className="storage-preview-panel" role="dialog" aria-modal="true" aria-label="Dosya önizlemesi" onClick={e=>e.stopPropagation()}><header><strong>{preview.name}</strong><button type="button" className="storage-secondary" onClick={closePreview}>Kapat</button></header>{preview.type==="image"?<img src={preview.url} alt={preview.name}/>:<iframe title={preview.name} src={preview.url} sandbox=""/>}</section></div>:null}
  {wizard?<ServiceWizard onRemoveAccount={removeAccount} slug={slug} providers={providers.length?providers:[{providerType:"GOOGLE_DRIVE",label:"Google Drive",configured:false,mode:"CLOUD_API"},{providerType:"ONEDRIVE",label:"Microsoft OneDrive",configured:false,mode:"CLOUD_API"},{providerType:"SHAREPOINT",label:"Microsoft SharePoint",configured:false,mode:"CLOUD_API"},{providerType:"LOCAL_FOLDER",label:"Yerel Klasör",configured:true,mode:"AGENT"},{providerType:"NAS",label:"NAS / Ağ Klasörü",configured:true,mode:"AGENT"}]} accounts={accounts} initialAccountId={wizard.accountId||""} initialProvider={wizard.provider||""} onClose={()=>setWizard(null)} onSaved={refresh}/>:null}
- {folderPicker?<BindingFolderPicker slug={slug} connection={folderPicker} accounts={accounts} onClose={()=>setFolderPicker(null)} onSelect={v=>{setBinding(x=>({...x,rootPath:v.path??"",folderSelected:true}));setFolderPicker(null)}}/>:null}</div>;
+ {browseFolder&&verifiedScope===slug?<BindingFolderPicker key={slug+":"+browseFolder.id} slug={slug} connection={browseFolder} accounts={accounts} selectLabel="Klasör Görüldü / Kapat" suggestedPath={browseFolder.suggestedPath||""} onClose={()=>setBrowseFolder(null)} onSelect={()=>setBrowseFolder(null)}/>:null}
+ {folderPicker?<BindingFolderPicker slug={slug} connection={folderPicker} accounts={accounts} onClose={()=>setFolderPicker(null)} onSelect={v=>{setBinding(x=>({...x,rootPath:v.path??"",selectedFolderId:v.id||"",folderSelected:true}));setFolderPicker(null)}}/>:null}</div>;
 }

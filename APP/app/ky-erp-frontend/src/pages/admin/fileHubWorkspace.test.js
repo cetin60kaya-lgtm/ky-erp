@@ -1,0 +1,7 @@
+import test from "node:test";import assert from "node:assert/strict";
+import {matchesStorageText,archivePlanRows} from "./fileHubWorkspace.js";
+import {ARCHIVE_SECTIONS,archiveLayoutForSection,archiveAssignmentStatus} from "./CompanyArchiveLayout.js";
+const rows=(filters,bindings=[],connections=[])=>archivePlanRows(ARCHIVE_SECTIONS,bindings,connections,filters,archiveLayoutForSection,archiveAssignmentStatus,x=>x,x=>x);
+test("Turkish folder search matches common keyboard variants and multiple terms",()=>{assert.ok(matchesStorageText("is guvenligi","İş Güvenliği"));assert.ok(matchesStorageText("recete model","Model / Reçete"));assert.equal(matchesStorageText("yangin","Bordro"),false)});
+test("archive filter retains section totals while narrowing displayed assignments",()=>{const full=rows({section:"DENETIM"})[0];const filtered=rows({section:"DENETIM",search:"MSDS"})[0];assert.equal(filtered.total,full.total);assert.equal(rows({section:"DENETIM",state:"CONNECTED"}).length,0);assert.ok(rows({section:"DENETIM",state:"NOT_CONNECTED"})[0].templates.length>0)});
+test("custom path searchable and inactive service never shown connected",()=>{const b=[{module_code:"DESEN",purpose_code:"MODEL_IMAGE",storage_connection_id:"d",root_path:"Özel Grafik",readEnabled:true}];assert.ok(rows({search:"ozel grafik",state:"CONNECTED"},b,[{id:"d",isActive:true}]).length);assert.equal(rows({search:"ozel grafik",state:"CONNECTED"},b,[{id:"d",isActive:false}]).length,0)});

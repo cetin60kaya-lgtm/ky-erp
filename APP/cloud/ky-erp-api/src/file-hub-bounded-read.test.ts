@@ -1,0 +1,5 @@
+import test from "node:test";import assert from "node:assert/strict";import {readBoundedFileBody,supportedThumbnailSignature} from "./file-hub-bounded-read";
+const stream=(parts:number[][])=>new ReadableStream<Uint8Array>({start(c){for(const p of parts)c.enqueue(Uint8Array.from(p));c.close()}});
+test("bounded body keeps exact original bytes",async()=>{assert.deepEqual(await readBoundedFileBody(stream([[1,2],[3,4]]),4),Uint8Array.from([1,2,3,4]))});
+test("declared and actual oversized reads are rejected",async()=>{await assert.rejects(readBoundedFileBody(stream([[1]]),4,5),{status:413});await assert.rejects(readBoundedFileBody(stream([[1,2],[3,4,5]]),4),{status:413});await assert.rejects(readBoundedFileBody(null,4),{status:502})});
+test("thumbnail MIME does not suffice without matching image header",()=>{assert.equal(supportedThumbnailSignature(Uint8Array.from([255,216,255,1]),"image/jpeg"),true);assert.equal(supportedThumbnailSignature(new TextEncoder().encode("<html>"),"image/jpeg"),false);assert.equal(supportedThumbnailSignature(Uint8Array.from([137,80,78,71,13,10,26,10]),"image/png"),true)});
