@@ -1,8 +1,9 @@
+import {isFinancialDocument} from "./eBelgeReviewOwnership.js";
 // A batch is a fixed user-approved list, never an open-ended query.
 // No automatic retry; check actual posted state after an uncertain response.
 export function approvalSnapshot(rows,recovery=false){
  const seen=new Set();
- return (rows||[]).filter(r=>r?.id&&(recovery?r.status==="FINALIZE_RETRY":Number(r.approval_ready)===1)&&r.updated_at&&!r.posted_at&&r.status!=="POSTED"&&!seen.has(r.id)&&seen.add(r.id)).map(r=>({id:r.id,documentNo:r.document_no,version:r.updated_at,recovery,direction:r.direction,currency:r.currency,amount:Number(r.payable_total),tax:Number(r.tax_total)}));
+ return (rows||[]).filter(r=>r?.id&&isFinancialDocument(r.document_type)&&(recovery?r.status==="FINALIZE_RETRY":Number(r.approval_ready)===1)&&r.updated_at&&!r.posted_at&&r.status!=="POSTED"&&!seen.has(r.id)&&seen.add(r.id)).map(r=>({id:r.id,documentNo:r.document_no,version:r.updated_at,recovery,direction:r.direction,currency:r.currency,amount:Number(r.payable_total),tax:Number(r.tax_total)}));
 }
 export function approvalTotals(rows){
  const totals=new Map();

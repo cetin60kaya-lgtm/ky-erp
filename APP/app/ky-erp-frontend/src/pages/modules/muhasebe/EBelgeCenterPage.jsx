@@ -50,6 +50,7 @@ import EBelgeRowPrintButton from "./EBelgeRowPrintButton.jsx";
 import EBelgeDispatchApproval from "./EBelgeDispatchApproval.jsx";
 import {approvalSnapshot,approvalTotals,runApprovalBatch} from "./eBelgeBulkApproval";
 import {collectOperationPlan} from "./eBelgeOperationPlan";
+import {reviewOptions,operationReviewOwners,isFinancialDocument,isDispatchDocument,reviewLabels,reviewOwnerLabel,archiveLabel} from "./eBelgeReviewOwnership.js";
 import {parseUblForVisualOutput,renderUblOutput} from "./visualUblOutput";
 import VisualProfileStudio from "./VisualProfileStudio";
 import EBelgeAdapterManager from "./EBelgeAdapterManager";
@@ -115,7 +116,8 @@ const OPERATION_FAMILIES = [
 ];
 const OPERATION_STATES = [
  ["ALL","Tüm Durumlar"],["REVIEW","İşlem Bekleyen"],["APPROVAL_WAIT","Onaya Hazır"],
- ["FINANCE_REVIEW","Kesin Kayıt İnceleme"],["MATCHING_WAIT","Eşleşme"],["ISSUE","Kontroller"],
+ ["FINANCE_REVIEW","Kesin Kayıt İnceleme"],["MATCHING_WAIT","Eşleşme"],["ISSUE","Belge hataları"],
+ ["MODEL_REVIEW","Model takibi"],["PHYSICAL_REVIEW","Ürün / LOT"],["ARCHIVE_REVIEW","Drive arşivi"],
  ["MISSING_ORIGINAL","Eksik Dosya"],["HISTORY","Muhasebeleşen"],
 ];
 const operationCount=value=>value==null?"—":Number(value).toLocaleString("tr-TR");
@@ -162,6 +164,8 @@ const statusLabel = (value) => ({
   ERROR: "Hata",
 }[String(value || "").toUpperCase()] || value || "-");
 
+const documentStatusLabel = row => row?.status==="POSTED"&&!isFinancialDocument(row?.document_type)?"Belge işlemi tamamlandı":statusLabel(row?.status);
+
 const routingLabel = (line) => {
   const raw = line?.raw_metadata || {};
   const routing = String(raw.routingType || "EXPENSE").toUpperCase();
@@ -181,10 +185,6 @@ const lotLabel = (line) => {
   if (dispatchLot) return `${dispatchLot} · İrsaliye`;
   return raw.lotNo || "-";
 };
-
-function StatCard({ label, value, hint }) {
-  return <div className="eb-stat"><span>{label}</span><strong>{Number(value || 0).toLocaleString("tr-TR")}</strong><small>{hint}</small></div>;
-}
 
 function Empty({ title, text }) {
   return <div className="eb-empty"><FileText size={30} /><strong>{title}</strong><span>{text}</span></div>;
@@ -459,7 +459,7 @@ function DetailDrawer({ id, onClose, onChanged, mainCompanySlug, onOpenMailDraft
 
   const saveDocument = async () => action("edit", async () => { await updateEBelge(id, editForm); setEditing(false); });
   const confirmFinancialPosting = async () => {
-    if (finalInFlight.current || busy || !finalConfirmOpen || !finalAcknowledged || !detail || detail.status === "POSTED") return;
+    if (finalInFlight.current || busy || !finalConfirmOpen || !finalAcknowledged || !detail || detail.status === "POSTED" || (!isFinancialDocument(detail.document_type)&&!isDispatchDocument(detail.document_type))) return;
     finalInFlight.current = true;
     setBusy("final");
     setError("");
@@ -468,7 +468,7 @@ function DetailDrawer({ id, onClose, onChanged, mainCompanySlug, onOpenMailDraft
       setFinalConfirmOpen(false);
       setFinalAcknowledged(false);
       setFinalPhysicalReceived(false);
-      window.dispatchEvent(new CustomEvent("kyerp:accounting-refresh", { detail: { source: "e-belge", documentId: id } }));
+      if(isFinancialDocument(detail.document_type))window.dispatchEvent(new CustomEvent("kyerp:accounting-refresh", { detail: { source: "e-belge", documentId: id } }));
       await load();
       await onChanged?.();
     } catch (e) {
@@ -481,6 +481,7 @@ function DetailDrawer({ id, onClose, onChanged, mainCompanySlug, onOpenMailDraft
 
   if (!id) return null;
   const openIssues = detail?.issues?.filter((item) => !item.is_resolved) || [];
+  const financialDocument=isFinancialDocument(detail?.document_type),dispatchDocument=isDispatchDocument(detail?.document_type);
   const relationCount = detail?.relations?.length || 0;
   const { pdf:originalPdf, xml:originalXml, other:otherFiles }=selectOriginalEBelgeFiles(detail?.files,detail);
   const isProviderSource=/^ISNET/i.test(String(detail?.source_type||detail?.provider_type||""));
@@ -500,12 +501,12 @@ function DetailDrawer({ id, onClose, onChanged, mainCompanySlug, onOpenMailDraft
           <div className="wide"><span>Firma / Cari</span><strong>{detail.party_name || "Eşleşmedi"}</strong><small>{detail.party_tax_no || "VKN yok"}</small></div>
           <div><span>Tarih</span><strong>{dateText(detail.issue_date)}</strong><small>{sourceLabel(detail.source_type)}</small></div>
           <div><span>Toplam</span><strong>{money(detail.payable_total, detail.currency)}</strong><small>KDV {money(detail.tax_total, detail.currency)}</small></div>
-          <div><span>Durum</span><strong>{statusLabel(detail.status)}</strong><small>{detail.direction === "OUTGOING" ? "Giden" : "Gelen"}</small></div>
+          <div><span>Durum</span><strong>{documentStatusLabel(detail)}</strong><small>{detail.direction === "OUTGOING" ? "Giden" : "Gelen"}</small></div>
         </section>
-        {detail.postingEvidence&&<section className="eb-document-control-summary"><header><strong>Muhasebe kayıt kontrolü</strong></header><div className="eb-document-control-row"><strong>{({RECORDED:"Kayıt mevcut",REVIEW:"Mutabakat gerekli",PARTIAL_REVIEW:"Kısmi kayıt incelemesi",NO_CANONICAL_EFFECTS:"Kesin kayıt yok",NOT_POSTED:"Bekliyor",UNVERIFIED:"Doğrulanamadı"})[detail.postingEvidence.state]||"Kontrol gerekli"}</strong><span>{detail.postingEvidence.counts?`Defter: ${detail.postingEvidence.counts.ledger} · Cari: ${detail.postingEvidence.counts.movement} · KDV: ${detail.postingEvidence.counts.vat}`:"Mali kayıt bilgisi okunamadı."}</span></div></section>}
+        {financialDocument&&detail.postingEvidence&&<section className="eb-document-control-summary"><header><strong>Muhasebe kayıt kontrolü</strong></header><div className="eb-document-control-row"><strong>{({RECORDED:"Kayıt mevcut",REVIEW:"Mutabakat gerekli",PARTIAL_REVIEW:"Kısmi kayıt incelemesi",NO_CANONICAL_EFFECTS:"Kesin kayıt yok",NOT_POSTED:"Bekliyor",UNVERIFIED:"Doğrulanamadı"})[detail.postingEvidence.state]||"Kontrol gerekli"}</strong><span>{detail.postingEvidence.counts?`Defter: ${detail.postingEvidence.counts.ledger} · Cari: ${detail.postingEvidence.counts.movement} · KDV: ${detail.postingEvidence.counts.vat}`:"Mali kayıt bilgisi okunamadı."}</span></div></section>}
         {mainCompanySlug==="mecit-hakan"&&detail.direction==="INCOMING"&&detail.document_type==="GELEN_FATURA"&&detail.party_company_id==="3200790a-7f0f-491c-a50b-975f00830821"&&detail.party_tax_no==="5821145730"&&originalXml&&<EBelgeKozbeyCatalogReview key={mainCompanySlug+":"+id} invoiceId={id} invoiceNo={detail.document_no} tenant={mainCompanySlug} onChanged={load} />}
         {detail.mayRepairSourceLines&&originalPdf&&<EBelgeSourceLineRepair key={mainCompanySlug+":"+id} documentId={id} tenant={mainCompanySlug} pdf={originalPdf} onOpenPdf={preview} onChanged={load} />}
-        {openIssues.length>0&&<section className="eb-document-control-summary" aria-label="Belge kontrol özeti"><header><strong>Belge kontrolleri · {openIssues.length}</strong><button type="button" disabled={Boolean(busy)||["FINALIZING","FINALIZE_RETRY","APPROVED","POSTED"].includes(detail.status)} onClick={()=>action("match",()=>reconcileEBelge(id))}>Yeniden Kontrol</button></header>{openIssues.map(issue=><div className="eb-document-control-row" key={issue.id}><strong title={issue.issue_code}>{issue.production_followup?"Üretim takibi":issue.severity==="ERROR"||issue.severity==="CRITICAL"?"Muhasebe engeli":"Uyarı"}</strong><span><b>{issueLabel(issue.issue_code)}</b><small>{issue.production_followup?"Model bağlantısı ayrıca tamamlanmalı; tek başına mali onayı engellemez.":issue.message}</small></span></div>)}</section>}
+        {openIssues.length>0&&<section className="eb-document-control-summary" aria-label="Belge kontrol özeti"><header><strong>Belge kontrolleri · {openIssues.length}</strong><button type="button" disabled={Boolean(busy)||["FINALIZING","FINALIZE_RETRY","APPROVED","POSTED"].includes(detail.status)} onClick={()=>action("match",()=>reconcileEBelge(id))}>Yeniden Kontrol</button></header>{openIssues.map(issue=><div className="eb-document-control-row" key={issue.id}><strong title={issue.issue_code}>{reviewOwnerLabel(issue,financialDocument)}</strong><span><b>{issueLabel(issue.issue_code)}</b><small>{issue.production_followup?"Model bağlantısı ayrıca tamamlanmalı; tek başına mali onayı engellemez.":issue.message}</small></span></div>)}</section>}
         <section className="eb-original-archive" aria-label="Orijinal belge arşivi">
           <div className="eb-original-archive-head">
             <div><strong>Orijinal Belge Arşivi</strong>
@@ -543,7 +544,7 @@ function DetailDrawer({ id, onClose, onChanged, mainCompanySlug, onOpenMailDraft
           {!detail.party_company_id && <button type="button" onClick={() => setCompanyOpen(true)}>Cari Eşleştir</button>}
           {!detail.party_company_id && detail.xml_file_asset_id && !["FINALIZING","FINALIZE_RETRY","APPROVED","POSTED"].includes(detail.status) && <button type="button" disabled={Boolean(busy)} title="Asıl UBL-TR XML içindeki VKN, belge no, tarih ve yön doğrulanır; eşleşme kesin değilse kayıt değiştirilmez." onClick={() => action("xmlCompany", () => recoverEBelgeCompanyFromXml(id, detail.document_no === "RF02026000000749"))}>{busy === "xmlCompany" ? <LoaderCircle className="eb-spin" size={16} /> : <FileCheck2 size={16} />} {detail.document_no === "RF02026000000749" ? "Özgün XML/PDF ile REN carisini doğrula" : "XML’den Firma Oluştur / Eşleştir"}</button>}
           <button type="button" disabled={Boolean(busy) || ["FINALIZING","FINALIZE_RETRY","APPROVED","POSTED"].includes(detail.status)} onClick={() => action("match", () => reconcileEBelge(id))}>{busy === "match" ? <LoaderCircle className="eb-spin" size={16} /> : <Link2 size={16} />} Yeniden Kontrol</button>
-          <button type="button" className="eb-primary" disabled={Boolean(busy) || ["FINALIZING","APPROVED","POSTED"].includes(detail.status)} onClick={() => { setFinalAcknowledged(false); setFinalConfirmOpen(true); }}>{busy === "final" ? <LoaderCircle className="eb-spin" size={16} /> : <FileCheck2 size={16} />} {detail.status === "FINALIZE_RETRY" ? "Kontrollü Yeniden Dene" : "Son Onay / Muhasebeleştir"}</button>
+          {(financialDocument||dispatchDocument)&&<button type="button" className="eb-primary" disabled={Boolean(busy) || ["FINALIZING","APPROVED","POSTED"].includes(detail.status)} onClick={() => { setFinalAcknowledged(false); setFinalConfirmOpen(true); }}>{busy === "final" ? <LoaderCircle className="eb-spin" size={16} /> : <FileCheck2 size={16} />} {detail.status === "FINALIZE_RETRY" ? "Kontrollü Yeniden Dene" : financialDocument?"Son Onay / Muhasebeleştir":"İrsaliye İşlemini Tamamla"}</button>}
         </section>
         <div className="eb-document-body">
           <section className="eb-document-lines-section">
@@ -615,25 +616,25 @@ function DetailDrawer({ id, onClose, onChanged, mainCompanySlug, onOpenMailDraft
     {finalConfirmOpen && detail && <div className="eb-submodal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) setFinalConfirmOpen(false); }}>
       <section className="eb-submodal eb-final-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="eb-final-confirm-title">
         <header>
-          <div><small>MUHASEBEYE KAYIT ÖNCESİ</small><h3 id="eb-final-confirm-title">Son Onay / İşlem Özeti</h3></div>
+          <div><small>{financialDocument?"MUHASEBEYE KAYIT ÖNCESİ":"İRSALİYE İŞLEM ÖNCESİ"}</small><h3 id="eb-final-confirm-title">{financialDocument?"Son Onay / İşlem Özeti":"İrsaliye / Fiziksel İşlem Özeti"}</h3></div>
           <button type="button" disabled={Boolean(busy)} onClick={() => setFinalConfirmOpen(false)} aria-label="Kapat"><X size={18} /></button>
         </header>
         <div className="eb-final-confirm-body">
-          <p>Bu işlem belgeyi muhasebeleştirir ve uygun stok/LOT hareketlerini oluşturabilir. Resmî e-Belge gönderimi değildir. Hatalı kayıt oluşmaması için bilgileri kontrol edin.</p>
+          <p>{financialDocument?"Bu işlem belgeyi muhasebeleştirir ve uygun stok/LOT hareketlerini oluşturabilir.":"Bu işlem irsaliyenin ERP işlemini tamamlar; uygun gelen irsaliyede fiziksel stok/LOT hareketi oluşturabilir. Fatura, cari veya KDV mali kaydı oluşturmaz; gelen irsaliye iç onayından ayrıdır."} Resmî e-Belge gönderimi değildir. Bilgileri kontrol edin.</p>
           <dl>
             <div><dt>Belge / Tür</dt><dd>{detail.document_no || "Belge No Yok"} · {typeLabel(detail.document_type)}</dd></div>
             <div><dt>Firma / Cari</dt><dd>{detail.party_name || "Eşleşmedi"}</dd></div>
             <div><dt>Yön</dt><dd>{detail.direction === "OUTGOING" ? "Giden" : "Gelen"}</dd></div>
-            <div><dt>Tutar / KDV</dt><dd>{money(detail.payable_total, detail.currency)} · KDV {money(detail.tax_total, detail.currency)}</dd></div>
+            {financialDocument&&<div><dt>Tutar / KDV</dt><dd>{money(detail.payable_total, detail.currency)} · KDV {money(detail.tax_total, detail.currency)}</dd></div>}
             <div><dt>Kalem / Açık kontrol</dt><dd>{detail.lines?.length || 0} kalem · {openIssues.length} açık kontrol</dd></div>
           </dl>
           {supplierPhysicalInvoice && <label className="eb-final-acknowledge"><input type="checkbox" checked={finalPhysicalReceived} onChange={(event) => setFinalPhysicalReceived(event.target.checked)} disabled={Boolean(busy)} /> Ürünleri fiziksel olarak teslim aldım; bu alış faturasındaki ürün ve LOT bilgileriyle Boyahane/Stok girişi oluşturulsun. İrsaliye ayrıca gelirse aynı miktar ikinci kez eklenmesin.</label>}
-          <label className="eb-final-acknowledge"><input type="checkbox" checked={finalAcknowledged} onChange={(event) => setFinalAcknowledged(event.target.checked)} disabled={Boolean(busy)} /> Belgenin cari, kalem, LOT ve tutar bilgilerini inceledim; muhasebeleştirmeyi açıkça onaylıyorum.</label>
+          <label className="eb-final-acknowledge"><input type="checkbox" checked={finalAcknowledged} onChange={(event) => setFinalAcknowledged(event.target.checked)} disabled={Boolean(busy)} /> {financialDocument?"Belgenin cari, kalem, LOT ve tutar bilgilerini inceledim; muhasebeleştirmeyi açıkça onaylıyorum.":"İrsaliyenin cari, kalem, miktar ve LOT bilgilerini inceledim; bu ERP/fiziksel işlemi açıkça onaylıyorum."}</label>
           {error && <p role="alert" className="eb-final-error">{error}</p>}
         </div>
         <footer>
           <button type="button" disabled={Boolean(busy)} onClick={() => setFinalConfirmOpen(false)}>Vazgeç</button>
-          <button type="button" className="eb-primary" disabled={Boolean(busy) || !finalAcknowledged} onClick={confirmFinancialPosting}>{busy === "final" ? "Kaydediliyor..." : detail.status === "FINALIZE_RETRY" ? "Onayla ve Yeniden Dene" : "Onayla ve Muhasebeleştir"}</button>
+          <button type="button" className="eb-primary" disabled={Boolean(busy) || !finalAcknowledged} onClick={confirmFinancialPosting}>{busy === "final" ? "Kaydediliyor..." : detail.status === "FINALIZE_RETRY" ? "Onayla ve Yeniden Dene" : financialDocument?"Onayla ve Muhasebeleştir":"İrsaliye İşlemini Onayla"}</button>
         </footer>
       </section>
     </div>}
@@ -685,6 +686,7 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("ALL");
   const [documentFamily,setDocumentFamily]=useState("ALL");
+  const [reviewOwner,setReviewOwner]=useState("ALL");
   const [statusFilter,setStatusFilter] = useState("ALL");
   const [officialOnly,setOfficialOnly]=useState(false);
   const [from, setFrom] = useState("");
@@ -728,18 +730,19 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
   const [archiveQueue, setArchiveQueue] = useState({ items: [], index: 0 });
   const mainCompanySlug=canonicalCompanySlug(activeMainCompany);
 
-  const effectiveFilter=view==="review-documents"&&approvalView==="REVIEW"?"FINANCE_REVIEW":view==="review-documents"&&approvalView==="POSTED"?"HISTORY":FOUR_DOCUMENT_FILTERS[view]||(
-   view==="matching"?"MATCHING_WAIT":view==="issues"?"ISSUE":view==="archive"?archiveType:view==="pool"?filter:"ALL");
+  const scopedReview=view==="issues"?"DOCUMENT":view==="matching"?"MATCHING":operations?(operationReviewOwners[filter]||"ALL"):reviewOwner;
+  const effectiveFilter=view==="review-documents"&&approvalView==="REVIEW"?"FINANCE_REVIEW":view==="review-documents"&&approvalView==="BLOCKED"?"FINANCE_PENDING":view==="review-documents"&&approvalView==="POSTED"?"FINANCE_HISTORY":FOUR_DOCUMENT_FILTERS[view]||(
+   view==="matching"?"MATCHING_WAIT":view==="issues"?"ISSUE":view==="archive"?archiveType:view==="pool"?(operationReviewOwners[filter]?"ALL":filter==="HISTORY"?"FINANCE_HISTORY":filter):"ALL");
   const direction = view === "incoming" ? "INCOMING" : view === "outgoing" ? "OUTGOING" : undefined;
   const incomingPrintView=view==="incoming-invoices"||(operations&&documentFamily==="INCOMING_INVOICE");
   const params = useMemo(()=>({
-    mainCompanySlug,filter:effectiveFilter,direction,q:query,from,to,status:statusFilter,page,pageSize:50,sortBy,sortDirection,
+    mainCompanySlug,filter:effectiveFilter,direction,q:query,from,to,status:statusFilter,page,pageSize:50,sortBy,sortDirection,reviewOwner:scopedReview,
     ...(operations?{documentFamily}:{}),
     ...(officialOnly?{officialOnly:true}:{}),
     ...(view==="archive"?{dateScope:"ARCHIVE"}:{}),
     ...(view.startsWith("unread-")?{readStatus:"UNREAD"}:{}),
     ...((incomingPrintView||(view==="archive"&&archiveType==="INCOMING_INVOICE"))&&onlyPrintPending?{printStatus:"PENDING"}:{})
-  }),[mainCompanySlug,direction,effectiveFilter,from,onlyPrintPending,page,query,to,view,statusFilter,sortBy,sortDirection,archiveType,officialOnly,operations,documentFamily,incomingPrintView]);
+  }),[mainCompanySlug,direction,effectiveFilter,from,onlyPrintPending,page,query,to,view,statusFilter,sortBy,sortDirection,archiveType,officialOnly,operations,documentFamily,incomingPrintView,scopedReview]);
   const poolQueryKey=JSON.stringify(params);
   const unreadScopeKey=JSON.stringify({...params,page:undefined});
   useEffect(()=>{unreadScopeRef.current=unreadScopeKey;rowActionScopeRef.current=poolQueryKey},[unreadScopeKey,poolQueryKey]);
@@ -776,6 +779,7 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
       data = await getEBelgePool(params,{forceFresh:true});
       if(!Array.isArray(data?.items)||!Number.isSafeInteger(Number(data?.total)))throw Error("Belge listesi doğrulanamadı.");
       if(operations&&documentFamily!=="ALL"&&data.documentFamily!==documentFamily)throw Error("Belge türü sunucuda doğrulanamadı; liste gösterilmedi.");
+      if((params.reviewOwner!=="ALL"||["FINANCE_HISTORY","FINANCE_PENDING","FINANCE_REVIEW","APPROVAL_WAIT"].includes(params.filter))&&(data.reviewOwner!==params.reviewOwner||data.filterKey!==params.filter||canonicalCompanySlug(data.mainCompanySlug)!==mainCompanySlug))throw Error("Belge kontrol kapsamı sunucuda doğrulanamadı; liste gösterilmedi.");
     }catch(e){if(requestId===poolRequestSeq.current)setPool(old=>({...old,items:[],total:0,loadedKey:""}));throw e}
     if (requestId !== poolRequestSeq.current) return;
     const maxPage = Math.max(1, Math.ceil(Number(data?.total || 0) / Math.max(1, Number(data?.pageSize || 50))));
@@ -999,7 +1003,7 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
     try { await loadPool(); } catch { /* Yükleme başarılıysa liste yenileme ikincil kalır. */ }
   };
 
-  const poolDataReady=!operations||pool.loadedKey===poolQueryKey;
+  const poolDataReady=pool.loadedKey===poolQueryKey;
   const rows = useMemo(() => {
     const allRows = poolDataReady?pool.items||[]:[];
     if (view === "incoming") return allRows.filter((row) => String(row.direction || "INCOMING").toUpperCase() !== "OUTGOING");
@@ -1016,7 +1020,7 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
     "dispatch-drafts": ["İrsaliye Taslakları", "Sevk kalemleri ve teslim bilgilerini hazırlayın."],
     overview: ["Genel Bakış (Özet)", "Günlük e-Belge işlemleri ve muhasebe kontrol merkezi."],
     "outgoing-archive":["Giden e-Arşiv","Mevcut kayıtlı e-Arşiv belgeleri · orijinal XML/PDF ve durum."],
-    "review-documents":["Muhasebe Onayı Bekleyenler","Onaya hazır kayıtlar · resmî gönderim durumu değildir."],
+    "review-documents":["Muhasebe Onayı Bekleyenler","Yalnız gelen ve giden faturalar. İrsaliye işlemleri ve resmî gönderim ayrıdır."],
     "missing-originals":["Eksik XML / PDF","Orijinal XML veya PDF ilişkisi bulunmayan kayıtlar."],
     "archive-drafts":["e-Arşiv Taslakları","Ortak fatura motorundaki e-Arşiv taslakları."],
     "file-inbox":["Dosya Kutusu","Firma dosya bağlantılarındaki girişler ve aktarım durumları."],
@@ -1036,7 +1040,7 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
     outgoing: ["Giden Belgeler", "Bizim faturalarımızı ve irsaliyelerimizi kaynak sağlayıcıdan bağımsız tek listede izleyin."],
     pool: ["Belge Havuzu", "XML, PDF ve görselleri yükleyin; belgeyi, firmayı, kalemleri ve dosyaları tek canonical kayıt üzerinden yönetin."],
     matching: ["Belge Eşleştirme", "Fatura–irsaliye, firma, ürün ve LOT eşleşmesi bekleyen kayıtları sonuçlandırın."],
-    issues: ["Belge Kontrol ve Onay", "Gerçek hata, eksik eşleşme ve son onay bekleyen belgeleri tek yerde çözün."],
+    issues: ["Belge Kontrol ve Onay", "Yalnız açık belge hataları. Üretim, ürün/LOT, eşleştirme ve Drive ayrı takip edilir."],
     workflow: ["Sevk ve Faturalandırma", "Müşteri irsaliyesi → model → bizim irsaliye → fatura zincirini canonical belgeler üzerinden izleyin."],
     archive: ["Belge Arşivi ve Çıktılar", "Gelen/giden fatura ve irsaliyeleri seçin; orijinal PDF’leri sıra ile açın ve çıktı durumlarını izleyin."],
     integrations: ["Entegrasyon Yönetimi", "İşNet ve diğer sağlayıcı bağlantılarını e-Belge adaptörü olarak yönetin; ana belge gerçeği sağlayıcıdan bağımsız kalsın."],
@@ -1050,8 +1054,8 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
   const pageSelected = rows.filter(row => archiveSelectedIds.includes(row.id));
   const bulkCandidates=operations?[...approvalSnapshot(rows),...approvalSnapshot(rows,true)]:approvalSnapshot(rows,approvalView==="REVIEW");
   const bulkSelected=bulkCandidates.filter(row=>bulkIds.includes(row.id));
-  useEffect(()=>{setBulkIds([]);setBulkPlan(null);setBulkConfirmed(false);setBulkResult(null);setBulkResultOpen(false);setApprovalView("READY");setOperationModal("");setDraftRequest(null);setFilter("ALL");setDocumentFamily("ALL")},[mainCompanySlug,view]);
-  useEffect(()=>{setBulkIds([])},[page,query,from,to,statusFilter,sortBy,sortDirection,approvalView,filter,documentFamily,onlyPrintPending]);
+  useEffect(()=>{setBulkIds([]);setBulkPlan(null);setBulkConfirmed(false);setBulkResult(null);setBulkResultOpen(false);setApprovalView("READY");setOperationModal("");setDraftRequest(null);setFilter("ALL");setDocumentFamily("ALL");setReviewOwner("ALL")},[mainCompanySlug,view]);
+  useEffect(()=>{setBulkIds([])},[page,query,from,to,statusFilter,sortBy,sortDirection,approvalView,filter,documentFamily,onlyPrintPending,reviewOwner]);
   const runBulkApproval=async()=>{
     if(bulkLock.current||!bulkPlan||!bulkConfirmed||bulkPlan.tenant!==mainCompanySlug||getApiActiveMainCompanySlug()!==mainCompanySlug)return;
     bulkLock.current=true;setBulkRunning(true);setBulkResult({tenant:mainCompanySlug,total:bulkPlan.items.length,results:[]});
@@ -1140,7 +1144,7 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
     {error && <div className="eb-error" role="alert"><AlertTriangle size={18} /><span>{error}</span><button type="button" disabled={busy} onClick={()=>void refreshCurrent()}>Tekrar Dene</button></div>}
     {view==="integrations"&&integrationError&&<div className="eb-overview-note" role="status"><AlertTriangle size={18}/><span>{integrationError}</span></div>}
     {notice && <div className="eb-overview-note"><CheckCircle2 size={18} /><div><strong>İşlem sonucu</strong><span>{notice}</span></div></div>}
-    {!operations&&["pool","matching","issues"].includes(view)&&matchingReceipt&&<section className="eb-overview-note" aria-label="Eşleştirme işlem makbuzu"><div style={{width:"100%"}}>
+    {!operations&&view==="matching"&&matchingReceipt&&<section className="eb-overview-note" aria-label="Eşleştirme işlem makbuzu"><div style={{width:"100%"}}>
       <strong>Eşleştirme · {matchingReceipt.completed}/{matchingReceipt.total} · Kalan {matchingReceipt.remaining} · Hatalı {matchingReceipt.failed??matchingReceipt.results?.filter(row=>row.status==="ERROR").length??0}</strong>
       <p>{matching?"Belgeler sırayla işleniyor.":matchingReceipt.state==="RUNNING"?"Kalan belgeler aynı makbuzdan devam edebilir.":matchingReceipt.state==="COMPLETE"?"İşlem sırası tamamlandı.":matchingReceipt.state==="IN_PROGRESS"?"Aktif belge işleniyor; sonucu yenileyin.":"Mevcut makbuzun durumunu kontrol edin."}</p>
       {matchingReceipt.state==="RUNNING"&&<button type="button" className="eb-primary" disabled={matching||Boolean(matchingReceiptError)} onClick={runMatching}>Kalan {matchingReceipt.remaining} Belgeyi İşle</button>}
@@ -1159,7 +1163,7 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
         <div className="eb-section-title"><div><strong>Son İşlemler</strong><span>Son güncellenen 3 belge ve kontrol durumu</span></div><button type="button" onClick={() => openEBelgeTab("belge-havuzu")}>Belge Havuzunu Aç</button></div>
         {busy && !dashboard.recent?.length ? <div className="eb-loading"><LoaderCircle className="eb-spin" /> Özet yükleniyor</div> : dashboard.recent?.length ? <div className="eb-pool-table-scroll eb-dashboard-table-scroll"><div className="eb-table">
           <div className="eb-tr eb-th"><span>Belge</span><span>Firma / Cari</span><span>Tarih</span><span>Kaynak</span><span>Toplam</span><span>Durum</span></div>
-          {dashboard.recent.slice(0,3).map((row) => <button type="button" className="eb-tr" key={row.id} onClick={() => setSelectedId(row.id)}><span data-label="Belge"><strong>{row.document_no || "Belge No Yok"}</strong><small>{typeLabel(row.document_type)}</small></span><span data-label="Cari"><strong>{row.party_name || "Cari eşleşmesi bekliyor"}</strong><small>{row.direction === "OUTGOING" ? "Giden" : "Gelen"}</small></span><span data-label="Tarih">{dateText(row.issue_date)}<small>Güncelleme: {dateText(row.updated_at||row.created_at)}</small></span><span data-label="Kaynak / Çıktı"><small>{sourceLabel(row.source_type)}</small></span><span data-label="Toplam"><strong>{money(row.payable_total, row.currency)}</strong><small>{row.currency || "TRY"}</small></span><span data-label="Kontrol" className={`eb-chip ${Number(row.issue_count || 0) > 0 ? "review_required" : "ready"}`}>{Number(row.issue_count || 0) > 0 ? `${row.issue_count} kontrol` : (row.approval_ready?"Onaya Hazır":statusLabel(row.status))}{Number(row.model_followup_count||0)>0&&<small>Model takibi</small>}{null}</span></button>)}
+          {dashboard.recent.slice(0,3).map((row) => <button type="button" className="eb-tr" key={row.id} onClick={() => setSelectedId(row.id)}><span data-label="Belge"><strong>{row.document_no || "Belge No Yok"}</strong><small>{typeLabel(row.document_type)}</small></span><span data-label="Cari"><strong>{row.party_name || "Cari eşleşmesi bekliyor"}</strong><small>{row.direction === "OUTGOING" ? "Giden" : "Gelen"}</small></span><span data-label="Tarih">{dateText(row.issue_date)}<small>Güncelleme: {dateText(row.updated_at||row.created_at)}</small></span><span data-label="Kaynak / Çıktı"><small>{sourceLabel(row.source_type)}</small></span><span data-label="Toplam"><strong>{isDispatchDocument(row.document_type)?"—":money(row.payable_total, row.currency)}</strong><small>{isDispatchDocument(row.document_type)?"Sevk belgesi":row.currency || "TRY"}</small></span><span data-label="Kontrol" className={`eb-chip ${Number(row.document_issue_count || 0) > 0 ? "review_required" : "ready"}`}>{Number(row.document_issue_count || 0) > 0 ? `${row.document_issue_count} belge kontrolü` : (isFinancialDocument(row.document_type)&&row.approval_ready?"Onaya Hazır":documentStatusLabel(row))}{reviewLabels(row).map(x=><small key={x.label}>{x.label} · {x.count}</small>)}</span></button>)}
         </div></div> : <Empty title="Henüz belge yok" text="Belge Havuzu'ndan ilk dosyaları yükleyin." />}
       </section>
       </>}
@@ -1182,13 +1186,7 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
     </CompanyBrowserExistingOperations>
 
     {showPool && <CompanyBrowserExistingOperations folded={["incoming-invoices","outgoing-invoices","incoming-dispatches","outgoing-dispatches"].includes(view)}>
-      {operations?<div className="eb-operation-families" role="group" aria-label="Belge türleri">{OPERATION_FAMILIES.map(([key,label,countKey])=><button type="button" key={key} className={documentFamily===key?"active":""} aria-pressed={documentFamily===key} disabled={operationDisabled} onClick={()=>chooseDocumentFamily(key)}><span>{label}</span><strong>{operationCount(pool.stats?.[countKey])}</strong></button>)}<div className="eb-operation-posted"><span>Muhasebeleşen</span><strong>{operationCount(pool.stats?.posted)}</strong></div></div>:<div className="eb-stats">
-        <StatCard label="Toplam Belge" value={pool.stats?.total} hint="Canonical havuz" />
-        <StatCard label="Gelen Fatura" value={pool.stats?.incomingInvoices} hint="Tedarikçi faturası" />
-        <StatCard label="Giden Fatura" value={pool.stats?.outgoingInvoices} hint="Satış faturası" />
-        <StatCard label="İrsaliye" value={pool.stats?.dispatches} hint="Gelen + giden" />
-        <StatCard label="Muhasebeleşti" value={pool.stats?.posted} hint="Son onayı tamamlanan" />
-      </div>}
+      {operations?<div className="eb-operation-families" role="group" aria-label="Belge türleri">{OPERATION_FAMILIES.map(([key,label,countKey])=><button type="button" key={key} className={documentFamily===key?"active":""} aria-pressed={documentFamily===key} disabled={operationDisabled} onClick={()=>chooseDocumentFamily(key)}><span>{label}</span><strong>{operationCount(pool.stats?.[countKey])}</strong></button>)}<div className="eb-operation-posted"><span>Mali kayıt işaretli faturalar</span><strong>{operationCount(pool.stats?.financialPosted)}</strong></div></div>:null}
       <section className="eb-pool">
         {operations&&<div className="eb-operation-tabs" role="group" aria-label="Belge durumu">{OPERATION_STATES.map(([key,label])=><button type="button" key={key} aria-pressed={filter===key} className={filter===key?"active":""} disabled={operationDisabled} onClick={()=>chooseOperationFilter(key)}>{label}</button>)}{bulkResult?.tenant===mainCompanySlug&&<button type="button" disabled={operationDisabled} onClick={()=>setBulkResultOpen(true)}>Sonuçlar · {bulkResult.results.length}/{bulkResult.total}</button>}</div>}
         <div className="eb-section-title"><div><strong>{poolTitle}</strong><span>{poolHint} · XML, PDF ve manuel belgeler aynı havuzda korunur.</span></div><span>{poolDataReady?`${Number(pool.total || 0)} kayıt · Sayfa ${page}/${pageCount}`:"Liste doğrulanıyor"}</span></div>
@@ -1203,8 +1201,9 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
           {!operations&&<label>Durum<select value={statusFilter} onChange={e=>{setStatusFilter(e.target.value);setPage(1);}}>
             <option value="ALL">Tüm Durumlar</option><option value="INGESTED">Yeni</option>
             <option value="REVIEW_REQUIRED">Kontrol Bekliyor</option><option value="READY_FOR_APPROVAL">Onaya Hazır</option>
-            <option value="APPROVED">Onaylandı</option><option value="POSTED">Muhasebeleşti</option>
+            <option value="APPROVED">Onaylandı</option><option value="POSTED">İşlemi tamamlanan</option>
           </select></label>}
+          {!operations&&["incoming-invoices","outgoing-invoices","incoming-dispatches","outgoing-dispatches","outgoing-archive","unread-invoices","unread-dispatches"].includes(view)&&<label>Takip alanı<select value={reviewOwner} onChange={e=>{setReviewOwner(e.target.value);setPage(1)}}>{reviewOptions.map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>}
           {view === "archive" && <label>Belge türü<select value={archiveType} onChange={event=>{setArchiveType(event.target.value);setOnlyPrintPending(false);setPage(1);}}>
             <option value="ALL">Tüm gelen/giden belgeler</option><option value="INCOMING_INVOICE">Gelen Faturalar</option>
             <option value="OUTGOING_INVOICE">Giden Faturalar</option><option value="INCOMING_DISPATCH">Gelen İrsaliyeler</option>
@@ -1220,8 +1219,8 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
           approve={async(items,tenant)=>{if(getApiActiveMainCompanySlug()!==tenant)throw Error("Firma değişti.");const r=await apiPost("/e-belge/incoming-dispatches/approve",{mainCompanySlug:tenant,confirmInternalApproval:true,items});return r?.ok===true?r.data:r}}
           onError={setError} onNotice={setNotice}/>}
         {(incomingPrintView||view==="archive")&&printStatusError&&<div className="eb-error" role="alert">{printStatusError}</div>}
-        {view==="review-documents"&&<div className="eb-approval-tabs"><div role="group" aria-label="Muhasebe durumu">{[["READY","Onaya Hazır"],["REVIEW","Kesin Kayıt İnceleme"],["POSTED","Muhasebeleşen"]].map(([key,label])=><button key={key} type="button" aria-pressed={approvalView===key} className={approvalView===key?"active":""} disabled={bulkRunning} onClick={()=>{setApprovalView(key);setPage(1);setStatusFilter("ALL")}}>{label}</button>)}</div>{bulkResult?.tenant===mainCompanySlug&&<button type="button" onClick={()=>setBulkResultOpen(true)}>Son İşlem Sonuçları · {bulkResult.results.length}/{bulkResult.total}</button>}</div>}
-        {(operations||view==="review-documents"&&approvalView!=="POSTED")&&<div className="eb-bulk-approval-tools">
+        {view==="review-documents"&&<div className="eb-approval-tabs"><div role="group" aria-label="Muhasebe durumu">{[["READY","Onaya Hazır"],["BLOCKED","Fatura Kontrolü"],["REVIEW","Kesin Kayıt İnceleme"],["POSTED","Muhasebeleşen"]].map(([key,label])=><button key={key} type="button" aria-pressed={approvalView===key} className={approvalView===key?"active":""} disabled={bulkRunning} onClick={()=>{setApprovalView(key);setPage(1);setStatusFilter("ALL")}}>{label}</button>)}</div>{bulkResult?.tenant===mainCompanySlug&&<button type="button" onClick={()=>setBulkResultOpen(true)}>Son İşlem Sonuçları · {bulkResult.results.length}/{bulkResult.total}</button>}</div>}
+        {(operations||view==="review-documents"&&["READY","REVIEW"].includes(approvalView))&&<div className="eb-bulk-approval-tools">
           <label><input type="checkbox" checked={bulkCandidates.length>0&&bulkCandidates.every(row=>bulkIds.includes(row.id))} disabled={!bulkCandidates.length||bulkRunning||busy||operationBusy||matching||companyBatchBusy} onChange={e=>setBulkIds(e.target.checked?bulkCandidates.map(row=>row.id):[])}/> {Number(pool.total)===bulkCandidates.length?"Tümünü Seç":"Bu Sayfadakileri Seç"}</label>
           <button type="button" className="eb-primary" disabled={!bulkSelected.length||bulkRunning||busy||operationBusy||matching||companyBatchBusy} onClick={()=>{setBulkConfirmed(false);setBulkPlan({tenant:mainCompanySlug,items:bulkSelected})}}>{operations||approvalView==="REVIEW"?`Seçilen ${bulkSelected.length} Faturayı Kontrol Et ve Kaydet`:`Seçilen ${bulkSelected.length} Faturayı Muhasebeleştir`}</button>
           <small>{operations||approvalView==="REVIEW"?"Mali etkisi oluşmamış, kaynağı doğrulanmış gider faturaları yeniden değerlendirilir. Diğerleri incelemede kalır.":"Yalnız seçili hazır faturalar. Fiziksel kabul ve resmî gönderim yapılmaz."}</small>
@@ -1237,7 +1236,7 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
           <small>Orijinal PDF’ler ayrı ayrı açılır; her belgenin yazdırılması Chrome’da onaylanır. Yazıcıdan çıktı alınmadan durum otomatik “Çıktı Alındı” olmaz.</small>
         </div>}
         {!poolDataReady&&error?<Empty title="Belge listesi doğrulanamadı" text="Güncelle ile yeniden okuyun; önceki listeye işlem uygulanmadı."/>:(!poolDataReady||busy&&!rows.length) ? <div className="eb-loading"><LoaderCircle className="eb-spin" /> Belgeler yükleniyor</div> : rows.length ? <div className="eb-pool-table-scroll"><div className="eb-table">
-          <div className={`eb-tr eb-th ${(view==="archive"||(operations||view==="review-documents"&&approvalView!=="POSTED"))?"eb-archive-heading":""}`}>
+          <div className={`eb-tr eb-th ${(view==="archive"||(operations||view==="review-documents"&&["READY","REVIEW"].includes(approvalView)))?"eb-archive-heading":""}`}>
             {renderPoolSort("Belge", "DOCUMENT_NO")}
             {renderPoolSort("Firma / Cari", "PARTY")}
             {renderPoolSort("Tarih", "DATE")}
@@ -1246,8 +1245,10 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
             {renderPoolSort("Kontrol", "STATUS")}
           </div>
           {rows.map((row) => {
-            const hasIssue = Number(row.issue_count || 0) > 0;
-            const posted = String(row.status || "").toUpperCase() === "POSTED";
+            const labels=reviewLabels(row);
+            const hasIssue=Number(row.document_issue_count??row.issue_count??0)>0;
+            const posted=String(row.status||"").toUpperCase()==="POSTED";
+            const rowLabel=posted?documentStatusLabel(row):hasIssue?"Belge kontrolü":labels.some(x=>x.label!=="Drive arşivi")?"Takip bekliyor":isFinancialDocument(row.document_type)&&row.approval_ready?"Onaya Hazır":documentStatusLabel(row);
             const content = <button type="button" className="eb-tr" key={row.id} onClick={() => {setArchiveQueue({items:[],index:0});setAutoPdfDocumentId("");setSelectedId(row.id);}}><span data-label="Belge"><strong>{row.document_no || "Belge No Yok"}</strong><small>{typeLabel(row.document_type)}</small></span><span data-label="Cari"><strong>{row.party_name || "Cari eşleşmesi bekliyor"}</strong><small>{row.party_tax_no || ""}</small></span><span data-label="Tarih">{dateText(row.issue_date)}</span><span data-label="Kaynak / Çıktı">{incomingPrintView?
                  (printStatusError?<small>Durum okunamadı</small>:
                   printStatuses[row.id]?.status==="PRINTED"?
@@ -1257,12 +1258,12 @@ export default function EBelgeCenterPage({ activeMainCompany, initialView = "ove
                    <small>Durum yükleniyor</small>):
                  <><small>{sourceLabel(row.source_type)}</small><em>{view==="archive"&&isIncomingAccountingInvoice(row)
                   ? (printStatusError ? "Çıktı durumu okunamadı" : printStatuses[row.id]?.status==="PRINTED" ? "Çıktı alındı" : printStatuses[row.id]?.status==="PENDING" ? "Çıktı bekliyor" : "Durum yükleniyor")
-                  : (row.archive_status || "Arşiv durumunu belgede kontrol et")}</em></>}
-                 </span><span data-label="Toplam"><strong>{money(row.payable_total, row.currency)}</strong><small>{row.currency || "TRY"}</small></span><span data-label="Kontrol" className={`eb-chip ${posted?"posted":hasIssue?"review_required":"ready"}`}>{posted?"Muhasebeleşti":hasIssue ? `${row.issue_count} kontrol` : (row.approval_ready?"Onaya Hazır":statusLabel(row.status))}{Number(row.model_followup_count||0)>0&&<small>Model takibi</small>}{null}</span></button>;
+                  : archiveLabel(row.archive_status)}</em></>}
+                 </span><span data-label="Toplam"><strong>{isDispatchDocument(row.document_type)?"—":money(row.payable_total, row.currency)}</strong><small>{isDispatchDocument(row.document_type)?"Sevk belgesi":row.currency||"TRY"}</small></span><span data-label="Kontrol" className={`eb-chip ${hasIssue?"review_required":posted?"posted":"ready"}`}>{rowLabel}{labels.map(x=><small key={x.label}>{x.label} · {x.count}</small>)}{!labels.length&&Number(row.model_followup_count||0)>0&&<small>Model takibi</small>}</span></button>;
             const printAction=<EBelgeRowPrintButton row={row} tenant={mainCompanySlug} lock={rowPrintLock} disabled={busy||pool.loadedKey!==poolQueryKey}
               isCurrent={()=>bulkAlive.current&&getApiActiveMainCompanySlug()===mainCompanySlug&&rowActionScopeRef.current===poolQueryKey}
               readDetail={getEBelgeDetail} readFile={getEBelgeFilePreview} onNotice={setNotice} onError={setError}/>;
-            if((operations||view==="review-documents"&&approvalView!=="POSTED"))return <div className="eb-archive-select-row" key={row.id}><label aria-label={`${row.document_no||"Belge"} seç`}><input type="checkbox" disabled={bulkRunning||busy||matching||companyBatchBusy||operationBusy||!bulkCandidates.some(item=>item.id===row.id)} checked={bulkIds.includes(row.id)} onChange={e=>setBulkIds(old=>e.target.checked?[...new Set([...old,row.id])]:old.filter(id=>id!==row.id))}/></label>{content}{printAction}</div>;
+            if((operations||view==="review-documents"&&["READY","REVIEW"].includes(approvalView)))return <div className="eb-archive-select-row" key={row.id}><label aria-label={`${row.document_no||"Belge"} seç`}><input type="checkbox" disabled={bulkRunning||busy||matching||companyBatchBusy||operationBusy||!bulkCandidates.some(item=>item.id===row.id)} checked={bulkIds.includes(row.id)} onChange={e=>setBulkIds(old=>e.target.checked?[...new Set([...old,row.id])]:old.filter(id=>id!==row.id))}/></label>{content}{printAction}</div>;
             return view==="archive" ? <div className="eb-archive-select-row" key={row.id}>
               <label aria-label={`${row.document_no||"Belge"} seç`}>
                 <input type="checkbox" checked={archiveSelectedIds.includes(row.id)}
