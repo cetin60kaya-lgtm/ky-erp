@@ -8,7 +8,7 @@ const uuid=/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const text=(v:unknown)=>typeof v==="string"?v.trim():"";
 export function isPrivateAiConversationScope(scope:unknown){
  const key=text(scope).toUpperCase();
- return key===LEGACY_SCOPE||key===CONVERSATION_SCOPE;
+ return ["KYERP_AI_WORK_ACCESS_V1","KYERP_PRIVATE_WORK_V1","KYERP_AI_ACTION","KYERP_CHAT_AUDIT","KYERP_CHAT_ACCESS","KYERP_AI_PLATFORM_ACCESS","KYERP_AI_PLATFORM_AUDIT","KYERP_AI_BUDGET_V1"].includes(key)||key===LEGACY_SCOPE||key===CONVERSATION_SCOPE;
 }
 export function aiConversationIdentity(tenant:unknown,actor:unknown):Identity|null{
  const t=text(tenant),a=text(actor);

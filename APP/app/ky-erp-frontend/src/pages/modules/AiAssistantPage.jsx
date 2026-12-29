@@ -12,19 +12,20 @@ import { useAuth } from "../../context/AuthContext";
 import { loadModuleData, moduleLoadMessage } from "../../utils/resilientDataLoader";
 import {allowedAssistantShortcuts,assistantShortcut} from "./aiErpShortcuts.js";
 import "./AiAssistantPage.css";
+import AiWorkPanel from "./AiWorkPanel";
 
 const QUICK_QUESTIONS = [
-  "Bugünkü sistem özetini göster",
-  "İşNet bağlantısını ve son hataları kontrol et",
-  "Bu ay kesilmeyen irsaliyeleri bul",
+  "Her sabah 09:00 gelen irsaliyeleri ve üretimi kontrol et",
+  "Bugünkü gelen irsaliyelerde eksik XML ve PDF bağları",
+  "Bu ay fatura bağı olmayan giden irsaliyeleri kontrol et",
   "İrsaliye ve faturaları karşılaştır",
   "Cari bakiyeleri özetle",
-  "Bu ayın KDV durumunu göster",
-  "Personel ödeme özetini getir",
+  "Bu haftanın üretim ve fire raporu",
+  "Dünkü puantajı özetle",
   "İmalat kayıtlarındaki eksikleri bul",
-  "Boyahane iş ve stok özetini getir",
+  "Boyahane renk ve reçete sayısını özetle",
   "Model Takip durum özetini getir",
-  "Son yapılan işlemleri göster",
+  "PDKS çalışma gruplarını özetle",
 ];
 
 const DEVELOPMENT_QUESTIONS = [
@@ -44,20 +45,20 @@ function StatusPill({ status }) {
   return (
     <span className={`ai-status-pill ${online ? "online" : "offline"}`}>
       {online ? <Cloud size={14} /> : <CloudOff size={14} />}
-      {online ? `${status.model} bağlı` : "Yapılandırma gerekli"}
+      {online ? `${status.model} yapılandırıldı` : "Yapılandırma gerekli"}
     </span>
   );
 }
 
 function ActionCard({ action, onConfirm, onCancel, busy }) {
-  const finished = ["EXECUTED", "CANCELLED"].includes(action.status);
+  const finished = action.status !== "PENDING";
   return (
     <section className="ai-action-card">
-      <div><ShieldCheck size={18} /><strong>İşlem onayı gerekiyor</strong></div>
+      <div><ShieldCheck size={18} /><strong>{finished ? "İşlem durumu" : "İşlem onayı gerekiyor"}</strong></div>
       <p>{action.summary}</p>
       <details><summary>İşlem detayını aç</summary><pre>{JSON.stringify(action.payload, null, 2)}</pre></details>
       {finished ? (
-        <span className={`ai-action-result ${action.status.toLowerCase()}`}>{action.status === "EXECUTED" ? "Onaylandı ve tamamlandı" : "İptal edildi"}</span>
+        <span className={`ai-action-result ${action.status.toLowerCase()}`}>{action.status === "EXECUTED" ? "Onaylandı ve tamamlandı" : action.status==="CANCELLED" ? "İptal edildi" : "Onay süresi doldu veya işlem bulunamadı"}</span>
       ) : (
         <div className="ai-action-buttons">
           <button type="button" onClick={() => onConfirm(action)} disabled={busy}><Check size={15} /> Onayla</button>
@@ -147,6 +148,7 @@ export default function AiAssistantPage({ activeMainCompany, moduleActionContext
   const [status, setStatus] = useState(null);
   const [conversations, setConversations] = useState([]);
   const [conversationId, setConversationId] = useState("");
+  const [workRequest, setWorkRequest] = useState(null);
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
@@ -197,6 +199,7 @@ export default function AiAssistantPage({ activeMainCompany, moduleActionContext
   useEffect(() => {
     abortRef.current?.abort();
     setConversationId(""); setMessages([]); setConversations([]); setLoading(false);
+    setInput(""); setError(""); setImageSearching(false); setActionBusy(""); setWorkRequest(null);
     setHistoryLoading(true);
     refreshSidebar();
   }, [refreshSidebar]);
@@ -207,7 +210,7 @@ export default function AiAssistantPage({ activeMainCompany, moduleActionContext
   useEffect(() => {
     if (!modal) return undefined;
     const closeOnEscape = (event) => {
-      if (event.key === "Escape" && !loading) onClose?.();
+      if (event.key === "Escape" && !loading && !document.querySelector("dialog.aw-dialog[open]")) onClose?.();
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
@@ -257,27 +260,31 @@ export default function AiAssistantPage({ activeMainCompany, moduleActionContext
     setMessages((current) => [...current, { id: newLocalId(), role: "user", content: `📷 Görselle model ara: ${file.name || "kamera görüntüsü"}` }]);
     try {
       const result = await findDesignByImage(activeMainCompany, file);
+      if(historyScopeRef.current!==historyScope)return;
       const best = result?.bestMatch || result?.matches?.[0];
       const answer = best
         ? `${Number(best.percent || 0) >= 72 ? "Bu model büyük olasılıkla" : "En yakın eşleşme"} **${best.modelName}** (%${best.percent}). İlk ${Math.min(6, result?.matches?.length || 0)} aday aşağıda.`
         : "Fotoğraf analiz edildi ancak güvenilir bir model eşleşmesi bulunamadı.";
       setMessages((current) => [...current, { id: newLocalId(), role: "assistant", content: answer, visualSearch: result }]);
     } catch (requestError) {
-      setError(requestError?.message || "Görselle model araması tamamlanamadı.");
+      if(historyScopeRef.current===historyScope)setError(requestError?.message || "Görselle model araması tamamlanamadı.");
     } finally {
-      setImageSearching(false);
+      if(historyScopeRef.current===historyScope)setImageSearching(false);
       if (imageInputRef.current) imageInputRef.current.value = "";
     }
   }
 
-  async function sendMessage(textOverride) {
+  async function sendMessage(textOverride,reportPlan) {
     const text = String(textOverride ?? input).trim();
     if (!text || loading || !companySlug) return;
+    if (!developmentMode && !reportPlan && /(?:her\s*(?:gün|gun|sabah|akşam|aksam|hafta|pazar|salı|çarşamba|perşembe|cuma)|hafta içi|görev (?:kur|ekle|oluştur)|zamanla)/iu.test(text)) {
+      setWorkRequest({scope:historyScope,message:text}); setInput(""); return;
+    }
     const userMessage = { id: newLocalId(), role: "user", content: text };
     setMessages((current) => [...current, userMessage]); setInput(""); setLoading(true); setError("");
     const controller = new AbortController(); abortRef.current = controller;
     try {
-      const response = await sendAiMessage({ message: text, conversationId: conversationId || undefined, pageContext, mainCompanySlug: companySlug }, controller.signal);
+      const response = await sendAiMessage({ message: text, reportPlan, conversationId: conversationId || undefined, pageContext, mainCompanySlug: companySlug }, controller.signal);
       if(historyScopeRef.current!==historyScope)return;
       setConversationId(response.conversationId);
       setMessages((current) => [...current, { id: newLocalId(), role: "assistant", content: response.answer, shortcut: response.shortcut, actions: response.actions || [], sourceCount: response.sourceCount || 0, usage: response.usage }]);
@@ -293,7 +300,8 @@ export default function AiAssistantPage({ activeMainCompany, moduleActionContext
   async function confirmAction(action) {
     setActionBusy(action.id); setError("");
     try {
-      await confirmAiAction(action.id, action.confirmationToken);
+      await confirmAiAction(action.id, action.confirmationToken, companySlug);
+      if(historyScopeRef.current!==historyScope)return;
       setMessages((current) => current.map((message) => ({ ...message, actions: (message.actions || []).map((item) => item.id === action.id ? { ...item, status: "EXECUTED" } : item) })));
     } catch (requestError) { setError(requestError?.message || "İşlem onaylanamadı."); }
     finally { setActionBusy(""); }
@@ -301,7 +309,8 @@ export default function AiAssistantPage({ activeMainCompany, moduleActionContext
   async function cancelAction(action) {
     setActionBusy(action.id); setError("");
     try {
-      await cancelAiAction(action.id);
+      await cancelAiAction(action.id, companySlug);
+      if(historyScopeRef.current!==historyScope)return;
       setMessages((current) => current.map((message) => ({ ...message, actions: (message.actions || []).map((item) => item.id === action.id ? { ...item, status: "CANCELLED" } : item) })));
     } catch (requestError) { setError(requestError?.message || "İşlem iptal edilemedi."); }
     finally { setActionBusy(""); }
@@ -330,9 +339,14 @@ export default function AiAssistantPage({ activeMainCompany, moduleActionContext
       <section className="ai-workspace">
         <header className="ai-header">
           <div className="ai-title-mark"><Bot size={24} /></div>
-          <div className="ai-header-copy"><span>KY ERP</span><h1>Asistan</h1><p>{developmentMode ? "Frontend ve backend kodunu güvenli onay akışıyla geliştirir." : "İş, İşNet ve sistem verilerinizi yetkiniz kapsamında analiz eder."}</p></div>
+          <div className="ai-header-copy"><span>KYERP</span><h1>Asistan</h1><p>{developmentMode ? "Frontend ve backend kodunu güvenli onay akışıyla geliştirir." : "İş, İşNet ve sistem verilerinizi yetkiniz kapsamında analiz eder."}</p></div>
           {developmentEnabled && <div className="ai-mode-switch" aria-label="Asistan modu"><button type="button" className={assistantMode === "erp" ? "active" : ""} onClick={() => changeAssistantMode("erp")}><Sparkles size={14} /> ERP</button><button type="button" className={developmentMode ? "active" : ""} onClick={() => changeAssistantMode("development")}><Code2 size={14} /> Geliştirme</button></div>}
           {developmentEnabled && <button className="ai-error-review" type="button" onClick={prepareErrorReview}><Wrench size={15} /> Hataları İncele</button>}
+          {!developmentMode && companySlug && <AiWorkPanel key={historyScope} slug={companySlug}
+            owner={["ADMIN","SUPER_ADMIN"].includes(user?.role)}
+            request={workRequest?.scope===historyScope?workRequest:null}
+            onConsume={()=>setWorkRequest(null)}
+            onAnalyze={!loading && status?.enabled ? plan=>sendMessage("Seçilen raporları güncel verilerle yorumla. Öncelikli kontrolleri sırala.",plan) : null} />}
           <StatusPill status={status} />
           {modal && <button className="ai-dialog-close" type="button" onClick={onClose} aria-label="Asistan penceresini kapat" title="Kapat"><X size={18} /></button>}
         </header>
@@ -340,7 +354,7 @@ export default function AiAssistantPage({ activeMainCompany, moduleActionContext
         <div className="ai-messages" ref={messagesRef}>
           {!messages.length && (
             <section className="ai-welcome">
-              <div>{developmentMode ? <Wrench size={26} /> : <Sparkles size={26} />}</div><h2>{developmentMode ? "Başkan, uygulamada ne geliştirelim?" : "Başkan, nasıl yardımcı olayım?"}</h2>
+              <div>{developmentMode ? <Wrench size={26} /> : <Sparkles size={26} />}</div><h2>{developmentMode ? "Başkan, uygulamada ne geliştirelim?" : "Nasıl yardımcı olayım?"}</h2>
               <p>{developmentMode ? "Frontend ve backend kodunu inceleyebilirim. Kod değişiklikleri açık onayınızdan sonra uygulanır; test başarısızsa otomatik geri alınır." : "Gerçek KY ERP kayıtlarını güvenli araçlarla incelerim. Veri değiştiren işlemler için önce açık onayınızı isterim."}</p>
               {workflowShortcuts.length>0&&<nav aria-label="KY ERP işlem ekranları"><p>Bu kısayollar yalnız ekranı açar. Taslak kaydetmez, belge onaylamaz veya göndermez.</p><div className="ai-quick-grid">{workflowShortcuts.map(shortcut=><WorkflowShortcut key={shortcut.code} shortcut={shortcut} openModule={openModule}/>)}</div></nav>}
               <div className="ai-quick-grid">{quickQuestions.map((question) => <button key={question} type="button" onClick={() => sendMessage(question)}>{question}</button>)}</div>
@@ -357,7 +371,7 @@ export default function AiAssistantPage({ activeMainCompany, moduleActionContext
             <input ref={imageInputRef} className="ai-visual-file" type="file" accept="image/*" onChange={(event) => findModelFromImage(event.target.files?.[0])} />
             <button type="button" className="ai-image-search" onClick={() => imageInputRef.current?.click()} disabled={imageSearching || loading || !companySlug} title="Kameradan veya galeriden görsel seçip modeli bul"><ImagePlus size={18} /> {imageSearching ? "Aranıyor" : "Görselle Bul"}</button>
           </>}
-          <textarea value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); sendMessage(); } }} maxLength={4000} placeholder={developmentMode ? "Başkan, hatayı veya istediğiniz kod değişikliğini yazın…" : "Başkan, sorunuzu yazın veya Görselle Bul ile fotoğraf çekin…"} disabled={loading || imageSearching || status?.enabled === false} />
+          <textarea value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); sendMessage(); } }} maxLength={4000} placeholder={developmentMode ? "Başkan, hatayı veya istediğiniz kod değişikliğini yazın…" : "Sorunuzu veya düzenli kontrol isteğinizi yazın…"} disabled={loading || imageSearching || status?.enabled === false} />
           {loading ? <button type="button" className="stop" onClick={stopGeneration}><CircleStop size={18} /> Durdur</button> : <button type="button" onClick={() => sendMessage()} disabled={!input.trim() || imageSearching || status?.enabled === false}><Send size={18} /> Gönder</button>}
           <small>{input.length}/4000 · {developmentMode ? "Kod yazımı onay ve otomatik test gerektirir." : "Fotoğrafla model bulma, OCR + Pantone + figür + AI benzerliği kullanır."}</small>
         </footer>

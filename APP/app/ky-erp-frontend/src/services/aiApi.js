@@ -1,6 +1,5 @@
 import { apiDelete, apiFetch, apiGet, apiPost, apiUpload } from "../utils/api";
 
-let activeAiMainCompanySlug = "";
 
 function normalizeAiAction(action = {}) {
   const id = action.id || action.actionId || "";
@@ -15,7 +14,6 @@ function normalizeAiAction(action = {}) {
     paymentMethod: action.paymentMethod || "",
     type: action.type || "",
   };
-  if (action.mainCompanySlug) activeAiMainCompanySlug = action.mainCompanySlug;
   return {
     ...action,
     id,
@@ -35,9 +33,6 @@ function normalizeAiMessage(message = {}) {
 
 function normalizeConversationPayload(payload) {
   if (!payload?.conversation) return payload;
-  if (payload.conversation?.pageContext?.mainCompanySlug) {
-    activeAiMainCompanySlug = payload.conversation.pageContext.mainCompanySlug;
-  }
   return {
     ...payload,
     conversation: {
@@ -56,7 +51,6 @@ export async function getAiConversation(id, mainCompanySlug) {
 }
 export const deleteAiConversation = (id, mainCompanySlug) => apiDelete(`/ai/conversations/${encodeURIComponent(id)}`, { mainCompanySlug });
 export async function sendAiMessage(payload, signal) {
-  activeAiMainCompanySlug = payload?.mainCompanySlug || payload?.pageContext?.mainCompanySlug || activeAiMainCompanySlug;
   const response = await apiFetch("/ai/chat", {
     method: "POST",
     body: payload,
@@ -68,10 +62,10 @@ export async function sendAiMessage(payload, signal) {
     actions: Array.isArray(response?.actions) ? response.actions.map(normalizeAiAction) : [],
   };
 }
-export const confirmAiAction = (actionId, confirmationToken) =>
-  apiPost("/ai/actions/confirm", { actionId, confirmationToken, mainCompanySlug: activeAiMainCompanySlug }, { timeoutMs: 60000 });
-export const cancelAiAction = (actionId) =>
-  apiPost("/ai/actions/cancel", { actionId, mainCompanySlug: activeAiMainCompanySlug });
+export const confirmAiAction = (actionId, confirmationToken, mainCompanySlug) =>
+  apiPost("/ai/actions/confirm", { actionId, confirmationToken, mainCompanySlug }, { timeoutMs: 60000 });
+export const cancelAiAction = (actionId, mainCompanySlug) =>
+  apiPost("/ai/actions/cancel", { actionId, mainCompanySlug });
 
 export async function findDesignByImage(activeMainCompany, file) {
   const form = new FormData();
@@ -81,3 +75,5 @@ export async function findDesignByImage(activeMainCompany, file) {
   const payload = await apiUpload("/desen/visual-search", form, { timeoutMs: 180000 });
   return payload?.data || payload;
 }
+
+export const aiWork = (mainCompanySlug, op, data = {}) => apiPost("/ai/work", { ...data, op, mainCompanySlug }, { timeoutMs: 60000 });
