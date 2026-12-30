@@ -52,7 +52,7 @@ const WORKFLOW = {
     steps: ["Kayıtlı modeli seç", "Makine ve üretim fişini gir", "Biten iş Tamamlanan'a geçer"],
   },
   IRSALIYE: {
-    title: "İrsaliye Bekleyen", description: "Yalnız yeni işlerden model kartına eşleşmemiş irsaliyeler.",
+    title: "İrsaliye Bekleyen", description: "İrsaliyesi beklenen işler. Başka firmaya ait fişleri Detay’dan ayırabilirsiniz.",
     steps: ["Bekleyen modeli incele", "e-Belge'den irsaliyeyi eşleştir", "Eşleşince bu havuzdan çıkar"],
   },
   TAMAMLANAN: {
@@ -136,6 +136,7 @@ function statusLabel(value) {
   return {
     NEW_MODEL: "Yeni model",
     DISPATCH_WAITING: "İrsaliye bekliyor",
+    DISPATCH_EXEMPT: "İrsaliye beklenmiyor",
     PRODUCTION_OPEN: "Üretim bekliyor",
     INVOICE_OPEN: "Fatura bekliyor",
     OVER_PRODUCTION: "Fazla üretim",
@@ -147,7 +148,7 @@ function statusTone(value) {
   if (value === "COMPLETED") return "success";
   if (["OVER_PRODUCTION", "OVER_INVOICED"].includes(value)) return "danger";
   if (value === "INVOICE_OPEN") return "violet";
-  if (value === "PRODUCTION_OPEN") return "blue";
+  if (value === "PRODUCTION_OPEN" || value === "DISPATCH_EXEMPT") return "blue";
   return "warning";
 }
 function imageSrc(value) {
@@ -243,7 +244,7 @@ function defaultEntry(model, dictionaries, source = null, preferences = {}) {
     operatorName:
       (source ? (source.operatorName ?? "") : (selectedMachine ? operatorFor(selectedMachine, shift) : "")),
     batchNo: source?.batchNo || model?.defaultDispatchNo || "GENEL",
-    dispatchNo: source?.dispatchNo || model?.defaultDispatchNo || "",
+    dispatchNo: source?.dispatchExempt ? "" : source?.dispatchNo || model?.defaultDispatchNo || "",
     orderNo: source?.orderNo || model?.orderNo || "",
     note: source?.note || "",
   };
@@ -353,6 +354,7 @@ export default function ProductionControlCenterPageV2({ activeMainCompany, pool 
       if (loadResult.states.dictionaries.status !== "error") {
         const dict = loadResult.data.dictionaries;
         setDictionaries({
+          dispatchPolicySupported: dict?.dispatchPolicySupported === true,
           models: Array.isArray(dict?.models) ? dict.models : [],
           machines: Array.isArray(dict?.machines) ? dict.machines : [],
           operators: Array.isArray(dict?.operators) ? dict.operators : [],
@@ -431,6 +433,33 @@ export default function ProductionControlCenterPageV2({ activeMainCompany, pool 
     if (!model) return;
     setEntry(defaultEntry(model, dictionaries, source, readProductionEntryPreferences(activeMainCompany)));
     setEntryOpen(true);
+  }
+
+  async function toggleDispatch(row) {
+    if (!tenantKey || saveLock.current || !detail || !row.updatedAt) return;
+    const dispatchExempt = !row.dispatchExempt;
+    const action = dispatchExempt ? "İrsaliye başka firmada olarak işaretlensin mi?" : "Normal irsaliye takibine dönülsün mü?";
+    if (!window.confirm([detail.modelName, dateText(row.date), row.printArea, qty(row.grossQty) + " adet"].join(" · ") + "\n" + action)) return;
+    saveLock.current = true;
+    setSaving(true);
+    try {
+      const result = await updateProductionCenterEntry(activeMainCompany, row.id, {
+        modelId: detail.id, expectedUpdatedAt: row.updatedAt, dispatchPolicyOnly: true, dispatchExempt,
+      });
+      if (String(companyRef.current?.slug || companyRef.current?.id || "") !== tenantKey) return;
+      if (result?.id !== row.id || result.dispatchExempt !== dispatchExempt) throw Error("İrsaliye seçimi doğrulanamadı.");
+      setDetail(null);
+      listCache.current.clear();
+      window.dispatchEvent(new CustomEvent("kyerp:production-refresh", { detail: { source: "imalat", modelId: detail.id } }));
+      await load();
+      setMessage(dispatchExempt ? "Bu fiş için irsaliye beklenmeyecek." : "Fiş normal irsaliye takibine döndü.");
+    } catch (error) {
+      setDetail(null);
+      setMessage(error?.message || "İrsaliye seçimi güncellenemedi.");
+    } finally {
+      saveLock.current = false;
+      setSaving(false);
+    }
   }
 
   async function saveEntry() {
@@ -653,7 +682,7 @@ export default function ProductionControlCenterPageV2({ activeMainCompany, pool 
           LEGACY_DOCUMENT_REVIEW:"Eski belge kaynağı",DOCUMENT_WITHOUT_LINES:"Kalem eksik",MODEL_LINE_UNMATCHED:"Model bağlantısı eksik",SUPPLIER_ROUTING_REVIEW:"Tedarikçi ürün sınıfı kontrolü",MODEL_LINK_CONFLICT:"Birden fazla model",COMPANY_CONFLICT:"Cari uyuşmuyor",COMPANY_UNVERIFIED:"Cari doğrulanmadı",DOCUMENT_UNVERIFIED:"Belge doğrulanmadı",DOCUMENT_STATE_REVIEW:"Belge durumu kontrol edilmeli",DOCUMENT_DUPLICATE_REVIEW:"Mükerrer belge",UNIT_REVIEW:"Birim uyuşmuyor",QUANTITY_REVIEW:"Adet geçersiz"
         })[item.reason]||"İnceleme gerekli"}</li>)}</ul>}
       </details> : null}
-      <ProductionDirectEntryPanel key={directDraftKey} draftKey={directDraftKey} activeMainCompany={activeMainCompany} models={dictionaries.models} machines={dictionaries.machines} companies={dictionaries.companies} preselectModelId={quickSelectedModel} openRequestToken={openRequestToken} modalOpen={directEntryModalOpen} onClose={() => setDirectEntryModalOpen(false)} optionsLoading={loading} onRefreshOptions={load} onSaved={load} onModelCreated={load} />
+      <ProductionDirectEntryPanel dispatchPolicySupported={dictionaries.dispatchPolicySupported} key={directDraftKey} draftKey={directDraftKey} activeMainCompany={activeMainCompany} models={dictionaries.models} machines={dictionaries.machines} companies={dictionaries.companies} preselectModelId={quickSelectedModel} openRequestToken={openRequestToken} modalOpen={directEntryModalOpen} onClose={() => setDirectEntryModalOpen(false)} optionsLoading={loading} onRefreshOptions={load} onSaved={load} onModelCreated={load} />
 
       <section className="pc2-toolbar pc2-period-toolbar" aria-label="Üretim dönem filtresi">
         <label>Dönem <select aria-label="Üretim dönemi" value={period} onChange={(event) => {
@@ -724,14 +753,15 @@ export default function ProductionControlCenterPageV2({ activeMainCompany, pool 
               </td></tr> : null}
               {visibleRows.map((row) => <tr key={row.id} className="pc2-main-row">
                 <td className="pc2-list-thumb"><ModelThumbnail row={row} onOpen={() => openDetail(row)} /></td>
-                <td className="pc2-list-model"><strong>{row.modelName}</strong><small>{row.companyName || "Firma bekliyor"}</small></td>
+                <td className="pc2-list-model"><strong>{row.modelName}</strong><small>{row.companyName || "Firma bekliyor"}</small>
+                  {row.dispatchExemptCount > 0 && <small>{row.dispatchExemptCount} fiş · İrsaliye başka firmada</small>}</td>
                 <td data-label="Tarih"><strong>{productionDateTime(row).date}</strong><small>{productionDateTime(row).time}</small></td>
                 {pool === "IMALATTA" ? <>
                   <td data-label="Hedef">{qty(row.incomingQty)}</td><td data-label="Üretim">{qty(row.completedGrossQty)}</td><td data-label="Kalan">{qty(row.productionRemainingQty)}</td>
                   <td data-label="Durum"><span className={`pc2-status ${statusTone(row.legacyApproved ? "COMPLETED" : row.status)}`}>{row.legacyApproved ? "Tamamlandı" : statusLabel(row.status)}</span></td>
                 </> : null}
                 {pool === "IRSALIYE" ? <>
-                  <td data-label="Beklenen">{qty(row.incomingQty)}</td><td data-label="Üretilen">{qty(row.completedGrossQty)}</td>
+                  <td data-label="Beklenen">{qty(row.incomingQty)}</td><td data-label="Üretilen">{qty(row.regularGrossQty ?? row.completedGrossQty)}</td>
                   <td data-label="İrsaliye"><span className="pc2-status warning">Eşleşmedi</span></td>
                 </> : null}
                 {pool === "TAMAMLANAN" ? <>
@@ -846,7 +876,9 @@ export default function ProductionControlCenterPageV2({ activeMainCompany, pool 
         wide
         footer={<><button type="button" onClick={() => {openModel360Card({modelId:detail.id,tab:"general",source:"imalat"});setDetail(null);}}>Model 360°</button><button type="button" onClick={() => setDetail(null)}>Kapat</button>{pool === "IMALATTA" && !detail?.legacyApproved ? <><button type="button" onClick={() => openModelPlan(detail)}><Pencil size={15} /> İmalat Planı</button><button className="primary" type="button" onClick={() => { focusQuick(detail); setDetail(null); }}><Layers3 size={15} /> Üretim Gir</button></> : null}</>}
       >
-        {detail ? <ModelDetail detail={detail} readOnly={pool !== "IMALATTA" || Boolean(detail.legacyApproved)} onEdit={(row) => openEntry(detail, row)} onDelete={removeEntry} /> : null}
+        {detail ? <ModelDetail detail={detail}
+          onToggleDispatch={!detail.legacyApproved && ["IMALATTA","IRSALIYE","TAMAMLANAN"].includes(pool) && dictionaries.dispatchPolicySupported && !saving ? toggleDispatch : null}
+          readOnly={pool !== "IMALATTA" || Boolean(detail.legacyApproved)} onEdit={(row) => openEntry(detail, row)} onDelete={removeEntry} /> : null}
       </Drawer>
     </div>
   );
@@ -866,14 +898,14 @@ function Metric({ label, value, helper, tone = "" }) {
   return <article className={`pc2-metric ${tone}`}><span>{label}</span><strong>{value}</strong><small>{helper}</small></article>;
 }
 
-function ModelDetail({ detail, readOnly = false, onEdit, onDelete }) {
+function ModelDetail({ detail, onToggleDispatch, readOnly = false, onEdit, onDelete }) {
   return (
     <div className="pc2-detail">
       <div className="pc2-detail-reference"><strong>Model kartı: {detail.modelName}</strong><span>Model ID: <code>{detail.id}</code></span><span>Firma: {detail.companyName || "Firma tanımlanmamış"}</span></div>
       <section className="pc2-detail-top">
         <div className="pc2-detail-image pc2-image-frame"><ImageIcon size={44} />{imageSrc(detail.imageUrl) ? <img src={imageSrc(detail.imageUrl)} alt={detail.modelName} onError={(event) => { event.currentTarget.style.display = "none"; }} /> : null}</div>
         <div className="pc2-detail-metrics">
-          <Metric label="Gelen" value={qty(detail.incomingQty)} helper={`${detail.dispatchCount || 0} irsaliye`} />
+          <Metric label="Gelen" value={detail.dispatchCount ? qty(detail.dispatchQty) : "—"} helper={detail.dispatchExemptOnly ? "İrsaliye beklenmiyor" : `${detail.dispatchCount || 0} irsaliye`} />
           <Metric label="Brüt tamamlanan" value={qty(detail.completedGrossQty)} helper={`Operasyon ${qty(detail.grossOperationQty)}`} />
           <Metric label="Net sağlam" value={qty(detail.completedNetQty)} helper={`Sakat/Test ${qty(detail.defectQty)}`} tone="success" />
           <Metric label="Faturalanan" value={detail.verifiedBilledQty == null ? "—" : qty(detail.verifiedBilledQty)} helper={`İrsaliye bakiyesi: ${detail.dispatchBalanceQty == null ? "—" : qty(detail.dispatchBalanceQty)} · Net üst sınır: ${detail.netInvoiceCeilingQty == null ? "—" : qty(detail.netInvoiceCeilingQty)}`} />
@@ -886,12 +918,16 @@ function ModelDetail({ detail, readOnly = false, onEdit, onDelete }) {
       </section>
 
       <section className="pc2-panel">
-        <header><div><h3><History size={17} /> Üretim geçmişi</h3><p>{readOnly ? "Üretim fişleri salt okunur olarak görüntülenir." : "Kayıtlı üretim fişlerini düzenle veya sil."}</p></div></header>
-        <div className="pc2-table-wrap"><table><thead><tr><th>Tarih</th><th>Bölge</th><th>Brüt</th><th>Net</th><th>Makine</th><th>Vardiya</th><th>Makinacı</th><th /></tr></thead><tbody>{(detail.productionEntries || []).length ? detail.productionEntries.map((row) => <tr key={row.id}><td>{dateText(row.date)}</td><td>{row.printArea}</td><td>{qty(row.grossQty)}</td><td>{qty(row.netQty)}</td><td>{row.machineName || row.machineId || "-"}</td><td>{row.shift || "-"}</td><td>{row.operatorName || "-"}</td><td>{readOnly ? <span className="pc2-readonly">Kayıtlı</span> : <div className="pc2-row-actions"><button type="button" onClick={() => onEdit(row)}><Pencil size={14} /> Düzenle</button><button className="danger" type="button" onClick={() => onDelete(row)}><Trash2 size={14} /> Sil</button></div>}</td></tr>) : <tr><td colSpan={8}>Henüz üretim kaydı yok.</td></tr>}</tbody></table></div>
+        <header><div><h3><History size={17} /> Üretim geçmişi</h3><p>{onToggleDispatch ? "İrsaliye takibi her fiş için ayrı seçilir." : readOnly ? "Üretim fişleri salt okunur olarak görüntülenir." : "Kayıtlı üretim fişlerini düzenle veya sil."}</p></div></header>
+        <div className="pc2-table-wrap"><table><thead><tr><th>Tarih</th><th>Bölge</th><th>Brüt</th><th>Net</th><th>Makine</th><th>Vardiya</th><th>Makinacı</th><th /></tr></thead><tbody>{(detail.productionEntries || []).length ? detail.productionEntries.map((row) => <tr key={row.id}><td>{dateText(row.date)}</td><td>{row.printArea}{row.dispatchExempt && <small>İrsaliye başka firmada</small>}</td><td>{qty(row.grossQty)}</td><td>{qty(row.netQty)}</td><td>{row.machineName || row.machineId || "-"}</td><td>{row.shift || "-"}</td><td>{row.operatorName || "-"}</td><td>
+          {onToggleDispatch && row.updatedAt && <button type="button" onClick={() => onToggleDispatch(row)}>
+            {row.dispatchExempt ? "Normal takibe dön" : "İrsaliye başka firmada"}
+          </button>}
+          {readOnly ? <span className="pc2-readonly">Kayıtlı</span> : <div className="pc2-row-actions"><button type="button" onClick={() => onEdit(row)}><Pencil size={14} /> Düzenle</button><button className="danger" type="button" onClick={() => onDelete(row)}><Trash2 size={14} /> Sil</button></div>}</td></tr>) : <tr><td colSpan={8}>Henüz üretim kaydı yok.</td></tr>}</tbody></table></div>
       </section>
 
       <section className="pc2-detail-split">
-        <MiniList title="Gelen İrsaliyeler" icon={FileText} rows={detail.dispatches || []} empty="Eşleşen irsaliye yok" render={(row) => `${row.documentNo || "Belge"} · ${qty(row.quantity)} adet`} />
+        <MiniList title="Gelen İrsaliyeler" icon={FileText} rows={detail.dispatches || []} empty={detail.dispatchExemptOnly ? "İrsaliye başka firmada" : "Eşleşen irsaliye yok"} render={(row) => `${row.documentNo || "Belge"} · ${qty(row.quantity)} adet`} />
         <MiniList title="Kesilen Faturalar" icon={FileCheck2} rows={detail.invoices || []} empty="Eşleşen fatura yok" render={(row) => `${row.documentNo || "Belge"} · ${qty(row.quantity)} adet`} />
       </section>
     </div>

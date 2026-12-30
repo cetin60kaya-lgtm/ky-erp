@@ -57,6 +57,7 @@ export type ProductionPoolCard = {
   status?: string;
   productionEntryCount?: number;
   dispatchCount?: number;
+  dispatchExemptOnly?: boolean;
   invoiceCount?: number;
   expectedQty?: number;
   completedGrossQty?: number;
@@ -87,7 +88,7 @@ export function matchesProductionPool(card: ProductionPoolCard, requestedPool: s
   if (card.isVirtual || legacy || !active) return false;
   if (pool === "IMALATTA") return !isProductionComplete(card);
   // İrsaliye kontrolü bir üretim aşaması değildir; aktif imalatla kesişebilir.
-  if (pool === "IRSALIYE") return Number(card.dispatchCount || 0) === 0;
+  if (pool === "IRSALIYE") return card.dispatchExemptOnly !== true && Number(card.dispatchCount || 0) === 0;
   if (pool === "FATURA") return Number(card.invoiceRemainingQty || 0) > 0;
   return false; // Bilinmeyen havuz bütün modelleri açmaz.
 }

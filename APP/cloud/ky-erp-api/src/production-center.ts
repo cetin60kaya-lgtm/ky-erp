@@ -406,7 +406,8 @@ function mapProductionRow(row: Row): Row {
     modelId: text(first(row.model_id, raw.modelId, raw.modelKaydiId)),
     modelName: text(first(row.model_name, raw.modelName, raw.modelAdi)),
     orderNo: text(first(row.order_no, raw.orderNo, raw.siparisNo)),
-    dispatchNo: text(first(row.dispatch_no, raw.dispatchNo, raw.irsaliyeNo, raw.musteriIrsaliyeNo)),
+    dispatchExempt: raw.dispatchExempt === true,
+    dispatchNo: raw.dispatchExempt === true ? "" : text(first(row.dispatch_no, raw.dispatchNo, raw.irsaliyeNo, raw.musteriIrsaliyeNo)),
     date: isoDate(first(row.production_date, row.date, raw.date, raw.tarih, row.created_at)),
     printArea: text(first(row.print_area, raw.printArea, raw.printRegion, raw.baskiBolgesi, raw.grup)),
     batchNo: text(first(row.batch_no, raw.batchNo, raw.partiNo, raw.seriNo, raw.dispatchNo, raw.irsaliyeNo)) || "GENEL",
@@ -590,7 +591,8 @@ function productionMetrics(entries: Row[], requiredRegions: string[], incomingQt
     totalPrintDefect += numberValue(entry.printDefectQty);
     totalFabricDefect += numberValue(entry.fabricDefectQty);
     totalTest += numberValue(entry.testQty);
-    const batch = text(entry.batchNo || entry.dispatchNo || entry.orderNo) || "GENEL";
+    // Aynı parti adında dahi iki farklı işin ön ve arka baskıları birleşmez.
+    const batch = JSON.stringify([entry.dispatchExempt === true, text(entry.batchNo || entry.dispatchNo || entry.orderNo) || "GENEL"]);
     const region = text(entry.printArea) || (regions.length === 1 ? regions[0] : "Genel");
     const regionMap = batches.get(batch) || new Map();
     const current = regionMap.get(region) || { gross: 0, net: 0 };
@@ -652,6 +654,7 @@ function productionMetrics(entries: Row[], requiredRegions: string[], incomingQt
 
 function statusForCard(card: Row): string {
   if (card.isVirtual) return "MODEL_WAITING";
+  if (card.dispatchExemptOnly && card.incomingQty <= 0) return "DISPATCH_EXEMPT";
   if (card.incomingQty <= 0 && (card.completedGrossQty > 0 || card.invoicedQty > 0)) {
     return "DISPATCH_WAITING";
   }
@@ -1083,12 +1086,34 @@ export async function buildCenter(
     const incomingQty = incomingFromDocuments > 0 ? incomingFromDocuments : numberValue(model.expectedQty);
     const requiredRegions = model.printRegions.map((region) => region.regionName).filter(Boolean);
     const metrics = productionMetrics(entries, requiredRegions, incomingQty);
+    const regular = entries.filter(entry => !entry.dispatchExempt);
+    const dispatchExemptCount = entries.length - regular.length;
+    // Eski Excel fişleri, yeni bir istisna fişiyle tekrar irsaliye beklememeli.
+    const activeRegular = dispatchExemptCount
+      ? regular.filter(entry => !isHistoricalProduction({productionEntries:[entry]})) : regular;
+    const dispatchExemptOnly = dispatchExemptCount > 0 && !activeRegular.length && !dispatches.length;
+    // Belge kapasitesini yalnız normal fişler kullanır. Belgesiz tek işin kendi planı korunur.
+    const tracked = dispatchExemptCount
+      ? productionMetrics(dispatchExemptOnly ? entries.filter(entry => entry.dispatchExempt) : activeRegular, requiredRegions, incomingQty)
+      : metrics;
+    const operations = metrics.operationRows.map(row => {
+      const trackedRow = tracked.operationRows.find(item => item.region === row.region);
+      const trackedQty = trackedRow?.producedQty ?? 0;
+      const unplanned = incomingQty <= 0 && dispatchExemptOnly;
+      return {
+        ...row, trackedQty,
+        remainingQty: Math.max(0, incomingQty - trackedQty),
+        overQty: unplanned ? 0 : Math.max(0, trackedQty - incomingQty),
+        status: unplanned || (dispatchExemptCount && !trackedQty && row.producedQty > 0 && !incomingQty)
+          ? "DISPATCH_EXEMPT" : trackedRow?.status ?? (incomingQty > 0 ? "PRODUCTION_OPEN" : "DISPATCH_WAITING"),
+      };
+    });
     const invoicedQty = invoices.reduce((sum, row) => sum + numberValue(row.quantity), 0);
     // Fatura üretim fişine göre değil önce irsaliye, irsaliye gelmeden önce planlanan adet üzerinden takip edilir.
     const invoiceableQty = incomingFromDocuments > 0 ? incomingFromDocuments : Math.max(numberValue(model.expectedQty), metrics.completedNetQty);
-    const productionRemainingQty = Math.max(0, incomingQty - metrics.completedGrossQty);
+    const productionRemainingQty = Math.max(0, incomingQty - tracked.completedGrossQty);
     const invoiceRemainingQty = Math.max(0, invoiceableQty - invoicedQty);
-    const overProducedQty = Math.max(0, metrics.completedGrossQty - incomingQty);
+    const overProducedQty = dispatchExemptOnly && !incomingQty ? 0 : Math.max(0, tracked.completedGrossQty - incomingQty);
     const overInvoicedQty = invoiceableQty > 0 ? Math.max(0, invoicedQty - invoiceableQty) : 0;
     const card: Row = {
       ...model,
@@ -1112,7 +1137,11 @@ export async function buildCenter(
       invoiceRemainingQty,
       overProducedQty,
       overInvoicedQty,
-      operationRows: metrics.operationRows,
+      operationRows: operations,
+      dispatchExemptOnly,
+      dispatchExemptCount,
+      regularGrossQty: dispatchExemptOnly ? 0 : tracked.completedGrossQty,
+      regularNetQty: dispatchExemptOnly ? 0 : tracked.completedNetQty,
       dispatches,
       productionEntries: entries.sort((left, right) => text(right.date).localeCompare(text(left.date))),
       productionStartAt: entries.map((row) => text(row.date || row.createdAt).slice(0, 10)).filter(Boolean).sort()[0] || "",
@@ -1158,7 +1187,7 @@ export async function buildCenter(
     modelCount: cards.length,
     openModelCount: cards.filter((row) => row.status !== "COMPLETED").length,
     modelWaitingCount: cards.filter((row) => row.status === "MODEL_WAITING").length,
-    dispatchWaitingCount: cards.filter((row) => !row.legacyApproved && row.dispatchCount === 0 && (row.completedGrossQty > 0 || row.expectedQty > 0)).length,
+    dispatchWaitingCount: cards.filter((row) => matchesProductionPool(row, "IRSALIYE")).length,
     productionOpenCount: cards.filter((row) => row.status === "PRODUCTION_OPEN").length,
     invoiceOpenCount: cards.filter((row) => row.status === "INVOICE_OPEN").length,
     controlCount: cards.filter((row) => ["MODEL_WAITING", "DISPATCH_WAITING", "OVER_PRODUCTION", "OVER_INVOICED"].includes(row.status)).length,
@@ -1192,8 +1221,9 @@ async function withVerifiedProductionBilling(c:Context<AppEnv>,cards:Row[]):Prom
   const source=ids.length>0&&ids.length<=100?await buildIncomingDispatchBilling(c,ids).catch(()=>null):null;
   const proofs=new Map((source?.rows||[]).flatMap(row=>row.workLifecycle&&row.companyType==="CUSTOMER"?[[row.id,row.workLifecycle] as const]:[]));
   return cards.map(row=>({...row,...productionBillingDisplay({
-    canonical:row.documentActivitySource==="CANONICAL_ACCOUNTING_LINES",received:row.dispatchQty,net:row.completedNetQty,billed:row.invoicedQty,
-    receipts:row.dispatches,invoices:row.invoices,production:row.productionEntries,proof:proofs.get(text(row.dispatches?.[0]?.documentId)),
+    canonical:row.documentActivitySource==="CANONICAL_ACCOUNTING_LINES",received:row.dispatchQty,net:row.regularNetQty,billed:row.invoicedQty,
+    receipts:row.dispatches,invoices:row.invoices,production:row.productionEntries.filter((entry:Row) =>
+      !entry.dispatchExempt && (!row.dispatchExemptCount || !isHistoricalProduction({productionEntries:[entry]}))),proof:proofs.get(text(row.dispatches?.[0]?.documentId)),
   })}));
 }
 
@@ -1266,7 +1296,12 @@ async function saveProductionBatch(c: Context<AppEnv>, body: Row) {
       normalized(entry.machineId || entry.machineName || entry.makineNo),
       normalized(entry.operatorName || entry.operatorId || entry.makinaci)].join("|");
     const errors: string[] = perRowRequestIds?validateSerialInput(entry,card,center.machines):[];
-    const regionKey=JSON.stringify([modelId,normalized(printArea)]);
+    const dispatchExempt = entry.dispatchExempt === true;
+    if (entry.dispatchExempt !== undefined && typeof entry.dispatchExempt !== "boolean")
+      errors.push("İrsaliye takip seçimi geçersiz.");
+    if (dispatchExempt && body.historicalImport === true)
+      errors.push("Geçmiş aktarımında irsaliye istisnası seçilemez.");
+    const regionKey=JSON.stringify([modelId,normalized(printArea),dispatchExempt]);
     if (seenThisBatch.has(clientId)) errors.push("Aynı toplu istekte aynı clientId ikinci kez kullanılamaz.");
     if (!card || card.isVirtual) errors.push("Kayıtlı tek merkez model seçilmelidir.");
     if (!(grossQty > 0)) errors.push("Brüt üretim adedi sıfırdan büyük olmalıdır.");
@@ -1274,11 +1309,11 @@ async function saveProductionBatch(c: Context<AppEnv>, body: Row) {
       errors.push("Sakat ve test toplamı brüt üretimi aşamaz.");
     }
     if (!printArea && body.historicalImport !== true) errors.push("Baskı bölgesi zorunludur.");
-    if (card && card.incomingQty > 0 && !body.allowOverProduction) {
+    if (!dispatchExempt && card && card.incomingQty > 0 && !body.allowOverProduction) {
       const operation = (card.operationRows || []).find(
         (row: Row) => normalized(row.region) === normalized(printArea),
       );
-      if (numberValue(operation?.producedQty) + (acceptedByRegion.get(regionKey)||0) + grossQty > numberValue(card.incomingQty)) {
+      if (numberValue(card.dispatchExemptOnly ? 0 : operation?.trackedQty) + (acceptedByRegion.get(regionKey)||0) + grossQty > numberValue(card.incomingQty)) {
         errors.push("Bu kayıt baskı bölgesi üretimini gelen irsaliye adedinin üzerine çıkarır.");
       }
     }
@@ -1293,9 +1328,10 @@ async function saveProductionBatch(c: Context<AppEnv>, body: Row) {
       modelName: card?.modelName,
       companyId: card?.companyId,
       companyName: card?.companyName,
-      dispatchNo: body.historicalImport === true ? "" : text(first(entry.dispatchNo, entry.irsaliyeNo, card?.defaultDispatchNo)),
+      dispatchNo: dispatchExempt || body.historicalImport === true ? "" : text(first(entry.dispatchNo, entry.irsaliyeNo, card?.defaultDispatchNo)),
       orderNo: body.historicalImport === true ? "" : text(first(entry.orderNo, entry.siparisNo, card?.orderNo)),
-      batchNo: body.historicalImport === true ? "GENEL" : (text(first(entry.batchNo, entry.partiNo, entry.dispatchNo, card?.defaultDispatchNo)) || "GENEL"),
+      batchNo: body.historicalImport === true ? "GENEL" : (text(first(entry.batchNo, entry.partiNo,
+        dispatchExempt ? "" : entry.dispatchNo, dispatchExempt ? "" : card?.defaultDispatchNo)) || "GENEL"),
       printRegion: printArea,
       quantity: grossQty,
       printDefectQty,
@@ -1315,6 +1351,8 @@ async function saveProductionBatch(c: Context<AppEnv>, body: Row) {
       printArea, machineId: raw.machineId, machineName: raw.machineName,
       operatorName: raw.operatorName, shift: raw.shift, ground: raw.ground, batchNo: raw.batchNo,
       dispatchNo: raw.dispatchNo, orderNo: raw.orderNo, note: raw.note,
+      // Mevcut normal fişlerin tekrar deneme özeti değişmesin.
+      ...(dispatchExempt ? { dispatchExempt: true } : {}),
     };
     const identity = await productionIdentity(slug, rowRequestId, identityClientId, rawPayload);
     const existingRow = await c.env.DB.prepare(
@@ -1378,7 +1416,7 @@ async function maintainProductionEntry(
   const old = mapProductionRow(current);
   const previousRaw = objectValue(current.raw);
   const expectedAt = text(body.expectedUpdatedAt || body.updatedAt);
-  if (expectedAt && expectedAt !== text(current.updated_at)) {
+  if (expectedAt && expectedAt !== text(current.updated_at) && !(body.dispatchPolicyOnly === true && expectedAt === isoDateTime(current.updated_at))) {
     return { status: 409, code: "PRODUCTION_STALE_EDIT", message: "Fiş başka bir işlemde değişmiş. Yenileyip tekrar deneyin." };
   }
   if (body.modelId != null && text(body.modelId) !== text(old.modelId)) {
@@ -1393,7 +1431,7 @@ async function maintainProductionEntry(
       printDefectQty: old.printDefectQty, fabricDefectQty: old.fabricDefectQty,
       testQty: old.testQty, machineId: old.machineId, machineName: old.machineName,
       operatorName: old.operatorName, shift: old.shift, ground: old.ground, dispatchNo: old.dispatchNo,
-      batchNo: old.batchNo, orderNo: old.orderNo, note: old.note,
+      batchNo: old.batchNo, orderNo: old.orderNo, note: old.note, dispatchExempt: old.dispatchExempt,
     },
   }];
   if (action === "ARCHIVE") {
@@ -1404,6 +1442,21 @@ async function maintainProductionEntry(
     if (!result.meta?.changes) return { status: 409, code: "PRODUCTION_STALE_EDIT", message: "Fiş değişti. Yenileyip tekrar deneyin." };
     return { status: 200, data: { id: entryId, archived: true, updatedAt: now } };
   }
+  // İrsaliye takibini değiştirirken miktar, firma, tarih ve belge bağlarına dokunma.
+  if (body.dispatchExempt !== undefined && typeof body.dispatchExempt !== "boolean")
+    return { status: 400, code: "INVALID_DISPATCH_POLICY", message: "İrsaliye takip seçimi geçersiz." };
+  if (body.dispatchPolicyOnly === true) {
+    if (!expectedAt || typeof body.dispatchExempt !== "boolean" || isHistoricalProduction({ productionEntries: [old] }))
+      return {status:409,code:"DISPATCH_POLICY_CONFLICT",message:"Güncel ve aktif bir imalat fişi seçin."};
+    const raw = { ...previousRaw, dispatchExempt: body.dispatchExempt, revisions: history, updatedAt: now };
+    const changed = await c.env.DB.prepare(
+      "UPDATE production_records SET raw=?,updated_at=? WHERE id=? AND main_company_slug=? AND updated_at IS ?",
+    ).bind(JSON.stringify(raw), now, entryId, slug, current.updated_at ?? null).run();
+    if (!changed.meta?.changes) return {status:409,code:"PRODUCTION_STALE_EDIT",message:"Fiş değişti. Yenileyip tekrar deneyin."};
+    return {status:200,data:mapProductionRow({...current, raw, updated_at:now})};
+  }
+  if (body.dispatchExempt !== undefined && body.dispatchExempt !== old.dispatchExempt)
+    return {status:409,code:"DISPATCH_POLICY_CONFLICT",message:"İrsaliye takibini fişin kendi işleminden değiştirin."};
   const gross = productionPatchNumber(first(body.quantity, body.adet, body.uretimAdedi), old.grossQty);
   const printDefect = productionPatchNumber(first(body.printDefectQty, body.baskiHatasiAdet), old.printDefectQty);
   const fabricDefect = productionPatchNumber(first(body.fabricDefectQty, body.kumasHatasiAdet), old.fabricDefectQty);
@@ -1431,7 +1484,7 @@ async function maintainProductionEntry(
   const machineName = optionalText(["machineName", "makineAdi"], old.machineName);
   const operatorName = optionalText(["operatorName", "makinaci"], old.operatorName);
   const shift = optionalText(["shift", "vardiya"], old.shift);
-  const dispatchNo = optionalText(["dispatchNo", "irsaliyeNo"], old.dispatchNo);
+  const dispatchNo = old.dispatchExempt ? text(previousRaw.dispatchNo) : optionalText(["dispatchNo", "irsaliyeNo"], old.dispatchNo);
   const batchNo = optionalText(["batchNo", "partiNo"], old.batchNo) || "GENEL";
   const orderNo = optionalText(["orderNo", "siparisNo"], old.orderNo);
   const note = optionalText(["note", "not"], old.note);
@@ -1754,6 +1807,7 @@ export function registerProductionCenterRoutes(app: Hono<AppEnv>) {
     const pageSize = Number.isSafeInteger(rawSize) && rawSize >= 1 && rawSize <= 500 ? rawSize : 100;
     const start = (page - 1) * pageSize;
     const visible = filtered.slice(start, start + pageSize);
+    const waiting = normalized(c.req.query("pool")) === "IRSALIYE";
     const display = normalized(c.req.query("pool")) === "FATURA" ? await withVerifiedProductionBilling(c,visible) : visible;
     return c.json({
       ok: true,
@@ -1768,10 +1822,10 @@ export function registerProductionCenterRoutes(app: Hono<AppEnv>) {
           openModelCount: filtered.filter((row) => !row.legacyApproved && row.status !== "COMPLETED").length,
           productionOpenCount: filtered.filter((row) => !row.legacyApproved && row.productionRemainingQty > 0).length,
           invoiceOpenCount: filtered.filter((row) => !row.legacyApproved && row.invoiceRemainingQty > 0).length,
-          dispatchWaitingCount: filtered.filter((row) => !row.legacyApproved && row.dispatchCount === 0 && (row.completedGrossQty > 0 || row.expectedQty > 0)).length,
+          dispatchWaitingCount: filtered.filter((row) => matchesProductionPool(row, "IRSALIYE")).length,
           controlCount: filtered.filter((row) => !row.legacyApproved && (row.overProducedQty > 0 || row.overInvoicedQty > 0)).length,
-          totalCompletedGrossQty: filtered.reduce((sum, row) => sum + numberValue(row.completedGrossQty), 0),
-          totalCompletedNetQty: filtered.reduce((sum, row) => sum + numberValue(row.completedNetQty), 0),
+          totalCompletedGrossQty: filtered.reduce((sum, row) => sum + numberValue(waiting ? row.regularGrossQty : row.completedGrossQty), 0),
+          totalCompletedNetQty: filtered.reduce((sum, row) => sum + numberValue(waiting ? row.regularNetQty : row.completedNetQty), 0),
           totalIncomingQty: filtered.reduce((sum, row) => sum + numberValue(row.incomingQty), 0),
           totalInvoicedQty: filtered.reduce((sum, row) => sum + numberValue(row.invoicedQty), 0),
           totalInvoiceRemainingQty: filtered.reduce((sum, row) => sum + numberValue(row.invoiceRemainingQty), 0),
@@ -1795,6 +1849,7 @@ export function registerProductionCenterRoutes(app: Hono<AppEnv>) {
       ok: true,
       success: true,
       data: {
+        dispatchPolicySupported: true,
         models: center.cards.map((card) => ({
           id: card.id,
           modelId: card.id,

@@ -31,12 +31,12 @@ const modelKey = (model) => asText(model?.id || model?.modelId);
 const operatorForShift = (machine, shift) => asText(shift === "Gece"
   ? (machine?.nightOperator ?? machine?.geceMakinaci ?? "")
   : (machine?.dayOperator ?? machine?.gunduzMakinaci ?? ""));
-const blankEntry = () => ({ modelId: "", date: today(), quantity: "", shift: "Gündüz", machineId: "",
+const blankEntry = () => ({ dispatchExempt: false, modelId: "", date: today(), quantity: "", shift: "Gündüz", machineId: "",
   ground: "", printRegion: "", printDefectQty: "0", fabricDefectQty: "0", operatorName: "" });
 const MAX_QUEUED_ROWS = 100;
 
 export default function ProductionDirectEntryPanel({
-  activeMainCompany, draftKey, models = [], machines = [], companies = [],
+  activeMainCompany, draftKey, dispatchPolicySupported = false, models = [], machines = [], companies = [],
   onSaved, onModelCreated, preselectModelId = "", openRequestToken = 0,
   modalOpen = false, onClose, optionsLoading = false, onRefreshOptions,
 }) {
@@ -65,7 +65,7 @@ export default function ProductionDirectEntryPanel({
   const saveLock = useRef(false);
   const [aiReview, setAiReview] = useState(null);
   const [checkingAi,setCheckingAi]=useState(false);
-  const reviewKey = JSON.stringify(queue.map(row=>[row.requestId,row.modelId,row.machineId,row.printRegion,row.date,row.shift,row.quantity,row.printDefectQty,row.fabricDefectQty,row.pendingConfirmation===true]));
+  const reviewKey = JSON.stringify(queue.map(row=>[row.requestId,row.modelId,row.machineId,row.printRegion,row.date,row.shift,row.quantity,row.printDefectQty,row.fabricDefectQty,row.pendingConfirmation===true,row.dispatchExempt===true]));
   const confirmedReview = aiReview?.key===reviewKey ? aiReview : null;
   const appliedPreselect = useRef("");
   const allModels = useMemo(() => createdModel && !models.some((m) => modelKey(m) === modelKey(createdModel))
@@ -113,7 +113,7 @@ export default function ProductionDirectEntryPanel({
     const model = allModels.find((m) => modelKey(m) === preselectModelId && !m.isVirtual);
     if (!model) return;
     appliedPreselect.current = `${openRequestToken}:${preselectModelId}`;
-    setEntry((current) => ({ ...current, modelId: modelKey(model),
+    setEntry((current) => ({ ...current, dispatchExempt: false, modelId: modelKey(model),
       printRegion: availableProductionRegions(model)[0],
       ground: asText(model.groundColor) || current.ground }));
     setQuery(nameOf(model));
@@ -139,7 +139,7 @@ export default function ProductionDirectEntryPanel({
   }
   function pickModel(model) {
     setEntry((current) => ({ ...current,
-      modelId: modelKey(model), printRegion: availableProductionRegions(model)[0],
+      dispatchExempt: false, modelId: modelKey(model), printRegion: availableProductionRegions(model)[0],
       ground: asText(model.groundColor) || current.ground }));
     setQuery(nameOf(model));
     setSuggestionsOpen(false);
@@ -148,7 +148,7 @@ export default function ProductionDirectEntryPanel({
   }
   function changeQuery(value) {
     setQuery(value);
-    setEntry((current) => ({ ...current, modelId: "", printRegion: "Ön" }));
+    setEntry((current) => ({ ...current, dispatchExempt: false, modelId: "", printRegion: "Ön" }));
     setSuggestionIndex(0);
     setSuggestionsOpen(true);
     setNewModelOpen(false);
@@ -247,13 +247,13 @@ export default function ProductionDirectEntryPanel({
     };
     setQueue((current) => editingId ? current.map((line) => line.id === editingId ? row : line) : [...current, row]);
     setEditingId("");
-    setEntry((current) => ({ ...current, quantity: "", printDefectQty: "0", fabricDefectQty: "0" }));
+    setEntry((current) => ({ ...current, dispatchExempt: false, quantity: "", printDefectQty: "0", fabricDefectQty: "0" }));
     setMessage(editingId ? "Satır güncellendi; toplu kayıt bekliyor." : "Satır eklendi; toplu kayıt bekliyor.");
     setError("");
   }
   function editLine(row) {
     if(row.pendingConfirmation){setError("Bu satırın kayıt sonucu belirsiz. Önce aynı kimlikle Toplu Kaydet yapın.");return;}
-    setEntry({ modelId: row.modelId, date: row.date, shift: row.shift,
+    setEntry({ dispatchExempt: row.dispatchExempt === true, modelId: row.modelId, date: row.date, shift: row.shift,
       quantity: String(row.quantity), machineId: row.machineId, ground: row.ground,
       printRegion: row.printRegion, printDefectQty: String(row.printDefectQty),
       fabricDefectQty: String(row.fabricDefectQty), operatorName: row.operatorName });
@@ -307,10 +307,14 @@ export default function ProductionDirectEntryPanel({
       try{
         const payload=chunk.map(row=>row.pendingPayload||({
           clientId:row.id,requestId:row.requestId,modelId:row.modelId,date:row.date,
+          dispatchExempt:row.dispatchExempt===true,
           quantity:row.quantity,shift:row.shift,machineId:row.machineId,machineName:row.machineName,
           ground:row.ground,printRegion:row.printRegion,printDefectQty:row.printDefectQty,
           fabricDefectQty:row.fabricDefectQty,testQty:0,operatorName:row.operatorName,
         }));
+        if(!dispatchPolicySupported && payload.some(row => row.dispatchExempt)){
+          failure="İrsaliye istisnası doğrulanamadı. Listeyi yenileyin.";break;
+        }
         if(!setQueue(current=>markProductionPending(current,payload),true)){
           failure="Taslak güvenle saklanamadı; bu satırlar sunucuya gönderilmedi.";break;
         }
@@ -483,6 +487,11 @@ export default function ProductionDirectEntryPanel({
             <ModelImage model={selectedModel} variant="pde-selected-image" />
             <div className="pde-selected-details"><strong>{nameOf(selectedModel)}</strong><span>Model ID: {modelKey(selectedModel)}</span><span>{selectedModel.companyName || "Firma tanımsız"} · {regions.join(", ")}</span></div>
           </div>}
+          {dispatchPolicySupported && <label style={{display:"flex",alignItems:"center",gap:8,padding:"8px 0",cursor:"pointer"}}>
+            <input type="checkbox" style={{width:18,height:18}} checked={entry.dispatchExempt === true}
+              disabled={saving || !selectedModel} onChange={event => field("dispatchExempt", event.target.checked)} />
+            İrsaliye başka firmada · Bu fiş için irsaliye bekleme
+          </label>}
           <div className="pde-bottom">
             <div className="pde-net"><small>Net sağlam</small><strong className={draftNet < 0 ? "pde-negative" : ""}>
               {Number.isFinite(draftNet) ? draftNet.toLocaleString("tr-TR") : "—"}</strong>
@@ -490,7 +499,7 @@ export default function ProductionDirectEntryPanel({
             <div className="pde-submit">
               <button type="button" className="pde-reset" disabled={saving || creatingModel} onClick={clearEntry}>
                 <RotateCcw size={15}/> Alanları Temizle</button>
-              {editingId && <button type="button" className="pde-reset" onClick={() => { setEditingId(""); clearFeedback(); }}>Düzenlemeyi İptal Et</button>}
+              {editingId && <button type="button" className="pde-reset" onClick={() => { setEditingId(""); clearEntry(); }}>Düzenlemeyi İptal Et</button>}
               <button className="pde-save" type="submit" disabled={saving || creatingModel || !allModels.length || !machines.length}>
                 <Plus size={16}/>{editingId ? "Satırı Güncelle" : "Satır Ekle"}</button>
             </div>
@@ -516,7 +525,7 @@ export default function ProductionDirectEntryPanel({
             <td><input aria-label={row.modelName + " satırını seç"} type="checkbox"
               checked={selectedIds.includes(row.id)} disabled={saving}
               onChange={(e) => setSelectedIds((current) => e.target.checked ? [...current, row.id] : current.filter((id) => id !== row.id))}/></td>
-            <td><strong>{row.modelName}</strong><small>{row.companyName || ""}</small></td>
+            <td><strong>{row.modelName}</strong><small>{row.companyName || ""}</small>{row.dispatchExempt && <small>İrsaliye başka firmada</small>}</td>
             <td>{row.date}</td><td>{row.machineName || row.machineId}</td><td>{row.shift}</td>
             <td>{Number(row.quantity).toLocaleString("tr-TR")}</td><td>{row.ground || "—"}</td><td>{row.printRegion}</td>
             <td>{row.printDefectQty}</td><td>{row.fabricDefectQty}</td><td>{productionLineNet(row).toLocaleString("tr-TR")}</td>

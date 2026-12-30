@@ -76,7 +76,7 @@ export default function ProductionSmartEntryDrawer({
   const pending=rows.some(row=>row.pendingConfirmation);
   const tenantRef=useRef(storageKey); tenantRef.current=storageKey;
   useEffect(()=>{tenantRef.current=storageKey;return()=>{tenantRef.current=null;};},[storageKey]);
-  const reviewKey=JSON.stringify(rows.filter(row=>row.status==="ready").map(row=>[row.requestId,row.modelId,row.date,row.shift,row.machineId,row.printRegion,row.quantity]));
+  const reviewKey=JSON.stringify(rows.filter(row=>row.status==="ready").map(row=>[row.requestId,row.modelId,row.date,row.shift,row.machineId,row.printRegion,row.quantity,row.dispatchExempt===true]));
   const confirmed=aiReview?.key===reviewKey;
 
   const load = useCallback(async () => {
@@ -86,6 +86,7 @@ export default function ProductionSmartEntryDrawer({
     try {
       const result = await getProductionCenterDictionaries(activeMainCompany);
       const next = {
+        dispatchPolicySupported: result?.dispatchPolicySupported === true,
         models: Array.isArray(result?.models)
           ? result.models.filter((model) => !model.isVirtual)
           : [],
@@ -197,7 +198,7 @@ export default function ProductionSmartEntryDrawer({
     );
     const regions=availableProductionRegions(model);
     patchRow(row.id,{
-      modelId,modelName:model?.modelName||model?.modelAdi||"",
+      dispatchExempt:false, modelId,modelName:model?.modelName||model?.modelAdi||"",
       printRegion:regions.includes(row.printRegion)?row.printRegion:regions.length===1?regions[0]:"",
       warnings:[],
     });
@@ -236,9 +237,12 @@ export default function ProductionSmartEntryDrawer({
             shift:row.shift,machineId:row.machineId,machineName:row.machineName,ground:row.ground,
             printRegion:row.printRegion,printDefectQty:row.printDefectQty??0,fabricDefectQty:row.fabricDefectQty??0,
             testQty:0,operatorName:row.operatorName,
-            dispatchNo:row.dispatchNo||dictionaries.models.find(m=>String(m.id||m.modelId)===String(row.modelId))?.defaultDispatchNo||"",
+            dispatchExempt:row.dispatchExempt===true,
+            dispatchNo:row.dispatchExempt ? "" : row.dispatchNo||dictionaries.models.find(m=>String(m.id||m.modelId)===String(row.modelId))?.defaultDispatchNo||"",
             orderNo:row.orderNo||dictionaries.models.find(m=>String(m.id||m.modelId)===String(row.modelId))?.defaultOrderNo||"",
           });
+          if(!dictionaries.dispatchPolicySupported && payload.some(row => row.dispatchExempt))
+            throw Error("İrsaliye istisnası doğrulanamadı. Listeyi yenileyin.");
           if(!setRows(current=>markProductionPending(current,payload),true)){
             failure="Taslak güvenle saklanamadı; bu satırlar sunucuya gönderilmedi.";break;
           }
@@ -480,6 +484,12 @@ export default function ProductionSmartEntryDrawer({
                                 </option>
                               ))}
                             </select>
+                            {dictionaries.dispatchPolicySupported && row.status !== "context" &&
+                              <label style={{display:"flex",alignItems:"center",gap:6}}>
+                                <input type="checkbox" style={{width:18,height:18}} disabled={saving||pending||!row.modelId}
+                                  checked={row.dispatchExempt===true} onChange={event=>patchRow(row.id,{dispatchExempt:event.target.checked})}/>
+                                İrsaliye başka firmada
+                              </label>}
                           </td>
                           <td>
                             <select aria-label="Baskı bölgesi" disabled={saving||pending} value={row.printRegion||""}
